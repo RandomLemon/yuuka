@@ -607,6 +607,9 @@ func (m *Qwen4Model) addQwen4PrefillQSAQueries(p *hip.Plan, s *Qwen4Session, lay
 			Query: pf.q, KeyPool: m.poolK[layer], ValuePool: m.poolV[layer], Output: pf.attn, Table: s.tableBuf,
 			Selected: pf.idxSel, KVHeads: c.KVHeadCount, Heads: c.HeadCount, Dim: dim,
 			Budget: budget, Rows: rows, Scale: float32(1 / math.Sqrt(float64(dim))), Paging: main,
+			// The sparse WMMA tile drifts from the scalar arithmetic, so only
+			// the fast tier takes it; tier 1 keeps the bitwise reference.
+			Fast: m.fastPrefill(rows),
 		}),
 		m.addQwen4Projections(p, pf.attn, 0, w.query, rows, false,
 			qwen4Projection{prefix + "attn_output.weight", pf.subOut, c.HiddenSize}),

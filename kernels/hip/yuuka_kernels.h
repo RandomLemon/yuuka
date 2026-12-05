@@ -249,10 +249,14 @@ hipError_t launch_qsa_indexer_write(const float * raw, const float * weight, flo
 hipError_t launch_qsa_select(const float * queries, const void * pool, const int32_t * table,
                               int32_t * selected, float * scratch, int heads, int dim,
                               int budget, int strip_rows, QSAWindow window, hipStream_t stream);
+/* allow_sparse selects the measured sparse WMMA prefill tile for the head
+ * groups it serves. That tile is the numerically drifting route, so the bitwise
+ * reference configuration leaves it off and keeps the scalar kernel. */
 hipError_t launch_qsa_attention(const float * q, const void * keys, const void * values,
-                                 float * out, const int32_t * table, const int32_t * selected,
-                                 float * scratch, int heads, int kv_heads, int dim, int budget,
-                                 float scale, QSAWindow window, hipStream_t stream);
+                                float * out, const int32_t * table, const int32_t * selected,
+                                float * scratch, int heads, int kv_heads, int dim, int budget,
+                                float scale, QSAWindow window, hipStream_t stream,
+                                bool allow_sparse = false);
 
 void launch_hc_replicate(float * dst, const float * src, uint64_t hidden,
                           uint64_t streams, uint64_t rows, hipStream_t stream);

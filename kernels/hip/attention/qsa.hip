@@ -12,6 +12,9 @@ constexpr int kWavesPerBlock = kThreads / kWave;
 constexpr int kHeadTile = 256;
 constexpr int kKeyTile = 4;
 constexpr int kHeadsPerBlock = 12;
+// Head groups the sparse WMMA path serves: the 12:1 Qwen3.5 QSA shape and the
+// 8:1 Qwen4 shape.
+constexpr int kSparseHeads8 = 8;
 
 using yuuka::QSAWindow;
 
@@ -546,14 +549,19 @@ __device__ __forceinline__ SparseOperand sparse_pv_operand(const SparseTile & ti
 }
 #endif
 
-// A block covers all 12 query heads for a single row and KV head. Its waves
+// A block covers every query head of one KV head for a single row. Its waves
 // split QK over K columns, then split PV over output columns. K and V share
 // one LDS tile when both are staged, with probabilities staged separately.
-template <uint32_t DType, bool DirectK = false>
+// HeadsPerBlock is the group size the block serves: 12 for the Qwen3.5 QSA
+// shape and 8 for Qwen4. The probability tile is 16 head rows wide, so the rows
+// past the group stay zero and contribute nothing to the PV product.
+template <uint32_t DType, bool DirectK = false, int HeadsPerBlock = kHeadsPerBlock>
 __global__ void attention_sparse_wmma(const float * q, const void * keys, const void * values,
                                        float * out, const int32_t * table, const int32_t * selected,
                                        int heads, int kv_heads, int budget, float scale,
                                        QSAWindow window) {
+    constexpr int kHeadsPerWave = HeadsPerBlock / 4;
+    constexpr int kHeadRows = 16;
     static_assert(!DirectK || DType == YUUKA_DTYPE_F16);
 #if defined(__gfx1151__)
     constexpr bool kReadKDirectly = DirectK;
@@ -567,7 +575,7 @@ __global__ void attention_sparse_wmma(const float * q, const void * keys, const 
     const int total = selected_tokens + visible % 4;
     const int lane = threadIdx.x % kWave, warp = threadIdx.x / kWave;
     const int low_lane = lane & 15, half_wave = lane >> 4;
-    const int64_t head_row = int64_t(row) * heads + kv_head * kHeadsPerBlock;
+    const int64_t head_row = int64_t(row) * heads + kv_head * HeadsPerBlock;
     q += head_row * 2 * kHeadTile;
     out += head_row * kHeadTile;
     selected += int64_t(row) * budget;
@@ -576,19 +584,19 @@ __global__ void attention_sparse_wmma(const float * q, const void * keys, const 
 
     __shared__ __align__(16) SparseTile tile;
     __shared__ int64_t physical[kSparseKeys];
-    __shared__ float partial[4][kHeadsPerBlock][kSparseKeys];
-    __shared__ __align__(16) __half prob[16][kSparseKeys];
-    __shared__ float rescale[kHeadsPerBlock];
+    __shared__ float partial[4][HeadsPerBlock][kSparseKeys];
+    __shared__ __align__(16) __half prob[kHeadRows][kSparseKeys];
+    __shared__ float rescale[HeadsPerBlock];
 
     SparseTile * qh = nullptr;
     if constexpr (!kReadKDirectly) {
         __shared__ __align__(16) SparseTile staged_q;
         qh = &staged_q;
-        for (int i = threadIdx.x; i < 16 * kHeadTile / 4; i += kSparseThreads) {
+        for (int i = threadIdx.x; i < kHeadRows * kHeadTile / 4; i += kSparseThreads) {
             const int h = i / (kHeadTile / 4);
             const int d = i % (kHeadTile / 4) * 4;
             float4 value{};
-            if (h < kHeadsPerBlock) {
+            if (h < HeadsPerBlock) {
                 value = reinterpret_cast<const float4 *>(q)[(2 * h * kHeadTile + d) / 4];
             }
             pack_half4(staged_q[h] + sparse_key_col(h, d), value);
@@ -599,7 +607,7 @@ __global__ void attention_sparse_wmma(const float * q, const void * keys, const 
     if constexpr (kReadKDirectly) {
         // Each wave keeps its four query fragments for all key tiles. The
         // inactive head lanes supply zeros without loading query or gate data.
-        if (low_lane < kHeadsPerBlock) {
+        if (low_lane < HeadsPerBlock) {
             const auto * q_row = reinterpret_cast<const float4 *>(q + 2 * low_lane * kHeadTile);
             #pragma unroll
             for (int k = 0; k < 4; ++k) {
@@ -610,12 +618,14 @@ __global__ void attention_sparse_wmma(const float * q, const void * keys, const 
         }
     }
 #endif
-    if (threadIdx.x < (16 - kHeadsPerBlock) * kSparseKeys) {
-        prob[kHeadsPerBlock + threadIdx.x / kSparseKeys][threadIdx.x % kSparseKeys] = __float2half(0.0f);
+    if (threadIdx.x < (kHeadRows - HeadsPerBlock) * kSparseKeys) {
+        prob[HeadsPerBlock + threadIdx.x / kSparseKeys][threadIdx.x % kSparseKeys] = __float2half(0.0f);
     }
-    float maximum[3] = {-INFINITY, -INFINITY, -INFINITY};
-    float sums[3] = {};
-    float acc[4][6] = {};
+    float maximum[kHeadsPerWave];
+    float sums[kHeadsPerWave] = {};
+    float acc[4][HeadsPerBlock / 2] = {};
+    #pragma unroll
+    for (int i = 0; i < kHeadsPerWave; ++i) maximum[i] = -INFINITY;
 
     for (int64_t first = 0; first < total; first += kSparseKeys) {
         const int count = min(kSparseKeys, int(total - first));
@@ -670,7 +680,7 @@ __global__ void attention_sparse_wmma(const float * q, const void * keys, const 
             rocwmma::mma_sync(score, a, b, score);
 #endif
         }
-        if (low_lane < kHeadsPerBlock) {
+        if (low_lane < HeadsPerBlock) {
             #pragma unroll
             for (int e = 0; e < 8; ++e) {
 #if defined(__gfx1151__)
@@ -683,8 +693,8 @@ __global__ void attention_sparse_wmma(const float * q, const void * keys, const 
         __syncthreads();
 
         #pragma unroll
-        for (int i = 0; i < 3; ++i) {
-            const int h = warp * 3 + i;
+        for (int i = 0; i < kHeadsPerWave; ++i) {
+            const int h = warp * kHeadsPerWave + i;
             const float value = low_lane < count ?
                 (partial[0][h][low_lane] + partial[1][h][low_lane] +
                  partial[2][h][low_lane] + partial[3][h][low_lane]) * scale : -INFINITY;
@@ -731,7 +741,7 @@ __global__ void attention_sparse_wmma(const float * q, const void * keys, const 
             rocwmma::mma_sync(product, p, v, product);
 #endif
             #pragma unroll
-            for (int e = 0; e < 6; ++e) {
+            for (int e = 0; e < HeadsPerBlock / 2; ++e) {
 #if defined(__gfx1151__)
                 const float value = product[e];
 #else
@@ -744,14 +754,14 @@ __global__ void attention_sparse_wmma(const float * q, const void * keys, const 
     }
 
     if (lane == 0) {
-        for (int i = 0; i < 3; ++i) rescale[warp * 3 + i] = 1.0f / sums[i];
+        for (int i = 0; i < kHeadsPerWave; ++i) rescale[warp * kHeadsPerWave + i] = 1.0f / sums[i];
     }
     __syncthreads();
     #pragma unroll
     for (int i = 0; i < 4; ++i) {
         const int d = warp * 64 + i * 16 + low_lane;
         #pragma unroll
-        for (int e = 0; e < 6; ++e) {
+        for (int e = 0; e < HeadsPerBlock / 2; ++e) {
             const int h = 2 * e + half_wave;
             const float gate = q[(2 * h + 1) * kHeadTile + d];
             out[h * kHeadTile + d] = acc[i][e] * rescale[h] * gate_activation(gate, YUUKA_GATE_SIGMOID);
@@ -974,10 +984,59 @@ hipError_t launch_qsa_select(const float * queries, const void * pool, const int
     return hipSuccess;
 }
 
+// launch_qsa_scalar_attention is the QSA kernel for one row per block: it tiles
+// keys but not query rows, so every row reads its selected window. It serves
+// decode, the head groups the WMMA routes do not cover, and the chunks that
+// cross the pool capacity.
+hipError_t launch_qsa_scalar_attention(const float * q, const void * keys,
+                                        const void * values, float * out,
+                                        const int32_t * table, const int32_t * selected,
+                                        float * scratch, int heads, int kv_heads, int dim,
+                                        int budget, float scale, QSAWindow window,
+                                        hipStream_t stream) {
+    const int group = heads / kv_heads;
+    const int head_tiles = (group - 1) / kHeadsPerBlock + 1;
+    const int dim_tiles = (dim - 1) / kHeadTile + 1;
+    const int waves = std::min(kHeadsPerBlock, group);
+    const int64_t blocks = int64_t(window.rows) * kv_heads * head_tiles * dim_tiles;
+    if (blocks > INT32_MAX) return hipErrorInvalidConfiguration;
+    const SparseAttention shape{heads, kv_heads, dim, budget, head_tiles, dim_tiles, waves, scale};
+    const unsigned splits = scratch == nullptr ? 1 : YUUKA_QSA_DECODE_SPLITS;
+    attention<<<dim3(static_cast<unsigned>(blocks), splits), waves * kWave, 0, stream>>>(
+        q, keys, values, out, table, selected, scratch, shape, window);
+    const hipError_t error = hipGetLastError();
+    if (error != hipSuccess || scratch == nullptr) return error;
+    attention_merge<<<heads, kThreads, 0, stream>>>(scratch, q, out, heads, dim, window);
+    return hipGetLastError();
+}
+
+// launch_sparse_attention_group runs the sparse WMMA kernel for the query-head
+// group of one KV head.
+template <uint32_t DType, bool DirectK = false>
+hipError_t launch_sparse_attention_group(
+    const float * q, const void * keys, const void * values, float * out,
+    const int32_t * table, const int32_t * selected, int heads, int kv_heads,
+    int budget, float scale, QSAWindow window, int group, hipStream_t stream) {
+    const dim3 grid(kv_heads, window.rows);
+    if (group == kSparseHeads8) {
+        attention_sparse_wmma<DType, DirectK, kSparseHeads8>
+            <<<grid, kSparseThreads, 0, stream>>>(q, keys, values, out, table,
+                                                  selected, heads, kv_heads,
+                                                  budget, scale, window);
+    } else {
+        attention_sparse_wmma<DType, DirectK, kHeadsPerBlock>
+            <<<grid, kSparseThreads, 0, stream>>>(q, keys, values, out, table,
+                                                  selected, heads, kv_heads,
+                                                  budget, scale, window);
+    }
+    return hipGetLastError();
+}
+
 hipError_t launch_qsa_attention(const float * q, const void * keys, const void * values,
                                  float * out, const int32_t * table, const int32_t * selected,
                                  float * scratch, int heads, int kv_heads, int dim, int budget,
-                                 float scale, QSAWindow window, hipStream_t stream) {
+                                 float scale, QSAWindow window, hipStream_t stream,
+                                 bool allow_sparse) {
     if (scratch == nullptr && window.dynamic == nullptr && window.rows > 1) {
         const int64_t start = int64_t(window.position) + window.displacement;
         const int64_t end_visible = start + window.rows;
@@ -996,45 +1055,39 @@ hipError_t launch_qsa_attention(const float * q, const void * keys, const void *
                 dim, kv_heads * dim, window.rows, int(start), scale, window.dtype,
                 /*dense=*/0, stream, /*allow_ratio12=*/true);
         }
-        // Keep the first-eviction boundary on the scalar route when only
-        // the last row evicts. Larger crossing chunks use sparse WMMA.
+        // One row per block over every query head of a KV head. The 12:1 group
+        // has had the measured sparse WMMA tile; the 8:1 group takes it only
+        // when the caller selects the numerically drifting fast tier, because
+        // the bitwise reference keeps the scalar arithmetic. Any other group
+        // and the first-eviction boundary stay on the scalar route, and a chunk
+        // whose last row is the first to evict keeps it too.
+        const int group = heads / kv_heads;
+        const bool sparse_group =
+            group == kHeadsPerBlock || (group == kSparseHeads8 && allow_sparse);
         if (end_visible <= window.capacity && end_visible > (int64_t(budget) + 1) * 4 &&
             window.rows >= 64 && window.rows <= 65535 && window.ratio == 4 &&
-            dim == kHeadTile && heads / kv_heads == kHeadsPerBlock &&
+            dim == kHeadTile && sparse_group &&
             int64_t(heads) * dim * 2 <= INT32_MAX &&
             reinterpret_cast<uintptr_t>(q) % alignof(float4) == 0) {
-            const dim3 grid(kv_heads, window.rows);
             if (window.dtype == YUUKA_DTYPE_F16 && pools % alignof(uint4) == 0) {
-                attention_sparse_wmma<YUUKA_DTYPE_F16, true><<<grid, kSparseThreads, 0, stream>>>(
-                    q, keys, values, out, table, selected, heads, kv_heads, budget, scale, window);
-                return hipGetLastError();
+                return launch_sparse_attention_group<YUUKA_DTYPE_F16, true>(
+                    q, keys, values, out, table, selected, heads, kv_heads, budget,
+                    scale, window, group, stream);
             }
             if (window.dtype == YUUKA_DTYPE_F32 && pools % alignof(float4) == 0) {
-                attention_sparse_wmma<YUUKA_DTYPE_F32><<<grid, kSparseThreads, 0, stream>>>(
-                    q, keys, values, out, table, selected, heads, kv_heads, budget, scale, window);
-                return hipGetLastError();
+                return launch_sparse_attention_group<YUUKA_DTYPE_F32>(
+                    q, keys, values, out, table, selected, heads, kv_heads, budget,
+                    scale, window, group, stream);
             }
             if (window.dtype == YUUKA_DTYPE_Q8_0 && pools % alignof(uint16_t) == 0) {
-                attention_sparse_wmma<YUUKA_DTYPE_Q8_0><<<grid, kSparseThreads, 0, stream>>>(
-                    q, keys, values, out, table, selected, heads, kv_heads, budget, scale, window);
-                return hipGetLastError();
+                return launch_sparse_attention_group<YUUKA_DTYPE_Q8_0>(
+                    q, keys, values, out, table, selected, heads, kv_heads, budget,
+                    scale, window, group, stream);
             }
         }
     }
-    const int group = heads / kv_heads;
-    const int head_tiles = (group - 1) / kHeadsPerBlock + 1;
-    const int dim_tiles = (dim - 1) / kHeadTile + 1;
-    const int waves = std::min(kHeadsPerBlock, group);
-    const int64_t blocks = int64_t(window.rows) * kv_heads * head_tiles * dim_tiles;
-    if (blocks > INT32_MAX) return hipErrorInvalidConfiguration;
-    const SparseAttention shape{heads, kv_heads, dim, budget, head_tiles, dim_tiles, waves, scale};
-    const unsigned splits = scratch == nullptr ? 1 : YUUKA_QSA_DECODE_SPLITS;
-    attention<<<dim3(static_cast<unsigned>(blocks), splits), waves * kWave, 0, stream>>>(
-        q, keys, values, out, table, selected, scratch, shape, window);
-    const hipError_t error = hipGetLastError();
-    if (error != hipSuccess || scratch == nullptr) return error;
-    attention_merge<<<heads, kThreads, 0, stream>>>(scratch, q, out, heads, dim, window);
-    return hipGetLastError();
+    return launch_qsa_scalar_attention(q, keys, values, out, table, selected, scratch,
+                                        heads, kv_heads, dim, budget, scale, window, stream);
 }
 
 #if defined(YUUKA_TEST_QSA_SPARSE_F16)
@@ -1059,6 +1112,17 @@ hipError_t launch_qsa_sparse_f16_staged_for_test(
     attention_sparse_wmma<YUUKA_DTYPE_F16><<<grid, kSparseThreads, 0, stream>>>(
         q, keys, values, out, table, selected, heads, kv_heads, budget, scale, window);
     return hipGetLastError();
+}
+
+// launch_qsa_scalar_for_test bypasses the prefill dispatch so a test can hold
+// the scalar route to the same inputs as the sparse WMMA route.
+hipError_t launch_qsa_scalar_for_test(
+    const float * q, const void * keys, const void * values, float * out,
+    const int32_t * table, const int32_t * selected, int heads, int kv_heads,
+    int dim, int budget, float scale, QSAWindow window, hipStream_t stream) {
+    return launch_qsa_scalar_attention(q, keys, values, out, table, selected, nullptr,
+                                       heads, kv_heads, dim, budget, scale, window,
+                                       stream);
 }
 #endif
 

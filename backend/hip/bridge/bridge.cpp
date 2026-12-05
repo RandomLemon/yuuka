@@ -3321,11 +3321,13 @@ yuuka_status launch_qsa_op(const yuuka_op & op, uint32_t position,
                 int(op.n[3]), int(op.u[3]), window, stream);
             break;
         default:
+            // f[1] carries the fast-tier selection; only that tier takes the
+            // sparse WMMA tile for the 8:1 group.
             error = yuuka::launch_qsa_attention(
                 op_ptr<const float>(op, 0), op_ptr<const void>(op, 1), op_ptr<const void>(op, 2),
                 op_ptr<float>(op, 3), op_ptr<const int32_t>(op, 4), op_ptr<const int32_t>(op, 5),
                 op_ptr<float>(op, 6), int(op.n[1]), int(op.n[0]), int(op.n[2]), int(op.n[4]),
-                op.f[0], window, stream);
+                op.f[0], window, stream, op.f[1] != 0.0f);
             break;
     }
     return error == hipSuccess ? YUUKA_OK :

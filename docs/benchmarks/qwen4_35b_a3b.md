@@ -4,18 +4,22 @@ Objective and status: raise `qwen4exp` prefill throughput on gfx1151 from the
 16-row submission toward the device roofline without weakening a parity gate.
 This record adds the fast prefill route as the production default: plans of at
 least 128 rows submit up to 512 rows, take the quantized multi-row routes, and
-send the Q8_0 dense weights through the int8 MMQ tile. Measured 2026-12-05 on
-the working tree at commit `dc2f00b` plus the changes of this record; the route
-reaches 1067 tok/s at a 512-token prompt against 188 tok/s for tier 1. The fast
-route is gated on numerics by the diverse-criteria gate, not by bitwise
-equality, and `--prefill-exact` keeps tier 1 for A/B. Sections marked
-*historical* record an earlier state.
+send the Q8_0 dense weights through the int8 MMQ tile. It also extends the
+sparse WMMA attention route to the 8:1 Qwen4 head group, so long-context chunks
+stop falling to the scalar per-row QSA kernel. Measured 2026-12-05 on the
+working tree at commit `dc2f00b` plus the changes of this record; the route
+reaches 1066, 1104, and 1091 tok/s at 512-, 2048-, and 4096-token prompts
+against 184, 185, and 179 for tier 1. The fast route is gated on numerics by the
+diverse-criteria gate, not by bitwise equality, and `--prefill-exact` keeps
+tier 1 for A/B, including its scalar QSA kernel. Sections marked *historical*
+record an earlier state.
 
 The matched llama.cpp comparison of the same tree leaves a residual: the fast
-route is 1.22x behind the reference at 512 tokens, 1.21x at 2048, and 1.48x at
-4096. The comparison section attributes the remainder to the expert MMQ
-bandwidth and to the scalar sparse-QSA attention kernel that serves chunks
-beyond one selection budget. No parity claim is made.
+route is 1.23x behind the reference at 512 tokens, 1.21x at 2048, and 1.21x at
+4096, and the gap is flat in prompt length now that attention no longer
+degrades past one selection budget. The comparison section attributes the
+remainder to the expert MMQ bandwidth and to the four-channel
+hyper-connection inject. No parity claim is made.
 
 ## Environment and protocol
 
@@ -51,6 +55,7 @@ beyond one selection budget. No parity claim is made.
 | Weight-staged head parity | `build/yuuka_hip_lm_head_ws_test` | bitwise equal to `ceil(rows/16)` submissions of the 16-row form for 11 dtypes at 16, 17, 32, 64, 128, and 512 rows |
 | Typed grouped MoE parity | `build/yuuka_hip_moe_grouped_ws_test` | bitwise equal to the grouped kernels for Q8_0, Q4_K, Q5_K, Q6_K, IQ4_XS, IQ4_NL, and BF16 at 16, 64, and 512 rows |
 | Batched GEMV reduction | throwaway dump harness over 11 shapes x 3 batch sizes | 0 differing floats of 71,120 after the reduction restructure |
+| Sparse QSA 8:1 | `build/yuuka_hip_qsa_sparse_f16_test` | the 16:2 group at 64 rows with a 32-block budget matches a host reference of the same selection within 3.7e-6 max abs; the 12:1 staged/direct pair stays bitwise equal |
 | Go | `go build ./... && go vet ./... && go test ./... && go test -race ./... && go test -tags hip ./...` | pass |
 | Tier-1 multi-row parity | `YUUKA_TEST_QWEN4_MODEL=$M35 go test -tags hip ./engine/gpu -run TestRealQwen4ExpGPUPrefillMultiRowParity -v` | see below |
 | Fast-route numerics gate | `YUUKA_TEST_QWEN4_MODEL=$M35 YUUKA_TEST_QWEN4_FAST_NUMERICS=1 go test -tags hip ./engine/gpu -run '^TestRealQwen4ExpGPUPrefillFastNumerics$'` | **the 0.999 cosine criterion is not met**: 0.987-0.997 on plans of 128 rows or more, with a common top-10 and identical 64-token greedy continuations. The same gate rejected the previous opt-in tier 2 (0.974 at 73 tokens). See the fast-route section |
@@ -60,19 +65,22 @@ beyond one selection budget. No parity claim is made.
 ## End-to-end throughput
 
 `bench/prefill-compare` on the matched 8192-token stream, F16 KV, no decode,
-one warmup and three timed repetitions, median sample. The default driver takes
-the fast route; `-prefill-exact` is the tier-1 control arm.
+three warmups and three timed repetitions, median sample. The default driver
+takes the fast route; `-prefill-exact` is the tier-1 control arm.
 
 | Prompt tokens | Route | Median ms | tok/s | Top-1 |
 | --- | --- | --- | --- | --- |
-| 512 | fast (default) | 479.7 | 1067 | 13477 |
-| 512 | `-prefill-exact` | 2724.3 | 188 | 13477 |
-| 2048 | fast (default) | 1862.5 | 1100 | 5388 |
-| 4096 | fast (default) | 4594.4 | 891 | 279 |
+| 512 | fast (default) | 480.3 | 1066 | 13477 |
+| 512 | `-prefill-exact` | 2784.2 | 184 | 13477 |
+| 2048 | fast (default) | 1854.7 | 1104 | 5388 |
+| 2048 | `-prefill-exact` | 11080.1 | 185 | 5388 |
+| 4096 | fast (default) | 3752.7 | 1091 | 279 |
+| 4096 | `-prefill-exact` | 22924.0 | 179 | 279 |
 
-The tier-1 rate on the same stream is 187 tok/s at 128 rows (measured earlier in
-this record), so the fast route is 5.7x tier 1 at 512 tokens and 5.9x at 2048.
-The two routes return the same top-1 token in every cell measured.
+The tier-1 rows are the pre-existing route on the same stream (the 2048-token
+one is computed from its measured 185 tok/s), so the fast route is 5.8x tier 1
+at 512 tokens and 6.0x at 2048. The two routes return the same top-1 token in
+every cell measured.
 
 *Historical*: the same 2048-token prompt at the 16-row cap measured 74 tok/s.
 The typed grouped kernels and the batched-GEMV reduction account for the 16-row
@@ -94,7 +102,8 @@ gain; the raised cap and the two-slot staging pipeline add the rest.
 | Candidate | Measurement | Decision |
 | --- | --- | --- |
 | Narrow-output split-K kernel (`nOut <= 64`) | the class is inside `gemv_batch`; its activation traffic is about 6 GB per 128-row chunk, under 2.2% of the 704 ms device time | not implemented, the trigger is 5% |
-| Two-row sparse-QSA union | `union4_ratio` mean 0.219 (p10 0.194, p90 0.244) at prefix 2048 and 512 rows; `qsa_attention` is 0.25% of chunk device time, so a union kernel saves under 0.1% | not implemented |
+| Sparse QSA for the truncated selection | 234.6 ms per 3584-prefix chunk on the scalar per-row kernel against 31.0 ms on the 8:1 sparse WMMA path | implemented; the scalar route now serves only decode, unmatched head groups, and the first-eviction boundary |
+| Row-tiled sparse QSA (several query rows sharing a KV tile) | the selection is per query row, so a 16-row tile shares no gathered keys; the union of 16 rows' selections spans the visible window, which the dense kernel already serves at 25.1 ms for 2048 keys and which grows with context | rejected: it degenerates to masked dense attention |
 | Prefill HIP-graph capture | 4991 operations at 128 rows; wall 721.7 ms against 704.1 ms of device time is 2.4% of host overhead | not implemented, the trigger is 10% |
 
 ## Acceptance
@@ -107,11 +116,13 @@ measured dense family serves at about 370 GB/s, so the residual gap is kernel
 efficiency in the dense projections and not scheduling.
 
 The fast route is not accepted against the 100%-of-llama.cpp gate this record
-was opened for: it reaches 0.81, 0.84, and 0.74 of the reference at 512, 2048,
+was opened for: it reaches 0.81, 0.83, and 0.83 of the reference at 512, 2048,
 and 4096 prompt tokens. Its own numeric gate is also unmet (0.987-0.997 cosine
 against tier 1, with the diverse criteria satisfied), so this record ships the
-route as the default on the strength of the measured 5.7x over tier 1 and
-records both residuals instead of claiming parity.
+route as the default on the strength of the measured 5.8x over tier 1 and
+records both residuals instead of claiming parity. The tier-1 parity gate still
+passes at every length it covers, because tier 1 keeps the scalar QSA kernel
+and the bitwise route set.
 
 ## Prefill row sweep (tier 1)
 
@@ -174,15 +185,19 @@ routes at the same chunk size. Prefill-logit cosine, common top-10, and the
 | 512 | 0.994653 | 0.994653 | 10/10 | yes |
 | 1337 | 0.995226 | 0.993654 | 10/10 | yes |
 | 2048 | 0.987168 | 0.987168 | 10/10 | yes |
-| 8192 | 0.996743 | n/a | 10/10 | yes |
+| 8192 | 0.997444 | n/a | 10/10 | yes |
 
 The gate's 0.999 cosine criterion is not met, and the previous opt-in tier 2
 did not meet it either: the same test on `dc2f00b` fails at 73 tokens with
 0.974109, because that route applied the quantized kernels to every plan. The
 two arms agree bit for bit with each other at every shared length, so the drift
 is route-induced and independent of the row block. Every fixed length keeps an
-identical greedy continuation and the full top-10, and the top-1 token matches
-llama.cpp on the 512-, 2048-, and 4096-token prompts.
+identical greedy continuation and the full top-10, the teacher-forced perplexity
+at 73 tokens drifts 0.0000%, and the top-1 token matches llama.cpp on the
+512-, 2048-, and 4096-token prompts. The 8192-token cell is the only one that
+crosses the sparse-attention boundary, and it improved from 0.996743 to
+0.997444 when the fast route took the 8:1 sparse kernel against tier 1's scalar
+one.
 
 ### Q8_0 dense weights on the int8 MMQ tile
 
@@ -236,22 +251,25 @@ which already holds the normalized values in registers.
 
 ### Chunk cost against prompt position
 
-Same benchmark with `YUUKA_QWEN4_PROFILE_PREFIX=0,1536,3584`, one 512-row chunk
-each:
+Same benchmark with `YUUKA_QWEN4_PROFILE_PREFIX=0,3584`, one 512-row chunk
+each, before and after the 8:1 sparse-QSA route:
 
 | Chunk start | Device ms | qsa_attention ms | moe_gate_up+down ms |
 | --- | --- | --- | --- |
-| 0 | 489.7 | 6.0 | 182.9 |
-| 1536 | 477.6 | 25.1 | 149.9 |
-| 3584 | 690.5 | 234.6 | 149.1 |
+| 0 | 483.7 | 5.9 | 182.4 |
+| 3584 before | 690.5 | 234.6 | 149.1 |
+| 3584 after | 484.4 | 31.0 | 145.2 |
 
-Attention grows with the visible window as expected up to one selection budget
-(512 blocks of 4 tokens): while every visible block is selected, the dense FP16
-MMA kernel serves the chunk and reads one KV tile per 16 query rows. Beyond that
-budget the selector truncates to its top 512 blocks and the planner falls to
-the scalar sparse kernel, which tiles keys but not query rows, so each row
-re-reads the selected window: 234.6 ms against 25.1 ms for the same selected
-token count at the previous chunk. That step is the residual gap at 4096 tokens.
+Attention grows with the visible window up to one selection budget (512 blocks
+of 4 tokens): while every visible block is selected, the dense FP16 MMA kernel
+serves the chunk and reads one KV tile per 16 query rows. Beyond that budget the
+selector truncates to its top 512 blocks, and until this change the planner fell
+to the scalar kernel, which tiles keys but not query rows, so each row reads
+the selected window again: 234.6 ms against 25.1 ms for the same selected
+token count one chunk earlier. That step was the whole of the residual gap at
+4096 tokens. The 8:1 sparse WMMA route now serves the truncated selection and
+the same chunk costs 31.0 ms, so a 4096-token prompt no longer pays a
+long-context penalty: 0.83 of the reference at 4096 against 0.81 at 512.
 
 ### Expert assignment tile
 
@@ -346,16 +364,18 @@ setup (llama 801 ms, yuuka 482 ms on the same cell).
 
 | Prompt | yuuka fast tok/s | llama.cpp tok/s | Ratio | yuuka ms | llama.cpp ms | top-1 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 512 | 1063 | 1309 | 0.81 | 481.6 | 391.1 | 13477 / 13477 |
-| 2048 | 1096 | 1303 | 0.84 | 1868.8 | 1571.6 | 5388 / 5388 |
-| 4096 | 893 | 1214 | 0.74 | 4584.9 | 3374.4 | 279 / 279 |
+| 512 | 1066 | 1309 | 0.81 | 480.3 | 391.0 | 13477 / 13477 |
+| 2048 | 1104 | 1334 | 0.83 | 1854.7 | 1535.5 | 5388 / 5388 |
+| 4096 | 1091 | 1319 | 0.83 | 3752.7 | 3104.5 | 279 / 279 |
 
 `top-1` is the argmax of the last logit row each driver reports; the two engines
 agree in every cell. The fast route closes most of the prefill gap this record
-started from (0.14-0.19 of the reference in tier 1) but does not reach it: the
-residual is 1.23x at 512 tokens, 1.19x at 2048, and 1.35x at 4096, attributed
-below to the expert MMQ bandwidth and to the scalar sparse-QSA kernel that
-serves every chunk past one selection budget.
+started from (0.14-0.19 of the reference in tier 1) but does not reach it. The
+residual is flat in prompt length, 1.23x/1.21x/1.21x, because the sparse 8:1
+attention route removed the long-context step: the 4096-token cell gained 18%
+(4584.9 ms to 3752.7 ms) with the same top-1 token, and the tier-1 control on
+that cell is unchanged at 22924.0 ms. What remains is the expert MMQ bandwidth
+and the four-channel hyper-connection inject, both attributed below.
 
 The earlier tier-1 rate on the same cells was 184-186 tok/s with a decode rate
 of 29.02 tok/s at a 128-token context and 26.71 at 2048. The fast route keeps
@@ -485,6 +505,14 @@ in this tree.
   instead of relaxing it. `--prefill-exact` keeps tier 1.
 - **Hyper-connection fusion.** Moved to tier 2: it stages BF16 operands and is
   therefore not bitwise equal to the 16-row route.
+- **Sparse WMMA QSA for the 8:1 group.** Selected: the truncated selection now
+  uses the same per-row sparse kernel the 12:1 shape already had, parameterized
+  on the group size. It costs 31.0 ms for a 3584-prefix chunk against 234.6 ms
+  on the scalar route and turns the 4096-token cell from 0.74 into 0.83 of the
+  reference. The scalar route keeps decode, unmatched head groups, and the
+  first-eviction boundary. Rejected: gathering the union of a query tile's
+  selections, because the selection is per row and the union spans the visible
+  window, which degenerates to masked dense attention and grows with context.
 
 ## Reproduction
 

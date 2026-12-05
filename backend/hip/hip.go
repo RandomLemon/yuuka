@@ -3207,7 +3207,9 @@ const QSADecodeSplits = C.YUUKA_QSA_DECODE_SPLITS
 
 // QSAAttentionArgs describes interleaved queries and output gates plus main
 // KV and the selected logical blocks. Non-nil Scratch enables single-row
-// split decode and stores QSADecodeSplits*Heads*(Dim+2) floats.
+// split decode and stores QSADecodeSplits*Heads*(Dim+2) floats. Fast selects
+// the measured sparse WMMA prefill tile where the head group and position allow
+// it; the default keeps the scalar kernel that the bitwise reference uses.
 type QSAAttentionArgs struct {
 	Query, KeyPool, ValuePool, Output, Table, Selected, Scratch *Buffer
 	QueryOff, KeyOff, ValueOff, OutputOff                       uint64
@@ -3215,6 +3217,7 @@ type QSAAttentionArgs struct {
 	KVHeads, Heads, Dim, Budget, Rows                           int64
 	Scale                                                       float32
 	Paging                                                      QSAPaging
+	Fast                                                        bool
 }
 
 // AddQSAAttention appends gated sparse paged attention over the selected
@@ -3229,6 +3232,9 @@ func (p *Plan) AddQSAAttention(a QSAAttentionArgs) error {
 	setQSAPaging(&op, a.Paging)
 	op.u[3] = C.uint32_t(a.Paging.PositionOffset)
 	op.f[0] = C.float(a.Scale)
+	if a.Fast {
+		op.f[1] = 1
+	}
 	buffers := []*Buffer{a.Query, a.KeyPool, a.ValuePool, a.Output, a.Table, a.Selected}
 	offsets := []uint64{a.QueryOff, a.KeyOff, a.ValueOff, a.OutputOff, a.TableOff, a.SelectedOff}
 	if a.Scratch != nil {

@@ -458,21 +458,27 @@ arithmetic, causal key ranges, and tie order are independent of strip size.
 
 Multi-row QSA can use the gated paged WMMA prefill kernel when the last
 query sees at most the selection budget of complete blocks. The dispatch
-uses the WMMA KV alignment and size requirements. The 256-wide 12:1 QSA
-shape maps three four-head workgroups to each KV head. With a
+uses the WMMA KV alignment and size requirements. With a
 4-token group and a 512-block budget, 2051 visible tokens are still dense.
-A chunk reaching 2052 visible tokens runs sparse QSA throughout.
-With four-token groups, 12 query heads per KV head, width 256, and at least
+A chunk reaching 2052 visible tokens runs sparse QSA throughout. The sparse
+path serves the truncated selection for both head groups the checkpoints use:
+the 256-wide 12:1 shape, where three four-head workgroups map to each KV head,
+and the 16:2 8:1 shape, where two do. One block covers every query head of one
+KV head for a single row, and the probability tile is 16 head rows wide, so the
+rows past the group stay zero. With four-token groups, width 256, and at least
 64 rows, the aligned F16, F32, and Q8_0 sparse paths process 16 keys at a
-time across the 12 query heads. gfx1151 uses native FP16 WMMA with FP32
+time across the whole group. gfx1151 uses native FP16 WMMA with FP32
 accumulators and paired-key V staging in LDS. Its F16 path loads packed
 K from the resolved physical KV rows. Each wave converts its four FP32
 query fragments to FP16 once and keeps them in registers across key tiles.
 Masked key and query lanes supply zero operands. The F32 and Q8_0 paths
 on gfx1151 stage XOR-swizzled queries and keys in LDS. Other supported
 targets use the staged rocWMMA path.
-A chunk whose last row is the first to evict uses scalar sparse QSA.
-Other small or misaligned shapes use the scalar route as well.
+A chunk whose last row is the first to evict keeps the scalar route, and so
+does any shape outside those two groups. The scalar QSA kernel tiles keys but
+not query rows, so every row re-reads its selected window: Qwen4 at a
+4096-token prompt measured 234.6 ms per chunk on it against 31.0 ms on the
+8:1 sparse path.
 
 The PLE gate and QSA indexer scores preserve ordered FP32 dot products.
 Cancellation can change the sign of the PLE clamp or move a block across the
