@@ -27,7 +27,7 @@ target model in the section.
 | --- | --- | --- | --- | --- | --- |
 | [Qwen3.5-4B](benchmarks/qwen3.5_4b.md) | `Qwen3.5-4B-Q4_K_M.gguf` | `qwen35` | Q4_K_M | `gfx1151` | Single-request prefill, decode, KV formats, isolated kernels, serving, llama.cpp comparison, and measured dispatch decisions |
 | [Qwen3.6-35B-A3B](benchmarks/qwen3.6_35b_a3b.md) | `Qwen3.6-35B-A3B-UD-IQ2_XXS.gguf` | `qwen35moe` | UD-IQ2_XXS | `gfx1151` | Matched prefill and decode comparisons against llama.cpp, per-operation attribution, assignment-tile table, and gates |
-| [Qwen4-35B-A3B](benchmarks/qwen4_35b_a3b.md) | `Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf` and `-00002-of-00002.gguf` | `qwen4exp` | UD-Q4_K_M | `gfx1151` | Prefill row sweep, tier-1 and tier-2 route policy, typed grouped expert kernels, weight-staged streaming head, and roofline |
+| [Qwen4-35B-A3B](benchmarks/qwen4_35b_a3b.md) | `Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf` and `-00002-of-00002.gguf` | `qwen4exp` | UD-Q4_K_M | `gfx1151` | Matched llama.cpp comparison, prefill row sweep, tier-1 and tier-2 route policy, typed grouped expert kernels, weight-staged streaming head, and roofline |
 | [Qwen3.8-Flash-Next](benchmarks/qwen3.8_flash_next_iq3_s.md) | `Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf` and `Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf` | `qwen4exp` | GSQ-RCO-IQ3_S | `gfx1151` | Matched prefill and decode, long-prompt PLE reads and HTTP latency, graph replay, and assignment tiles |
 
 ## Adding a model report

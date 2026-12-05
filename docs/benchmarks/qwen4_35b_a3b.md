@@ -8,6 +8,11 @@ at every row count and reaches 177 tok/s at 128 rows against 74 tok/s before the
 change; tier 2 (`Options.PrefillFastNumerics`) is opt-in and gated separately.
 Sections marked *historical* record the pre-change state.
 
+On 2026-12-05 the same tree was compared against `../llama.cpp` on a matched
+token stream: the reference is 4.8x-7.3x faster in prefill and 1.45x-1.54x
+faster in decode. The comparison section attributes both gaps to the tier-1
+arithmetic and the selected-expert decode kernel.
+
 ## Environment and protocol
 
 | Field | Value |
@@ -24,14 +29,14 @@ Sections marked *historical* record the pre-change state.
 | Kernel / driver / firmware | 7.0.14-30-pve; amdgpu version not recorded |
 | Power / thermal | not pinned |
 | Go | go1.24.4, `-tags hip` |
-| Commit | `5108ce92ffe2a8d12b447e6189e947cc0e418389` plus the uncommitted changes of this record |
-| Reference implementation | none in this record; the CPU reference is the pure-Go `model/qwen4exp` forward |
+| Commit | `dc2f00b30698aabc6679f2ad39aa2fe883bc64a5`; earlier tables in this record were measured at `5108ce9` plus the changes recorded there |
+| Reference implementation | `../llama.cpp` `1579b02545274244eb159d204218d8dfab37baf0` (build 12977, version 1.1.1-dev, Release, `GGML_HIP=ON`, ROCm backend); the CPU reference remains the pure-Go `model/qwen4exp` forward |
 | Sampling | greedy |
 | KV format | F16 |
 | Prefill chunk | 128 (production cap), 16 (reference path) |
-| Warmup / repetitions / statistic | 1 warmup, 1 timed repetition in the attribution bench; 2 warmups and 5 repetitions in `prefill-compare` |
+| Warmup / repetitions / statistic | 1 warmup, 1 timed repetition in the attribution bench; 2 warmups and 5 repetitions in `prefill-compare`; 1 warmup and 3 medians in the llama.cpp comparison |
 | Concurrency | 1 |
-| Prompt set / token stream | `YUUKA_QWEN4_PROFILE_TOKENS` when set, otherwise a repeated English passage |
+| Prompt set / token stream | `YUUKA_QWEN4_PROFILE_TOKENS` when set, otherwise a repeated English passage; the llama.cpp comparison uses one 8192-token file, `sha256 e613216db780a72fdbe796b31c63b4afabf273199dbc67f799b5c082d18e3e30`, for both engines |
 
 ## Correctness gates
 
@@ -163,6 +168,132 @@ Values are blocked time divided by weight-staged time; above 1.0 the
 weight-staged form wins. The planner therefore selects it only for output widths
 of 64 to 2048 (`lmHeadWSMinOutputs`, `lmHeadWSMaxOutputs`).
 
+## llama.cpp comparison (matched token stream)
+
+Measured 2026-12-05 on the clean tree at commit `dc2f00b` with `../llama.cpp`
+at `1579b0254` (build 12977, version 1.1.1-dev, Release, `GGML_HIP=ON`, ROCm
+backend). Both engines ran the `bench/prefill-compare` drivers over the same
+int32 token stream: the same prompt prefix and, in the decode cells, the same
+teacher-forced continuation tokens. The reference driver used
+`n_gpu_layers 99`, split mode none, F16 K/V, flash attention auto, and
+`n_batch = n_ubatch = 512`; the yuuka driver used F16 K/V and `-chunk 512`,
+which the `qwen4exp` planner caps at 128 rows per submission. One warmup and
+three timed repetitions, median; model load and tokenization are excluded, and
+decode feeds fixed continuation tokens instead of sampling; one process on the
+GPU at a time; clocks are not pinned.
+
+A `llama-bench` control on the same build measured pp128 854, pp512 1274,
+pp2048 1265, and tg128 41.98 tok/s, so the matched reference rates are within
+about 5% of the upstream harness.
+
+| Prompt:decode | yuuka prefill t/s | llama.cpp prefill t/s | Prefill ratio | yuuka decode t/s | llama.cpp decode t/s | Decode ratio | top-1 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 128:128 | 184.4 | 891.8 | 4.84x | 29.02 | 42.15 | 1.45x | 279 / 279 |
+| 512:128 | 185.5 | 1304.8 | 7.03x | 28.68 | 42.46 | 1.48x | 561 / 561 |
+| 2048:64 | 186.3 | 1330.2 | 7.14x | 26.71 | 41.19 | 1.54x | 13477 / 13477 |
+| 4096:0 | 180.2 | 1316.4 | 7.31x | n/a | n/a | n/a | 279 / 279 |
+
+Decode rates are continuation tokens divided by the timed decode interval in
+both drivers. `top-1` is the argmax of the last logit row each driver reports
+(the last decoded token in the decode cells, the final prompt token
+otherwise); the two engines agree in every cell of the table.
+
+### Prefill attribution
+
+One 512-token prompt, device time. yuuka is the per-operation attribution of
+one tier-1 submission set (`BenchmarkRealQwen4GPUAttribution`); llama.cpp is
+the rocprofv3 kernel trace of the steady timed repetition.
+
+| Work | yuuka tier 1 ms | llama.cpp ms |
+| --- | --- | --- |
+| Dense weight path | 1924 | ~118 |
+| Routed-expert matmuls | 965 | 101 |
+| MoE routing, reduce, and activation quantize | 9 | ~45 |
+| Attention, recurrence, hyper-connections, copies | 71 | ~128 |
+| Total device | 2969 | 392 |
+
+- **The dense gap is traffic, not bytes per second.** `cmd/roofline-probe`
+  puts one 512-row tier-1 chunk at 615.7 GiB of dense traffic: 77.5 GiB of
+  weight passes (dense weights once per 16-row block, 32 times) plus the
+  activation re-reads of the row-blocked routes. The measured dense families
+  take 1.92 s, about 344 GB/s, close to the 370 GB/s the probe assigns to the
+  activation stream. llama.cpp reads the 2.42 GiB of dense, shared, and output
+  weights once per 512-token ubatch: its Q8_0 MMQ takes 102 ms at about
+  17 TFLOP/s, and rocBLAS another 16 ms.
+- **The expert gap is arithmetic.** yuuka touches all 19.28 GiB of routed
+  experts in 965 ms (21 GB/s) because 512 rows x 2.265 GFLOP is 1.16 TFLOP at
+  1.2 TFLOP/s, the FP32 form this checkpoint's Q4_K/Q5_K/Q6_K/IQ4_XS experts
+  take in tier 1. llama.cpp quantizes activations to Q8_1 and runs int8 MMQ:
+  101 ms for the same 19.28 GiB, 204 GB/s, about 11.5 TFLOP/s.
+- **Tier 1 is at its own roofline.** The 2.97 s device time is 5% above the
+  2.81 s the probe predicts at the measured 370 GB/s activation rate, which is
+  95% of the roofline, so the gap to the reference is route selection, not a
+  stalled scheduler.
+
+The reference is faster per submission even at the same batch size, and the
+gap is a numerical contract rather than a missing chunk-size knob:
+
+| Route | Rows per submission | 512-token prefill ms | tok/s |
+| --- | --- | --- | --- |
+| tier 1 (default) | 128 | 2766 | 185 |
+| tier 1 | 512 | 3048 | 168 |
+| tier 2 | 128 | 1091 | 469 |
+| tier 2 | 512 | 611 | 838 |
+| llama.cpp | 512 | 392 | 1305 |
+
+The tier rows come from a diagnostic runtime over the same repeated-English
+stream, F16 KV, one warmup and three repetitions; the 512-row tier-2 row
+bypasses the production row cap and is not gated numerically. llama.cpp at 128-token
+ubatches measures 517 ms for the same prompt (990 tok/s), so yuuka tier 1 is
+5.3x behind at equal batch size, tier 2 is 2.1x behind, and the 512-row batch
+leaves 1.56x at tier 2. Raising the tier-1 cap alone does not help (168 tok/s);
+the cap only matters once the batched routes are selected. Tier 2 is opt-in
+because its quantized multi-row routes drift from the FP32 reference and move
+greedy tokens, as recorded in the decisions section.
+
+### Decode attribution
+
+One token after a 128-token prompt, per-token times. yuuka is the per-operation
+event profile of one decode step; llama.cpp is a rocprofv3 kernel trace of 64
+teacher-forced decode steps, divided by 64. Bytes are the tensors the step
+must read: 2.42 GiB of dense, shared, and output weights, and 0.60 GiB of
+routed experts (8 of 256 per layer).
+
+| Work | yuuka ms | yuuka GB/s | llama.cpp ms | llama.cpp GB/s |
+| --- | --- | --- | --- | --- |
+| Dense matvecs | 18.39 | 141 | 13.4 | 194 |
+| Routed experts | 13.79 | 47 | 3.17 | 204 |
+| Hyper-connection elementwise | 2.25 | n/a | 0.37 | n/a |
+| Other (attention, routing, norms, embedding) | 2.9 | n/a | 3.3 | n/a |
+| Timed wall | 34.5 | n/a | 23.7 | n/a |
+
+The per-operation rows are kernel times and do not include the same host gaps
+as the wall row; the yuuka event profile sums to 37.35 ms.
+
+- **The routed experts are the decode gap.** The selected-expert kernels reach
+  about 47 GB/s. `kernels/hip/moe/moe.hip` decodes Q4_K/Q5_K/Q6_K one value at
+  a time through `packed_value` and accumulates in FP32; the eight-value span
+  decoders cover only the IQ codebooks. The reference quantizes each activation
+  row to Q8_1 and runs int8 `mul_mat_vec_q` at 204 GB/s, so the same 0.60 GiB
+  costs 3.17 ms instead of 13.79 ms.
+- **Dense decode is close; the narrow shapes are not.** The streaming family
+  that carries the wide projections serves 2.14 GB in 11.26 ms (190 GB/s), at
+  the reference's level. The per-row `gemv` family, which carries the narrow
+  projections and the router, takes 7.13 ms for 0.40 GB (56 GB/s) and is the
+  second-largest loss.
+- **Hyper-connections are fused in the reference.** llama.cpp pays 0.37 ms for
+  `dsv4_hc_pre_f32` plus `dsv4_hc_post_f32`; yuuka pays 2.25 ms across
+  `hc_norm`, `hc_read_mix`, `hc_write_combine`, and `hc_scale_silu`.
+- The decode ratio widens from 1.45x at 128 context to 1.54x at 2048 because
+  yuuka's QSA selection and indexer add about 3.0 ms per token at 2k context;
+  the reference grows by about 0.55 ms over the same range.
+
+Closing the prefill gap needs a batched quantized MMA route under a numerical
+contract the parity gates accept; tier 2 is that route today and the gate
+rejects it. Closing the decode gap needs a Q8_1/int8 selected-expert kernel
+for the K-quant experts and fused hyper-connection ops. Neither exists in this
+tree.
+
 ## Decisions and rejected routes
 
 - **Weight-staged form with a shared-memory span and one channel per wave.**
@@ -201,6 +332,25 @@ YUUKA_TEST_QWEN4_MODEL=$M35 YUUKA_QWEN4_PROFILE_PREFIX=0 YUUKA_QWEN4_PROFILE_ROW
 go run ./cmd/roofline-probe -model $M35 -dense-gbps 94 -dense-tops 2.8 -expert-gbps 178 -expert-tops 1.13
 ```
 
+The reference comparison builds the two matched drivers. `OUT` holds the
+token file and both binaries.
+
+```bash
+export L=${L:-/mnt/data/ai/llm/engines/llama.cpp}
+OUT=$(mktemp -d)
+c++ -std=c++17 -O3 -Wall -Wextra -Werror -Wno-deprecated-declarations -I"$L/include" -I"$L/ggml/include" bench/prefill-compare/llama/driver.cpp -L"$L/build/bin" -Wl,-rpath,"$L/build/bin" -lllama -lggml -lggml-base -o "$OUT/llama-compare"
+CGO_LDFLAGS="-L$PWD/build" go build -tags hip -o "$OUT/yuuka-compare" ./bench/prefill-compare
+export LD_LIBRARY_PATH="$PWD/build:$L/build/bin"
+"$OUT/yuuka-compare" -model "$M35" -tokens "$OUT/tokens.i32" -prompt 8192 -write-tokens
+for cell in 128:128 512:128 2048:64 4096:0; do
+  p=${cell%%:*}; d=${cell##*:}
+  "$OUT/yuuka-compare" -model "$M35" -tokens "$OUT/tokens.i32" -prompt "$p" -chunk 512 -warmup 1 -reps 3 -decode "$d"
+  "$OUT/llama-compare" "$M35" "$OUT/tokens.i32" "$p" 512 1 3 "$OUT/logits-$p.f32" "$d"
+done
+# control
+"$L/build/bin/llama-bench" -m "$M35" -ngl 99 -b 512 -ub 512 -p 128,512,2048 -n 128 -r 3
+```
+
 ## Known limits
 
 - The pure-Go CPU reference diverges from the GPU above 17 tokens: relative
@@ -225,3 +375,13 @@ go run ./cmd/roofline-probe -model $M35 -dense-gbps 94 -dense-tops 2.8 -expert-g
 - The end-to-end smoke run (`yuuka run --chat`, 30 prompt tokens) reports
   27.98 tok/s of prefill because one short submission is dominated by its fixed
   cost; the throughput table above is the long-prompt measurement.
+- The llama.cpp comparison covers one checkpoint, one device, and one matched
+  token stream. Clocks were not pinned, and it measures single-request prefill
+  and decode only; serving throughput is out of scope.
+- The 512-row tier-2 row bypasses the production row cap and the tier-2
+  numerical gate. It quantifies the cap cost and is not a release
+  configuration.
+- The decode attribution uses per-op HIP events for yuuka and a rocprofv3
+  kernel trace for llama.cpp. The bandwidth columns are kernel-time ratios of
+  known tensor bytes; the per-op sums do not include the same host gaps as the
+  timed wall.
