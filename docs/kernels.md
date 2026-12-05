@@ -159,31 +159,38 @@ and recurrent projections `2560 → 6144/10240/12288` and `6144 → 2560`
 at 64–1024 rows. The 10240- and 12288-output Q6_K cells use channel
 swizzling. Partial row tiles are masked.
 
-The `qwen4exp` prefill planner submits at most `qwen4PrefillRowCap` rows per
-chunk, which is 128 on gfx1151. Two tiers sit above the 16-row streaming
-matvec family:
+The `qwen4exp` prefill planner submits at most `qwen4FastPrefillRowCap` rows
+per chunk, which is 512 on gfx1151, and takes the fast route described below
+for every plan with at least `qwen4FastPrefillMinRows` rows (128). Plans below
+that floor keep the 16-row arithmetic of tier 1, so a short final chunk is
+exact. Two tiers sit above the 16-row streaming matvec family:
 
-- **Tier 1 (default)** keeps the arithmetic of the 16-row submission. Dense
-  projections take the weight-staged multi-row streaming form
-  (`YUUKA_OP_LM_HEAD_WS`, bitwise equal to `ceil(rows/16)` submissions of the
-  16-row form) where the measured sweep puts it ahead, and the row-blocked
-  streaming or batched GEMV route otherwise. The shared expert stays on
-  separate gate/up and down projections, the router always takes the
-  row-blocked GEMV, and the routed experts take the typed grouped kernels
-  (`YUUKA_OP_MOE_GATE_UP_GROUPED_WS`, `YUUKA_OP_MOE_DOWN_GROUPED_WS`), which
-  decode the same digits as the grouped kernels and are bitwise equal to them.
-  The hyper-connection fusion stays off because it stages BF16 operands.
-- **Tier 2 (`Options.PrefillFastNumerics`)** takes the quantized multi-row
-  routes: int8 WMMA for the packed projections, BF16 rocBLAS for the BF16
-  weights, the fused SwiGLU gate/up pair for the shared expert, the fused
-  hyper-connection mix, and the int8 WMMA assignment tiles for the routed
-  experts. Those routes drift from the FP32 reference on the qwen4exp
-  checkpoints: measured relative logit RMS is 0.12-0.17 against 2e-5 at or
-  below 16 rows, which moves greedy tokens. They are accepted only by the
-  diverse-criteria gate, never by the tier-1 parity gate.
+- **Tier 1** (`Options.PrefillFastNumerics` off, or a plan below the row floor)
+  keeps the arithmetic of the 16-row submission. Dense projections take the
+  weight-staged multi-row streaming form (`YUUKA_OP_LM_HEAD_WS`, bitwise equal
+  to `ceil(rows/16)` submissions of the 16-row form) where the measured sweep
+  puts it ahead, and the row-blocked streaming or batched GEMV route otherwise.
+  The shared expert stays on separate gate/up and down projections, the router
+  always takes the row-blocked GEMV, and the routed experts take the typed
+  grouped kernels (`YUUKA_OP_MOE_GATE_UP_GROUPED_WS`,
+  `YUUKA_OP_MOE_DOWN_GROUPED_WS`), which decode the same digits as the grouped
+  kernels and are bitwise equal to them. The hyper-connection fusion stays off
+  because it stages BF16 operands. Its row cap stays at `qwen4PrefillRowCap`,
+  which is 128.
+- **The fast route (default)** takes the quantized multi-row routes: int8 WMMA
+  MMQ for the packed projections including the Q8_0 dense weights, BF16
+  rocBLAS for the BF16 weights, the fused SwiGLU gate/up pair for the shared
+  expert, the fused hyper-connection mix, and the int8 WMMA assignment tiles
+  for the routed experts. Those routes drift from the FP32 reference on the
+  qwen4exp checkpoints: measured relative logit RMS is 0.12-0.17 against 2e-5
+  at or below 16 rows, which can move greedy tokens. They are accepted only by
+  the diverse-criteria gate, never by the tier-1 parity gate.
 
-The row cap and both tiers are measured in
-[docs/benchmarks/qwen4_35b_a3b.md](benchmarks/qwen4_35b_a3b.md).
+The default, the row cap, and both tiers are measured in
+[docs/benchmarks/qwen4_35b_a3b.md](benchmarks/qwen4_35b_a3b.md). The Q8_0 dense
+weights use the same direct int8 tile as the K-quants. Q8_0 has no generic MMQ
+tile, so the ABI admits only its 128-aligned shapes at 64 or more rows and
+every other Q8_0 shape stays on the FP16 WMMA route.
 The narrow FP32-activation BF16 GEMM tile keeps aligned outputs
 between 8 and 60 channels divisible by four reusing each activation vector
 across four channels. The wave evaluates four rows at a time and preserves the

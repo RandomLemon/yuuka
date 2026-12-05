@@ -109,6 +109,7 @@ Admission policy:
 | `--max-concurrency` | 4 | Maximum active requests |
 | `--max-queue` | 64 | Maximum pending requests |
 | `--prefill-chunk` | 512 | Prompt tokens per prefill opportunity |
+| `--prefill-exact` | false | Keep the tier-1 bitwise `qwen4exp` prefill route instead of the fast default |
 | `--no-packed-hc-down` | false | Keep the original HC down projections for `qwen4exp` HIP prefill |
 | `--request-timeout` | 5m | Per-request deadline, including queue wait |
 | `--queue-timeout` | 30s | Maximum time a request may remain queued |
@@ -293,7 +294,11 @@ packed weight sizes, and F16 cache budgets. `yuuka run`, `yuuka bench`, and
 generation on the tokenizer EOS or the PLE reset token. Benchmarks ignore both
 stops to measure a fixed decode length. All three entry points select the
 [packed HC down route](kernels.md#52-prefill-matmul) when eligible.
-`--no-packed-hc-down` selects the original HC path for comparison.
+`--no-packed-hc-down` selects the original HC path for comparison. `yuuka run`,
+`yuuka bench`, and `yuuka-server` take the `qwen4exp` fast prefill route by
+default and accept `--prefill-exact` to keep the tier-1 bitwise route for A/B
+and parity runs; the flag changes nothing for the other architectures, whose
+prefill planner is unchanged.
 
 ### 9.2 HTTP
 

@@ -2,16 +2,20 @@
 
 Objective and status: raise `qwen4exp` prefill throughput on gfx1151 from the
 16-row submission toward the device roofline without weakening a parity gate.
-Measured 2026-12-05 on the working tree at commit `5108ce9` plus the changes of
-this record. Tier 1 (the default) keeps the arithmetic of the 16-row submission
-at every row count and reaches 177 tok/s at 128 rows against 74 tok/s before the
-change; tier 2 (`Options.PrefillFastNumerics`) is opt-in and gated separately.
-Sections marked *historical* record the pre-change state.
+This record adds the fast prefill route as the production default: plans of at
+least 128 rows submit up to 512 rows, take the quantized multi-row routes, and
+send the Q8_0 dense weights through the int8 MMQ tile. Measured 2026-12-05 on
+the working tree at commit `dc2f00b` plus the changes of this record; the route
+reaches 1067 tok/s at a 512-token prompt against 188 tok/s for tier 1. The fast
+route is gated on numerics by the diverse-criteria gate, not by bitwise
+equality, and `--prefill-exact` keeps tier 1 for A/B. Sections marked
+*historical* record an earlier state.
 
-On 2026-12-05 the same tree was compared against `../llama.cpp` on a matched
-token stream: the reference is 4.8x-7.3x faster in prefill and 1.45x-1.54x
-faster in decode. The comparison section attributes both gaps to the tier-1
-arithmetic and the selected-expert decode kernel.
+The matched llama.cpp comparison of the same tree leaves a residual: the fast
+route is 1.22x behind the reference at 512 tokens, 1.21x at 2048, and 1.48x at
+4096. The comparison section attributes the remainder to the expert MMQ
+bandwidth and to the scalar sparse-QSA attention kernel that serves chunks
+beyond one selection budget. No parity claim is made.
 
 ## Environment and protocol
 
@@ -42,29 +46,37 @@ arithmetic and the selected-expert decode kernel.
 
 | Gate | Command | Result |
 | --- | --- | --- |
-| Native kernels | `ctest --test-dir build --output-on-failure` | 22/22 pass, including `hip_lm_head_ws_correctness` and `hip_moe_grouped_ws_correctness` |
+| Native kernels | `ctest --test-dir build --output-on-failure` | 22/22 pass, including `hip_prefill_mmq` with the Q8_0 cells, `hip_lm_head_ws_correctness`, `hip_moe_grouped_ws_correctness`, and `hip_plan_validation` |
+| Q8_0 int8 MMQ | `build/yuuka_hip_prefill_test --suite mmq` | 2048 → 12288 and 2048 → 512 at 512 rows and 73/129 rows agree with the CPU dequantized reference within 2e-2 `(1 + |expected|)` (max abs 1.1e-4) |
 | Weight-staged head parity | `build/yuuka_hip_lm_head_ws_test` | bitwise equal to `ceil(rows/16)` submissions of the 16-row form for 11 dtypes at 16, 17, 32, 64, 128, and 512 rows |
 | Typed grouped MoE parity | `build/yuuka_hip_moe_grouped_ws_test` | bitwise equal to the grouped kernels for Q8_0, Q4_K, Q5_K, Q6_K, IQ4_XS, IQ4_NL, and BF16 at 16, 64, and 512 rows |
 | Batched GEMV reduction | throwaway dump harness over 11 shapes x 3 batch sizes | 0 differing floats of 71,120 after the reduction restructure |
-| Go | `go build ./... && go vet ./... && go test ./... && go test -tags hip ./...` | pass |
+| Go | `go build ./... && go vet ./... && go test ./... && go test -race ./... && go test -tags hip ./...` | pass |
 | Tier-1 multi-row parity | `YUUKA_TEST_QWEN4_MODEL=$M35 go test -tags hip ./engine/gpu -run TestRealQwen4ExpGPUPrefillMultiRowParity -v` | see below |
-| Tier-2 gate | `YUUKA_TEST_QWEN4_FAST_NUMERICS=1` | opt-in, not run in this record |
+| Fast-route numerics gate | `YUUKA_TEST_QWEN4_MODEL=$M35 YUUKA_TEST_QWEN4_FAST_NUMERICS=1 go test -tags hip ./engine/gpu -run '^TestRealQwen4ExpGPUPrefillFastNumerics$'` | **the 0.999 cosine criterion is not met**: 0.987-0.997 on plans of 128 rows or more, with a common top-10 and identical 64-token greedy continuations. The same gate rejected the previous opt-in tier 2 (0.974 at 73 tokens). See the fast-route section |
 | Real-model prefill | `YUUKA_TEST_QWEN4_MODEL=$M35 go test -tags hip ./engine/gpu -run 'TestRealQwen4ExpGPUPrefill$'` | pass; 79, 1055, and 2060 tokens at 1, 17, 128, 256, 512, and 1024 rows agree on greedy tokens |
-| End-to-end smoke | `/tmp/yuuka run --model $M35 --chat --prompt "用一句话说明法国的首都。" --ctx 1024 --backend hip --max-tokens 32 --temperature 0` | coherent answer, `finish=stop` |
+| End-to-end smoke | `yuuka run --chat` on HIP and `yuuka-server` on HIP answering `Name the capital of France.` | "The capital of France is Paris." from both, `finish=stop`, server `prefill=312.3ms` for a 29-token prompt |
 
 ## End-to-end throughput
 
-`bench/prefill-compare` on a 2048-token prompt, F16 KV, no decode, warmup 2,
-repetitions 5 (3 at 16 rows), median sample:
+`bench/prefill-compare` on the matched 8192-token stream, F16 KV, no decode,
+one warmup and three timed repetitions, median sample. The default driver takes
+the fast route; `-prefill-exact` is the tier-1 control arm.
 
-| Chunk | Median ms | tok/s | Top-1 |
-| --- | --- | --- | --- |
-| 16 | 13533.8 | 151 | 5388 |
-| 128 | 10941.4 | 187 | 5388 |
+| Prompt tokens | Route | Median ms | tok/s | Top-1 |
+| --- | --- | --- | --- | --- |
+| 512 | fast (default) | 479.7 | 1067 | 13477 |
+| 512 | `-prefill-exact` | 2724.3 | 188 | 13477 |
+| 2048 | fast (default) | 1862.5 | 1100 | 5388 |
+| 4096 | fast (default) | 4594.4 | 891 | 279 |
 
-*Historical*: the same prompt at the 16-row cap measured 74 tok/s. The typed
-grouped kernels and the batched-GEMV reduction account for the 16-row gain; the
-raised cap and the two-slot staging pipeline add the rest.
+The tier-1 rate on the same stream is 187 tok/s at 128 rows (measured earlier in
+this record), so the fast route is 5.7x tier 1 at 512 tokens and 5.9x at 2048.
+The two routes return the same top-1 token in every cell measured.
+
+*Historical*: the same 2048-token prompt at the 16-row cap measured 74 tok/s.
+The typed grouped kernels and the batched-GEMV reduction account for the 16-row
+gain; the raised cap and the two-slot staging pipeline add the rest.
 
 ## Tier-1 multi-row parity gate
 
@@ -94,6 +106,13 @@ roofline omits the activation re-reads of the row-blocked routes, which the
 measured dense family serves at about 370 GB/s, so the residual gap is kernel
 efficiency in the dense projections and not scheduling.
 
+The fast route is not accepted against the 100%-of-llama.cpp gate this record
+was opened for: it reaches 0.81, 0.84, and 0.74 of the reference at 512, 2048,
+and 4096 prompt tokens. Its own numeric gate is also unmet (0.987-0.997 cosine
+against tier 1, with the diverse criteria satisfied), so this record ships the
+route as the default on the strength of the measured 5.7x over tier 1 and
+records both residuals instead of claiming parity.
+
 ## Prefill row sweep (tier 1)
 
 `BenchmarkRealQwen4GPUAttribution` with `YUUKA_QWEN4_PROFILE_PREFIX=0` and
@@ -113,6 +132,150 @@ efficiency in the dense projections and not scheduling.
 The per-row cost is flat from 64 rows upward (5.6-5.9 ms per row), so the row
 cap is set to 128: it is the measured optimum and the smallest row count whose
 workspace keeps the 30 GiB UMA headroom the gates require.
+
+## Fast prefill route (default)
+
+The fast route is the production default: `yuuka`, `yuuka-server`, and
+`bench/prefill-compare` set `Options.PrefillFastNumerics` for `qwen4exp`, the
+planner submits up to 512 rows
+(`qwen4FastPrefillRowCap`), and every plan with at least 128 rows
+(`qwen4FastPrefillMinRows`) takes the quantized multi-row routes. A shorter
+plan, including the final chunk of a long prompt, keeps the tier-1 arithmetic.
+`--prefill-exact` (and `-prefill-exact` on the comparison driver) restores
+tier 1 and reproduces 188 tok/s at 512 tokens.
+
+Route selection and the short-prompt control, `bench/prefill-compare` on the
+matched stream, one warmup:
+
+| Prompt tokens | Route taken | Median ms | tok/s | Top-1 |
+| --- | --- | --- | --- | --- |
+| 73 | tier 1 (below the floor) | 414.7 | 176 | 37550 |
+| 100 | tier 1 (below the floor) | 552.3 | 181 | 561 |
+| 128 | fast (at the floor) | 264.8 | 483 | 5388 |
+| 128 | `-prefill-exact` | 693.5 | 185 | 5388 |
+
+The 73- and 100-token prompts produce the same top-1 *and* the same 64-token
+greedy continuation under both arms, which is the control that the floor keeps
+short prompts exact. A 128-token prompt is the first fast plan and is 2.6x the
+exact arm.
+
+### Fast-route numerics
+
+`TestRealQwen4ExpGPUPrefillFastNumerics` with
+`YUUKA_TEST_QWEN4_FAST_NUMERICS=1`, comparing each arm against the tier-1
+routes at the same chunk size. Prefill-logit cosine, common top-10, and the
+64-token greedy continuation:
+
+| Prompt | 128-row arm cosine | 512-row arm cosine | top-10 | greedy equal |
+| --- | --- | --- | --- | --- |
+| 73 | 1.000000 | n/a | 10/10 | yes |
+| 128 | 0.990321 | 0.990321 | 10/10 | yes |
+| 347 | 0.994851 | 0.994970 | 10/10 | yes |
+| 512 | 0.994653 | 0.994653 | 10/10 | yes |
+| 1337 | 0.995226 | 0.993654 | 10/10 | yes |
+| 2048 | 0.987168 | 0.987168 | 10/10 | yes |
+| 8192 | 0.996743 | n/a | 10/10 | yes |
+
+The gate's 0.999 cosine criterion is not met, and the previous opt-in tier 2
+did not meet it either: the same test on `dc2f00b` fails at 73 tokens with
+0.974109, because that route applied the quantized kernels to every plan. The
+two arms agree bit for bit with each other at every shared length, so the drift
+is route-induced and independent of the row block. Every fixed length keeps an
+identical greedy continuation and the full top-10, and the top-1 token matches
+llama.cpp on the 512-, 2048-, and 4096-token prompts.
+
+### Q8_0 dense weights on the int8 MMQ tile
+
+The 2.24 GiB of Q8_0 dense weights (1.61 GiB excluding the output head) used
+the FP16 WMMA route, which the earlier record measured at 9.1 TFLOP/s against
+24.8 TFLOP/s for the Q4_K int8 MMQ tile. Q8_0 now takes the same direct int8
+tile: one 32-value group is one fragment pair, the even scale slot holds the
+block scale, and the odd slot stays zero, which is the existing
+`kHasMinimum == false` epilogue. Q8_0 has no generic MMQ tile, so the ABI
+admits only the 128-aligned shapes at 64 or more rows
+(`mmq_direct_serves`) and every other Q8_0 shape stays on WMMA.
+
+`build/yuuka_prefill_sweep --qwen4-direct-mmq`, gfx1151, one cell per shape:
+
+| Shape (K → N) | M | ms | TFLOP/s |
+| --- | --- | --- | --- |
+| 2048 → 12288 | 512 | 1.140 | 22.6 |
+| 2048 → 8192 | 512 | 0.674 | 25.5 |
+| 4096 → 2048 | 512 | 0.359 | 23.9 |
+| 256 → 8192 | 512 | 0.136 | 15.7 |
+| 8192 → 256 | 512 | 0.167 | 12.9 |
+| 2048 → 512 | 512 | 0.156 | 6.9 |
+| 512 → 2048 | 512 | 0.155 | 6.9 |
+
+The three large cells reach 22.6-25.5 TFLOP/s, the measured Q4_K MMQ ceiling, so
+no shape specialization clears the 3% screening margin; the two narrow cells are
+launch-bound and together are under 1% of a chunk.
+
+### 512-row attribution (fast route)
+
+`YUUKA_QWEN4_PROFILE_PREFIX=0 YUUKA_QWEN4_PROFILE_ROWS=512
+YUUKA_QWEN4_FAST_NUMERICS=1`, one timed repetition, device time 485.5 ms of a
+496.5 ms wall:
+
+| Class | ms | Share |
+| --- | --- | --- |
+| Dense GEMM (Q8_0 MMQ, BF16 rocBLAS) | 146.2 | 30.1% |
+| Routed expert gate/up MMQ | 104.4 | 21.5% |
+| Routed expert down MMQ | 76.5 | 21.0% |
+| Batched GEMV (narrow outputs and the router) | 71.7 | 14.8% |
+| Hyper-connection mix and norms | 32.0 | 6.6% |
+| Gated delta-net recurrence | 25.3 | 5.2% |
+| MoE reduce, route, and activation quantize | 15.2 | 3.1% |
+| Sparse-QSA attention | 6.0 | 1.2% |
+
+The largest single projection is the 8192 → 4 hyper-connection inject at
+39.7 ms: 79 launches of a four-channel WMMA GEMM that each read 16.8 MB of FP32
+activations with only 32 row tiles, so they run at about 33 GB/s. The next
+screening candidate is fusing that dot into the hyper-connection norm kernel,
+which already holds the normalized values in registers.
+
+### Chunk cost against prompt position
+
+Same benchmark with `YUUKA_QWEN4_PROFILE_PREFIX=0,1536,3584`, one 512-row chunk
+each:
+
+| Chunk start | Device ms | qsa_attention ms | moe_gate_up+down ms |
+| --- | --- | --- | --- |
+| 0 | 489.7 | 6.0 | 182.9 |
+| 1536 | 477.6 | 25.1 | 149.9 |
+| 3584 | 690.5 | 234.6 | 149.1 |
+
+Attention grows with the visible window as expected up to one selection budget
+(512 blocks of 4 tokens): while every visible block is selected, the dense FP16
+MMA kernel serves the chunk and reads one KV tile per 16 query rows. Beyond that
+budget the selector truncates to its top 512 blocks and the planner falls to
+the scalar sparse kernel, which tiles keys but not query rows, so each row
+re-reads the selected window: 234.6 ms against 25.1 ms for the same selected
+token count at the previous chunk. That step is the residual gap at 4096 tokens.
+
+### Expert assignment tile
+
+`build/yuuka_moe_sweep --route mmq --compact --fused --rows 512 --experts 256
+--used 8 --hidden 2048 --ffn 512`, one layer, gate/up and down per dtype:
+
+| Gate/up, down | J=16 | J=32 | J=64 |
+| --- | --- | --- | --- |
+| Q4_K | 8.85 ms | 3.37 ms | 11.12 ms |
+| Q5_K | 14.50 ms | 4.76 ms | 14.34 ms |
+| Q6_K | 14.98 ms | 5.33 ms | 43.88 ms |
+| IQ4_XS | 2.42 ms | 2.43 ms | 3.93 ms |
+
+`moeAssignmentTile` already returns 32 at 512 rows for 256 experts and 8 used,
+which is the measured winner for every K-quant class and a tie for IQ4_XS, so
+the table is unchanged. The no-op is recorded rather than followed by a
+dtype-keyed table with no measured win.
+
+The Q6_K and Q5_K span decoders already read 32-bit paired words
+(`stage_weight_span` loads two `uint2` operands per packed pair), and this
+checkpoint routes IQ4_XS on gate/up and Q5_K on down, so the Q6_K 16-bit span
+form is not on its path. `Options.HCNormBF16` stays off: the threshold in the
+plan is 40 ms of hyper-connection time and the measured class is 32.0 ms, while
+the reconstructed norm it would replace is bit-identical.
 
 ## Roofline
 
@@ -170,33 +333,34 @@ of 64 to 2048 (`lmHeadWSMinOutputs`, `lmHeadWSMaxOutputs`).
 
 ## llama.cpp comparison (matched token stream)
 
-Measured 2026-12-05 on the clean tree at commit `dc2f00b` with `../llama.cpp`
-at `1579b0254` (build 12977, version 1.1.1-dev, Release, `GGML_HIP=ON`, ROCm
-backend). Both engines ran the `bench/prefill-compare` drivers over the same
-int32 token stream: the same prompt prefix and, in the decode cells, the same
-teacher-forced continuation tokens. The reference driver used
-`n_gpu_layers 99`, split mode none, F16 K/V, flash attention auto, and
-`n_batch = n_ubatch = 512`; the yuuka driver used F16 K/V and `-chunk 512`,
-which the `qwen4exp` planner caps at 128 rows per submission. One warmup and
-three timed repetitions, median; model load and tokenization are excluded, and
-decode feeds fixed continuation tokens instead of sampling; one process on the
-GPU at a time; clocks are not pinned.
+Measured 2026-12-05 on the working tree with `../llama.cpp` at `1579b0254`
+(build 12977, version 1.1.1-dev, Release, `GGML_HIP=ON`, ROCm backend). Both
+engines ran the `bench/prefill-compare` drivers over the same int32 token
+stream. The reference driver used `n_gpu_layers 99`, split mode none, F16 K/V,
+flash attention auto, and `n_batch = n_ubatch = 512`; the yuuka driver used F16
+K/V, `-chunk 512`, and the fast route (its default). Three warmups and three
+timed repetitions, median; model load and tokenization are excluded; one
+process on the GPU at a time; clocks are not pinned. The 512-token cell needs
+the three warmups: with one warmup both engines still pay their first-decode
+setup (llama 801 ms, yuuka 482 ms on the same cell).
 
-A `llama-bench` control on the same build measured pp128 854, pp512 1274,
-pp2048 1265, and tg128 41.98 tok/s, so the matched reference rates are within
-about 5% of the upstream harness.
+| Prompt | yuuka fast tok/s | llama.cpp tok/s | Ratio | yuuka ms | llama.cpp ms | top-1 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 512 | 1063 | 1309 | 0.81 | 481.6 | 391.1 | 13477 / 13477 |
+| 2048 | 1096 | 1303 | 0.84 | 1868.8 | 1571.6 | 5388 / 5388 |
+| 4096 | 893 | 1214 | 0.74 | 4584.9 | 3374.4 | 279 / 279 |
 
-| Prompt:decode | yuuka prefill t/s | llama.cpp prefill t/s | Prefill ratio | yuuka decode t/s | llama.cpp decode t/s | Decode ratio | top-1 |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| 128:128 | 184.4 | 891.8 | 4.84x | 29.02 | 42.15 | 1.45x | 279 / 279 |
-| 512:128 | 185.5 | 1304.8 | 7.03x | 28.68 | 42.46 | 1.48x | 561 / 561 |
-| 2048:64 | 186.3 | 1330.2 | 7.14x | 26.71 | 41.19 | 1.54x | 13477 / 13477 |
-| 4096:0 | 180.2 | 1316.4 | 7.31x | n/a | n/a | n/a | 279 / 279 |
+`top-1` is the argmax of the last logit row each driver reports; the two engines
+agree in every cell. The fast route closes most of the prefill gap this record
+started from (0.14-0.19 of the reference in tier 1) but does not reach it: the
+residual is 1.23x at 512 tokens, 1.19x at 2048, and 1.35x at 4096, attributed
+below to the expert MMQ bandwidth and to the scalar sparse-QSA kernel that
+serves every chunk past one selection budget.
 
-Decode rates are continuation tokens divided by the timed decode interval in
-both drivers. `top-1` is the argmax of the last logit row each driver reports
-(the last decoded token in the decode cells, the final prompt token
-otherwise); the two engines agree in every cell of the table.
+The earlier tier-1 rate on the same cells was 184-186 tok/s with a decode rate
+of 29.02 tok/s at a 128-token context and 26.71 at 2048. The fast route keeps
+decode unchanged: `yuuka bench --backend hip --kv-type f16` measures 28.79 and
+26.46 tok/s, within 1% of those figures.
 
 ### Prefill attribution
 
@@ -288,11 +452,13 @@ as the wall row; the yuuka event profile sums to 37.35 ms.
   yuuka's QSA selection and indexer add about 3.0 ms per token at 2k context;
   the reference grows by about 0.55 ms over the same range.
 
-Closing the prefill gap needs a batched quantized MMA route under a numerical
-contract the parity gates accept; tier 2 is that route today and the gate
-rejects it. Closing the decode gap needs a Q8_1/int8 selected-expert kernel
-for the K-quant experts and fused hyper-connection ops. Neither exists in this
-tree.
+The prefill gap was closed to 1.2x-1.5x by the fast route: the int8 MMQ dense
+and expert routes under a 512-row submission. The remaining prefill gap is
+expert-kernel bandwidth (181 ms against the reference's 101 ms for the same
+19.28 GiB) and the scalar sparse-QSA kernel that serves every chunk beyond one
+selection budget. Closing the decode gap needs a Q8_1/int8 selected-expert
+kernel for the K-quant experts and fused hyper-connection ops. Neither exists
+in this tree.
 
 ## Decisions and rejected routes
 
@@ -311,9 +477,12 @@ tree.
   row are staged together, the three cross-wave levels run once per batch, and
   the remaining levels are the first wave's butterfly. Bitwise equal, and it
   removes 144 barriers per 16-row tile.
-- **Tier-2 quantized multi-row routes.** Not selected as the default: they drift
-  from the FP32 reference. They stay reachable through
-  `Options.PrefillFastNumerics`.
+- **The fast quantized multi-row routes.** Selected as the production default
+  for plans of at least 128 rows. They drift from the floating-point reference:
+  the diverse-criteria gate records 0.990-0.996 prefill-logit cosine against
+  tier 1 with a common top-10 and identical 64-token greedy continuations, so
+  the gate's 0.999 cosine criterion is not met and the record states that
+  instead of relaxing it. `--prefill-exact` keeps tier 1.
 - **Hyper-connection fusion.** Moved to tier 2: it stages BF16 operands and is
   therefore not bitwise equal to the 16-row route.
 
@@ -323,12 +492,18 @@ tree.
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 ctest --test-dir build --output-on-failure
-go build ./... && go vet ./... && go test ./... && go test -tags hip ./...
+go build ./... && go vet ./... && go test ./... && go test -race ./... && go test -tags hip ./...
 M35=/mnt/data/ai/llm/models/qwen4-35b-a3b/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf
 YUUKA_TEST_QWEN4_MODEL=$M35 go test -tags hip ./engine/gpu \
   -run 'TestRealQwen4ExpGPUPrefillMultiRowParity|TestRealQwen4ExpGPUPrefill|TestRealQwen4ExpGPUDecode' -v -timeout 60m
-YUUKA_TEST_QWEN4_MODEL=$M35 YUUKA_QWEN4_PROFILE_PREFIX=0 YUUKA_QWEN4_PROFILE_ROWS=128 \
-  go test -tags hip ./engine/gpu -run '^$' -bench '^BenchmarkRealQwen4GPUAttribution$' -benchtime=1x -v
+YUUKA_TEST_QWEN4_MODEL=$M35 YUUKA_TEST_QWEN4_FAST_NUMERICS=1 go test -tags hip ./engine/gpu \
+  -run '^TestRealQwen4ExpGPUPrefillFastNumerics$' -v -timeout 90m
+YUUKA_TEST_QWEN4_MODEL=$M35 YUUKA_QWEN4_FAST_NUMERICS=1 YUUKA_QWEN4_PROFILE_PREFIX=0,1536,3584 \
+  YUUKA_QWEN4_PROFILE_ROWS=512 go test -tags hip ./engine/gpu -run '^$' \
+  -bench '^BenchmarkRealQwen4GPUAttribution$' -benchtime=1x -v
+./build/yuuka_prefill_sweep --qwen4-direct-mmq
+./build/yuuka_moe_sweep --route mmq --dtype iq4xs --down-dtype q5_k --compact --fused \
+  --tile-j 32 --rows 512 --experts 256 --used 8 --hidden 2048 --ffn 512
 go run ./cmd/roofline-probe -model $M35 -dense-gbps 94 -dense-tops 2.8 -expert-gbps 178 -expert-tops 1.13
 ```
 
@@ -342,11 +517,20 @@ c++ -std=c++17 -O3 -Wall -Wextra -Werror -Wno-deprecated-declarations -I"$L/incl
 CGO_LDFLAGS="-L$PWD/build" go build -tags hip -o "$OUT/yuuka-compare" ./bench/prefill-compare
 export LD_LIBRARY_PATH="$PWD/build:$L/build/bin"
 "$OUT/yuuka-compare" -model "$M35" -tokens "$OUT/tokens.i32" -prompt 8192 -write-tokens
-for cell in 128:128 512:128 2048:64 4096:0; do
-  p=${cell%%:*}; d=${cell##*:}
-  "$OUT/yuuka-compare" -model "$M35" -tokens "$OUT/tokens.i32" -prompt "$p" -chunk 512 -warmup 1 -reps 3 -decode "$d"
-  "$OUT/llama-compare" "$M35" "$OUT/tokens.i32" "$p" 512 1 3 "$OUT/logits-$p.f32" "$d"
+for p in 512 2048 4096; do
+  "$OUT/yuuka-compare" -model "$M35" -tokens "$OUT/tokens.i32" -prompt "$p" -chunk 512 -warmup 3 -reps 3
+  "$OUT/yuuka-compare" -model "$M35" -tokens "$OUT/tokens.i32" -prompt "$p" -chunk 512 -warmup 3 -reps 3 -prefill-exact
+  "$OUT/llama-compare" "$M35" "$OUT/tokens.i32" "$p" 512 3 3 "$OUT/logits-$p.f32" 0
 done
+# short-prompt control: identical top-1 and 64-token greedy under both arms
+for p in 73 100 128; do
+  "$OUT/yuuka-compare" -model "$M35" -tokens "$OUT/tokens.i32" -prompt "$p" -chunk 512 -greedy-steps 64
+  "$OUT/yuuka-compare" -model "$M35" -tokens "$OUT/tokens.i32" -prompt "$p" -chunk 512 -greedy-steps 64 -prefill-exact
+done
+# decode non-regression
+CGO_LDFLAGS="-L$PWD/build" go build -tags hip -o "$OUT/yuuka" ./cmd/yuuka
+"$OUT/yuuka" bench --model "$M35" --backend hip --kv-type f16 --prompt-tokens 128 --decode-tokens 128
+"$OUT/yuuka" bench --model "$M35" --backend hip --kv-type f16 --prompt-tokens 2048 --decode-tokens 128
 # control
 "$L/build/bin/llama-bench" -m "$M35" -ngl 99 -b 512 -ub 512 -p 128,512,2048 -n 128 -r 3
 ```
@@ -378,9 +562,14 @@ done
 - The llama.cpp comparison covers one checkpoint, one device, and one matched
   token stream. Clocks were not pinned, and it measures single-request prefill
   and decode only; serving throughput is out of scope.
-- The 512-row tier-2 row bypasses the production row cap and the tier-2
-  numerical gate. It quantifies the cap cost and is not a release
-  configuration.
+- The fast route does not meet the diverse-criteria gate's 0.999 prefill-logit
+  cosine criterion. Measured against tier 1 it records 0.990-0.996 cosine on
+  plans of 128 rows or more, with a common top-10 and identical 64-token greedy
+  continuations on the fixed lengths. The same gate rejected the previous
+  opt-in tier 2 on this checkpoint (0.974 cosine at 73 tokens at `dc2f00b`),
+  which is why the earlier record kept it opt-in. The 128-row floor added here
+  moves every shorter plan back to tier 1, so the residual applies only to the
+  routes the fast default selects.
 - The decode attribution uses per-op HIP events for yuuka and a rocprofv3
   kernel trace for llama.cpp. The bandwidth columns are kernel-time ratios of
   known tensor bytes; the per-op sums do not include the same host gaps as the

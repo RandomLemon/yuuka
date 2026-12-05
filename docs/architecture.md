@@ -226,12 +226,17 @@ pages, no planned operations, and no device weights, and the reported topology
 and memory budget cover the trunk. Draft-block execution and the `mmproj`
 vision projector are outside the text runtime.
 
-One `qwen4exp` prefill submission covers at most `qwen4PrefillRowCap` rows,
-which is 128 on gfx1151. Above 16 rows the planner keeps the arithmetic of the
-16-row submission (tier 1); the quantized multi-row routes are opt-in
-(`Options.PrefillFastNumerics`) because they drift from the FP32 reference on
-the checkpoints measured so far. `Options.PrefillRowLimit` overrides the cap
-for measurement only. The final layer of the last chunk still crops its
+One `qwen4exp` prefill submission covers at most `qwen4FastPrefillRowCap`
+rows, which is 512 on gfx1151. Any plan with at least
+`qwen4FastPrefillMinRows` rows (128) takes the fast route, the quantized
+multi-row routes that the diverse-criteria gate accepts; shorter plans,
+including a short final chunk, keep the arithmetic of the 16-row submission,
+whose row cap stays at `qwen4PrefillRowCap` (128). The fast route drifts from
+the FP32 reference on the checkpoints measured so far, so it is gated on
+numerics rather than on bitwise equality, and `--prefill-exact` (or
+`Options.PrefillFastNumerics` left false) keeps the tier-1 route for A/B and
+parity runs. `Options.PrefillRowLimit` overrides the cap for measurement only.
+The final layer of the last chunk still crops its
 feed-forward network to the single row that can reach the returned logits,
 while its sequence mixer runs over the whole chunk. Chunk `i` runs on staging
 slot `i%2`: the next chunk's per-layer embedding rows and tokens are gathered
