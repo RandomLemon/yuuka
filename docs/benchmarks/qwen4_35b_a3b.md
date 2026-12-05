@@ -382,6 +382,44 @@ of 29.02 tok/s at a 128-token context and 26.71 at 2048. The fast route keeps
 decode unchanged: `yuuka bench --backend hip --kv-type f16` measures 28.79 and
 26.46 tok/s, within 1% of those figures.
 
+### Matched retest at `34de09e`
+
+A clean retest of the committed tree at `34de09e` on 2026-12-05 repeats the
+protocol above with the same token stream
+(`sha256 e613216db780a72fdbe796b31c63b4afabf273199dbc67f799b5c082d18e3e30`), the
+same two drivers, three warmups, and three timed repetitions. Both model shards
+match the SHA-256 values in the identity table. The retest adds the 128- and
+8192-token cells and measures decode as the fixed 128-token continuation of the
+same drivers instead of with `llama-bench`.
+
+| Prompt | yuuka fast tok/s | llama.cpp tok/s | Ratio | yuuka ms | llama.cpp ms | top-1 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 128 | 484 | 919 | 0.53 | 264.6 | 139.3 | 5388 / 5388 |
+| 512 | 1073 | 1321 | 0.81 | 477.0 | 387.6 | 13477 / 13477 |
+| 2048 | 1107 | 1326 | 0.84 | 1850.3 | 1544.8 | 5388 / 5388 |
+| 4096 | 1091 | 1304 | 0.84 | 3755.0 | 3141.3 | 279 / 279 |
+| 8192 | 1087 | 1267 | 0.86 | 7538.6 | 6467.1 | 13477 / 13477 |
+
+The 512-4096-token medians reproduce the earlier cells within run-to-run noise
+(477.0 against 480.3 ms, 1850.3 against 1854.7 ms, 3755.0 against 3752.7 ms),
+and every cell returns the same top-1 token. The 128-token cell is the weakest
+ratio at 0.53: it is one 128-row fast submission, the same plan the route table
+serves at 483 tok/s, while the reference finishes the same chunk in 139.3 ms.
+From 512 to 8192 tokens the ratio moves from 0.81 to 0.86, so the route no
+longer loses ground as the prompt grows and the residual stays at 1.17x-1.23x.
+
+Matched decode, 128 fixed tokens after a prefill of the same prompt length
+(`-decode 128` in both drivers):
+
+| Context | yuuka tok/s | llama.cpp tok/s | Ratio | yuuka ms/token | llama.cpp ms/token |
+| --- | --- | --- | --- | --- | --- |
+| 128 | 29.02 | 42.22 | 0.69 | 34.46 | 23.69 |
+| 2048 | 26.70 | 41.46 | 0.64 | 37.46 | 24.12 |
+
+These reproduce the 28.79 and 26.46 tok/s decode non-regression figures above,
+and the direct ratios (1.46x at 128 context, 1.55x at 2048) match the
+attribution's 1.45x/1.54x. The prefill work does not change decode.
+
 ### Prefill attribution
 
 One 512-token prompt, device time. yuuka is the per-operation attribution of
@@ -522,6 +560,7 @@ cmake --build build -j"$(nproc)"
 ctest --test-dir build --output-on-failure
 go build ./... && go vet ./... && go test ./... && go test -race ./... && go test -tags hip ./...
 M35=/mnt/data/ai/llm/models/qwen4-35b-a3b/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf
+sha256sum /mnt/data/ai/llm/models/qwen4-35b-a3b/Qwen4-35B-A3B-UD-Q4_K_M-0000{1,2}-of-00002.gguf
 YUUKA_TEST_QWEN4_MODEL=$M35 go test -tags hip ./engine/gpu \
   -run 'TestRealQwen4ExpGPUPrefillMultiRowParity|TestRealQwen4ExpGPUPrefill|TestRealQwen4ExpGPUDecode' -v -timeout 60m
 YUUKA_TEST_QWEN4_MODEL=$M35 YUUKA_TEST_QWEN4_FAST_NUMERICS=1 go test -tags hip ./engine/gpu \
@@ -549,6 +588,15 @@ for p in 512 2048 4096; do
   "$OUT/yuuka-compare" -model "$M35" -tokens "$OUT/tokens.i32" -prompt "$p" -chunk 512 -warmup 3 -reps 3
   "$OUT/yuuka-compare" -model "$M35" -tokens "$OUT/tokens.i32" -prompt "$p" -chunk 512 -warmup 3 -reps 3 -prefill-exact
   "$OUT/llama-compare" "$M35" "$OUT/tokens.i32" "$p" 512 3 3 "$OUT/logits-$p.f32" 0
+done
+# matched retest: five prefill cells and the fixed 128-token decode
+for p in 128 512 2048 4096 8192; do
+  "$OUT/yuuka-compare" -model "$M35" -tokens "$OUT/tokens.i32" -prompt "$p" -chunk 512 -warmup 3 -reps 3
+  "$OUT/llama-compare" "$M35" "$OUT/tokens.i32" "$p" 512 3 3 -
+done
+for p in 128 2048; do
+  "$OUT/yuuka-compare" -model "$M35" -tokens "$OUT/tokens.i32" -prompt "$p" -chunk 512 -decode 128 -warmup 3 -reps 3
+  "$OUT/llama-compare" "$M35" "$OUT/tokens.i32" "$p" 512 3 3 - 128
 done
 # short-prompt control: identical top-1 and 64-token greedy under both arms
 for p in 73 100 128; do
