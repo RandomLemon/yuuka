@@ -251,6 +251,36 @@ __device__ __forceinline__ void stage_direct_weights(
     }
 }
 
+// Q8_0 carries one FP16 scale per 32 values and no minimum, so one 32-value
+// group is one fragment pair: the even scale slot holds the block scale and the
+// odd slot stays zero, which is the kHasMinimum == false, kScalePer16 == false
+// epilogue form. The digits start two bytes into the 34-byte block, so the
+// group is read as 16-bit halves and written as the two 16-byte slice slots.
+[[maybe_unused]] __device__ __forceinline__ void stage_direct_q8_0_weights(
+    int8_t * tile_a, float * scale_a, const uint8_t * w, uint64_t row_bytes,
+    int64_t n0, int64_t k0) {
+    for (int index = threadIdx.x; index < kDirectTileI * kPairsPerStep;
+         index += kThreads) {
+        const int channel = index % kDirectTileI;
+        const int pair = index / kDirectTileI;
+        const uint8_t * row = w + (n0 + channel) * row_bytes;
+        const uint8_t * block = row + ((k0 / 32) + pair) * 34;
+        uint32_t words[8];
+        #pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            words[i] = load_u32_pair(block + 2 + 4 * i);
+        }
+        auto * dst = reinterpret_cast<uint4 *>(
+            tile_a + fragment_offset<true, kPairsPerStep>(
+                         channel / 16, pair, channel % 16, 0));
+        dst[0] = make_uint4(words[0], words[1], words[2], words[3]);
+        dst[kPairBytes / (2 * sizeof(uint4))] =
+            make_uint4(words[4], words[5], words[6], words[7]);
+        scale_a[(2 * pair) * kDirectTileI + channel] = load_f16_device(block);
+        scale_a[(2 * pair + 1) * kDirectTileI + channel] = 0.0f;
+    }
+}
+
 // Decode one 32-value Q6_K region with the same nibble order as q6k_span8.
 // Packed words use two-byte-aligned loads. The high bit prevents a borrow
 // between bytes when recentering the unsigned digits to signed int8.
@@ -497,6 +527,8 @@ __global__ void gemm_mmq_kernel(float * out, const int8_t * xs, const float2 * x
                 static_assert(DType == YUUKA_DTYPE_Q6_K,
                               "only Q6_K has a packed tile layout");
                 stage_packed_q6_weights(tile_a, scale_a, w, n_in, n0, k0);
+            } else if constexpr (DType == YUUKA_DTYPE_Q8_0) {
+                stage_direct_q8_0_weights(tile_a, scale_a, w, row_bytes, n0, k0);
             } else if constexpr (kScalePer16) {
                 stage_direct_q6_weights(tile_a, scale_a, w, row_bytes, n0, k0);
             } else if constexpr (DType == YUUKA_DTYPE_IQ4_NL ||
@@ -524,7 +556,7 @@ __global__ void gemm_mmq_kernel(float * out, const int8_t * xs, const float2 * x
 #if defined(__gfx1151__)
             if constexpr (kUseDirect) {
                 static_assert(DType == YUUKA_DTYPE_Q4_K || DType == YUUKA_DTYPE_Q5_K ||
-                              DType == YUUKA_DTYPE_Q6_K ||
+                              DType == YUUKA_DTYPE_Q6_K || DType == YUUKA_DTYPE_Q8_0 ||
                               DType == YUUKA_DTYPE_IQ4_NL ||
                               DType == YUUKA_DTYPE_IQ4_XS);
                 using Operand = int32_t __attribute__((ext_vector_type(4)));
@@ -705,6 +737,12 @@ bool measured_direct_shape(uint32_t dtype, int64_t n_in, int64_t n_out, int64_t 
     if (rows < 64) {
         return false;
     }
+    // Q8_0 exists only in the direct layout, which serves every shape that
+    // fills a channel tile and a 128-value K step. Rows below the tile height
+    // stay on the WMMA route, where the activation tile is amortized better.
+    if (dtype == YUUKA_DTYPE_Q8_0) {
+        return n_in % kStepK == 0 && n_out % kDirectTileI == 0;
+    }
     // Qwen4 attention and GDN projections screened at 128, 347, 512, and
     // 1024 rows on gfx1151. All three K-quant types fill the channel tiles.
     if (rows <= 1024 &&
@@ -799,8 +837,10 @@ void launch_gemm_mmq_f32out(float * out, const void * qs, const void * ds,
         : dtype == YUUKA_DTYPE_Q6_K  ? 210u
         : dtype == YUUKA_DTYPE_IQ4_NL ? 18u
         : dtype == YUUKA_DTYPE_IQ4_XS ? 136u
+        : dtype == YUUKA_DTYPE_Q8_0 ? 34u
                                      : 0u;
-    const uint64_t block_values = dtype == YUUKA_DTYPE_IQ4_NL ? 32 : 256;
+    const uint64_t block_values =
+        dtype == YUUKA_DTYPE_IQ4_NL || dtype == YUUKA_DTYPE_Q8_0 ? 32 : 256;
     if (block_bytes == 0 || n_in % block_values != 0) {
         return;
     }
@@ -865,9 +905,26 @@ void launch_gemm_mmq_f32out(float * out, const void * qs, const void * ds,
             launch_mmq_tile<YUUKA_DTYPE_IQ4_XS>(out, activations, scales, weights, in,
                                                on, m, row_bytes, stream);
             break;
+        case YUUKA_DTYPE_Q8_0:
+            // Q8_0 is served only by the direct layout, so measured_direct_shape
+            // is the admission rule and the bridge rejects every other shape.
+            if (direct) {
+                launch_direct_mmq<YUUKA_DTYPE_Q8_0>(
+                    out, activations, scales, weights, in, on, m, row_bytes, stream);
+            }
+            break;
         default:
             break;
     }
+}
+
+bool mmq_direct_serves(uint32_t dtype, uint64_t n_in, uint64_t n_out, uint64_t batch) {
+    if (dtype != YUUKA_DTYPE_Q8_0) {
+        return true;
+    }
+    return n_in % kStepK == 0 && measured_direct_shape(dtype, static_cast<int64_t>(n_in),
+                                                       static_cast<int64_t>(n_out),
+                                                       static_cast<int64_t>(batch));
 }
 
 void launch_gemm_mmq_packed_f32out(float * out, const void * qs, const void * ds,

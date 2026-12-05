@@ -978,6 +978,18 @@ int main(int argc, char ** argv) {
                 }
             }
         }
+        // qwen4exp dense Q8_0 cells. Q8_0 has only the direct tile, so every
+        // admitted cell fills a 128-channel output block.
+        constexpr int64_t q8_shapes[][2] = {
+            {2048, 12288}, {2048, 8192}, {2048, 512}, {512, 2048}, {4096, 2048},
+            {256, 8192}, {8192, 256},
+        };
+        for (const auto & shape : q8_shapes) {
+            for (int64_t rows : {128, 347, 512}) {
+                ok = run_direct_mmq(device, stream, event, YUUKA_DTYPE_Q8_0, shape[0],
+                                    shape[1], rows) && ok;
+            }
+        }
         yuuka_event_destroy(event);
         yuuka_stream_destroy(stream);
         yuuka_device_close(device);

@@ -1185,9 +1185,10 @@ func (p *Plan) AddSiluMulQuantQ8_1At(gate *Buffer, gateOff uint64, up *Buffer, u
 }
 
 // AddGemmMmqAt appends the int8 prefill GEMM: out = W * x with packed
-// Q4_K/Q5_K/Q6_K, IQ4_XS, or IQ4_NL weights, Q8_1 activations in qs, their
-// float2 block scales in ds, and an FP32 result. nIn must be divisible by 256
-// for K-quants and IQ4_XS, or by 128 for IQ4_NL.
+// Q4_K/Q5_K/Q6_K, Q8_0, IQ4_XS, or IQ4_NL weights, Q8_1 activations in qs,
+// their float2 block scales in ds, and an FP32 result. nIn must be divisible by
+// 256 for K-quants and IQ4_XS, or by 128 for Q8_0 and IQ4_NL. Q8_0 has no
+// generic tile: the bridge rejects the shapes the direct layout does not serve.
 func (p *Plan) AddGemmMmqAt(w *Buffer, wOff uint64, qs, ds *Buffer, out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType) error {
 	if nIn <= 0 || nOut <= 0 || batch <= 0 {
 		return errors.New("hip: GEMM dimensions must be positive")
@@ -1195,10 +1196,10 @@ func (p *Plan) AddGemmMmqAt(w *Buffer, wOff uint64, qs, ds *Buffer, out *Buffer,
 	widthMultiple := int64(256)
 	switch dtype {
 	case tensor.Q4_K, tensor.Q5_K, tensor.Q6_K, tensor.IQ4XS:
-	case tensor.IQ4NL:
+	case tensor.Q8_0, tensor.IQ4NL:
 		widthMultiple = 128
 	default:
-		return fmt.Errorf("hip: int8 GEMM supports K-quants, IQ4_NL, and IQ4_XS, got %s", dtype)
+		return fmt.Errorf("hip: int8 GEMM supports K-quants, Q8_0, IQ4_NL, and IQ4_XS, got %s", dtype)
 	}
 	if nIn%widthMultiple != 0 {
 		return fmt.Errorf("hip: int8 GEMM input width %d is not a multiple of %d", nIn, widthMultiple)

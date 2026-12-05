@@ -159,6 +159,22 @@ __device__ __forceinline__ int2 stage_weight_span(const uint8_t * row, int64_t k
         }
         return make_int2(static_cast<int32_t>(lo), static_cast<int32_t>(hi));
     }
+    if (DType == YUUKA_DTYPE_Q8_0) {
+        // Q8_0 carries one FP16 scale per 32 values and no minimum, so the even
+        // scale slot holds the block scale and the odd slot stays zero. The
+        // digits start two bytes into the 34-byte block and a span is eight
+        // consecutive values, which are read as two aligned 16-bit pairs.
+        const int within = static_cast<int>(k & 31);
+        const uint8_t * blk = row + (k / 32) * 34;
+        const int2 value = make_int2(static_cast<int32_t>(load_u32_pair(blk + 2 + within)),
+                                     static_cast<int32_t>(load_u32_pair(blk + 6 + within)));
+        if (within == 0) {
+            const int slot = static_cast<int>((k % kStepK) / 32);
+            scale_a[(2 * slot) * kTileI + row_index] = load_f16_device(blk);
+            scale_a[(2 * slot + 1) * kTileI + row_index] = 0.0f;
+        }
+        return value;
+    }
     // Q6_K: one scale per 16 values and no minimum.
     const int j = static_cast<int>(k % 256);
     const uint8_t * blk = row + (k / 256) * 210;

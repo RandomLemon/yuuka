@@ -3240,6 +3240,18 @@ int main(int argc, char ** argv) {
             ok = test_gemm_mmq(device, stream, event, YUUKA_DTYPE_Q6_K,
                                "mmq Q6_K short tail", 9216, 2560, rows, rng) && ok;
         }
+        // Q8_0 has no generic tile: every cell here is the direct int8 route,
+        // and the 128-aligned widths fill the channel tile. Rows 73 and 129
+        // exercise the masked token tile of a short final chunk.
+        std::mt19937 q8_rng(9182);
+        ok = test_gemm_mmq(device, stream, event, YUUKA_DTYPE_Q8_0,
+                           "mmq Q8_0 attn qkv gate", 2048, 12288, 512, q8_rng) && ok;
+        ok = test_gemm_mmq(device, stream, event, YUUKA_DTYPE_Q8_0,
+                           "mmq Q8_0 shared gate", 2048, 512, 512, q8_rng) && ok;
+        for (int64_t rows : {73, 129}) {
+            ok = test_gemm_mmq(device, stream, event, YUUKA_DTYPE_Q8_0,
+                               "mmq Q8_0 masked rows", 2048, 512, rows, q8_rng) && ok;
+        }
         std::mt19937 tail_rng(137);
         for (int64_t rows : {129, 192, 511}) {
             ok = test_gemm_mmq(device, stream, event, YUUKA_DTYPE_Q4_K, "mmq Q4_K partial K",

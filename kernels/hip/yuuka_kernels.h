@@ -116,9 +116,11 @@ void launch_cast_bf16_to_f32(float * dst, const void * src, uint64_t n, hipStrea
  * integer block sum. n must be a multiple of 128.
  *
  * launch_gemm_mmq_f32out computes out[batch, n_out] = W[n_out, n_in] * x with
- * the Q8_1 activations above, int8-decoded Q4_K/Q5_K/Q6_K weights, exact int32
- * WMMA accumulation, and FP32 scale application. n_in must be a multiple of
- * 256, which every K-quant row layout already requires. */
+ * the Q8_1 activations above, int8-decoded Q4_K/Q5_K/Q6_K/Q8_0 weights, exact
+ * int32 WMMA accumulation, and FP32 scale application. n_in must be a multiple
+ * of 256 for the K-quant row layouts and of 128 for Q8_0. Q8_0 has no generic
+ * tile: mmq_direct_serves is its admission rule, so every other shape must stay
+ * on the WMMA route. */
 void launch_quantize_q8_1(void * qs, void * ds, const float * x, uint64_t n,
                           uint64_t batch, hipStream_t stream);
 void launch_silu_mul_quantize_q8_1(void * qs, void * ds, const float * gate,
@@ -127,6 +129,11 @@ void launch_silu_mul_quantize_q8_1(void * qs, void * ds, const float * gate,
 void launch_gemm_mmq_f32out(float * out, const void * qs, const void * ds,
                             const void * w, uint64_t n_in, uint64_t n_out,
                             uint64_t batch, uint32_t dtype, hipStream_t stream);
+
+// mmq_direct_serves reports whether the int8 MMQ route serves one weight dtype
+// and shape. Every dtype except Q8_0 has a generic tile; Q8_0 is limited to the
+// measured direct layout, so the bridge must reject the shapes this rejects.
+bool mmq_direct_serves(uint32_t dtype, uint64_t n_in, uint64_t n_out, uint64_t batch);
 void launch_gemm_mmq_packed_f32out(float * out, const void * qs, const void * ds,
                                    const void * w, uint64_t n_in, uint64_t n_out,
                                    uint64_t batch, hipStream_t stream);

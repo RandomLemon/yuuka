@@ -713,9 +713,39 @@ bool q6k_packed_shape(uint64_t n_in, uint64_t n_out, int64_t rows) {
            (n_out == 6144 || n_out == 10240 || n_out == 12288);
 }
 
+// check_mmq_weights admits the int8 MMQ weight dtypes. Q8_0 has no generic tile:
+// the direct layout is its only form, so its shape must also be one the direct
+// layout serves, and every other Q8_0 shape has to stay on the WMMA route.
+yuuka_status check_mmq_weights(uint64_t n_in, uint64_t n_out, uint64_t batch,
+                               uint32_t dtype) {
+    switch (dtype) {
+        case YUUKA_DTYPE_Q4_K:
+        case YUUKA_DTYPE_Q5_K:
+        case YUUKA_DTYPE_Q6_K:
+        case YUUKA_DTYPE_IQ4_NL:
+        case YUUKA_DTYPE_IQ4_XS:
+            return YUUKA_OK;
+        case YUUKA_DTYPE_Q8_0:
+            if (yuuka::mmq_direct_serves(dtype, n_in, n_out, batch)) {
+                return YUUKA_OK;
+            }
+            return fail(YUUKA_ERR_UNSUPPORTED,
+                        "Q8_0 mmq requires 128-aligned input and output widths and at "
+                        "least 64 rows, got %llu -> %llu at %llu rows",
+                        static_cast<unsigned long long>(n_in),
+                        static_cast<unsigned long long>(n_out),
+                        static_cast<unsigned long long>(batch));
+        default:
+            return fail(YUUKA_ERR_UNSUPPORTED,
+                        "mmq weights must be Q4_K, Q5_K, Q6_K, Q8_0, IQ4_NL, or IQ4_XS, got %u",
+                        dtype);
+    }
+}
+
 // validate_gemm_plan_op checks a prefill GEMM operation. Path AUTO and WMMA
 // read FP32 activations and accept every supported weight dtype. Path BLAS is
 // the rocBLAS FP16 baseline and therefore requires FP16 activations.
+// MMQ requires the Q8_1 activation pair and one of the int8 weight dtypes.
 yuuka_status validate_gemm_plan_op(const yuuka_op & op) {
     for (int i = 0; i < 3; ++i) {
         if (op.buf[i] == nullptr) {
@@ -756,12 +786,9 @@ yuuka_status validate_gemm_plan_op(const yuuka_op & op) {
         }
     }
     if (path == YUUKA_GEMM_PATH_MMQ) {
-        if (dtype != YUUKA_DTYPE_Q4_K && dtype != YUUKA_DTYPE_Q5_K &&
-            dtype != YUUKA_DTYPE_Q6_K && dtype != YUUKA_DTYPE_IQ4_NL &&
-            dtype != YUUKA_DTYPE_IQ4_XS) {
-            return fail(YUUKA_ERR_UNSUPPORTED,
-                        "mmq route requires Q4_K, Q5_K, Q6_K, IQ4_NL, or IQ4_XS weights, got %u",
-                        dtype);
+        const yuuka_status weights = check_mmq_weights(n_in, n_out, batch, dtype);
+        if (weights != YUUKA_OK) {
+            return weights;
         }
         if (op.buf[3] == nullptr) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT,
@@ -4825,12 +4852,9 @@ YUUKA_API yuuka_status yuuka_gemm_mmq(yuuka_stream * stream, yuuka_buffer * out,
             w == nullptr) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT, "null stream or buffer");
         }
-        if (dtype != YUUKA_DTYPE_Q4_K && dtype != YUUKA_DTYPE_Q5_K &&
-            dtype != YUUKA_DTYPE_Q6_K && dtype != YUUKA_DTYPE_IQ4_NL &&
-            dtype != YUUKA_DTYPE_IQ4_XS) {
-            return fail(YUUKA_ERR_UNSUPPORTED,
-                        "mmq gemm requires Q4_K, Q5_K, Q6_K, IQ4_NL, or IQ4_XS weights, got %u",
-                        dtype);
+        const yuuka_status weights = check_mmq_weights(n_in, n_out, batch, dtype);
+        if (weights != YUUKA_OK) {
+            return weights;
         }
         if (!check_gemv_shapes(n_in, dtype)) {
             return fail(YUUKA_ERR_UNSUPPORTED,
