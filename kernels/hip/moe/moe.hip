@@ -538,6 +538,255 @@ __global__ void moe_down_grouped_kernel(
     }
 }
 
+// Typed grouped expert kernels.
+//
+// The grouped kernels above decode a general matvec dtype through
+// packed_value, which dispatches on the runtime dtype once per value, so a
+// K-quant expert row pays a branch and an unshared block walk for every one of
+// its eight values. These kernels keep the same mapping, assignment tile, and
+// accumulation order, but decode the span with the compile-time dtype of the
+// launch: two decode_span4 calls, which restate the per-value arithmetic of
+// packed_value digit for digit.
+//
+// The decode is therefore the only difference, and the output is bitwise equal
+// to the grouped kernel for the same assignments. On gfx1151 at the qwen4exp
+// expert shape (256 experts, top-8, hidden 2048, expert FFN 512, Q4_K gate/up)
+// the typed form measures 2.43 ms against 4.14 ms at 16 rows and 29.66 ms
+// against 46.66 ms at 512 rows. Widening the assignment tile instead, which is
+// what a shared-memory accumulator tile would buy, measures neutral at 8 and
+// 16 assignments and 1.3x slower at 32, so these kernels keep the measured
+// tile.
+
+template <uint32_t DType>
+__device__ __forceinline__ void moe_span8_typed(const uint8_t * row, int64_t base,
+                                               float (&out)[kLaneValues]) {
+    float lo[4];
+    float hi[4];
+    decode_span4<DType>(row, base, lo);
+    decode_span4<DType>(row, base + 4, hi);
+    #pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        out[i] = lo[i];
+        out[i + 4] = hi[i];
+    }
+}
+
+template <MoeCodebook kCodebook, uint32_t kDType>
+__device__ __forceinline__ void moe_ws_span8(uint32_t dtype, const uint8_t * row,
+                                             int64_t base, float (&out)[kLaneValues]) {
+    if constexpr (kCodebook == MoeCodebook::Generic) {
+        moe_span8_typed<kDType>(row, base, out);
+    } else {
+        moe_span8<kCodebook>(dtype, row, base, out);
+    }
+}
+
+template <MoeCodebook kCodebook, uint32_t kDType, int kTile>
+__global__ void moe_gate_up_grouped_ws_kernel(
+    const float * norm, const uint8_t * gate_exps, const uint8_t * up_exps,
+    const int32_t * counts, const int32_t * assign_rows,
+    const int32_t * assign_slots, float * gate_out, float * up_out, int rows,
+    int experts, int used, int hidden, int ffn, uint64_t hidden_row_bytes,
+    uint32_t dtype, const int32_t * offsets) {
+    const int lane = threadIdx.x & 31;
+    const int expert = blockIdx.x;
+    const int out_row0 = blockIdx.y * kRowsPerBlock + (threadIdx.x >> 5) * kRowsPerWarp;
+    if (expert >= experts || out_row0 >= ffn) {
+        return;
+    }
+    const int64_t bucket = offsets != nullptr ? offsets[expert] :
+        static_cast<int64_t>(expert) * rows * used;
+    const int count = counts[expert];
+    for (int a0 = 0; a0 < count; a0 += kTile) {
+        const int take = count - a0 < kTile ? count - a0 : kTile;
+        int64_t tile_offset[kTile];
+        float gate_acc[kRowsPerWarp][kTile];
+        float up_acc[kRowsPerWarp][kTile];
+        #pragma unroll
+        for (int j = 0; j < kTile; ++j) {
+            tile_offset[j] = j < take
+                ? static_cast<int64_t>(assign_rows[bucket + a0 + j]) * hidden
+                : 0;
+            #pragma unroll
+            for (int r = 0; r < kRowsPerWarp; ++r) {
+                gate_acc[r][j] = 0.0f;
+                up_acc[r][j] = 0.0f;
+            }
+        }
+        for (int64_t base = 0; base < hidden; base += kStepK) {
+            const int64_t idx = base + kLaneValues * lane;
+            const bool full = idx + kLaneValues <= hidden;
+            float x[kTile][kLaneValues];
+            if (full) {
+                #pragma unroll
+                for (int j = 0; j < kTile; ++j) {
+                    const float * src = norm + tile_offset[j] + idx;
+                    if (j < take) {
+                        __builtin_memcpy(x[j], src, sizeof(x[j]));
+                    }
+                }
+            }
+            #pragma unroll
+            for (int r = 0; r < kRowsPerWarp; ++r) {
+                const int out_row = out_row0 + r;
+                if (out_row >= ffn) {
+                    break;
+                }
+                const uint8_t * gate_row = gate_exps +
+                    static_cast<int64_t>(expert * ffn + out_row) * hidden_row_bytes;
+                const uint8_t * up_row = up_exps +
+                    static_cast<int64_t>(expert * ffn + out_row) * hidden_row_bytes;
+                if (full) {
+                    float gate_w[kLaneValues];
+                    float up_w[kLaneValues];
+                    moe_ws_span8<kCodebook, kDType>(dtype, gate_row, idx, gate_w);
+                    moe_ws_span8<kCodebook, kDType>(dtype, up_row, idx, up_w);
+                    #pragma unroll
+                    for (int j = 0; j < kTile; ++j) {
+                        if (j >= take) {
+                            continue;
+                        }
+                        gate_acc[r][j] += moe_dot_values(x[j], gate_w);
+                        up_acc[r][j] += moe_dot_values(x[j], up_w);
+                    }
+                } else {
+                    #pragma unroll
+                    for (int j = 0; j < kTile; ++j) {
+                        if (j >= take) {
+                            continue;
+                        }
+                        const float * src = norm + tile_offset[j];
+                        for (int64_t i = idx; i < hidden; ++i) {
+                            gate_acc[r][j] += src[i] * moe_packed_value(dtype, gate_row, i);
+                            up_acc[r][j] += src[i] * moe_packed_value(dtype, up_row, i);
+                        }
+                    }
+                }
+            }
+        }
+        #pragma unroll
+        for (int r = 0; r < kRowsPerWarp; ++r) {
+            const int out_row = out_row0 + r;
+            if (out_row >= ffn) {
+                break;
+            }
+            #pragma unroll
+            for (int j = 0; j < kTile; ++j) {
+                if (j >= take) {
+                    continue;
+                }
+                const float g = warp_reduce_sum(gate_acc[r][j]);
+                const float u = warp_reduce_sum(up_acc[r][j]);
+                if (lane == 0) {
+                    const int64_t dst =
+                        (static_cast<int64_t>(assign_rows[bucket + a0 + j]) * used +
+                         assign_slots[bucket + a0 + j]) * ffn + out_row;
+                    gate_out[dst] = g;
+                    up_out[dst] = u;
+                }
+            }
+        }
+    }
+}
+
+template <MoeCodebook kCodebook, uint32_t kDType, int kTile>
+__global__ void moe_down_grouped_ws_kernel(
+    const float * act, const uint8_t * down_exps, const int32_t * counts,
+    const int32_t * assign_rows, const int32_t * assign_slots, float * out,
+    int rows, int experts, int used, int hidden, int ffn,
+    uint64_t ffn_row_bytes, uint32_t dtype, const int32_t * offsets) {
+    const int lane = threadIdx.x & 31;
+    const int expert = blockIdx.x;
+    const int out_row0 = blockIdx.y * kRowsPerBlock + (threadIdx.x >> 5) * kRowsPerWarp;
+    if (expert >= experts || out_row0 >= hidden) {
+        return;
+    }
+    const int64_t bucket = offsets != nullptr ? offsets[expert] :
+        static_cast<int64_t>(expert) * rows * used;
+    const int count = counts[expert];
+    for (int a0 = 0; a0 < count; a0 += kTile) {
+        const int take = count - a0 < kTile ? count - a0 : kTile;
+        int64_t tile_offset[kTile];
+        float acc[kRowsPerWarp][kTile];
+        #pragma unroll
+        for (int j = 0; j < kTile; ++j) {
+            tile_offset[j] = j < take
+                ? (static_cast<int64_t>(assign_rows[bucket + a0 + j]) * used +
+                   assign_slots[bucket + a0 + j]) * ffn
+                : 0;
+            #pragma unroll
+            for (int r = 0; r < kRowsPerWarp; ++r) {
+                acc[r][j] = 0.0f;
+            }
+        }
+        for (int64_t base = 0; base < ffn; base += kStepK) {
+            const int64_t idx = base + kLaneValues * lane;
+            const bool full = idx + kLaneValues <= ffn;
+            float x[kTile][kLaneValues];
+            if (full) {
+                #pragma unroll
+                for (int j = 0; j < kTile; ++j) {
+                    if (j < take) {
+                        const float * src = act + tile_offset[j] + idx;
+                        __builtin_memcpy(x[j], src, sizeof(x[j]));
+                    }
+                }
+            }
+            #pragma unroll
+            for (int r = 0; r < kRowsPerWarp; ++r) {
+                const int out_row = out_row0 + r;
+                if (out_row >= hidden) {
+                    break;
+                }
+                const uint8_t * weight_row = down_exps +
+                    static_cast<int64_t>(expert * hidden + out_row) * ffn_row_bytes;
+                if (full) {
+                    float w[kLaneValues];
+                    moe_ws_span8<kCodebook, kDType>(dtype, weight_row, idx, w);
+                    #pragma unroll
+                    for (int j = 0; j < kTile; ++j) {
+                        if (j >= take) {
+                            continue;
+                        }
+                        acc[r][j] += moe_dot_values(x[j], w);
+                    }
+                } else {
+                    #pragma unroll
+                    for (int j = 0; j < kTile; ++j) {
+                        if (j >= take) {
+                            continue;
+                        }
+                        const float * src = act + tile_offset[j];
+                        for (int64_t i = idx; i < ffn; ++i) {
+                            acc[r][j] += src[i] *
+                                moe_packed_value(dtype, weight_row, i);
+                        }
+                    }
+                }
+            }
+        }
+        for (int j = 0; j < kTile; ++j) {
+            if (j >= take) {
+                continue;
+            }
+            const int64_t dst_base =
+                (static_cast<int64_t>(assign_rows[bucket + a0 + j]) * used +
+                 assign_slots[bucket + a0 + j]) * hidden;
+            #pragma unroll
+            for (int r = 0; r < kRowsPerWarp; ++r) {
+                const int out_row = out_row0 + r;
+                if (out_row >= hidden) {
+                    break;
+                }
+                const float sum = warp_reduce_sum(acc[r][j]);
+                if (lane == 0) {
+                    out[dst_base + out_row] = sum;
+                }
+            }
+        }
+    }
+}
+
 // Q8_1 expert route.
 //
 // The FP32 grouped kernels above decode eight weight values into eight FP32
@@ -1467,6 +1716,164 @@ void launch_moe_down_grouped(const float * act, const void * down_exps,
         break;
     }
     #undef YUUKA_LAUNCH_MOE_DOWN_GROUPED
+}
+
+// launch_moe_gate_up_grouped_ws and launch_moe_down_grouped_ws run the typed
+// grouped kernels. The IQ codebooks keep their span decoders; every general
+// matvec dtype is instantiated with its own compile-time decode.
+void launch_moe_gate_up_grouped_ws(const float * norm, const void * gate_exps,
+                                   const void * up_exps, const int32_t * counts,
+                                   const int32_t * assign_rows,
+                                   const int32_t * assign_slots, float * gate_out,
+                                   float * up_out, int rows, int experts, int used,
+                                   int hidden, int ffn, uint64_t hidden_row_bytes,
+                                   uint32_t dtype, const int32_t * offsets,
+                                   hipStream_t stream) {
+    if (rows <= 0 || experts <= 0 || used <= 0 || hidden <= 0 || ffn <= 0) {
+        return;
+    }
+    const dim3 grid(static_cast<unsigned>(experts),
+                    static_cast<unsigned>((ffn + kRowsPerBlock - 1) / kRowsPerBlock));
+    const auto * gate = static_cast<const uint8_t *>(gate_exps);
+    const auto * up = static_cast<const uint8_t *>(up_exps);
+    #define YUUKA_LAUNCH_MOE_GATE_UP_GROUPED_WS(CODEBOOK, DTYPE, TILE)                 \
+        moe_gate_up_grouped_ws_kernel<CODEBOOK, DTYPE, TILE>                                  \
+            <<<grid, kThreads, 0, stream>>>(                                                  \
+                norm, gate, up, counts, assign_rows, assign_slots, gate_out, up_out,   \
+                rows, experts, used, hidden, ffn, hidden_row_bytes, dtype, offsets)
+    switch (moe_codebook(dtype)) {
+    case MoeCodebook::IQ2XXS:
+        YUUKA_LAUNCH_MOE_GATE_UP_GROUPED_WS(MoeCodebook::IQ2XXS, 0, kAssignTileIQ);
+        break;
+    case MoeCodebook::IQ2S:
+        YUUKA_LAUNCH_MOE_GATE_UP_GROUPED_WS(MoeCodebook::IQ2S, 0, kAssignTileIQ);
+        break;
+    case MoeCodebook::IQ3S:
+        YUUKA_LAUNCH_MOE_GATE_UP_GROUPED_WS(MoeCodebook::IQ3S, 0, kAssignTileIQ);
+        break;
+    case MoeCodebook::IQ3XXS:
+        YUUKA_LAUNCH_MOE_GATE_UP_GROUPED_WS(MoeCodebook::IQ3XXS, 0, kAssignTileIQ);
+        break;
+    case MoeCodebook::IQ4NL:
+        YUUKA_LAUNCH_MOE_GATE_UP_GROUPED_WS(MoeCodebook::IQ4NL, 0, kAssignTileIQ);
+        break;
+    case MoeCodebook::IQ4XS:
+        YUUKA_LAUNCH_MOE_GATE_UP_GROUPED_WS(MoeCodebook::IQ4XS, 0, kAssignTileIQ);
+        break;
+    case MoeCodebook::Q2_0:
+        YUUKA_LAUNCH_MOE_GATE_UP_GROUPED_WS(MoeCodebook::Q2_0, 0, kAssignTileIQ);
+        break;
+    default:
+        switch (dtype) {
+        case YUUKA_DTYPE_F32:
+            YUUKA_LAUNCH_MOE_GATE_UP_GROUPED_WS(MoeCodebook::Generic, YUUKA_DTYPE_F32, kAssignTileGeneric);
+            break;
+        case YUUKA_DTYPE_F16:
+            YUUKA_LAUNCH_MOE_GATE_UP_GROUPED_WS(MoeCodebook::Generic, YUUKA_DTYPE_F16, kAssignTileGeneric);
+            break;
+        case YUUKA_DTYPE_BF16:
+            YUUKA_LAUNCH_MOE_GATE_UP_GROUPED_WS(MoeCodebook::Generic, YUUKA_DTYPE_BF16, kAssignTileGeneric);
+            break;
+        case YUUKA_DTYPE_Q4_0:
+            YUUKA_LAUNCH_MOE_GATE_UP_GROUPED_WS(MoeCodebook::Generic, YUUKA_DTYPE_Q4_0, kAssignTileGeneric);
+            break;
+        case YUUKA_DTYPE_Q5_0:
+            YUUKA_LAUNCH_MOE_GATE_UP_GROUPED_WS(MoeCodebook::Generic, YUUKA_DTYPE_Q5_0, kAssignTileGeneric);
+            break;
+        case YUUKA_DTYPE_Q8_0:
+            YUUKA_LAUNCH_MOE_GATE_UP_GROUPED_WS(MoeCodebook::Generic, YUUKA_DTYPE_Q8_0, kAssignTileGeneric);
+            break;
+        case YUUKA_DTYPE_Q4_K:
+            YUUKA_LAUNCH_MOE_GATE_UP_GROUPED_WS(MoeCodebook::Generic, YUUKA_DTYPE_Q4_K, kAssignTileGeneric);
+            break;
+        case YUUKA_DTYPE_Q5_K:
+            YUUKA_LAUNCH_MOE_GATE_UP_GROUPED_WS(MoeCodebook::Generic, YUUKA_DTYPE_Q5_K, kAssignTileGeneric);
+            break;
+        case YUUKA_DTYPE_Q6_K:
+            YUUKA_LAUNCH_MOE_GATE_UP_GROUPED_WS(MoeCodebook::Generic, YUUKA_DTYPE_Q6_K, kAssignTileGeneric);
+            break;
+        default:
+            break;
+        }
+        break;
+    }
+    #undef YUUKA_LAUNCH_MOE_GATE_UP_GROUPED_WS
+}
+
+void launch_moe_down_grouped_ws(const float * act, const void * down_exps,
+                                const int32_t * counts, const int32_t * assign_rows,
+                                const int32_t * assign_slots, float * out, int rows,
+                                int experts, int used, int hidden, int ffn,
+                                uint64_t ffn_row_bytes, uint32_t dtype,
+                                const int32_t * offsets, hipStream_t stream) {
+    if (rows <= 0 || experts <= 0 || used <= 0 || hidden <= 0 || ffn <= 0) {
+        return;
+    }
+    const dim3 grid(static_cast<unsigned>(experts),
+                    static_cast<unsigned>((hidden + kRowsPerBlock - 1) / kRowsPerBlock));
+    const auto * down = static_cast<const uint8_t *>(down_exps);
+    #define YUUKA_LAUNCH_MOE_DOWN_GROUPED_WS(CODEBOOK, DTYPE, TILE)                    \
+        moe_down_grouped_ws_kernel<CODEBOOK, DTYPE, TILE>                                     \
+            <<<grid, kThreads, 0, stream>>>(                                                  \
+                act, down, counts, assign_rows, assign_slots, out, rows, experts, used, \
+                hidden, ffn, ffn_row_bytes, dtype, offsets)
+    switch (moe_codebook(dtype)) {
+    case MoeCodebook::IQ2XXS:
+        YUUKA_LAUNCH_MOE_DOWN_GROUPED_WS(MoeCodebook::IQ2XXS, 0, kAssignTileIQ);
+        break;
+    case MoeCodebook::IQ2S:
+        YUUKA_LAUNCH_MOE_DOWN_GROUPED_WS(MoeCodebook::IQ2S, 0, kAssignTileIQ);
+        break;
+    case MoeCodebook::IQ3S:
+        YUUKA_LAUNCH_MOE_DOWN_GROUPED_WS(MoeCodebook::IQ3S, 0, kAssignTileIQ);
+        break;
+    case MoeCodebook::IQ3XXS:
+        YUUKA_LAUNCH_MOE_DOWN_GROUPED_WS(MoeCodebook::IQ3XXS, 0, kAssignTileIQ);
+        break;
+    case MoeCodebook::IQ4NL:
+        YUUKA_LAUNCH_MOE_DOWN_GROUPED_WS(MoeCodebook::IQ4NL, 0, kAssignTileIQ);
+        break;
+    case MoeCodebook::IQ4XS:
+        YUUKA_LAUNCH_MOE_DOWN_GROUPED_WS(MoeCodebook::IQ4XS, 0, kAssignTileIQ);
+        break;
+    case MoeCodebook::Q2_0:
+        YUUKA_LAUNCH_MOE_DOWN_GROUPED_WS(MoeCodebook::Q2_0, 0, kAssignTileIQ);
+        break;
+    default:
+        switch (dtype) {
+        case YUUKA_DTYPE_F32:
+            YUUKA_LAUNCH_MOE_DOWN_GROUPED_WS(MoeCodebook::Generic, YUUKA_DTYPE_F32, kAssignTileGeneric);
+            break;
+        case YUUKA_DTYPE_F16:
+            YUUKA_LAUNCH_MOE_DOWN_GROUPED_WS(MoeCodebook::Generic, YUUKA_DTYPE_F16, kAssignTileGeneric);
+            break;
+        case YUUKA_DTYPE_BF16:
+            YUUKA_LAUNCH_MOE_DOWN_GROUPED_WS(MoeCodebook::Generic, YUUKA_DTYPE_BF16, kAssignTileGeneric);
+            break;
+        case YUUKA_DTYPE_Q4_0:
+            YUUKA_LAUNCH_MOE_DOWN_GROUPED_WS(MoeCodebook::Generic, YUUKA_DTYPE_Q4_0, kAssignTileGeneric);
+            break;
+        case YUUKA_DTYPE_Q5_0:
+            YUUKA_LAUNCH_MOE_DOWN_GROUPED_WS(MoeCodebook::Generic, YUUKA_DTYPE_Q5_0, kAssignTileGeneric);
+            break;
+        case YUUKA_DTYPE_Q8_0:
+            YUUKA_LAUNCH_MOE_DOWN_GROUPED_WS(MoeCodebook::Generic, YUUKA_DTYPE_Q8_0, kAssignTileGeneric);
+            break;
+        case YUUKA_DTYPE_Q4_K:
+            YUUKA_LAUNCH_MOE_DOWN_GROUPED_WS(MoeCodebook::Generic, YUUKA_DTYPE_Q4_K, kAssignTileGeneric);
+            break;
+        case YUUKA_DTYPE_Q5_K:
+            YUUKA_LAUNCH_MOE_DOWN_GROUPED_WS(MoeCodebook::Generic, YUUKA_DTYPE_Q5_K, kAssignTileGeneric);
+            break;
+        case YUUKA_DTYPE_Q6_K:
+            YUUKA_LAUNCH_MOE_DOWN_GROUPED_WS(MoeCodebook::Generic, YUUKA_DTYPE_Q6_K, kAssignTileGeneric);
+            break;
+        default:
+            break;
+        }
+        break;
+    }
+    #undef YUUKA_LAUNCH_MOE_DOWN_GROUPED_WS
 }
 
 void launch_moe_gate_up_grouped_q8(const int8_t * norm_qs,

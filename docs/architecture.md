@@ -219,6 +219,25 @@ The session commits token history and position after device completion.
 Replay waits on the stream, so a rejected graph launch can retry through the
 direct plan and a failure after submission requires state recovery.
 
+The `qwen4exp` adapter executes the text trunk only. When
+`qwen4exp.nextn_predict_layers` is nonzero, the trailing MTP draft blocks are
+validated from metadata and left unbound: they contribute no layer state, no KV
+pages, no planned operations, and no device weights, and the reported topology
+and memory budget cover the trunk. Draft-block execution and the `mmproj`
+vision projector are outside the text runtime.
+
+One `qwen4exp` prefill submission covers at most `qwen4PrefillRowCap` rows,
+which is 128 on gfx1151. Above 16 rows the planner keeps the arithmetic of the
+16-row submission (tier 1); the quantized multi-row routes are opt-in
+(`Options.PrefillFastNumerics`) because they drift from the FP32 reference on
+the checkpoints measured so far. `Options.PrefillRowLimit` overrides the cap
+for measurement only. The final layer of the last chunk still crops its
+feed-forward network to the single row that can reach the returned logits,
+while its sequence mixer runs over the whole chunk. Chunk `i` runs on staging
+slot `i%2`: the next chunk's per-layer embedding rows and tokens are gathered
+and uploaded into the other slot while the device executes chunk `i`, and the
+wait for chunk `i` happens before the next submission.
+
 ## 6. Go and HIP boundary
 
 Go must not make a fine-grained cgo call for every tensor operation. The

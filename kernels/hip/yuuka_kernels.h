@@ -164,6 +164,17 @@ void launch_lm_head_f32out(float * out, const float * x, const void * w,
                            uint64_t n_in, uint64_t n_out, uint64_t rows,
                            uint32_t dtype, hipStream_t stream);
 
+/* Weight-staged multi-row streaming GEMV.
+ *
+ * out[rows, n_out] = W[n_out, n_in] * x[rows, n_in] with rows in [1, 512] and
+ * the same dtypes, K alignment, and arithmetic as launch_lm_head_f32out: each
+ * 16-row group reproduces the bytes of one 16-row streaming submission, but
+ * every K step of a wave's four channels is decoded once for the whole chunk.
+ * An out-of-range shape or an unknown dtype launches nothing. */
+void launch_lm_head_ws_f32out(float * out, const float * x, const void * w,
+                              uint64_t n_in, uint64_t n_out, uint64_t rows,
+                              uint32_t dtype, hipStream_t stream);
+
 /* Int8 decode matvec.
  *
  * out[n_out] = W[n_out, n_in] * x, with x quantized to Q8_1 by
@@ -448,6 +459,24 @@ void launch_moe_down_grouped(const float * act, const void * down_exps,
                              int experts, int used, int hidden, int ffn,
                              uint64_t ffn_row_bytes, uint32_t dtype,
                              const int32_t * offsets, hipStream_t stream);
+/* Typed grouped expert kernels: the same arguments, mapping, and assignment
+ * tile as the grouped kernels above, with the span decode instantiated for the
+ * launch dtype. The outputs are bitwise equal to the grouped kernels for the
+ * same assignments. */
+void launch_moe_gate_up_grouped_ws(const float * norm, const void * gate_exps,
+                                   const void * up_exps, const int32_t * counts,
+                                   const int32_t * assign_rows,
+                                   const int32_t * assign_slots, float * gate_out,
+                                   float * up_out, int rows, int experts, int used,
+                                   int hidden, int ffn, uint64_t hidden_row_bytes,
+                                   uint32_t dtype, const int32_t * offsets,
+                                   hipStream_t stream);
+void launch_moe_down_grouped_ws(const float * act, const void * down_exps,
+                                const int32_t * counts, const int32_t * assign_rows,
+                                const int32_t * assign_slots, float * out, int rows,
+                                int experts, int used, int hidden, int ffn,
+                                uint64_t ffn_row_bytes, uint32_t dtype,
+                                const int32_t * offsets, hipStream_t stream);
 void launch_moe_reduce_add(float * x, const void * expert_out,
                            const float * weights, int rows, int used, int hidden,
                            bool overwrite, hipStream_t stream,

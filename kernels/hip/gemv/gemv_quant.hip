@@ -332,20 +332,35 @@ __global__ void gemv_batch_kernel(float * out, const float * x, const void * w,
             sums[b] += x[b * n_in + i] * weight;
         }
     }
-    __shared__ float scratch[kThreads];
+    // The reduction of every row shares one barrier per tree level: the 256
+    // partials of all rows are staged together, the three cross-wave levels
+    // run once for the whole batch, and the remaining levels are the wave
+    // butterfly of the first wave. The association is the same as a per-row
+    // strided tree, so every output keeps its exact bits.
+    __shared__ float scratch[16][kThreads];
     for (int b = 0; b < batch; ++b) {
-        scratch[tid] = sums[b];
-        __syncthreads();
-        for (int stride = kThreads / 2; stride > 0; stride >>= 1) {
-            if (tid < stride) {
-                scratch[tid] += scratch[tid + stride];
+        scratch[b][tid] = sums[b];
+    }
+    __syncthreads();
+    for (int stride = kThreads / 2; stride >= 32; stride >>= 1) {
+        if (tid < stride) {
+            for (int b = 0; b < batch; ++b) {
+                scratch[b][tid] += scratch[b][tid + stride];
             }
-            __syncthreads();
-        }
-        if (tid == 0) {
-            out[b * n_out + row] = scratch[0];
         }
         __syncthreads();
+    }
+    if (tid < 32) {
+        for (int b = 0; b < batch; ++b) {
+            float value = scratch[b][tid];
+            #pragma unroll
+            for (int offset = 16; offset > 0; offset >>= 1) {
+                value += __shfl_xor_sync(0xffffffffffffffffull, value, offset);
+            }
+            if (tid == 0) {
+                out[b * n_out + row] = value;
+            }
+        }
     }
 }
 

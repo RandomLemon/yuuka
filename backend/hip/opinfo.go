@@ -76,6 +76,9 @@ const (
 	OpQSASelect             uint32 = uint32(C.YUUKA_OP_QSA_SELECT)
 	OpQSAAttention          uint32 = uint32(C.YUUKA_OP_QSA_ATTENTION)
 	OpCastBF16              uint32 = uint32(C.YUUKA_OP_CAST_BF16)
+	OpLMHeadWS              uint32 = uint32(C.YUUKA_OP_LM_HEAD_WS)
+	OpMoEGateUpGroupedWS    uint32 = uint32(C.YUUKA_OP_MOE_GATE_UP_GROUPED_WS)
+	OpMoEDownGroupedWS      uint32 = uint32(C.YUUKA_OP_MOE_DOWN_GROUPED_WS)
 )
 
 // opFlagTail mirrors YUUKA_OP_FLAG_TAIL.
@@ -84,7 +87,7 @@ const opFlagTail = 0x1
 // MaxOpCode is the highest op code the bound ABI declares. The shadow covers
 // every code in 1..MaxOpCode, and opinfo_test.go fails when one of them has no
 // name or role.
-const MaxOpCode = OpHCUpReadMix
+const MaxOpCode = OpMoEDownGroupedWS
 
 // OpRole names what a plan operation holds in one of its buffer slots. The role
 // is a property of the ABI opcode, so it is recorded once per code in opRoles
@@ -226,6 +229,12 @@ func OpName(code uint32) string {
 		return "quant_q8_1"
 	case OpLMHead:
 		return "lm_head"
+	case OpLMHeadWS:
+		return "lm_head_ws"
+	case OpMoEGateUpGroupedWS:
+		return "moe_gate_up_grouped_ws"
+	case OpMoEDownGroupedWS:
+		return "moe_down_grouped_ws"
 	case OpGemvQ8_1:
 		return "gemv_q8_1"
 	case OpRecurrentToken:
@@ -291,7 +300,7 @@ func OpName(code uint32) string {
 // indices each launcher reads in backend/hip/bridge/bridge.cpp.
 func opRoles(code uint32) [3]OpRole {
 	switch code {
-	case OpGemv, OpGemvBatch, OpLMHead, OpGemvResidual:
+	case OpGemv, OpGemvBatch, OpLMHead, OpLMHeadWS, OpGemvResidual:
 		return [3]OpRole{RoleWeight, RoleActivation, RoleOutput}
 	case OpGemvPair, OpPrefillQ8Pair:
 		// Two weight matrices and their shared input; the outputs are buf[3]
@@ -353,7 +362,7 @@ func opRoles(code uint32) [3]OpRole {
 	case OpAttentionPaged, OpAttentionPrefillPaged:
 		// q, k pool, v pool, out, scores, table.
 		return [3]OpRole{RoleActivation, RolePool, RolePool}
-	case OpMoERoute, OpMoEGateUp:
+	case OpMoERoute, OpMoEGateUp, OpMoEGateUpGroupedWS:
 		// activation first, then the expert weights.
 		return [3]OpRole{RoleActivation, RoleWeight, RoleWeight}
 	case OpPLEDequant:
@@ -383,7 +392,7 @@ func opRoles(code uint32) [3]OpRole {
 	case OpMoERouteSelected:
 		// logits, then the selected ids and normalized weights.
 		return [3]OpRole{RoleActivation, RoleControl, RoleOutput}
-	case OpMoEDown:
+	case OpMoEDown, OpMoEDownGroupedWS:
 		// activation, weights, counts, assignment, out.
 		return [3]OpRole{RoleActivation, RoleWeight, RoleControl}
 	case OpMoEReduceAdd:

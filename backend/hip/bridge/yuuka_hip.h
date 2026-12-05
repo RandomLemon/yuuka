@@ -175,7 +175,10 @@ typedef enum yuuka_op_code {
     YUUKA_OP_QSA_ATTENTION = 63,
     YUUKA_OP_CAST_BF16 = 64,
     YUUKA_OP_HC_WRITE_NORM = 65,
-    YUUKA_OP_HC_UP_READ_MIX = 66
+    YUUKA_OP_HC_UP_READ_MIX = 66,
+    YUUKA_OP_LM_HEAD_WS = 67,
+    YUUKA_OP_MOE_GATE_UP_GROUPED_WS = 68,
+    YUUKA_OP_MOE_DOWN_GROUPED_WS = 69
 } yuuka_op_code;
 
 #define YUUKA_OP_FLAG_TAIL 0x1u
@@ -478,6 +481,19 @@ YUUKA_API yuuka_status yuuka_lm_head(yuuka_stream * stream, yuuka_buffer * out,
                         uint64_t n_in, uint64_t n_out, uint64_t rows,
                         uint32_t dtype, yuuka_event * completion);
 
+/* Weight-staged multi-row streaming head:
+ *
+ * out[rows, n_out] = W[n_out, n_in] * x[rows, n_in]
+ *
+ * Same dtypes, K alignment, and per-row arithmetic as yuuka_lm_head, with rows
+ * in [1, 512]. Each 16-row group of the output is bitwise equal to one
+ * yuuka_lm_head submission over that row slice.
+ */
+YUUKA_API yuuka_status yuuka_lm_head_ws(yuuka_stream * stream, yuuka_buffer * out,
+                        const yuuka_buffer * x, const yuuka_buffer * w,
+                        uint64_t n_in, uint64_t n_out, uint64_t rows,
+                        uint32_t dtype, yuuka_event * completion);
+
 /* Dequantizes a packed quantized weight matrix into an FP16 scratch:
  *
  * dst[n_out, n_in] = dequant(src[n_out, n_in])
@@ -579,6 +595,12 @@ YUUKA_API yuuka_status yuuka_gemv_batch(yuuka_stream * stream, yuuka_buffer * ou
  *   LM_HEAD:             buf0 packed weights, buf1 FP32 x, buf2 FP32 out;
  *                        n={n_in,n_out,rows}; u[0]=dtype. See yuuka_lm_head
  *                        for input alignment and supported row counts.
+ *   LM_HEAD_WS:          buf0 packed weights, buf1 FP32 x, buf2 FP32 out;
+ *                        n={n_in,n_out,rows}; u[0]=dtype. See yuuka_lm_head_ws
+ *                        for input alignment and supported row counts.
+ *   MOE_GATE_UP_GROUPED_WS / MOE_DOWN_GROUPED_WS: the weight-staged grouped
+ *                        expert forms; same buffers and dimensions as
+ *                        MOE_GATE_UP and MOE_DOWN.
  *   RECURRENT_TOKEN:     buf0 state, buf1 q, buf2 k, buf3 v, buf4 alpha,
  *                        buf5 beta, buf6 dt, buf7 a, buf8 out, buf9 norm
  *                        weight, buf10 gate; all buffer offsets are in bytes;

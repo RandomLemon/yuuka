@@ -23,6 +23,10 @@ const (
 	PrefillStreaming
 	// PrefillTile selects the FP32-activation AUTO kernel for narrow BF16 weights.
 	PrefillTile
+	// PrefillStreamingWS is the weight-staged multi-row streaming form. It
+	// decodes each K step of a wave's channels once for the whole submission
+	// and stays bitwise equal to the 16-row streaming tile.
+	PrefillStreamingWS
 )
 
 // String returns the diagnostic name of a prefill path.
@@ -40,6 +44,8 @@ func (p PrefillPath) String() string {
 		return "streaming"
 	case PrefillTile:
 		return "tile"
+	case PrefillStreamingWS:
+		return "streaming-ws"
 	default:
 		return "unknown"
 	}
@@ -243,6 +249,29 @@ func moeAssignmentTile(rows, experts, used int64) int64 {
 func SelectLMHeadPath(dtype tensor.DType, rows, nIn, nOut int64) bool {
 	return rows > 0 && rows <= MaxLMHeadRows && nIn > 0 &&
 		nOut >= lmHeadMinOutputsFor(dtype) && nIn%streamWidthAlignment(dtype) == 0 && dtype.HIPSupported()
+}
+
+// lmHeadWSMinOutputs is the measured output-width floor of the weight-staged
+// streaming form, and lmHeadWSMaxOutputs its measured ceiling: the 32-row tile
+// beats the row-blocked route at 512 rows for every tested dtype at 8192->2048,
+// 512->2048, and 2048->512, is level at 4096->4096, and loses at 2048->8192 and
+// 2048->12288 for the quantized dtypes. The sweep table is in
+// docs/benchmarks/qwen4_35b_a3b.md.
+const (
+	lmHeadWSMinOutputs = 64
+	lmHeadWSMaxOutputs = 2048
+)
+
+// SelectLMHeadWSPath reports whether the weight-staged multi-row streaming
+// kernel is selected for a projection of more than 16 rows. It requires the
+// 16-row route to be the streaming head as well, because the kernel reproduces
+// that arithmetic bitwise and the batched GEMV fallback does not share it, and
+// the output width to be inside the measured window of the sweep.
+func SelectLMHeadWSPath(dtype tensor.DType, rows, nIn, nOut int64) bool {
+	return rows > MaxLMHeadRows && rows <= MaxLMHeadWSRows && nIn > 0 &&
+		nOut >= lmHeadWSMinOutputs && nOut <= lmHeadWSMaxOutputs &&
+		nIn%streamWidthAlignment(dtype) == 0 && dtype.HIPSupported() &&
+		SelectLMHeadPath(dtype, MaxLMHeadRows, nIn, nOut)
 }
 
 func streamWidthAlignment(dtype tensor.DType) int64 {

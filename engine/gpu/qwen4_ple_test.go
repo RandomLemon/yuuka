@@ -77,7 +77,7 @@ func TestQwen4PLEGatherMatchesSingleRows(t *testing.T) {
 				}
 
 				got := make([]byte, len(want))
-				prev, err := session.gatherPLEBatch(got, tokens, rowSize)
+				prev, err := session.gatherPLEBatch(got, tokens, rowSize, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -116,7 +116,7 @@ func TestQwen4PLEGatherWaitsAfterError(t *testing.T) {
 	tokens := make([]int32, 128)
 	tokens[0] = 999
 	staging := make([]byte, len(tokens)*stride)
-	prev, err := session.gatherPLEBatch(staging, tokens, stride)
+	prev, err := session.gatherPLEBatch(staging, tokens, stride, nil)
 	if err == nil || err.Error() != "gpu: PLE head 0 row 999 is out of range" || prev != nil {
 		t.Fatalf("previous=%v error=%v, want first segment's error", prev, err)
 	}
@@ -127,7 +127,7 @@ func TestQwen4PLEGatherWaitsAfterError(t *testing.T) {
 		t.Fatal("failed gather changed committed history")
 	}
 	tokens[0] = 0
-	if _, err := session.gatherPLEBatch(staging, tokens, stride); err != nil {
+	if _, err := session.gatherPLEBatch(staging, tokens, stride, nil); err != nil {
 		t.Fatalf("retry returned a previous worker's error: %v", err)
 	}
 }
@@ -142,10 +142,10 @@ func TestQwen4PLEReadAdviceIsLazy(t *testing.T) {
 	}
 	dst := make([]byte, 128*rowSize)
 	tokens := make([]int32, 128)
-	if _, err := session.gatherPLEBatch(dst[:127*rowSize], tokens[:127], rowSize); err != nil {
+	if _, err := session.gatherPLEBatch(dst[:127*rowSize], tokens[:127], rowSize, nil); err != nil {
 		t.Fatalf("short gather applied random-read advice: %v", err)
 	}
-	if _, err := session.gatherPLEBatch(dst, tokens, rowSize); err == nil {
+	if _, err := session.gatherPLEBatch(dst, tokens, rowSize, nil); err == nil {
 		t.Fatal("large gather did not propagate the advice error")
 	}
 	if session.model.pleReadAdvice == nil {

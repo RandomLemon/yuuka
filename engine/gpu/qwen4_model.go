@@ -46,6 +46,19 @@ const (
 	qwen4HCFusionMinRows = 32
 )
 
+// qwen4PrefillRowCap bounds one qwen4exp prefill submission. Above 16 rows the
+// planner keeps the 16-row arithmetic: the dense projections take the
+// weight-staged streaming form where it is measured faster and the row-blocked
+// route otherwise, the shared expert stays on separate gate/up and down
+// projections, and the routed experts take the typed grouped kernels, which are
+// bitwise equal to the grouped kernels. The measured row sweep that selected
+// 128 rows is in docs/benchmarks/qwen4_35b_a3b.md.
+const qwen4PrefillRowCap = 128
+
+// prefillRowLimit returns the largest prefill submission this model admits.
+// It is the production row cap unless Options.PrefillRowLimit overrides it.
+func (m *Qwen4Model) prefillRowLimit() int { return m.rowLimit }
+
 type qwen4BufferSpec struct {
 	target **hip.Buffer
 	bytes  uint64
@@ -94,7 +107,25 @@ type Qwen4Model struct {
 	specLogits           *hip.Buffer
 	prefillBLAS          bool
 	disableLastLayerCrop bool
+	rowLimit             int
 	moeDiag              *qwen4MoEDiag
+	prefillEvents        [2]*hip.Event
+}
+
+// prefillTokens returns the token staging buffer of a prefill slot.
+func (m *Qwen4Model) prefillTokens(slot int) *hip.Buffer {
+	if slot == 1 {
+		return m.prefill.tokensAlt
+	}
+	return m.prefill.tokens
+}
+
+// prefillPLE returns the PLE staging buffer of a prefill slot.
+func (m *Qwen4Model) prefillPLE(slot int) *hip.Buffer {
+	if slot == 1 {
+		return m.prefill.pleStagedAlt
+	}
+	return m.prefill.pleStaged
 }
 
 // qwen4MoEDiag holds opt-in diagnostic hooks used exclusively by benchmark and
@@ -216,11 +247,18 @@ func OpenQwen4(reader *gguf.Reader, model *qwen4exp.Model, opts Options) (_ *Qwe
 			return nil, err
 		}
 	}
+	m.rowLimit = qwen4PrefillRowCap
+	if opts.PrefillRowLimit > 0 {
+		m.rowLimit = opts.PrefillRowLimit
+	}
 	chunk := opts.PrefillChunk
 	if chunk <= 0 {
 		chunk = defaultPrefillChunk
 	}
-	chunk = min(chunk, maxPrefillChunk, m.blocks*m.blockSize)
+	chunk = min(chunk, m.prefillRowLimit(), maxPrefillChunk, m.blocks*m.blockSize)
+	if chunk <= 0 {
+		return nil, fmt.Errorf("gpu: qwen4exp prefill chunk %d is not a row block", chunk)
+	}
 	m.device, err = hip.Open(0)
 	if err != nil {
 		return nil, err
@@ -268,6 +306,11 @@ func OpenQwen4(reader *gguf.Reader, model *qwen4exp.Model, opts Options) (_ *Qwe
 	m.event, err = m.device.NewEvent()
 	if err != nil {
 		return nil, err
+	}
+	for slot := range m.prefillEvents {
+		if m.prefillEvents[slot], err = m.device.NewEvent(); err != nil {
+			return nil, err
+		}
 	}
 	if err := m.uploadWeights(weights, largestPacked); err != nil {
 		return nil, err
@@ -657,6 +700,12 @@ func (m *Qwen4Model) Close() error {
 	m.packedHCDown = nil
 	if m.event != nil {
 		err = errors.Join(err, m.event.Close())
+	}
+	for slot := range m.prefillEvents {
+		if m.prefillEvents[slot] != nil {
+			err = errors.Join(err, m.prefillEvents[slot].Close())
+			m.prefillEvents[slot] = nil
+		}
 	}
 	if m.stream != nil {
 		err = errors.Join(err, m.stream.Close())

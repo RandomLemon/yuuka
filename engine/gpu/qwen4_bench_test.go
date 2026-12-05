@@ -121,7 +121,7 @@ func dumpQwen4MoELayerSnapshot(
 	gatePath, gateTile := hip.SelectMoEPrefillPath(gateW.dtype, r64, u, e, h, f, r.model.opts.ForceMoEQ8)
 	downPath, downTile := hip.SelectMoEPrefillPath(downW.dtype, r64, u, e, f, h, r.model.opts.ForceMoEQ8)
 	path := gatePath
-	if gatePath != downPath || r64 <= maxSpecDraft {
+	if gatePath != downPath || r.model.opts.ForceMoEF32Grouped {
 		path = hip.MoEPrefillF32Grouped
 	}
 	if path == hip.MoEPrefillF32Grouped || pf.moeQ8 == nil || pf.moeDS == nil {
@@ -136,15 +136,14 @@ func dumpQwen4MoELayerSnapshot(
 	}
 	prevDiag := r.model.moeDiag
 	r.model.moeDiag = &qwen4MoEDiag{dumpLayer: layerIdx, dumpActive: true}
-	plan, err := r.model.buildPrefillPlan(r.session, rows, prefillLastLogit)
+	plan, err := r.model.buildPrefillPlan(r.session, rows, prefillLastLogit, 0)
 	r.model.moeDiag = prevDiag
 	require(err)
 	defer func() { require(plan.Close()) }()
 
 	chunkTokens := tokens[prefix : prefix+rows]
-	_, err = r.session.stagePLEBatch(chunkTokens)
+	_, err = r.session.stageChunk(chunkTokens, 0, nil)
 	require(err)
-	require(r.model.device.UploadInt32(r.model.prefill.tokens, chunkTokens))
 	require(plan.Execute(r.model.stream, 0, uint32(r.session.position), true, r.model.event))
 	require(r.model.event.Wait())
 
@@ -302,15 +301,14 @@ func capturePerLayerMoECounts(b *testing.B, r *Qwen4Runtime, tokens []int32, pre
 	}
 	prevDiag := r.model.moeDiag
 	r.model.moeDiag = &qwen4MoEDiag{countsDst: countsBuf}
-	plan, err := r.model.buildPrefillPlan(r.session, rows, prefillLastLogit)
+	plan, err := r.model.buildPrefillPlan(r.session, rows, prefillLastLogit, 0)
 	r.model.moeDiag = prevDiag
 	require(err)
 	defer func() { require(plan.Close()) }()
 
 	chunkTokens := tokens[prefix : prefix+rows]
-	_, err = r.session.stagePLEBatch(chunkTokens)
+	_, err = r.session.stageChunk(chunkTokens, 0, nil)
 	require(err)
-	require(r.model.device.UploadInt32(r.model.prefill.tokens, chunkTokens))
 	require(plan.Execute(r.model.stream, 0, uint32(r.session.position), true, r.model.event))
 	require(r.model.event.Wait())
 
@@ -368,7 +366,7 @@ func BenchmarkRealQwen4QSAUnion(b *testing.B) {
 		require(err)
 	}
 	r, err := NewQwen4RuntimeWithOptions(reader, model, needTokens+64,
-		Options{PrefillChunk: rows, TraceQSASelection: true})
+		Options{PrefillChunk: rows, PrefillRowLimit: rows, TraceQSASelection: true})
 	require(err)
 	defer func() { require(r.Close()) }()
 
@@ -498,7 +496,7 @@ func BenchmarkRealQwen4GPUAttribution(b *testing.B) {
 		require(err)
 	}
 
-	opts := Options{PrefillChunk: chunk}
+	opts := Options{PrefillChunk: chunk, PrefillRowLimit: chunk}
 	if os.Getenv("YUUKA_QWEN4_HC_NORM_BF16") == "1" {
 		opts.HCNormBF16 = true
 	}
@@ -732,7 +730,7 @@ func BenchmarkRealQwen4GPUAttribution(b *testing.B) {
 	b.StartTimer()
 	for range b.N {
 		for _, prefix := range prefixes {
-			for _, rows := range rowsForPrefix(prefix) {
+			for rowIdx, rows := range rowsForPrefix(prefix) {
 				input := tokens[prefix : prefix+rows]
 				resetPrefix(prefix)
 				warm, err := r.Forward(input)
@@ -755,7 +753,7 @@ func BenchmarkRealQwen4GPUAttribution(b *testing.B) {
 					label = fmt.Sprintf("%s_at_%d", label, prefix)
 				}
 				logProfile(label, rows, ops, r.session.prefillPlans[rows], wall, perLayerCounts)
-				if rows == defaultChunk && customRows == "" {
+				if rowIdx == len(rowsForPrefix(prefix))-1 {
 					start = time.Now()
 					ops, err = r.ProfileStep(next)
 					require(err)

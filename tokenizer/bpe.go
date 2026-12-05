@@ -39,6 +39,8 @@ type Tokenizer struct {
 	addSpacePrefix bool
 	addBOS         bool
 	addEOS         bool
+	ignoreMerges   bool
+	qwen4Chat      bool
 }
 
 type special struct {
@@ -73,6 +75,9 @@ func NewFromGGUF(r *gguf.Reader) (*Tokenizer, error) {
 	if !spm {
 		switch pre {
 		case "qwen35", "qwen2":
+		case "qwen4":
+			// Qwen4 keeps the Qwen3.5 pre-tokenizer and additionally emits a
+			// whole pre-token when the vocabulary has it.
 		default:
 			return nil, fmt.Errorf("%w: tokenizer pre-tokenizer %q", ErrUnsupported, pre)
 		}
@@ -98,6 +103,7 @@ func NewFromGGUF(r *gguf.Reader) (*Tokenizer, error) {
 		pre:            pre,
 		byteIDs:        [256]int32{},
 		byteOfID:       make(map[int32]byte, 256),
+		ignoreMerges:   pre == "qwen4",
 		spm:            spm,
 		addSpacePrefix: spm,
 		eos:            -1,
@@ -191,6 +197,7 @@ func NewFromGGUF(r *gguf.Reader) (*Tokenizer, error) {
 			return nil, fmt.Errorf("tokenizer.chat_template: %w", err)
 		}
 		t.template = text
+		t.qwen4Chat = t.pre == "qwen4" && strings.Contains(text, "Reasoning effort is set to ")
 	}
 	if value, ok := r.MetadataValue("tokenizer.ggml.scores"); ok {
 		scores, err := value.AsFloats()
@@ -381,6 +388,12 @@ func (t *Tokenizer) encodeOrdinary(text string, out *[]int32) error {
 		return t.encodeSPM(text, out)
 	}
 	for _, piece := range t.preTokenize(text) {
+		if t.ignoreMerges {
+			if id, ok := t.ids[t.byteEncode(piece)]; ok {
+				*out = append(*out, id)
+				continue
+			}
+		}
 		ids, err := t.bpe(piece)
 		if err != nil {
 			return err
@@ -420,6 +433,17 @@ func (t *Tokenizer) bpe(piece string) ([]int32, error) {
 		ids[i] = id
 	}
 	return ids, nil
+}
+
+// byteEncode maps raw UTF-8 bytes to the byte-level alphabet the vocabulary
+// uses, so a whole pre-token can be looked up before any merge is applied.
+func (t *Tokenizer) byteEncode(piece string) string {
+	var b strings.Builder
+	b.Grow(len(piece))
+	for i := range len(piece) {
+		b.WriteRune(t.byteRune[piece[i]])
+	}
+	return b.String()
 }
 
 // DecodeToken converts one token ID to its text piece. Unlike Decode, it does

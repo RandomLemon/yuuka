@@ -2,10 +2,12 @@ package tokenizer
 
 import (
 	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/gguf"
+	"github.com/yuuka-ai/yuuka/tests/fixture"
 )
 
 func openTestTokenizer(t *testing.T) *Tokenizer {
@@ -24,6 +26,80 @@ func openTestTokenizer(t *testing.T) *Tokenizer {
 		t.Fatal(err)
 	}
 	return tok
+}
+
+// openQwen4TestTokenizer builds the byte-level qwen4 fixture vocabulary.
+func openQwen4TestTokenizer(t *testing.T) *Tokenizer {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "tokenizer.gguf")
+	if err := fixture.WriteTinyQwen4Tokenizer(path); err != nil {
+		t.Fatal(err)
+	}
+	r, err := gguf.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	tok, err := NewFromGGUF(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tok
+}
+
+func TestQwen4IgnoreMerges(t *testing.T) {
+	tok := openQwen4TestTokenizer(t)
+	if tok.pre != "qwen4" || !tok.ignoreMerges {
+		t.Fatalf("qwen4 fixture built pre %q with ignore_merges %t", tok.pre, tok.ignoreMerges)
+	}
+	// The whole pre-token is a vocabulary entry, so no merge is required.
+	if got, err := tok.Encode(" hello"); err != nil || !reflect.DeepEqual(got, []int32{256}) {
+		t.Fatalf("Encode(%q) = %v, %v; want [256]", " hello", got, err)
+	}
+	// Without the whole-piece lookup the same text falls back to byte tokens.
+	tok.ignoreMerges = false
+	want := []int32{32, 'h', 'e', 'l', 'l', 'o'}
+	if got, err := tok.Encode(" hello"); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("Encode(%q) without ignore_merges = %v, %v; want %v", " hello", got, err, want)
+	}
+}
+
+func TestEncodeQwen4Golden(t *testing.T) {
+	path := os.Getenv("YUUKA_TEST_QWEN4_MODEL")
+	if path == "" {
+		t.Skip("YUUKA_TEST_QWEN4_MODEL is not set")
+	}
+	r, err := gguf.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	tok, err := NewFromGGUF(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tok.pre != "qwen4" {
+		t.Skipf("model uses the %q pre-tokenizer", tok.pre)
+	}
+	for _, tc := range []struct {
+		text string
+		want []int32
+	}{
+		{"Hello world", []int32{9419, 1814}},
+		{"It's 2026, isn't it?", []int32{2064, 579, 220, 17, 15, 17, 21, 11, 4290, 914, 424, 30}},
+		{"你好世界 12345", []int32{109266, 96748, 220, 16, 17, 18, 19, 20}},
+		{"  leading spaces and  multiple", []int32{220, 6187, 12258, 321, 220, 5081}},
+		{"a\nb\n\nc", []int32{64, 198, 65, 271, 66}},
+		{"<|im_start|>user\nhi<|im_end|>", []int32{248045, 846, 198, 5834, 248046}},
+	} {
+		got, err := tok.Encode(tc.text)
+		if err != nil {
+			t.Fatalf("Encode(%q): %v", tc.text, err)
+		}
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Fatalf("Encode(%q) = %v, want %v", tc.text, got, tc.want)
+		}
+	}
 }
 
 func TestEncodeGolden(t *testing.T) {

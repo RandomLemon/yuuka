@@ -1333,6 +1333,65 @@ func (p *Plan) AddLMHeadAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, out *
 	return p.add(op)
 }
 
+// MaxLMHeadWSRows is the row-block cap of the weight-staged multi-row
+// streaming kernel. It bounds one prefill submission, not a 16-row group.
+const MaxLMHeadWSRows = 512
+
+// AddLMHeadWSAt appends the weight-staged multi-row streaming head: out[rows,
+// nOut] = W * x[rows, nIn] for 1..MaxLMHeadWSRows rows. Each 16-row group of the
+// output is bitwise equal to one AddLMHeadAt submission over that row slice,
+// but the packed weights are decoded once for the whole submission instead of
+// once per 16-row group. The shape rules are those of AddLMHeadAt.
+func (p *Plan) AddLMHeadWSAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, out *Buffer, outOff uint64, nIn, nOut, rows int64, dtype tensor.DType) error {
+	if nIn <= 0 || nOut <= 0 {
+		return errors.New("hip: LM head ws dimensions must be positive")
+	}
+	if rows <= 0 || rows > MaxLMHeadWSRows {
+		return fmt.Errorf("hip: LM head ws row block %d is outside 1..%d", rows, MaxLMHeadWSRows)
+	}
+	if align := streamWidthAlignment(dtype); nIn%align != 0 {
+		return fmt.Errorf("hip: LM head ws input width %d is not a multiple of %d", nIn, align)
+	}
+	if wOff%16 != 0 || xOff%16 != 0 || outOff%16 != 0 {
+		return fmt.Errorf("hip: LM head ws offset w=%d x=%d out=%d is not 16-byte aligned",
+			wOff, xOff, outOff)
+	}
+	if err := checkGemvDType(dtype, nIn); err != nil {
+		return err
+	}
+	if err := p.check(w, x, out); err != nil {
+		return err
+	}
+	rowBytes, err := dtype.RowBytes(nIn)
+	if err != nil {
+		return fmt.Errorf("hip: LM head ws shape: %w", err)
+	}
+	if wOff > w.bytes || int64(rowBytes)*nOut > int64(w.bytes-wOff) {
+		return fmt.Errorf("hip: LM head ws weight buffer holds %d bytes, want %d",
+			w.bytes-wOff, int64(rowBytes)*nOut)
+	}
+	if xOff > x.bytes || rows*nIn*4 > int64(x.bytes-xOff) {
+		return fmt.Errorf("hip: LM head ws activation buffer holds %d bytes, want %d",
+			x.bytes-xOff, rows*nIn*4)
+	}
+	if outOff > out.bytes || rows*nOut*4 > int64(out.bytes-outOff) {
+		return fmt.Errorf("hip: LM head ws output buffer holds %d bytes, want %d",
+			out.bytes-outOff, rows*nOut*4)
+	}
+	op := C.yuuka_op{code: C.YUUKA_OP_LM_HEAD_WS}
+	op.buf[0] = w.ptr
+	op.buf[1] = x.ptr
+	op.buf[2] = out.ptr
+	op.off[0] = C.uint64_t(wOff)
+	op.off[1] = C.uint64_t(xOff)
+	op.off[2] = C.uint64_t(outOff)
+	op.n[0] = C.uint64_t(nIn)
+	op.n[1] = C.uint64_t(nOut)
+	op.n[2] = C.uint64_t(rows)
+	op.u[0] = C.uint32_t(dtype)
+	return p.add(op)
+}
+
 // AddGemvQ8_1At appends an int8 decode matvec: out = W * x with x already
 // quantized to Q8_1 by AddQuantizeQ8_1At, which writes qs (the int8 digits) and
 // ds (the float2 block scales). Only one row is served: speculative verification
@@ -1781,6 +1840,42 @@ func (p *Plan) AddMoEGateUpGroupedCompact(norm, gateExps, upExps, counts, assign
 	return p.addMoEGateUpGrouped(norm, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut, offsets, hidden, ffn, rows, experts, used, dtype)
 }
 
+// AddMoEGateUpGroupedWSCompact consumes the compact assignments from
+// AddMoERouteCompact and runs the typed grouped gate/up kernels, whose span
+// decode is instantiated for the launch dtype. The outputs are bitwise equal to
+// AddMoEGateUpGroupedCompact for the same assignments.
+func (p *Plan) AddMoEGateUpGroupedWSCompact(norm, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut, offsets *Buffer, hidden, ffn, rows, experts, used int64, dtype tensor.DType) error {
+	if err := p.check(offsets); err != nil {
+		return err
+	}
+	if hidden <= 0 || ffn <= 0 || rows <= 0 || experts <= 0 || used <= 0 || used > experts {
+		return errors.New("hip: invalid MoE gate/up ws dimensions")
+	}
+	if err := checkMoEDType(dtype, hidden); err != nil {
+		return err
+	}
+	if err := p.check(norm, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut); err != nil {
+		return err
+	}
+	op := C.yuuka_op{code: C.YUUKA_OP_MOE_GATE_UP_GROUPED_WS}
+	op.buf[0] = norm.ptr
+	op.buf[1] = gateExps.ptr
+	op.buf[2] = upExps.ptr
+	op.buf[3] = counts.ptr
+	op.buf[4] = assignRows.ptr
+	op.buf[5] = assignSlots.ptr
+	op.buf[6] = gateOut.ptr
+	op.buf[7] = upOut.ptr
+	op.buf[8] = offsets.ptr
+	op.n[0] = C.uint64_t(hidden)
+	op.n[1] = C.uint64_t(ffn)
+	op.n[2] = C.uint64_t(rows)
+	op.n[3] = C.uint64_t(experts)
+	op.n[4] = C.uint64_t(used)
+	op.u[0] = C.uint32_t(dtype)
+	return p.add(op)
+}
+
 func (p *Plan) addMoEGateUpGrouped(norm, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut *Buffer, offsets *Buffer, hidden, ffn, rows, experts, used int64, dtype tensor.DType) error {
 	if hidden <= 0 || ffn <= 0 || rows <= 0 || experts <= 0 || used <= 0 || used > experts {
 		return errors.New("hip: invalid MoE gate/up dimensions")
@@ -1824,6 +1919,39 @@ func (p *Plan) AddMoEDownGroupedCompact(act, downExps, counts, assignRows, assig
 		return err
 	}
 	return p.addMoEDownGrouped(act, downExps, counts, assignRows, assignSlots, out, offsets, ffn, hidden, rows, experts, used, dtype)
+}
+
+// AddMoEDownGroupedWSCompact consumes the compact assignments from
+// AddMoERouteCompact and runs the typed grouped down kernel. The output is
+// bitwise equal to AddMoEDownGroupedCompact for the same assignments.
+func (p *Plan) AddMoEDownGroupedWSCompact(act, downExps, counts, assignRows, assignSlots, out, offsets *Buffer, ffn, hidden, rows, experts, used int64, dtype tensor.DType) error {
+	if err := p.check(offsets); err != nil {
+		return err
+	}
+	if ffn <= 0 || hidden <= 0 || rows <= 0 || experts <= 0 || used <= 0 || used > experts {
+		return errors.New("hip: invalid MoE down ws dimensions")
+	}
+	if err := checkMoEDType(dtype, ffn); err != nil {
+		return err
+	}
+	if err := p.check(act, downExps, counts, assignRows, assignSlots, out); err != nil {
+		return err
+	}
+	op := C.yuuka_op{code: C.YUUKA_OP_MOE_DOWN_GROUPED_WS}
+	op.buf[0] = act.ptr
+	op.buf[1] = downExps.ptr
+	op.buf[2] = counts.ptr
+	op.buf[3] = assignRows.ptr
+	op.buf[4] = assignSlots.ptr
+	op.buf[5] = out.ptr
+	op.buf[6] = offsets.ptr
+	op.n[0] = C.uint64_t(ffn)
+	op.n[1] = C.uint64_t(hidden)
+	op.n[2] = C.uint64_t(rows)
+	op.n[3] = C.uint64_t(experts)
+	op.n[4] = C.uint64_t(used)
+	op.u[0] = C.uint32_t(dtype)
+	return p.add(op)
 }
 
 func (p *Plan) addMoEDownGrouped(act, downExps, counts, assignRows, assignSlots, out *Buffer, offsets *Buffer, ffn, hidden, rows, experts, used int64, dtype tensor.DType) error {

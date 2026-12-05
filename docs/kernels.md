@@ -159,17 +159,40 @@ and recurrent projections `2560 → 6144/10240/12288` and `6144 → 2560`
 at 64–1024 rows. The 10240- and 12288-output Q6_K cells use channel
 swizzling. Partial row tiles are masked.
 
-The qwen4exp planner uses narrow FP32-activation BF16 GEMM for `N < 64`
-above 16 rows, and the BF16 BLAS route for `N >= 64` from 32 rows.
-Aligned outputs between 8 and 60 channels divisible by four reuse each
-activation vector across four channels. The wave evaluates four rows
-at a time and preserves the per-output FP32 accumulation and reduction
-order. Four-channel HC inject uses its dedicated projection for the
-aligned full-row shape.
-On gfx1151 it uses native BF16 WMMA when K and N are multiples of 64
-and both operands are 16-byte aligned. Narrow outputs can split a deep
-K from 128 rows and reduce the FP32 partials in fixed order. This
-uses only the writable scratch span declared by the plan. Qwen4 reserves
+The `qwen4exp` prefill planner submits at most `qwen4PrefillRowCap` rows per
+chunk, which is 128 on gfx1151. Two tiers sit above the 16-row streaming
+matvec family:
+
+- **Tier 1 (default)** keeps the arithmetic of the 16-row submission. Dense
+  projections take the weight-staged multi-row streaming form
+  (`YUUKA_OP_LM_HEAD_WS`, bitwise equal to `ceil(rows/16)` submissions of the
+  16-row form) where the measured sweep puts it ahead, and the row-blocked
+  streaming or batched GEMV route otherwise. The shared expert stays on
+  separate gate/up and down projections, the router always takes the
+  row-blocked GEMV, and the routed experts take the typed grouped kernels
+  (`YUUKA_OP_MOE_GATE_UP_GROUPED_WS`, `YUUKA_OP_MOE_DOWN_GROUPED_WS`), which
+  decode the same digits as the grouped kernels and are bitwise equal to them.
+  The hyper-connection fusion stays off because it stages BF16 operands.
+- **Tier 2 (`Options.PrefillFastNumerics`)** takes the quantized multi-row
+  routes: int8 WMMA for the packed projections, BF16 rocBLAS for the BF16
+  weights, the fused SwiGLU gate/up pair for the shared expert, the fused
+  hyper-connection mix, and the int8 WMMA assignment tiles for the routed
+  experts. Those routes drift from the FP32 reference on the qwen4exp
+  checkpoints: measured relative logit RMS is 0.12-0.17 against 2e-5 at or
+  below 16 rows, which moves greedy tokens. They are accepted only by the
+  diverse-criteria gate, never by the tier-1 parity gate.
+
+The row cap and both tiers are measured in
+[docs/benchmarks/qwen4_35b_a3b.md](benchmarks/qwen4_35b_a3b.md).
+The narrow FP32-activation BF16 GEMM tile keeps aligned outputs
+between 8 and 60 channels divisible by four reusing each activation vector
+across four channels. The wave evaluates four rows at a time and preserves the
+per-output FP32 accumulation and reduction order. Four-channel HC inject uses
+its dedicated projection for the aligned full-row shape.
+On gfx1151 the BF16 prefill GEMM uses native BF16 WMMA when K and N are
+multiples of 64 and both operands are 16-byte aligned. Narrow outputs can split
+a deep K from 128 rows and reduce the FP32 partials in fixed order. This uses
+only the writable scratch span declared by the plan. Qwen4 reserves
 its existing BLAS scratch buffer for this purpose. Projections of the
 same input and dtype share one activation cast. The MoE router keeps FP32
 activations. Dense IQ4_NL and IQ4_XS use MMQ from 64 rows when `N >= 64`
@@ -182,7 +205,8 @@ For 17–31 rows, the aligned gfx1151 FP32-input WMMA path for the
 It loads the original BF16 weights, converts the inputs and weights to FP16
 with round-to-nearest-even, and retains the original sequence of K16 WMMA
 accumulations into FP32. Misaligned inputs or weights use the staged WMMA
-tile.
+tile. The qwen4exp row cap above keeps prefill below this row count, so the
+route stays unselected there and serves the other architectures.
 
 The native gfx1151 packed HC-down route uses the existing GEMM descriptor with
 the `BF16_HC_PACKED` path. The path accepts BF16 weights for the 10240-by-320
@@ -204,11 +228,13 @@ Both input layouts use the same device buffers and scratch reservation.
 `qwen4exp` selects this route at model open when it can use BF16 HC fusion
 on a native gfx1151 build, its prefill capacity is at least 32 rows, and the
 UMA admission budget fits one packed copy of every eligible down weight plus
-the upload staging span. If the packed budget fails, the default selection
-checks admission with the original weights. Allocation and transfer errors
-are returned. The packing layout is `[output/64][input/16][2][64][8]` in
-little-endian BF16. The original weights serve decode, prefill below 32 rows,
-and projections outside the packed shape.
+the upload staging span. The row cap keeps the capacity below that minimum, so
+the route is currently never selected and `Options.PackedHCDown` fails with the
+missing-capacity diagnostic instead of enabling it. If the packed budget fails,
+the default selection checks admission with the original weights. Allocation
+and transfer errors are returned. The packing layout is
+`[output/64][input/16][2][64][8]` in little-endian BF16. The original weights
+serve decode, prefill below 32 rows, and projections outside the packed shape.
 
 `Options.DisablePackedHCDown` keeps the original layout at model open.
 `Options.PackedHCDown` requires the packed route and errors if eligibility or

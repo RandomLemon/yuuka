@@ -14,6 +14,8 @@ const Architecture = "qwen4exp"
 const metadataPrefix = Architecture + "."
 
 // Config describes the validated dimensions and topology of a qwen4exp model.
+// BlockCount counts the executed text-trunk layers only; a trailing MTP draft
+// block is validated from metadata but never bound to a layer.
 type Config struct {
 	BlockCount, ContextLength, HiddenSize, VocabSize int64
 	HeadCount, KVHeadCount, HeadDim                  int64
@@ -29,6 +31,14 @@ type Config struct {
 	ExpertFFNSize, SharedFFNSize                     int64
 	HCCount, HCLowRank                               int64
 	PLE                                              PLEConfig
+	// TotalBlockCount is the GGUF block_count, which may include the MTP draft
+	// block. NextNPredictLayers is its nextn_predict_layers value, and
+	// MTPCompressRatio is the sparse compression ratio of the first MTP block,
+	// or zero when the file has none. LoadConfig leaves TotalBlockCount at zero
+	// for manually constructed configurations.
+	TotalBlockCount    int64
+	NextNPredictLayers int64
+	MTPCompressRatio   int64
 
 	hcWidth, queryWidth, kvWidth, indexerWidth, convWidth int64
 }
@@ -65,7 +75,7 @@ func loadConfig(md map[string]gguf.Value) (*Config, error) {
 		dst *int64
 		min int64
 	}{
-		{"block_count", &c.BlockCount, 1},
+		{"block_count", &c.TotalBlockCount, 1},
 		{"context_length", &c.ContextLength, 1},
 		{"embedding_length", &c.HiddenSize, 1},
 		{"attention.head_count", &c.HeadCount, 1},
@@ -101,6 +111,20 @@ func loadConfig(md map[string]gguf.Value) (*Config, error) {
 		}
 		*field.dst = n
 	}
+	if key := metadataPrefix + "nextn_predict_layers"; hasMetadata(md, key) {
+		n, err := readMetadata(md, key, gguf.Value.AsInt)
+		if err != nil {
+			return nil, err
+		}
+		if n < 0 || n > 1 {
+			return nil, fmt.Errorf("%w: %s is %d, want 0 or 1", gguf.ErrInvalidModel, key, n)
+		}
+		c.NextNPredictLayers = n
+	}
+	if c.BlockCount = c.TotalBlockCount - c.NextNPredictLayers; c.BlockCount <= 0 {
+		return nil, fmt.Errorf("%w: %s is %d with %d MTP layers, want at least one decoder layer",
+			gguf.ErrInvalidModel, metadataPrefix+"block_count", c.TotalBlockCount, c.NextNPredictLayers)
+	}
 	for _, field := range []struct {
 		key string
 		dst *float64
@@ -125,8 +149,20 @@ func loadConfig(md map[string]gguf.Value) (*Config, error) {
 	if valueDim != c.HeadDim {
 		return nil, fmt.Errorf("%w: attention.value_length %d differs from attention.key_length %d", gguf.ErrInvalidModel, valueDim, c.HeadDim)
 	}
-	if c.CompressRatios, err = readMetadata(md, metadataPrefix+"attention.compress_ratios", gguf.Value.AsInts); err != nil {
+	allRatios, err := readMetadata(md, metadataPrefix+"attention.compress_ratios", gguf.Value.AsInts)
+	if err != nil {
 		return nil, err
+	}
+	if int64(len(allRatios)) != c.TotalBlockCount {
+		return nil, fmt.Errorf("%w: %s has %d entries, want %d",
+			gguf.ErrInvalidModel, metadataPrefix+"attention.compress_ratios", len(allRatios), c.TotalBlockCount)
+	}
+	c.CompressRatios = allRatios[:c.BlockCount]
+	if c.NextNPredictLayers == 1 {
+		if c.MTPCompressRatio = allRatios[c.BlockCount]; c.MTPCompressRatio <= 0 || c.IndexerTopK%c.MTPCompressRatio != 0 {
+			return nil, fmt.Errorf("%w: %s[%d] = %d conflicts with the indexer top_k",
+				gguf.ErrInvalidModel, metadataPrefix+"attention.compress_ratios", c.BlockCount, c.MTPCompressRatio)
+		}
 	}
 	if key := metadataPrefix + "rope.dimension_sections"; hasMetadata(md, key) {
 		if c.RoPESections, err = readMetadata(md, key, gguf.Value.AsInts); err != nil {
@@ -295,6 +331,9 @@ func (c *Config) validate() error {
 		return fmt.Errorf("gated query or SSM convolution width overflows")
 	}
 	c.convWidth = 2*c.convWidth + c.SSMInnerSize
+	if c.convWidth > math.MaxInt64-c.SSMInnerSize || c.SSMTimeStepRank > math.MaxInt64/2 {
+		return fmt.Errorf("fused query/gate or beta/alpha width overflows")
+	}
 	return c.PLE.validate(c.BlockCount, c.HiddenSize)
 }
 

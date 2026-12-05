@@ -51,6 +51,7 @@ if(YUUKA_ENABLE_HIP)
         kernels/hip/gemm/wmma_gemm.hip
         kernels/hip/gemm/mmq_gemm.hip
         kernels/hip/gemm/lm_head.hip
+        kernels/hip/gemm/lm_head_ws.hip
         kernels/hip/gemv/gemv_row.hip
         kernels/hip/gemm/gemm_blas.hip
         kernels/hip/gemm/gemm_bf16_wmma.hip
@@ -190,6 +191,16 @@ if(YUUKA_ENABLE_HIP)
             hip_prefill_attention_recurrent
             PROPERTIES SKIP_RETURN_CODE 77
         )
+
+        add_executable(yuuka_hip_lm_head_ws_test tests/hip/lm_head_ws_test.cpp)
+        target_link_libraries(yuuka_hip_lm_head_ws_test PRIVATE yuuka_hip)
+        add_test(NAME hip_lm_head_ws_correctness COMMAND yuuka_hip_lm_head_ws_test)
+        set_tests_properties(hip_lm_head_ws_correctness PROPERTIES SKIP_RETURN_CODE 77)
+
+        add_executable(yuuka_hip_moe_grouped_ws_test tests/hip/moe_grouped_ws_test.cpp)
+        target_link_libraries(yuuka_hip_moe_grouped_ws_test PRIVATE yuuka_hip)
+        add_test(NAME hip_moe_grouped_ws_correctness COMMAND yuuka_hip_moe_grouped_ws_test)
+        set_tests_properties(hip_moe_grouped_ws_correctness PROPERTIES SKIP_RETURN_CODE 77)
 
         add_executable(yuuka_hip_paged_test tests/hip/paged_test.cpp)
         target_link_libraries(yuuka_hip_paged_test PRIVATE yuuka_hip)

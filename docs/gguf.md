@@ -180,6 +180,16 @@ Qwen templates with `preserve_thinking` retain historical assistant reasoning.
 Templates with `reasoning_effort` add the default `xhigh` system instruction
 when thinking is enabled.
 
+`tokenizer.ggml.pre=qwen4` uses the Qwen3.5 pre-tokenization regex and adds
+`ignore_merges`: a whole pre-token that exists in the vocabulary is emitted as
+one token, and BPE merges apply only when it does not. The Qwen4 chat template
+is rendered by the built-in Qwen path, not executed: it emits one unconditional
+leading system block with `Reasoning effort is set to <effort>.` where `effort`
+is `high` with thinking enabled and `off` without it, maps the `developer` role
+to `system`, and keeps every assistant turn's reasoning because the template
+defaults `preserve_thinking=true`. Its generation prompt is an open `<think>`
+block when thinking is enabled and a closed empty block otherwise.
+
 The tokenizer contract is:
 
 - tokenization is language-agnostic and includes byte fallback where the
@@ -241,6 +251,21 @@ mapping, including the per-layer embedding table. It decodes vectors and
 depthwise convolution tensors during load. The adapter reports
 packed backbone and embedding-table bytes plus F16 cache budgets for the main
 key/value cache and the compressed indexer keys.
+
+`qwen4exp.block_count` may include `qwen4exp.nextn_predict_layers`, which
+declares multi-token-prediction draft blocks after the text trunk. The adapter
+executes the first `block_count - nextn_predict_layers` layers, validates the
+draft block's compression ratio against `attention.indexer.top_k`, and does not
+bind, upload, or execute it; its tensors stay out of the backbone budget. At
+most one draft block is accepted.
+
+Two tensor layouts are accepted for the same logical projections. Converters
+that keep them separate store `hc_*_down` plus `hc_*_inject`, `attn_qkv` plus
+`attn_gate`, and `ssm_beta` plus `ssm_alpha`. Converters that pack them store
+`hc_*_down_inject`, `attn_qkv_gate`, and `ssm_beta_alpha`, whose rows are
+`[hc_*_down | hc_*_inject]`, `[attn_qkv | attn_gate]`, and
+`[ssm_beta | ssm_alpha]` in that order. A fused tensor is bound as zero-copy row
+views of the single packed matrix.
 
 In CPU execution, QSA stores main KV and compressed indexer keys in pages
 addressed by the same block table. The indexer stores F32 keys with F32 KV and

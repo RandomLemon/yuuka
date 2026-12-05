@@ -476,6 +476,29 @@ yuuka_status check_stream_matvec_shapes(const yuuka_op & op, uint64_t max_rows,
     return YUUKA_OK;
 }
 
+// validate_lm_head_ws_plan_op checks the weight-staged multi-row streaming
+// form. It accepts the same dtypes and K alignment as the 16-row streaming
+// head and bounds the submission at 512 rows, which is the widest chunk the
+// kernel stages.
+yuuka_status validate_lm_head_ws_plan_op(const yuuka_op & op) {
+    for (int i = 0; i < 3; ++i) {
+        if (op.buf[i] == nullptr) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "lm head ws buffer %d is null", i);
+        }
+    }
+    stream_matvec_sizes sizes;
+    yuuka_status status = check_stream_matvec_shapes(op, 512, &sizes);
+    if (status != YUUKA_OK) {
+        return status;
+    }
+    if (!buffer_range_ok(op.buf[0], op.off[0], sizes.weight_bytes) ||
+        !buffer_range_ok(op.buf[1], op.off[1], sizes.input_bytes) ||
+        !buffer_range_ok(op.buf[2], op.off[2], sizes.output_bytes)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "lm head ws buffer is too small");
+    }
+    return YUUKA_OK;
+}
+
 // validate_gemv_residual_plan_op checks the streaming matvec with the residual
 // epilogue: buf0 weights, buf1 x, buf2 out, buf3 residual. out may alias the
 // residual row, so both ranges are checked independently.
@@ -3180,6 +3203,31 @@ yuuka_status launch_lm_head_dispatch(yuuka_op const & op, hipStream_t stream) {
     return YUUKA_OK;
 }
 
+yuuka_status launch_lm_head_ws_dispatch(yuuka_op const & op, hipStream_t stream) {
+    auto * out = op_ptr<float>(op, 2);
+    const auto * x = op_ptr<const float>(op, 1);
+    const void * w = op_ptr<const void>(op, 0);
+    if (out == nullptr || x == nullptr || w == nullptr) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "lm head ws requires weights, x, and out");
+    }
+    const uint64_t n_in = op.n[0];
+    const uint64_t n_out = op.n[1];
+    const uint64_t rows = op.n[2];
+    if (n_in == 0 || n_out == 0 || rows == 0 || rows > 512 || !check_stream_width(n_in, op.u[0])) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "invalid lm head ws shape %llu -> %llu for %llu rows",
+                    static_cast<unsigned long long>(n_in),
+                    static_cast<unsigned long long>(n_out),
+                    static_cast<unsigned long long>(rows));
+    }
+    uint64_t row_bytes = 0;
+    if (!checked_row_bytes(n_in, op.u[0], &row_bytes)) {
+        return fail(YUUKA_ERR_UNSUPPORTED, "unsupported lm head ws dtype %u", op.u[0]);
+    }
+    yuuka::launch_lm_head_ws_f32out(out, x, w, n_in, n_out, rows, op.u[0], stream);
+    return YUUKA_OK;
+}
+
 yuuka_status launch_gemv_dispatch(yuuka_op const & op, hipStream_t stream) {
     auto * out = op_ptr<float>(op, 2);
     const auto * x = op_ptr<const float>(op, 1);
@@ -3284,6 +3332,13 @@ yuuka_status execute_op(yuuka_op const & op, int32_t token, uint32_t position,
         }
         case YUUKA_OP_LM_HEAD: {
             yuuka_status status = launch_lm_head_dispatch(op, stream);
+            if (status != YUUKA_OK) {
+                return status;
+            }
+            break;
+        }
+        case YUUKA_OP_LM_HEAD_WS: {
+            yuuka_status status = launch_lm_head_ws_dispatch(op, stream);
             if (status != YUUKA_OK) {
                 return status;
             }
@@ -3812,6 +3867,41 @@ yuuka_status execute_op(yuuka_op const & op, int32_t token, uint32_t position,
                 return fail(YUUKA_ERR_INVALID_ARGUMENT, "MoE down row size overflow");
             }
             yuuka::launch_moe_down_grouped(
+                op_ptr<const float>(op, 0), op_ptr<const void>(op, 1),
+                op_ptr<const int32_t>(op, 2), op_ptr<const int32_t>(op, 3),
+                op_ptr<const int32_t>(op, 4), op_ptr<float>(op, 5), rows,
+                experts, used, hidden, ffn, ffn_row_bytes, op.u[0], op_ptr<const int32_t>(op, 6), stream);
+            break;
+        }
+        case YUUKA_OP_MOE_GATE_UP_GROUPED_WS: {
+            const int hidden = int(op.n[0]);
+            const int ffn = int(op.n[1]);
+            const int rows = int(op.n[2]);
+            const int experts = int(op.n[3]);
+            const int used = int(op.n[4]);
+            uint64_t hidden_row_bytes = 0;
+            if (!moe_row_bytes(uint64_t(hidden), op.u[0], &hidden_row_bytes)) {
+                return fail(YUUKA_ERR_INVALID_ARGUMENT, "MoE gate/up ws row size overflow");
+            }
+            yuuka::launch_moe_gate_up_grouped_ws(
+                op_ptr<const float>(op, 0), op_ptr<const void>(op, 1),
+                op_ptr<const void>(op, 2), op_ptr<const int32_t>(op, 3),
+                op_ptr<const int32_t>(op, 4), op_ptr<const int32_t>(op, 5),
+                op_ptr<float>(op, 6), op_ptr<float>(op, 7), rows, experts,
+                used, hidden, ffn, hidden_row_bytes, op.u[0], op_ptr<const int32_t>(op, 8), stream);
+            break;
+        }
+        case YUUKA_OP_MOE_DOWN_GROUPED_WS: {
+            const int ffn = int(op.n[0]);
+            const int hidden = int(op.n[1]);
+            const int rows = int(op.n[2]);
+            const int experts = int(op.n[3]);
+            const int used = int(op.n[4]);
+            uint64_t ffn_row_bytes = 0;
+            if (!moe_row_bytes(uint64_t(ffn), op.u[0], &ffn_row_bytes)) {
+                return fail(YUUKA_ERR_INVALID_ARGUMENT, "MoE down ws row size overflow");
+            }
+            yuuka::launch_moe_down_grouped_ws(
                 op_ptr<const float>(op, 0), op_ptr<const void>(op, 1),
                 op_ptr<const int32_t>(op, 2), op_ptr<const int32_t>(op, 3),
                 op_ptr<const int32_t>(op, 4), op_ptr<float>(op, 5), rows,
@@ -4932,6 +5022,44 @@ YUUKA_API yuuka_status yuuka_lm_head(yuuka_stream * stream, yuuka_buffer * out,
     });
 }
 
+YUUKA_API yuuka_status yuuka_lm_head_ws(yuuka_stream * stream, yuuka_buffer * out,
+                        const yuuka_buffer * x, const yuuka_buffer * w,
+                        uint64_t n_in, uint64_t n_out, uint64_t rows,
+                        uint32_t dtype, yuuka_event * completion) {
+    return guard([&]() -> yuuka_status {
+        if (stream == nullptr || out == nullptr || x == nullptr || w == nullptr) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "null stream or buffer");
+        }
+        yuuka_op op{};
+        op.code = YUUKA_OP_LM_HEAD_WS;
+        op.buf[0] = const_cast<yuuka_buffer *>(w);
+        op.buf[1] = const_cast<yuuka_buffer *>(x);
+        op.buf[2] = out;
+        op.n[0] = n_in;
+        op.n[1] = n_out;
+        op.n[2] = rows;
+        op.u[0] = dtype;
+        yuuka_status status = validate_lm_head_ws_plan_op(op);
+        if (status != YUUKA_OK) {
+            return status;
+        }
+        yuuka::launch_lm_head_ws_f32out(static_cast<float *>(out->ptr),
+                                        static_cast<const float *>(x->ptr), w->ptr,
+                                        n_in, n_out, rows, dtype, stream->stream);
+        hipError_t err = hipGetLastError();
+        if (err != hipSuccess) {
+            return fail(YUUKA_ERR_DEVICE, "lm head ws launch: %s", hip_error(err));
+        }
+        if (completion != nullptr) {
+            err = hipEventRecord(completion->event, stream->stream);
+            if (err != hipSuccess) {
+                return fail(YUUKA_ERR_DEVICE, "hipEventRecord: %s", hip_error(err));
+            }
+        }
+        return YUUKA_OK;
+    });
+}
+
 YUUKA_API yuuka_status yuuka_cast_f32_to_f16(yuuka_stream * stream, yuuka_buffer * dst,
                         const yuuka_buffer * src, uint64_t n, yuuka_event * completion) {
     return guard([&]() -> yuuka_status {
@@ -5131,7 +5259,7 @@ YUUKA_API yuuka_status yuuka_plan_add(yuuka_plan * plan, const yuuka_op * op) {
         if (plan == nullptr || op == nullptr) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT, "plan or op is null");
         }
-        if (op->code < YUUKA_OP_GEMV || op->code > YUUKA_OP_HC_UP_READ_MIX) {
+        if (op->code < YUUKA_OP_GEMV || op->code > YUUKA_OP_MOE_DOWN_GROUPED_WS) {
             return fail(YUUKA_ERR_UNSUPPORTED, "unknown op code %u", op->code);
         }
         const bool packed_input = (op->flags & YUUKA_OP_FLAG_HC_PACKED_INPUT) != 0;
@@ -5201,6 +5329,9 @@ YUUKA_API yuuka_status yuuka_plan_add(yuuka_plan * plan, const yuuka_op * op) {
             case YUUKA_OP_LM_HEAD:
                 status = validate_lm_head_plan_op(*op);
                 break;
+            case YUUKA_OP_LM_HEAD_WS:
+                status = validate_lm_head_ws_plan_op(*op);
+                break;
             case YUUKA_OP_GEMV_Q8_1:
                 status = validate_gemv_i8_plan_op(*op);
                 break;
@@ -5244,6 +5375,12 @@ YUUKA_API yuuka_status yuuka_plan_add(yuuka_plan * plan, const yuuka_op * op) {
                 status = validate_moe_gate_up_plan_op(*op);
                 break;
             case YUUKA_OP_MOE_DOWN:
+                status = validate_moe_down_plan_op(*op);
+                break;
+            case YUUKA_OP_MOE_GATE_UP_GROUPED_WS:
+                status = validate_moe_gate_up_plan_op(*op);
+                break;
+            case YUUKA_OP_MOE_DOWN_GROUPED_WS:
                 status = validate_moe_down_plan_op(*op);
                 break;
             case YUUKA_OP_MOE_REDUCE_ADD:

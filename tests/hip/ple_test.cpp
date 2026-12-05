@@ -10,8 +10,9 @@ using yuuka_test::check;
 using yuuka_test::compare;
 using yuuka_test::Fixture;
 
-void dequant_and_gate(Fixture & f, int rows) {
-    constexpr int hidden = 2560, streams = 4, blocks = hidden / 32;
+void dequant_and_gate(Fixture & f, int rows, int hidden) {
+    const int blocks = hidden / 32;
+    constexpr int streams = 4;
     constexpr int digits[16] = {-127, -104, -83, -65, -49, -35, -22, -10,
                                 1, 13, 25, 38, 53, 69, 89, 113};
     const float nan = std::numeric_limits<float>::quiet_NaN();
@@ -86,8 +87,8 @@ void dequant_and_gate(Fixture & f, int rows) {
     compare("PLE signed gate", f.download<float>(out, gated.size()), gated, 1e-6f);
 }
 
-void conv(Fixture & f, uint32_t dtype) {
-    constexpr int width = 10240, kernel = 4, dilation = 3, rows = 19;
+void conv(Fixture & f, uint32_t dtype, int width) {
+    constexpr int kernel = 4, dilation = 3, rows = 19;
     constexpr int history_rows = (kernel - 1) * dilation;
     std::vector<float> initial(rows * width), gated(initial.size()), input(initial.size());
     std::vector<float> history(history_rows * width), weights(width * kernel);
@@ -187,10 +188,13 @@ int main() {
     try {
         Fixture f(device);
         f.init();
-        dequant_and_gate(f, 1);
-        dequant_and_gate(f, 17);
-        conv(f, YUUKA_DTYPE_F32);
-        conv(f, YUUKA_DTYPE_F16);
+        for (int hidden : {2560, 2048}) {
+            dequant_and_gate(f, 1, hidden);
+            dequant_and_gate(f, 17, hidden);
+        }
+        for (uint32_t dtype : {YUUKA_DTYPE_F32, YUUKA_DTYPE_F16}) {
+            for (int width : {10240, 8192}) conv(f, dtype, width);
+        }
         std::printf("PLE dequant, gate, convolution, and graph: pass\n");
     } catch (const std::exception & error) {
         std::fprintf(stderr, "%s\n", error.what());

@@ -32,6 +32,8 @@ type Qwen4Session struct {
 	pleRowIDs                []uint64
 	pleGatherScratch         []qwen4PLEGatherScratch
 	pleStageHost             []byte
+	pleStageHostAlt          []byte
+	plePrevStaged            [2][]int32
 	stateParts               []qwen4StatePart
 	stateBytes               int
 	buffers                  []*hip.Buffer
@@ -39,6 +41,7 @@ type Qwen4Session struct {
 	qsaSelTrace              []*hip.Buffer
 	plan, tracePlan          *hip.Plan
 	prefillPlans             map[int]*hip.Plan
+	prefillPlansAlt          map[int]*hip.Plan
 	prefillGen               uint64
 	logitsPlan               *hip.Plan
 	logitsRows               int

@@ -223,7 +223,7 @@ model output. A text-only comparison is insufficient.
 
 | Dimension | Values |
 | --- | --- |
-| Model | Qwen3.5-4B hybrid, Qwen3.6-35B-A3B MoE, Qwen3.8-Flash-Next, and tiny `qwen35`, `qwen35moe`, and `qwen4exp` fixtures |
+| Model | Qwen3.5-4B hybrid, Qwen3.6-35B-A3B MoE, Qwen3.8-Flash-Next, Qwen4-35B-A3B with a 40-layer text trunk plus one unexecuted MTP draft block, and tiny `qwen35`, `qwen35moe`, and `qwen4exp` fixtures |
 | Quantization | F16, BF16, Q8_0, Q6_K, Q5_K, Q4_K, Q5_0, Q4_0, Q2_0, IQ2_XXS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS |
 | KV format | F32, F16, Q8_0 |
 | Context | short, medium, maximum supported |

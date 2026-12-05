@@ -101,6 +101,74 @@ func TestLoadTiedOutput(t *testing.T) {
 	checkMapped(t, r, "token_embd.weight", m.Output)
 }
 
+func TestLoadTinyFusedMTP(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tiny-qwen4exp-fused-mtp.gguf")
+	if err := fixture.WriteTinyQwen4ExpFusedMTP(path); err != nil {
+		t.Fatal(err)
+	}
+	r := openModel(t, path)
+	m, err := Load(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := m.Config
+	if c.BlockCount != 3 || c.TotalBlockCount != 4 || c.NextNPredictLayers != 1 ||
+		c.MTPCompressRatio != 4 || len(c.CompressRatios) != 3 {
+		t.Fatalf("unexpected trunk split: %d of %d blocks, %d MTP layers, ratio %d, ratios %v",
+			c.BlockCount, c.TotalBlockCount, c.NextNPredictLayers, c.MTPCompressRatio, c.CompressRatios)
+	}
+	if len(m.Layers) != 3 || m.Layers[2].QSA == nil || m.Layers[0].Recurrent == nil || m.Layers[1].PLE == nil {
+		t.Fatal("unexpected trunk topology")
+	}
+	layer := m.Layers[0]
+	rec := layer.Recurrent
+	if layer.AttnHC.Down.Rows != c.HCLowRank || layer.AttnHC.Inject.Rows != c.HCCount ||
+		rec.QKV.Rows != c.convWidth || rec.Gate.Rows != c.SSMInnerSize ||
+		rec.Beta.Rows != c.SSMTimeStepRank || rec.Alpha.Rows != c.SSMTimeStepRank ||
+		rec.QKV.Cols != c.HiddenSize || rec.Beta.Cols != c.HiddenSize {
+		t.Fatalf("fused rows: down %d, inject %d, qkv %d, gate %d, beta %d, alpha %d",
+			layer.AttnHC.Down.Rows, layer.AttnHC.Inject.Rows, rec.QKV.Rows, rec.Gate.Rows,
+			rec.Beta.Rows, rec.Alpha.Rows)
+	}
+	checkView := func(name string, view tensor.Matrix, start, rows int64) {
+		t.Helper()
+		packed, err := r.TensorData(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rowBytes, err := view.DType.RowBytes(view.Cols)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := packed[uint64(start)*rowBytes : uint64(start+rows)*rowBytes]
+		if view.Rows != rows || len(view.Data) != len(want) || &view.Data[0] != &want[0] {
+			t.Fatalf("%s rows [%d,%d) do not alias the fused tensor", name, start, start+rows)
+		}
+	}
+	checkView("blk.0.hc_attn_down_inject.weight", layer.AttnHC.Down, 0, c.HCLowRank)
+	checkView("blk.0.hc_attn_down_inject.weight", layer.AttnHC.Inject, c.HCLowRank, c.HCCount)
+	checkView("blk.0.attn_qkv_gate.weight", rec.QKV, 0, c.convWidth)
+	checkView("blk.0.attn_qkv_gate.weight", rec.Gate, c.convWidth, c.SSMInnerSize)
+	checkView("blk.0.ssm_beta_alpha.weight", rec.Beta, 0, c.SSMTimeStepRank)
+	checkView("blk.0.ssm_beta_alpha.weight", rec.Alpha, c.SSMTimeStepRank, c.SSMTimeStepRank)
+
+	var total, trunk, mtp uint64
+	for _, info := range r.Tensors() {
+		total += info.Bytes
+		switch {
+		case info.Name == pleTableName:
+		case trunkTensor(info.Name, c.BlockCount):
+			trunk += info.Bytes
+		default:
+			mtp += info.Bytes
+		}
+	}
+	budget := m.MemorySummary()
+	if mtp == 0 || budget.BackboneBytes != trunk || budget.PLETableBytes != total-trunk-mtp {
+		t.Fatalf("budget %+v, want backbone %d with %d MTP bytes skipped", budget, trunk, mtp)
+	}
+}
+
 func TestLoadMissingTensors(t *testing.T) {
 	for _, name := range []string{pleTableName, "blk.0.ple_conv1d.weight", "blk.1.indexer.k_proj.weight", "blk.1.ffn_up_exps.weight"} {
 		t.Run(name, func(t *testing.T) {
@@ -185,24 +253,43 @@ func TestLoadRealQwen4ExpShards(t *testing.T) {
 			qsa++
 		}
 	}
-	if len(r.Tensors()) != 1224 || len(m.Layers) != 48 || qsa != 12 || m.Layers[1].PLE == nil {
-		t.Fatalf("unexpected model topology: %d tensors, %d layers, %d QSA layers",
-			len(r.Tensors()), len(m.Layers), qsa)
+	c := m.Config
+	wantTensors, wantLayers, wantQSA, wantRows := 1224, int64(48), 12, int64(320001536)
+	wantBackbone, wantKV, wantIndexerRatio, wantIndexer := uint64(0), uint64(24576), uint64(3072), 768.0
+	if c.NextNPredictLayers == 1 {
+		// The Qwen4 checkpoint carries one MTP draft block after a 40-layer trunk.
+		wantTensors, wantLayers, wantQSA, wantRows = 912, 40, 10, 160003584
+		wantBackbone, wantKV, wantIndexerRatio, wantIndexer = 23059436032, 20480, 2560, 640
 	}
-	pleInfo, ok := r.Tensor(pleTableName)
-	if !ok || pleInfo.Shard != 1 || m.PLETable.Rows != 320001536 || m.PLETable.DType != tensor.IQ4NL {
+	if len(r.Tensors()) != wantTensors || c.BlockCount != wantLayers ||
+		int64(len(m.Layers)) != wantLayers || int64(qsa) != int64(wantQSA) || m.Layers[1].PLE == nil {
+		t.Fatalf("unexpected model topology: %d tensors, %d of %d layers, %d QSA layers",
+			len(r.Tensors()), len(m.Layers), c.BlockCount, qsa)
+	}
+	if _, ok := r.Tensor(pleTableName); !ok || m.PLETable.Rows != wantRows || m.PLETable.DType != tensor.IQ4NL {
 		t.Fatalf("unexpected PLE table: shape [%d %d], dtype %s", m.PLETable.Cols, m.PLETable.Rows, m.PLETable.DType)
 	}
 	checkMapped(t, r, pleTableName, m.PLETable)
 	checkMapped(t, r, "output.weight", m.Output)
 	b := m.MemorySummary()
 	const gib = 1 << 30
-	if b.BackboneBytes < 51*gib || b.BackboneBytes >= 53*gib || b.PLETableBytes != 320001536*90 ||
-		b.KVF16BytesPerToken != 24576 || b.IndexerF16BytesByRatio[4] != 3072 ||
-		b.IndexerF16BytesPerToken != 768 {
+	pleRow, err := m.PLETable.DType.RowBytes(m.PLETable.Cols)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.PLETableBytes != uint64(wantRows)*pleRow || b.PLETableBytes != uint64(len(m.PLETable.Data)) ||
+		b.KVF16BytesPerToken != wantKV || b.IndexerF16BytesByRatio[4] != wantIndexerRatio ||
+		b.IndexerF16BytesPerToken != wantIndexer {
 		t.Fatalf("unexpected memory budget: %+v", b)
 	}
-	t.Logf("validated %d tensors, backbone %.3f GiB, mapped PLE table %.3f GiB, KV %d B/token, indexer %d B/4 tokens",
-		len(r.Tensors()), float64(b.BackboneBytes)/gib, float64(b.PLETableBytes)/gib,
-		b.KVF16BytesPerToken, b.IndexerF16BytesByRatio[4])
+	if wantBackbone == 0 {
+		if b.BackboneBytes < 51*gib || b.BackboneBytes >= 53*gib {
+			t.Fatalf("unexpected backbone bytes: %d", b.BackboneBytes)
+		}
+	} else if b.BackboneBytes != wantBackbone {
+		t.Fatalf("backbone bytes %d, want %d", b.BackboneBytes, wantBackbone)
+	}
+	t.Logf("validated %d tensors, trunk %d layers with %d MTP blocks, backbone %.3f GiB, mapped PLE table %.3f GiB, KV %d B/token, indexer %d B/4 tokens",
+		len(r.Tensors()), len(m.Layers), c.NextNPredictLayers, float64(b.BackboneBytes)/gib,
+		float64(b.PLETableBytes)/gib, b.KVF16BytesPerToken, b.IndexerF16BytesByRatio[4])
 }

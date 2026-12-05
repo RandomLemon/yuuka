@@ -540,8 +540,19 @@ int main() {
             check_fused_norm_inject(fixture, rows, 2560);
             check_fused_write_norm_inject(fixture, rows, 2560);
         }
-        check_fused_norm_inject(fixture, 73, 2564);
-        check_fused_write_norm_inject(fixture, 73, 2564);
+    check_fused_norm_inject(fixture, 73, 2564);
+    check_fused_write_norm_inject(fixture, 73, 2564);
+    // The Qwen4 target mixes four streams of a 2048-wide hidden state with a
+    // 256-wide low rank.
+    run_case(fixture, 19, false, 2048, 0);
+    run_case(fixture, 19, true, 2048, 0, 1);
+    check_norm_order(fixture, 2048);
+    for (int rows : {64, 73}) {
+        check_fused_norm_inject(fixture, rows, 2048);
+        check_fused_write_norm_inject(fixture, rows, 2048);
+    }
+    check_write_norm(fixture, 73, 2048, 0);
+    check_up_mix(fixture, 73, 2048, 256, 0);
     } catch (const std::exception & error) {
         std::fprintf(stderr, "%s\n", error.what());
         return 1;

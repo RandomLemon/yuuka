@@ -282,6 +282,119 @@ func TestQwen4GPUMatchesCPU(t *testing.T) {
 	}
 }
 
+func qwen4FusedMTPFixture(t *testing.T) (*gguf.Reader, *qwen4exp.Model) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "qwen4exp-fused-mtp.gguf")
+	qwen4OK(t, fixture.WriteTinyQwen4ExpFusedMTP(path))
+	return qwen4Load(t, path)
+}
+
+// TestQwen4FusedMTPDecodeMatchesCPU uploads the row views of the fused
+// projections and leaves the MTP draft block on the host.
+func TestQwen4FusedMTPDecodeMatchesCPU(t *testing.T) {
+	qwen4RequireHIP(t)
+	reader, model := qwen4FusedMTPFixture(t)
+	specs, err := qwen4Weights(reader, model, 16)
+	qwen4OK(t, err)
+	for _, name := range []string{"blk.0.hc_attn_down_inject.weight", "blk.0.attn_qkv_gate.weight", "blk.0.ssm_beta_alpha.weight"} {
+		if _, ok := reader.Tensor(name); !ok {
+			t.Fatalf("fixture lost the fused tensor %q", name)
+		}
+	}
+	for _, name := range []string{"blk.0.hc_attn_down.weight", "blk.0.attn_qkv.weight", "blk.0.ssm_beta.weight"} {
+		if _, ok := reader.Tensor(name); ok {
+			t.Fatalf("split tensor %q must not exist in the fused fixture", name)
+		}
+	}
+	injectUploaded := false
+	for _, spec := range specs {
+		switch spec.name {
+		case "blk.3.nextn.eh_proj.weight", "blk.3.attn_q.weight":
+			t.Fatalf("MTP tensor %q reached the device weight list", spec.name)
+		case "blk.0.hc_attn_inject.weight":
+			injectUploaded = true
+			inject := model.Layers[0].AttnHC.Inject
+			if spec.dtype != inject.DType || spec.bytes() != uint64(len(inject.Data)) {
+				t.Fatalf("inject upload is %d bytes of %s, want the %d-byte row view",
+					spec.bytes(), spec.dtype, len(inject.Data))
+			}
+		}
+	}
+	if !injectUploaded {
+		t.Fatal("the fused injection row view was not uploaded")
+	}
+	for _, tc := range []struct {
+		dtype tensor.DType
+		kv    memory.KVFormat
+		limit float64
+	}{{tensor.F32, memory.KVF32, 1e-3}, {tensor.F16, memory.KVF16, 5e-3}} {
+		t.Run(tc.dtype.String(), func(t *testing.T) {
+			cpu, err := qwen4exp.NewStateWithFormat(model.Config, 64, tc.kv)
+			qwen4OK(t, err)
+			gpu, err := NewQwen4RuntimeWithKVType(reader, model, 64, tc.dtype)
+			qwen4OK(t, err)
+			defer func() { qwen4OK(t, gpu.Close()) }()
+			tokens := qwen4Tokens(21)
+			want, wantLayers := qwen4CPUTrace(t, model, cpu, tokens)
+			got, layers, err := gpu.ForwardTrace(tokens)
+			qwen4OK(t, err)
+			if len(layers) != len(wantLayers) || len(layers) != len(model.Layers) {
+				t.Fatalf("trace has %d layers, want %d", len(layers), len(wantLayers))
+			}
+			for i := range layers {
+				t.Logf("layer %d max abs %.4g", i, qwen4Compare(t, layers[i], wantLayers[i], tc.limit))
+			}
+			t.Logf("logits max abs %.4g", qwen4Compare(t, got, want, tc.limit))
+			for i := range 8 {
+				next := qwen4Argmax(want)
+				if qwen4Argmax(got) != next {
+					t.Fatalf("greedy step %d differs: %d vs %d", i, qwen4Argmax(got), next)
+				}
+				got, err = gpu.Step(next)
+				qwen4OK(t, err)
+				want, err = model.Step(next, cpu)
+				qwen4OK(t, err)
+				qwen4Compare(t, got, want, tc.limit)
+			}
+		})
+	}
+}
+
+// TestQwen4FusedMTPPrefillMatchesCPU pins the prefill row cap and the
+// decoded-precision routes it selects.
+func TestQwen4FusedMTPPrefillMatchesCPU(t *testing.T) {
+	qwen4RequireHIP(t)
+	reader, model := qwen4FusedMTPFixture(t)
+	const capacity = 160
+	cpu, err := qwen4exp.NewStateWithFormat(model.Config, capacity, memory.KVF16)
+	qwen4OK(t, err)
+	gpu, err := NewQwen4RuntimeWithOptions(reader, model, capacity, Options{PrefillChunk: qwen4PrefillRowCap + 5})
+	qwen4OK(t, err)
+	defer func() { qwen4OK(t, gpu.Close()) }()
+	if got := gpu.PrefillChunk(); got != qwen4PrefillRowCap {
+		t.Fatalf("prefill chunk %d, want the %d-row cap", got, qwen4PrefillRowCap)
+	}
+	tokens := qwen4Tokens(21)
+	want, _ := qwen4CPUTrace(t, model, cpu, tokens)
+	got, err := gpu.Forward(tokens)
+	qwen4OK(t, err)
+	qwen4Compare(t, got, want, 5e-3)
+	planned := 0
+	for rows, plan := range gpu.session.prefillPlans {
+		if rows > qwen4PrefillRowCap {
+			t.Fatalf("%d-row plan exceeds the prefill cap", rows)
+		}
+		for _, op := range plan.Ops() {
+			if op.Code == hip.OpGemvBatch && op.N[1] == model.Config.HCCount {
+				planned++
+			}
+		}
+	}
+	if planned == 0 {
+		t.Fatal("no batched GEMV ran for the narrow injection projections")
+	}
+}
+
 func TestQwen4GPUGraphReplay(t *testing.T) {
 	qwen4RequireHIP(t)
 	reader, model := qwen4Fixture(t)
@@ -504,7 +617,9 @@ func TestQwen4GPUChunkedPrefillMatrix(t *testing.T) {
 	qwen4RequireHIP(t)
 	reader, model := qwen4Fixture(t)
 	const capacity = 80
-	prompt := qwen4Tokens(55)
+	// 72 tokens make the 64-row entry of the chunk matrix a real 64-row chunk
+	// followed by an 8-row tail.
+	prompt := qwen4Tokens(72)
 	for _, tc := range []struct {
 		dtype  tensor.DType
 		format memory.KVFormat
@@ -546,7 +661,7 @@ func TestQwen4GPUChunkedPrefillMatrix(t *testing.T) {
 					}
 				})
 			}
-			oldPlan := r.session.prefillPlans[len(prompt)]
+			oldPlan := r.session.prefillPlans[r.PrefillChunk()]
 			qwen4OK(t, r.SetPrefillChunk(1))
 			qwen4OK(t, r.session.Reset())
 			wantRows, err := r.PrefillLogits(prompt[:17])
@@ -554,10 +669,10 @@ func TestQwen4GPUChunkedPrefillMatrix(t *testing.T) {
 			if oldPlan == nil || r.session.prefillPlans != nil || r.MemoryUsage().PrefillBytes != 0 {
 				t.Fatal("resize did not release the multi-row workspace and invalidate cached plans")
 			}
-			qwen4OK(t, r.SetPrefillChunk(17))
+			qwen4OK(t, r.SetPrefillChunk(16))
 			work := r.model.specLogits
-			qwen4OK(t, r.SetPrefillChunk(64))
-			qwen4OK(t, r.SetPrefillChunk(17))
+			qwen4OK(t, r.SetPrefillChunk(8))
+			qwen4OK(t, r.SetPrefillChunk(16))
 			if work == nil || r.model.specLogits != work {
 				t.Fatal("multi-row resize replaced the reusable logits buffer")
 			}
@@ -582,13 +697,15 @@ func TestQwen4GPUChunkedPrefillMatrix(t *testing.T) {
 			if err := r.SetPrefillChunk(0); err == nil {
 				t.Fatal("accepted a zero-sized prefill chunk")
 			}
+			qwen4OK(t, r.SetPrefillChunk(1))
 			cur := r.MemoryUsage()
+			work = r.model.specLogits
 			// Exhaust the device budget without allocating device memory.
 			r.model.usage.TotalDeviceBytes = r.model.device.Info().TotalMemory
-			resizeErr := r.SetPrefillChunk(64)
+			resizeErr := r.SetPrefillChunk(16)
 			r.model.usage = cur
 			if resizeErr == nil || !strings.Contains(resizeErr.Error(), "UMA prefill resize denied") ||
-				r.PrefillChunk() != 17 || r.model.specLogits != work {
+				r.PrefillChunk() != 1 || r.model.specLogits != work {
 				t.Fatalf("prefill admission changed the active workspace: %v", resizeErr)
 			}
 		})
@@ -614,9 +731,9 @@ func TestQwen4GPUChunkedPrefillEvictionBoundary(t *testing.T) {
 		t.Fatal("top-1 differs after the first sparse eviction")
 	}
 	qwen4OK(t, r.session.Reset())
-	ops, err := r.ProfileChunk(tokens[:128], false)
+	ops, err := r.ProfileChunk(tokens[:16], false)
 	qwen4OK(t, err)
-	if len(ops) == 0 || r.session.Position() != 128 {
+	if len(ops) == 0 || r.session.Position() != 16 {
 		t.Fatalf("profile returned %d operations and advanced to %d", len(ops), r.session.Position())
 	}
 }
@@ -659,7 +776,7 @@ func TestQwen4PrefillHCMixedInject(t *testing.T) {
 		return buf
 	}
 	m := &Qwen4Model{
-		device: device, prefillBLAS: true,
+		device: device, prefillBLAS: true, opts: Options{PrefillFastNumerics: true},
 		config: &qwen4exp.Config{HiddenSize: hidden, HCCount: streams, HCLowRank: rank, RMSNormEps: 1e-6},
 		width:  qwen4Widths{hc: width},
 		weights: map[string]weight{
@@ -697,40 +814,57 @@ func TestQwen4PrefillHCMixedInject(t *testing.T) {
 }
 
 func TestSelectQwen4PrefillPath(t *testing.T) {
+	tier1 := &Qwen4Model{}
+	tier2 := &Qwen4Model{opts: Options{PrefillFastNumerics: true}}
+	blocked := &Qwen4Model{opts: Options{DisablePrefillDenseMultiRow: true}}
 	cases := []struct {
 		name          string
 		dtype         tensor.DType
 		rows, in, out int64
 		want          hip.PrefillPath
+		fast          hip.PrefillPath
 	}{
-		{"bf16 inject", tensor.BF16, 512, 10240, 4, hip.PrefillTile},
-		{"bf16 narrow 32", tensor.BF16, 17, 2560, 32, hip.PrefillTile},
-		{"bf16 recurrent gate", tensor.BF16, 512, 2560, 48, hip.PrefillTile},
-		{"bf16 down below BLAS", tensor.BF16, 17, 10240, 320, hip.PrefillWMMA},
-		{"bf16 down BLAS", tensor.BF16, 32, 10240, 320, hip.PrefillBLAS},
-		{"bf16 up irregular", tensor.BF16, 73, 320, 10240, hip.PrefillBLAS},
-		{"bf16 up 128", tensor.BF16, 128, 320, 10240, hip.PrefillBLAS},
-		{"bf16 up 512", tensor.BF16, 512, 320, 10240, hip.PrefillBLAS},
-		{"bf16 up 1024", tensor.BF16, 1024, 320, 10240, hip.PrefillBLAS},
-		{"bf16 indexer BLAS", tensor.BF16, 128, 2560, 512, hip.PrefillBLAS},
-		{"iq4nl short", tensor.IQ4NL, 16, 640, 2560, hip.PrefillStreaming},
-		{"iq4nl medium", tensor.IQ4NL, 64, 640, 2560, hip.PrefillMMQ},
-		{"iq4nl mmq 128", tensor.IQ4NL, 128, 640, 2560, hip.PrefillMMQ},
-		{"iq4nl mmq 512", tensor.IQ4NL, 512, 640, 2560, hip.PrefillMMQ},
-		{"iq4nl unaligned K", tensor.IQ4NL, 512, 672, 2560, hip.PrefillWMMA},
-		{"iq4xs short", tensor.IQ4XS, 16, 2560, 6144, hip.PrefillStreaming},
-		{"iq4xs medium", tensor.IQ4XS, 64, 2560, 6144, hip.PrefillMMQ},
-		{"iq4xs mmq boundary", tensor.IQ4XS, 128, 2560, 6144, hip.PrefillMMQ},
-		{"iq4xs mmq irregular", tensor.IQ4XS, 347, 2560, 640, hip.PrefillMMQ},
-		{"iq4xs mmq aligned", tensor.IQ4XS, 512, 2560, 6144, hip.PrefillMMQ},
+		{"bf16 inject", tensor.BF16, 512, 10240, 4, hip.PrefillBatchedGemv, hip.PrefillTile},
+		{"bf16 narrow 32", tensor.BF16, 17, 2560, 32, hip.PrefillBatchedGemv, hip.PrefillTile},
+		{"bf16 recurrent gate", tensor.BF16, 512, 2560, 48, hip.PrefillBatchedGemv, hip.PrefillTile},
+		{"bf16 down below BLAS", tensor.BF16, 17, 10240, 320, hip.PrefillBatchedGemv, hip.PrefillWMMA},
+		{"bf16 down BLAS", tensor.BF16, 32, 10240, 320, hip.PrefillBatchedGemv, hip.PrefillBLAS},
+		{"bf16 up irregular", tensor.BF16, 73, 320, 10240, hip.PrefillBatchedGemv, hip.PrefillBLAS},
+		{"bf16 up 128", tensor.BF16, 128, 320, 10240, hip.PrefillBatchedGemv, hip.PrefillBLAS},
+		{"bf16 up 512", tensor.BF16, 512, 320, 10240, hip.PrefillBatchedGemv, hip.PrefillBLAS},
+		{"bf16 up 1024", tensor.BF16, 1024, 320, 10240, hip.PrefillBatchedGemv, hip.PrefillBLAS},
+		{"bf16 indexer BLAS", tensor.BF16, 128, 2560, 512, hip.PrefillBatchedGemv, hip.PrefillBLAS},
+		{"iq4nl short", tensor.IQ4NL, 16, 640, 2560, hip.PrefillStreaming, hip.PrefillStreaming},
+		{"iq4nl medium", tensor.IQ4NL, 64, 640, 2560, hip.PrefillBatchedGemv, hip.PrefillMMQ},
+		{"iq4nl mmq 128", tensor.IQ4NL, 128, 640, 2560, hip.PrefillBatchedGemv, hip.PrefillMMQ},
+		{"iq4nl mmq 512", tensor.IQ4NL, 512, 640, 2560, hip.PrefillBatchedGemv, hip.PrefillMMQ},
+		{"iq4nl unaligned K", tensor.IQ4NL, 512, 672, 2560, hip.PrefillBatchedGemv, hip.PrefillWMMA},
+		{"iq4xs short", tensor.IQ4XS, 16, 2560, 6144, hip.PrefillStreaming, hip.PrefillStreaming},
+		{"iq4xs medium", tensor.IQ4XS, 64, 2560, 6144, hip.PrefillBatchedGemv, hip.PrefillMMQ},
+		{"iq4xs mmq boundary", tensor.IQ4XS, 128, 2560, 6144, hip.PrefillBatchedGemv, hip.PrefillMMQ},
+		{"iq4xs mmq irregular", tensor.IQ4XS, 347, 2560, 640, hip.PrefillBatchedGemv, hip.PrefillMMQ},
+		{"iq4xs mmq aligned", tensor.IQ4XS, 512, 2560, 6144, hip.PrefillBatchedGemv, hip.PrefillMMQ},
+		{"q8_0 qkv", tensor.Q8_0, 512, 2048, 12288, hip.PrefillBatchedGemv, hip.PrefillWMMA},
+		{"q8_0 shared expert gate", tensor.Q8_0, 512, 2048, 512, hip.PrefillBatchedGemv, hip.PrefillWMMA},
+		{"q4_k down", tensor.Q4_K, 512, 512, 2048, hip.PrefillStreamingWS, hip.PrefillMMQ},
+		{"q8_0 shared expert down", tensor.Q8_0, 512, 512, 2048, hip.PrefillStreamingWS, hip.PrefillWMMA},
+		{"q4_k rows above the WS cap", tensor.Q4_K, 1024, 2048, 8192, hip.PrefillBatchedGemv, hip.PrefillMMQ},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
-			if got := selectQwen4PrefillPath(test.dtype, test.rows, test.in, test.out); got != test.want {
-				t.Fatalf("prefill path = %s, want %s", got, test.want)
+			if got := tier1.selectQwen4PrefillPath(test.dtype, test.rows, test.in, test.out); got != test.want {
+				t.Fatalf("tier-1 prefill path = %s, want %s", got, test.want)
+			}
+			if got := tier2.selectQwen4PrefillPath(test.dtype, test.rows, test.in, test.out); got != test.fast {
+				t.Fatalf("tier-2 prefill path = %s, want %s", got, test.fast)
 			}
 		})
 	}
+	t.Run("dense multi-row disabled", func(t *testing.T) {
+		if got := blocked.selectQwen4PrefillPath(tensor.Q8_0, 512, 512, 2048); got != hip.PrefillBatchedGemv {
+			t.Fatalf("blocked prefill path = %s, want %s", got, hip.PrefillBatchedGemv)
+		}
+	})
 }
 func TestQwen4QSAPrefillStripRows(t *testing.T) {
 	const topK = 2048

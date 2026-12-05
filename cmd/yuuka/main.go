@@ -242,7 +242,8 @@ func printQwen4Topology(m *qwen4exp.Model) {
 			qsa++
 		}
 	}
-	fmt.Printf("layers: %d (qsa=%d, recurrent=%d)\n", len(m.Layers), qsa, len(m.Layers)-qsa)
+	fmt.Printf("layers: %d (qsa=%d, recurrent=%d) mtp=%d mtp_ratio=%d\n",
+		len(m.Layers), qsa, len(m.Layers)-qsa, cfg.NextNPredictLayers, cfg.MTPCompressRatio)
 	fmt.Printf("hidden: %d  vocab: %d\n", cfg.HiddenSize, cfg.VocabSize)
 	fmt.Printf("hc: streams=%d low_rank=%d\n", cfg.HCCount, cfg.HCLowRank)
 	fmt.Printf("attention: heads=%d kv_heads=%d head_dim=%d rope_dim=%d indexer_heads=%d indexer_dim=%d top_k=%d\n",

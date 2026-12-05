@@ -16,12 +16,14 @@ import (
 type qwen4PrefillBuffers struct {
 	qwen4Activations
 	tokens, gdnPrepared                *hip.Buffer
+	tokensAlt                          *hip.Buffer
 	moeCounts, moeOffsets, moeTiles    *hip.Buffer
 	moeAssignRows, moeAssignSlots      *hip.Buffer
 	moeAssignWeights, moeGate, moeUp   *hip.Buffer
 	moeQ8, moeDS, xQ8, xDS, xF16, yF16 *hip.Buffer
 	hcInjectAlt, hcLowRankBF16         *hip.Buffer
 	hcNormScales                       *hip.Buffer
+	pleStagedAlt                       *hip.Buffer
 }
 
 const (
@@ -86,7 +88,7 @@ func (m *Qwen4Model) prefillSpecs(rows int) []qwen4BufferSpec {
 		}
 	}
 
-	floats(1, &p.tokens)
+	floats(1, &p.tokens, &p.tokensAlt)
 	floats(w.hc, &p.residual, &p.hcNorm, &p.hcGate)
 	floats(c.HCLowRank, &p.hcLowRank)
 	floats(c.HCCount, &p.hcInject, &p.hcInjectAlt)
@@ -97,6 +99,7 @@ func (m *Qwen4Model) prefillSpecs(rows int) []qwen4BufferSpec {
 	floats(c.HiddenSize, &p.subIn, &p.subOut)
 	if len(c.PLE.Layers) > 0 {
 		add(&p.pleStaged, uint64(r*c.PLE.HeadCount)*m.pleRowBytes)
+		add(&p.pleStagedAlt, uint64(r*c.PLE.HeadCount)*m.pleRowBytes)
 		floats(c.HiddenSize, &p.pleEmb, &p.pleValue)
 		floats(w.hc, &p.pleKey, &p.pleQuery, &p.pleGated, &p.pleNormConv)
 	}
@@ -219,7 +222,7 @@ func (m *Qwen4Model) SetPrefillChunk(rows int) error {
 	if m.closed || rows <= 0 {
 		return fmt.Errorf("gpu: qwen4exp prefill resize requires a live model and positive rows")
 	}
-	rows = min(rows, maxPrefillChunk, m.blocks*m.blockSize)
+	rows = min(rows, m.prefillRowLimit(), maxPrefillChunk, m.blocks*m.blockSize)
 	if rows == m.prefillRows {
 		return nil
 	}

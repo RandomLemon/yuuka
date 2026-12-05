@@ -106,6 +106,24 @@ func qwen4Weights(reader *gguf.Reader, model *qwen4exp.Model, blockSize int) ([]
 		addRaw(name, data, info.DType)
 		weights[len(weights)-1].prefillMatrix = !expert && name != "token_embd.weight" && name != "output.weight"
 	}
+
+	// addView uploads a matrix that has no same-named GGUF tensor because the
+	// loader bound it as a row view of a fused parent.
+	addView := func(name string, matrix tensor.Matrix, expert bool) {
+		if weightErr != nil {
+			return
+		}
+		if expert {
+			weightErr = validateMoEMatrix(name, matrix)
+		} else {
+			weightErr = validateMatrix(name, matrix)
+		}
+		if weightErr != nil {
+			return
+		}
+		addRaw(name, matrix.Data, matrix.DType)
+		weights[len(weights)-1].prefillMatrix = !expert && name != "token_embd.weight" && name != "output.weight"
+	}
 	addSpecial := func(name string, alternate tensor.DType, cols, rows int64) {
 		if weightErr != nil {
 			return
@@ -143,14 +161,14 @@ func qwen4Weights(reader *gguf.Reader, model *qwen4exp.Model, blockSize int) ([]
 	addHC := func(prefix string, h qwen4exp.HyperConnection, inject, packDown bool) {
 		addFloats(prefix+"norm.weight", h.Norm)
 		before := len(weights)
-		addMatrix(prefix+"down.weight", h.Down, false)
+		addView(prefix+"down.weight", h.Down, false)
 		if len(weights) > before {
 			weights[before].packHCDown = packDown && h.Down.DType == tensor.BF16 && h.Up.DType == tensor.BF16 &&
 				h.Down.Cols == packedHCDownInput && h.Down.Rows == packedHCDownOutput
 		}
 		addMatrix(prefix+"up.weight", h.Up, false)
 		if inject {
-			addMatrix(prefix+"inject.weight", h.Inject, false)
+			addView(prefix+"inject.weight", h.Inject, false)
 		}
 	}
 	addMatrix("token_embd.weight", model.Embedding, false)
@@ -173,11 +191,11 @@ func qwen4Weights(reader *gguf.Reader, model *qwen4exp.Model, blockSize int) ([]
 			addSpecial(p+"ple_conv1d.weight", tensor.F16, c.PLE.ConvKernel, c.HCCount*c.HiddenSize)
 		}
 		if w := layer.Recurrent; w != nil {
-			addMatrix(p+"attn_qkv.weight", w.QKV, false)
-			addMatrix(p+"attn_gate.weight", w.Gate, false)
+			addView(p+"attn_qkv.weight", w.QKV, false)
+			addView(p+"attn_gate.weight", w.Gate, false)
 			addMatrix(p+"ssm_out.weight", w.Out, false)
-			addMatrix(p+"ssm_alpha.weight", w.Alpha, false)
-			addMatrix(p+"ssm_beta.weight", w.Beta, false)
+			addView(p+"ssm_alpha.weight", w.Alpha, false)
+			addView(p+"ssm_beta.weight", w.Beta, false)
 			addFloats(p+"ssm_conv1d.weight", w.Conv)
 			addFloats(p+"ssm_dt.bias", w.DT)
 			addFloats(p+"ssm_a", w.A)

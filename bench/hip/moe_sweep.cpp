@@ -210,6 +210,7 @@ int main(int argc, char ** argv) {
         return 1;
     }
     const char * route = "fp32";
+    bool typed = false;
     const char * dtype = "q4_k";
     const char * down_dtype = nullptr;
     bool compact = false;
@@ -238,6 +239,8 @@ int main(int argc, char ** argv) {
             down_dtype = argv[++arg];
         } else if (flag == "--compact") {
             compact = true;
+        } else if (flag == "--typed") {
+            typed = true;
         } else if (flag == "--fused") {
             fused = true;
         } else if (flag == "--diverse-skew") {
@@ -263,7 +266,7 @@ int main(int argc, char ** argv) {
             std::fprintf(stderr,
                          "usage: %s [--route fp32|q8|mmq] [--dtype q4_k|q5_k|q6_k|"
                          "iq2xxs|iq2s|iq3s|iq3xxs|iq4xs|iq4nl|q2_0] [--down-dtype DTYPE] "
-                         "[--compact] [--fused] [--diverse-skew] [--tile-j 16|32|64|128] "
+                         "[--compact] [--fused] [--typed] [--diverse-skew] [--tile-j 16|32|64|128] "
                          "[--rows 16,32,64] [--experts 256] [--used 8] "
                          "[--hidden 2048] [--ffn 512]\n",
                          argv[0]);
@@ -460,7 +463,7 @@ int main(int argc, char ** argv) {
             CHECK_STATUS(yuuka_plan_add(plan, &op));
         } else {
             op = yuuka_op{};
-            op.code = YUUKA_OP_MOE_GATE_UP;
+            op.code = typed ? YUUKA_OP_MOE_GATE_UP_GROUPED_WS : YUUKA_OP_MOE_GATE_UP;
             op.buf[0] = norm;
             op.buf[1] = gate_buf;
             op.buf[2] = up_buf;
@@ -487,7 +490,7 @@ int main(int argc, char ** argv) {
             CHECK_STATUS(yuuka_plan_add(plan, &op));
 
             op = yuuka_op{};
-            op.code = YUUKA_OP_MOE_DOWN;
+            op.code = typed ? YUUKA_OP_MOE_DOWN_GROUPED_WS : YUUKA_OP_MOE_DOWN;
             op.buf[0] = act_out;
             op.buf[1] = down_buf;
             op.buf[2] = counts;
@@ -531,10 +534,12 @@ int main(int argc, char ** argv) {
             switch (op_codes[i]) {
                 case YUUKA_OP_MOE_ROUTE: route_ns += double(op_times[i]); break;
                 case YUUKA_OP_MOE_GATE_UP:
+                case YUUKA_OP_MOE_GATE_UP_GROUPED_WS:
                 case YUUKA_OP_MOE_GATE_UP_Q8:
                 case YUUKA_OP_SILU_MUL_QUANT_Q8_1:
                 case YUUKA_OP_MOE_GATE_UP_MMQ: gate_ns += double(op_times[i]); break;
                 case YUUKA_OP_MOE_DOWN:
+                case YUUKA_OP_MOE_DOWN_GROUPED_WS:
                 case YUUKA_OP_MOE_DOWN_Q8:
                 case YUUKA_OP_MOE_DOWN_MMQ: down_ns += double(op_times[i]); break;
                 case YUUKA_OP_MOE_REDUCE_ADD: reduce_ns += double(op_times[i]); break;

@@ -184,6 +184,29 @@ type Options struct {
 	// By default, eligible qwen4exp models select the packed route when the
 	// additional weights fit in the UMA budget.
 	DisablePackedHCDown bool
+	// PrefillRowLimit overrides the qwen4exp prefill row cap for one model. It
+	// is a measurement-only override: production sessions leave it zero and
+	// take the row cap constant. A value above the cap is only meaningful with
+	// the tier-1 multi-row routes, which are bitwise equal to the 16-row
+	// arithmetic.
+	PrefillRowLimit int
+	// PrefillFastNumerics opts the qwen4exp prefill into the tier-2 quantized
+	// multi-row routes (MMQ, FP16-staged WMMA, BF16 rocBLAS, fused shared
+	// expert, int8 WMMA routed experts). Those routes are faster but are not
+	// bitwise equal to the 16-row arithmetic; they are accepted only by the
+	// diverse-criteria gate. It is an opt-in measurement tier: production
+	// sessions leave it false.
+	PrefillFastNumerics bool
+	// DisablePrefillDenseMultiRow keeps the qwen4exp dense projections on the
+	// row-blocked streaming and batched GEMV routes at every chunk size. It
+	// exists so the weight-staged multi-row route can be compared against the
+	// blocked route on identical plan inputs.
+	DisablePrefillDenseMultiRow bool
+	// ForceMoEF32Grouped keeps the qwen4exp routed experts on the FP32 grouped
+	// route at every row count, including the row counts where
+	// SelectMoEPrefillPath selects a quantized route. It exists so the
+	// quantized and grouped routes can be compared on identical plan inputs.
+	ForceMoEF32Grouped bool
 }
 
 const (

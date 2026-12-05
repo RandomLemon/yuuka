@@ -2,6 +2,8 @@ package qwen4exp
 
 import (
 	"fmt"
+	"strconv"
+	"strings"
 
 	"github.com/yuuka-ai/yuuka/gguf"
 	"github.com/yuuka-ai/yuuka/tensor"
@@ -144,17 +146,7 @@ func Load(r *gguf.Reader) (*Model, error) {
 			}
 		}
 		if ratio == 0 {
-			layer.Recurrent = &Recurrent{
-				QKV:   l.matrix("attn_qkv.weight", c.HiddenSize, c.convWidth),
-				Gate:  l.matrix("attn_gate.weight", c.HiddenSize, c.SSMInnerSize),
-				Out:   l.matrix("ssm_out.weight", c.SSMInnerSize, c.HiddenSize),
-				Alpha: l.matrix("ssm_alpha.weight", c.HiddenSize, c.SSMTimeStepRank),
-				Beta:  l.matrix("ssm_beta.weight", c.HiddenSize, c.SSMTimeStepRank),
-				Conv:  l.floats("ssm_conv1d.weight", c.SSMConvKernel, c.convWidth),
-				DT:    l.floats("ssm_dt.bias", c.SSMTimeStepRank),
-				A:     l.floats("ssm_a", c.SSMTimeStepRank),
-				Norm:  l.floats("ssm_norm.weight", c.SSMStateSize),
-			}
+			layer.Recurrent = l.recurrent(c)
 		} else {
 			layer.QSA = &QSA{
 				Q:            l.matrix("attn_q.weight", c.HiddenSize, c.queryWidth*2),
@@ -188,11 +180,44 @@ func Load(r *gguf.Reader) (*Model, error) {
 		}
 	}
 	for _, info := range r.Tensors() {
-		if info.Name != pleTableName {
+		if info.Name != pleTableName && trunkTensor(info.Name, c.BlockCount) {
 			m.backboneBytes += info.Bytes
 		}
 	}
 	return m, nil
+}
+
+// trunkTensor reports whether a tensor name belongs to one of the executed
+// blocks. The MTP draft block and its nextn tensors are validated by the file
+// but never bound, so they stay outside the backbone budget.
+func trunkTensor(name string, blocks int64) bool {
+	rest, ok := strings.CutPrefix(name, "blk.")
+	if !ok {
+		return true
+	}
+	dot := strings.IndexByte(rest, '.')
+	if dot <= 0 {
+		return true
+	}
+	index, err := strconv.ParseInt(rest[:dot], 10, 64)
+	return err != nil || index < blocks
+}
+
+// splitRows returns rows[start:start+rows] of a packed matrix as a zero-copy
+// view over the same storage.
+func splitRows(m tensor.Matrix, start, rows int64) (tensor.Matrix, error) {
+	rowBytes, err := m.DType.RowBytes(m.Cols)
+	if err != nil {
+		return tensor.Matrix{}, err
+	}
+	if start < 0 || rows <= 0 || start > m.Rows-rows {
+		return tensor.Matrix{}, fmt.Errorf("row range [%d,%d) exceeds %d rows", start, start+rows, m.Rows)
+	}
+	first, last := uint64(start)*rowBytes, uint64(start+rows)*rowBytes
+	if last > uint64(len(m.Data)) {
+		return tensor.Matrix{}, fmt.Errorf("row range [%d,%d) exceeds %d data bytes", start, start+rows, len(m.Data))
+	}
+	return tensor.Matrix{Data: m.Data[first:last], Rows: rows, Cols: m.Cols, DType: m.DType}, nil
 }
 
 // tensorLoader retains the first load error so each layer can bind its
@@ -204,15 +229,68 @@ type tensorLoader struct {
 }
 
 func (l *tensorLoader) hyperConnection(c *Config, prefix string, inject bool) HyperConnection {
-	hc := HyperConnection{
-		Norm: l.floats(prefix+"norm.weight", c.hcWidth),
-		Down: l.matrix(prefix+"down.weight", c.hcWidth, c.HCLowRank),
-		Up:   l.matrix(prefix+"up.weight", c.HCLowRank, c.hcWidth),
+	hc := HyperConnection{Norm: l.floats(prefix+"norm.weight", c.hcWidth)}
+	if inject && l.exists(prefix+"down_inject.weight") {
+		fused := l.matrix(prefix+"down_inject.weight", c.hcWidth, c.HCLowRank+c.HCCount)
+		hc.Down = l.split("down_inject.weight", fused, 0, c.HCLowRank)
+		hc.Inject = l.split("down_inject.weight", fused, c.HCLowRank, c.HCCount)
+	} else {
+		hc.Down = l.matrix(prefix+"down.weight", c.hcWidth, c.HCLowRank)
+		if inject {
+			hc.Inject = l.matrix(prefix+"inject.weight", c.hcWidth, c.HCCount)
+		}
 	}
-	if inject {
-		hc.Inject = l.matrix(prefix+"inject.weight", c.hcWidth, c.HCCount)
-	}
+	hc.Up = l.matrix(prefix+"up.weight", c.HCLowRank, c.hcWidth)
 	return hc
+}
+
+// recurrent binds the Gated DeltaNet weights of the current layer. Converters
+// that pack the query/gate and beta/alpha projections together store them in
+// one tensor, so both layouts are accepted.
+func (l *tensorLoader) recurrent(c *Config) *Recurrent {
+	rec := &Recurrent{
+		Out:  l.matrix("ssm_out.weight", c.SSMInnerSize, c.HiddenSize),
+		Conv: l.floats("ssm_conv1d.weight", c.SSMConvKernel, c.convWidth),
+		DT:   l.floats("ssm_dt.bias", c.SSMTimeStepRank),
+		A:    l.floats("ssm_a", c.SSMTimeStepRank),
+		Norm: l.floats("ssm_norm.weight", c.SSMStateSize),
+	}
+	if l.exists("attn_qkv_gate.weight") {
+		fused := l.matrix("attn_qkv_gate.weight", c.HiddenSize, c.convWidth+c.SSMInnerSize)
+		rec.QKV = l.split("attn_qkv_gate.weight", fused, 0, c.convWidth)
+		rec.Gate = l.split("attn_qkv_gate.weight", fused, c.convWidth, c.SSMInnerSize)
+	} else {
+		rec.QKV = l.matrix("attn_qkv.weight", c.HiddenSize, c.convWidth)
+		rec.Gate = l.matrix("attn_gate.weight", c.HiddenSize, c.SSMInnerSize)
+	}
+	if l.exists("ssm_beta_alpha.weight") {
+		fused := l.matrix("ssm_beta_alpha.weight", c.HiddenSize, 2*c.SSMTimeStepRank)
+		rec.Beta = l.split("ssm_beta_alpha.weight", fused, 0, c.SSMTimeStepRank)
+		rec.Alpha = l.split("ssm_beta_alpha.weight", fused, c.SSMTimeStepRank, c.SSMTimeStepRank)
+	} else {
+		rec.Alpha = l.matrix("ssm_alpha.weight", c.HiddenSize, c.SSMTimeStepRank)
+		rec.Beta = l.matrix("ssm_beta.weight", c.HiddenSize, c.SSMTimeStepRank)
+	}
+	return rec
+}
+
+func (l *tensorLoader) exists(name string) bool {
+	if l.err != nil {
+		return false
+	}
+	_, ok := l.reader.Tensor(l.prefix + name)
+	return ok
+}
+
+func (l *tensorLoader) split(name string, m tensor.Matrix, start, rows int64) tensor.Matrix {
+	if l.err != nil {
+		return tensor.Matrix{}
+	}
+	view, err := splitRows(m, start, rows)
+	if err != nil {
+		l.err = fmt.Errorf("tensor %q row view: %w", l.prefix+name, err)
+	}
+	return view
 }
 
 func (l *tensorLoader) shaped(name string, dims []int64) *gguf.Tensor {

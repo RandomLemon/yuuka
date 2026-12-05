@@ -44,6 +44,10 @@ func (t *Tokenizer) RenderChat(messages []Message, opts ChatOptions) (string, er
 		return "", fmt.Errorf("chat has no user message")
 	}
 
+	if t.qwen4Chat {
+		return t.renderQwen4Chat(messages, opts)
+	}
+
 	var out strings.Builder
 	preserveThinking := strings.Contains(t.template, "preserve_thinking")
 	addReasoningInstruction := opts.EnableThinking && strings.Contains(t.template, "reasoning_effort")
@@ -76,12 +80,8 @@ func (t *Tokenizer) RenderChat(messages []Message, opts ChatOptions) (string, er
 			out.WriteString("<|im_end|>\n")
 		case "assistant":
 			reasoning := strings.TrimSpace(message.Reasoning)
-			if reasoning == "" && strings.Contains(content, "</think>") {
-				before, after, _ := strings.Cut(content, "</think>")
-				if _, inner, ok := strings.Cut(before, "<think>"); ok {
-					reasoning = strings.TrimSpace(inner)
-				}
-				content = strings.TrimLeft(after, "\n")
+			if reasoning == "" {
+				reasoning, content = splitThinking(content)
 			}
 			out.WriteString("<|im_start|>assistant\n")
 			if preserveThinking || i > lastUser {
@@ -103,6 +103,61 @@ func (t *Tokenizer) RenderChat(messages []Message, opts ChatOptions) (string, er
 			out.WriteString("<think>\n")
 		} else {
 			out.WriteString("<think>\n\n</think>\n\n")
+		}
+	}
+	return out.String(), nil
+}
+
+// splitThinking separates an inline reasoning block from assistant content.
+func splitThinking(content string) (reasoning, rest string) {
+	before, after, ok := strings.Cut(content, "</think>")
+	if !ok {
+		return "", content
+	}
+	open, inner, ok := strings.Cut(before, "<think>")
+	if !ok || strings.TrimSpace(open) != "" {
+		return "", content
+	}
+	return strings.TrimSpace(inner), strings.TrimLeft(after, "\n")
+}
+
+// renderQwen4Chat renders the Qwen4 template layout: one unconditional system
+// block that states the reasoning effort, then the turns. Reasoning stays on
+// every assistant turn because the template preserves it by default.
+func (t *Tokenizer) renderQwen4Chat(messages []Message, opts ChatOptions) (string, error) {
+	effort := "off"
+	if opts.EnableThinking {
+		effort = "high"
+	}
+	var out strings.Builder
+	out.WriteString("<|im_start|>system\nReasoning effort is set to " + effort + ".<|im_end|>\n")
+	for _, message := range messages {
+		role := message.Role
+		content := strings.TrimSpace(message.Content)
+		if role == "developer" {
+			role = "system"
+		}
+		switch role {
+		case "system", "user":
+			out.WriteString("<|im_start|>" + role + "\n")
+			out.WriteString(content)
+			out.WriteString("<|im_end|>\n")
+		case "assistant":
+			reasoning := strings.TrimSpace(message.Reasoning)
+			if reasoning == "" {
+				reasoning, content = splitThinking(content)
+			}
+			out.WriteString("<|im_start|>assistant\n<think>" + reasoning + "</think>" + content + "<|im_end|>\n")
+		case "tool":
+			return "", fmt.Errorf("%w: tool messages", ErrUnsupported)
+		default:
+			return "", fmt.Errorf("unsupported chat role %q", role)
+		}
+	}
+	if opts.AddGenerationPrompt {
+		out.WriteString("<|im_start|>assistant\n<think>")
+		if !opts.EnableThinking {
+			out.WriteString("</think>")
 		}
 	}
 	return out.String(), nil

@@ -9,6 +9,12 @@ attributions use the runners shipped with this report and the same runtime.
 The assignment table records the calibration run that selected the dispatch
 used in the release run.
 
+> The throughput numbers below predate the `qwen4exp` prefill row cap. Chunked
+> prefill now submits at most 16 rows per call because the quantized multi-row
+> routes drift from the FP32 reference on both qwen4exp checkpoints; see
+> [kernels.md](../kernels.md). Prefill throughput and TTFT from this report are
+> therefore not comparable with the current runtime.
+
 In the [December 5 full prefill run](#single-yuuka-round-against-the-historical-strix-baseline),
 `ff6e5f2` reached 1.10× historical strix throughput on all four diverse
 prompts below 8192 tokens and 1.15× on six of nine at or above 8192.

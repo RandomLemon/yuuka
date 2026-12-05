@@ -744,6 +744,15 @@ int main() {
         // Aligned pool bases do not align the physical rows of an odd stride.
         const AttentionFixture odd_stride(f, 13, 1, 257, YUUKA_DTYPE_F16);
         decode(f, odd_stride, {11});
+        // The Qwen4 target groups 16 query heads over 2 KV heads at the same
+        // width, so the sparse and dense-window routes see an 8:1 ratio.
+        for (uint32_t dtype : {YUUKA_DTYPE_F32, YUUKA_DTYPE_F16}) {
+            const AttentionFixture target(f, 16, 2, 256, dtype);
+            // An 8:1 group at head_dim 256 is a WMMA shape only for F16.
+            const bool wmma = dtype == YUUKA_DTYPE_F16;
+            prefill_dense_wmma(f, target, 0, 79, wmma);
+            prefill_dense_wmma(f, target, 1920, 128, wmma);
+        }
     } catch (const std::exception & error) {
         std::fprintf(stderr, "%s\n", error.what());
         return 1;

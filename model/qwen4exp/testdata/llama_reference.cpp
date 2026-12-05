@@ -126,8 +126,12 @@ int main(int argc, char **argv) {
     }
     LayerTrace trace;
     trace.width = std::strtoul(argv[3], nullptr, 10);
-    trace.fp32_products = std::strcmp(argv[4], "fp32") == 0;
-    const bool greedy = std::strcmp(argv[4], "greedy") == 0;
+    // greedy keeps the default GGML products; greedy-fp32 runs the same greedy
+    // loop through the matched-precision control. Native products round every
+    // packed operand to the weight dot-product format, so their greedy tokens
+    // can leave the FP32 reference after a few steps of a quantized model.
+    trace.fp32_products = std::strcmp(argv[4], "fp32") == 0 || std::strcmp(argv[4], "greedy-fp32") == 0;
+    const bool greedy = std::strcmp(argv[4], "greedy") == 0 || std::strcmp(argv[4], "greedy-fp32") == 0;
     if (trace.width == 0 || (!greedy && !trace.fp32_products && std::strcmp(argv[4], "native") != 0)) {
         return 2;
     }
@@ -144,7 +148,7 @@ int main(int argc, char **argv) {
     params.type_k = GGML_TYPE_F16;
     params.type_v = GGML_TYPE_F16;
     params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
-    if (!greedy) {
+    if (!greedy || trace.fp32_products) {
         params.cb_eval = trace_layer;
         params.cb_eval_user_data = &trace;
     }
