@@ -41,6 +41,7 @@ type backendConfig struct {
 	Blocks         int
 	BlockSize      int
 	PrefillChunk   int
+	PrefillExact   bool
 	NoPackedHCDown bool
 	Graph          bool
 	ModelKey       string
@@ -71,6 +72,7 @@ func main() {
 	queue := flag.Int("max-queue", 64, "maximum pending requests")
 	prefillChunk := flag.Int("prefill-chunk", 512, "prompt tokens processed per prefill opportunity")
 	noPackedHCDown := flag.Bool("no-packed-hc-down", false, "use the original HC down weights for qwen4exp HIP prefill")
+	prefillExact := flag.Bool("prefill-exact", false, "keep the tier-1 bitwise qwen4exp prefill route")
 	requestTimeout := flag.Duration("request-timeout", 5*time.Minute, "per-request deadline")
 	queueTimeout := flag.Duration("queue-timeout", 30*time.Second, "maximum queue wait")
 	prefixCache := flag.Bool("prefix-cache", true, "enable prompt prefix caching")
@@ -148,6 +150,7 @@ func main() {
 		Blocks:         *kvBlocks,
 		BlockSize:      *blockSize,
 		PrefillChunk:   *prefillChunk,
+		PrefillExact:   *prefillExact,
 		NoPackedHCDown: *noPackedHCDown,
 		Graph:          *graph,
 		ModelKey:       key,

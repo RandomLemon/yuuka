@@ -625,13 +625,14 @@ func TestRealQwen4ExpGPUPrefillMultiRowParity(t *testing.T) {
 	}
 }
 
-// TestRealQwen4ExpGPUPrefillFastNumerics gates the opt-in tier-2 prefill
-// routes. It is skipped unless YUUKA_TEST_QWEN4_FAST_NUMERICS=1 and never
-// modifies an existing gate. Tier 2 is compared against the tier-1 routes of
-// the same checkpoint at the same chunk size: prefill-logit cosine >= 0.999,
-// top-10 overlap >= 8/10, teacher-forced perplexity drift <= 0.5% on the
-// 73-token fixed prompt, and identical 64-token greedy continuations on the
-// fixed lengths.
+// TestRealQwen4ExpGPUPrefillFastNumerics gates the fast prefill route, which is
+// the production default above qwen4FastPrefillMinRows. It is skipped unless
+// YUUKA_TEST_QWEN4_FAST_NUMERICS=1. Each arm is compared against the tier-1
+// routes of the same checkpoint at the same chunk size: prefill-logit cosine
+// >= 0.999, top-10 overlap >= 8/10, identical 64-token greedy continuations on
+// the fixed lengths, and a teacher-forced perplexity drift <= 0.5% on the
+// 73-token fixed prompt. The 512-row arm is the production cap; its lengths are
+// limited to the set that fits the tier-1 reference budget.
 func TestRealQwen4ExpGPUPrefillFastNumerics(t *testing.T) {
 	path := os.Getenv("YUUKA_TEST_QWEN4_MODEL")
 	if path == "" || os.Getenv("YUUKA_TEST_QWEN4_FAST_NUMERICS") != "1" {
@@ -660,20 +661,26 @@ func TestRealQwen4ExpGPUPrefillFastNumerics(t *testing.T) {
 	}
 	fixed := []int{73, 128, 512, 2048, 8192}
 	diverse := []int{347, 512, 1337, 8192}
+	// The 512-row arm covers only the lengths that fit the tier-1 reference
+	// budget: an 8192-token prompt would replay the slow tier-1 route for
+	// sixteen chunks. 73 tokens stays below the fast row floor at every cap, so
+	// the perplexity check needs only the 128-row arm.
+	wideFixed := []int{128, 512, 2048}
+	wideDiverse := []int{347, 1337}
 
 	type arm struct {
 		logits map[int][]float32
 		greedy map[int][]int32
 		ppl    float64
 	}
-	run := func(fast bool) arm {
+	run := func(fast bool, chunk int, lengths []int, perplexity bool) arm {
 		t.Helper()
-		opts := Options{PrefillChunk: qwen4PrefillRowCap, PrefillFastNumerics: fast}
+		opts := Options{PrefillChunk: chunk, PrefillRowLimit: chunk, PrefillFastNumerics: fast}
 		r, err := NewQwen4RuntimeWithOptions(reader, spec, capacity, opts)
 		qwen4OK(t, err)
 		defer func() { qwen4OK(t, r.Close()) }()
 		out := arm{logits: map[int][]float32{}, greedy: map[int][]int32{}}
-		for _, length := range append(append([]int{}, fixed...), diverse...) {
+		for _, length := range lengths {
 			qwen4OK(t, r.session.Reset())
 			logits, err := r.Forward(stream[:length])
 			qwen4OK(t, err)
@@ -685,6 +692,9 @@ func TestRealQwen4ExpGPUPrefillFastNumerics(t *testing.T) {
 				qwen4OK(t, err)
 			}
 			out.greedy[length] = greedy
+		}
+		if !perplexity {
+			return out
 		}
 		// Teacher-forced perplexity of the 73-token fixed prompt by prefix
 		// replay: every position scores the next token from its own prefill.
@@ -702,9 +712,6 @@ func TestRealQwen4ExpGPUPrefillFastNumerics(t *testing.T) {
 		out.ppl = math.Exp(total / 72)
 		return out
 	}
-
-	base := run(false)
-	fast := run(true)
 	cosine := func(a, b []float32) float64 {
 		var dot, na, nb float64
 		for i := range a {
@@ -737,20 +744,44 @@ func TestRealQwen4ExpGPUPrefillFastNumerics(t *testing.T) {
 		}
 		return overlap
 	}
-	for _, length := range append(append([]int{}, fixed...), diverse...) {
-		cos := cosine(base.logits[length], fast.logits[length])
-		overlap := top10(base.logits[length], fast.logits[length])
-		equal := slices.Equal(base.greedy[length], fast.greedy[length])
-		t.Logf("prompt=%d cosine=%.6f top10=%d/10 greedy_equal=%t", length, cos, overlap, equal)
-		if cos < 0.999 || overlap < 8 {
-			t.Fatalf("prompt %d: cosine %.6f, top-10 %d/10", length, cos, overlap)
-		}
-		if slices.Contains(fixed, length) && !equal {
-			t.Fatalf("fixed prompt %d: tier-2 greedy continuation differs from tier 1", length)
+	// Every cell is measured before the gate reports, so one run records the
+	// whole drift table instead of stopping at the first miss.
+	var failures []string
+	check := func(name string, base, fast arm, lengths, fixedLengths []int) {
+		t.Helper()
+		for _, length := range lengths {
+			cos := cosine(base.logits[length], fast.logits[length])
+			overlap := top10(base.logits[length], fast.logits[length])
+			equal := slices.Equal(base.greedy[length], fast.greedy[length])
+			t.Logf("%s prompt=%d cosine=%.6f top10=%d/10 greedy_equal=%t",
+				name, length, cos, overlap, equal)
+			if cos < 0.999 || overlap < 8 {
+				failures = append(failures, fmt.Sprintf("%s: prompt %d cosine %.6f, top-10 %d/10",
+					name, length, cos, overlap))
+			}
+			if slices.Contains(fixedLengths, length) && !equal {
+				failures = append(failures, fmt.Sprintf(
+					"%s: fixed prompt %d greedy continuation differs from tier 1", name, length))
+			}
 		}
 	}
-	drift := math.Abs(fast.ppl-base.ppl) / base.ppl
-	t.Logf("teacher-forced PPL at 73 tokens: tier1 %.6f tier2 %.6f drift %.4f%%", base.ppl, fast.ppl, drift*100)
+	all := append(append([]int{}, fixed...), diverse...)
+	baseTier1 := run(false, qwen4PrefillRowCap, all, true)
+	fastTier2 := run(true, qwen4PrefillRowCap, all, true)
+	check("tier-2 128 rows", baseTier1, fastTier2, all, fixed)
+
+	wide := append(append([]int{}, wideFixed...), wideDiverse...)
+	wideTier1 := run(false, qwen4FastPrefillRowCap, wide, false)
+	wideTier2 := run(true, qwen4FastPrefillRowCap, wide, false)
+	check("tier-2 512 rows", wideTier1, wideTier2, wide, wideFixed)
+
+	for _, failure := range failures {
+		t.Error(failure)
+	}
+
+	drift := math.Abs(fastTier2.ppl-baseTier1.ppl) / baseTier1.ppl
+	t.Logf("teacher-forced PPL at 73 tokens: tier1 %.6f tier2 %.6f drift %.4f%%",
+		baseTier1.ppl, fastTier2.ppl, drift*100)
 	if drift > 0.005 {
 		t.Fatalf("teacher-forced perplexity drift %.4f%% exceeds 0.5%%", drift*100)
 	}

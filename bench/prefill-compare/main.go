@@ -31,6 +31,7 @@ type config struct {
 	maxPrompt, maxDecode                int
 	writeTokens, forceTiled, hcNormBF16 bool
 	packedHCDown, noPackedHCDown        bool
+	prefillExact                        bool
 	graph, decodeGreedy, decodeOnce     bool
 	serve                               bool
 }
@@ -58,6 +59,7 @@ func main() {
 	flag.BoolVar(&cfg.hcNormBF16, "hc-norm-bf16", false, "read the hyper-connection norm from the BF16 buffer")
 	flag.BoolVar(&cfg.packedHCDown, "packed-hc-down", false, "require packed BF16 HC down weights for qwen4exp HIP prefill")
 	flag.BoolVar(&cfg.noPackedHCDown, "no-packed-hc-down", false, "use the original HC down weights for qwen4exp HIP prefill")
+	flag.BoolVar(&cfg.prefillExact, "prefill-exact", false, "keep the tier-1 bitwise qwen4exp prefill route")
 	flag.Parse()
 	if err := run(cfg); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -134,6 +136,7 @@ func run(cfg config) (runErr error) {
 		PrefillChunk: initChunk, KVType: format.DType(), KVTypeSet: true,
 		ForceTiledAttention: cfg.forceTiled, EnableGraph: cfg.graph, GraphMinSteps: 1,
 		HCNormBF16: cfg.hcNormBF16, PackedHCDown: cfg.packedHCDown, DisablePackedHCDown: cfg.noPackedHCDown,
+		PrefillFastNumerics: !cfg.prefillExact,
 	}
 	sessionOpts := gpu.SessionOptions{Capacity: capacity, EnableGraph: cfg.graph, GraphMinSteps: 1}
 	var alloc *memory.Allocator

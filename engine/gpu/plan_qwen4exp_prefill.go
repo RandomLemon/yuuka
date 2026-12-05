@@ -19,12 +19,21 @@ type qwen4Projection struct {
 	width int64
 }
 
+// fastPrefill reports whether one prefill plan of rows rows takes the fast
+// quantized routes. Short plans keep the tier-1 arithmetic of the 16-row
+// submission, so the tier-2 routes never serve a plan whose row count does not
+// amortize them.
+func (m *Qwen4Model) fastPrefill(rows int64) bool {
+	return m.opts.PrefillFastNumerics && rows >= qwen4FastPrefillMinRows
+}
+
 // selectQwen4PrefillPath returns the prefill route of one projection class.
-// Tier 1 (the default) keeps the arithmetic of the 16-row submission: above 16
-// rows it takes the weight-staged streaming form, which is bitwise equal to it,
-// or the row-blocked GEMV for the shapes that form does not serve. Tier 2
-// (Options.PrefillFastNumerics) takes the quantized multi-row routes, which are
-// faster but only meet the diverse-criteria gate.
+// Tier 1 keeps the arithmetic of the 16-row submission: above 16 rows it takes
+// the weight-staged streaming form, which is bitwise equal to it, or the
+// row-blocked GEMV for the shapes that form does not serve. The fast route
+// (Options.PrefillFastNumerics above qwen4FastPrefillMinRows) takes the
+// quantized multi-row routes, which are faster but only meet the
+// diverse-criteria gate.
 func (m *Qwen4Model) selectQwen4PrefillPath(dtype tensor.DType, rows, nIn, nOut int64) hip.PrefillPath {
 	// Small batches keep the decode activation precision for all-row verification.
 	if rows <= hip.MaxLMHeadRows {
@@ -33,7 +42,7 @@ func (m *Qwen4Model) selectQwen4PrefillPath(dtype tensor.DType, rows, nIn, nOut 
 		}
 		return hip.PrefillBatchedGemv
 	}
-	if !m.opts.PrefillFastNumerics {
+	if !m.fastPrefill(rows) {
 		if hip.SelectLMHeadWSPath(dtype, rows, nIn, nOut) && !m.opts.DisablePrefillDenseMultiRow {
 			return hip.PrefillStreamingWS
 		}
@@ -53,6 +62,13 @@ func (m *Qwen4Model) selectQwen4PrefillPath(dtype tensor.DType, rows, nIn, nOut 
 		}
 	case tensor.IQ4XS:
 		if nIn%256 == 0 && nOut >= 64 && rows >= 64 {
+			return hip.PrefillMMQ
+		}
+	case tensor.Q8_0:
+		// The Q8_0 int8 tile fills a 128-channel block and the direct layout
+		// serves every 128-aligned shape from 64 rows. Narrower outputs keep the
+		// FP16 WMMA route, which is the only other Q8_0 form.
+		if rows >= 64 && nIn%128 == 0 && nOut%128 == 0 {
 			return hip.PrefillMMQ
 		}
 	}
@@ -288,7 +304,7 @@ func (m *Qwen4Model) buildPrefillPlan(s *Qwen4Session, rows int, mode prefillOut
 func (m *Qwen4Model) usePrefillHCFusion(prefix string, rows int64) bool {
 	c := m.config
 	arch, _, _ := strings.Cut(m.DeviceArchitecture(), ":")
-	return m.opts.PrefillFastNumerics && rows >= qwen4HCFusionMinRows && m.prefillBLAS &&
+	return m.fastPrefill(rows) && m.prefillBLAS &&
 		arch == "gfx1151" && c.HCCount == 4 && c.HiddenSize%64 == 0 && c.HCLowRank%64 == 0 &&
 		m.weights[prefix+"down.weight"].dtype == tensor.BF16 &&
 		m.weights[prefix+"up.weight"].dtype == tensor.BF16
@@ -642,7 +658,7 @@ func (m *Qwen4Model) addQwen4PrefillMoE(p *hip.Plan, a *qwen4Activations, layer 
 	counts, rr, ss, offsets, tiles := pf.moeCounts, pf.moeAssignRows, pf.moeAssignSlots, pf.moeOffsets, pf.moeTiles
 	path := gatePath
 	if gatePath != downPath || mode == prefillAllLogits || m.opts.ForceMoEF32Grouped ||
-		!m.opts.PrefillFastNumerics {
+		!m.fastPrefill(rows) {
 		path = hip.MoEPrefillF32Grouped
 	}
 	// The typed grouped kernels decode the same digits as the grouped kernels
@@ -650,7 +666,7 @@ func (m *Qwen4Model) addQwen4PrefillMoE(p *hip.Plan, a *qwen4Activations, layer 
 	// wherever the grouped route is selected. Options.ForceMoEF32Grouped keeps
 	// the untyped kernels for A/B measurement.
 	useWS := path == hip.MoEPrefillF32Grouped && !m.opts.ForceMoEF32Grouped &&
-		!m.opts.PrefillFastNumerics
+		!m.fastPrefill(rows)
 	q8 := path != hip.MoEPrefillF32Grouped
 	dumpThis := m.moeDiag.isDumpLayer(layer)
 	// Gate-tested on all 10 fixed prompt lengths: BF16 moeOut regresses L=73
@@ -663,7 +679,7 @@ func (m *Qwen4Model) addQwen4PrefillMoE(p *hip.Plan, a *qwen4Activations, layer 
 		shared := c.SharedFFNSize
 		shGate := m.weights[prefix+"ffn_gate_shexp.weight"]
 		shUp := m.weights[prefix+"ffn_up_shexp.weight"]
-		if m.opts.PrefillFastNumerics && !m.opts.NoPairFusion && shGate.dtype == shUp.dtype &&
+		if m.fastPrefill(rows) && !m.opts.NoPairFusion && shGate.dtype == shUp.dtype &&
 			m.selectQwen4PrefillPath(shGate.dtype, rows, h, shared) == hip.PrefillWMMA {
 			err = p.AddGemmSwigluAt(shGate.buf, 0, shUp.buf, 0, pf.subIn, 0, pf.sharedGate, 0, h, shared, rows, shGate.dtype)
 		} else {

@@ -500,6 +500,10 @@ func BenchmarkRealQwen4GPUAttribution(b *testing.B) {
 	if os.Getenv("YUUKA_QWEN4_HC_NORM_BF16") == "1" {
 		opts.HCNormBF16 = true
 	}
+	// YUUKA_QWEN4_FAST_NUMERICS=1 attributes the fast prefill route. It exists
+	// for the attribution measurement; production sessions take the route from
+	// the model options, not from the environment.
+	opts.PrefillFastNumerics = os.Getenv("YUUKA_QWEN4_FAST_NUMERICS") == "1"
 	switch value := os.Getenv("YUUKA_QWEN4_PACKED_HC_DOWN"); value {
 	case "":
 	case "0":

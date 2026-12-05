@@ -55,6 +55,14 @@ const (
 // 128 rows is in docs/benchmarks/qwen4_35b_a3b.md.
 const qwen4PrefillRowCap = 128
 
+// The fast prefill route submits up to 512 rows and is the production route
+// for plan rows of at least qwen4FastPrefillMinRows. Shorter plans keep the
+// tier-1 arithmetic of the 16-row submission.
+const (
+	qwen4FastPrefillRowCap  = 512
+	qwen4FastPrefillMinRows = 128
+)
+
 // prefillRowLimit returns the largest prefill submission this model admits.
 // It is the production row cap unless Options.PrefillRowLimit overrides it.
 func (m *Qwen4Model) prefillRowLimit() int { return m.rowLimit }
@@ -250,6 +258,8 @@ func OpenQwen4(reader *gguf.Reader, model *qwen4exp.Model, opts Options) (_ *Qwe
 	m.rowLimit = qwen4PrefillRowCap
 	if opts.PrefillRowLimit > 0 {
 		m.rowLimit = opts.PrefillRowLimit
+	} else if opts.PrefillFastNumerics {
+		m.rowLimit = qwen4FastPrefillRowCap
 	}
 	chunk := opts.PrefillChunk
 	if chunk <= 0 {

@@ -186,16 +186,16 @@ type Options struct {
 	DisablePackedHCDown bool
 	// PrefillRowLimit overrides the qwen4exp prefill row cap for one model. It
 	// is a measurement-only override: production sessions leave it zero and
-	// take the row cap constant. A value above the cap is only meaningful with
-	// the tier-1 multi-row routes, which are bitwise equal to the 16-row
-	// arithmetic.
+	// take the row cap constant.
 	PrefillRowLimit int
-	// PrefillFastNumerics opts the qwen4exp prefill into the tier-2 quantized
-	// multi-row routes (MMQ, FP16-staged WMMA, BF16 rocBLAS, fused shared
-	// expert, int8 WMMA routed experts). Those routes are faster but are not
-	// bitwise equal to the 16-row arithmetic; they are accepted only by the
-	// diverse-criteria gate. It is an opt-in measurement tier: production
-	// sessions leave it false.
+	// PrefillFastNumerics selects the qwen4exp fast prefill route: the tier-2
+	// quantized multi-row routes (MMQ, FP16-staged WMMA, BF16 rocBLAS, fused
+	// shared expert, int8 routed experts) for plans of at least
+	// qwen4FastPrefillMinRows rows, and the 512-row submission that makes those
+	// routes pay off. Those routes are faster but are not bitwise equal to the
+	// 16-row arithmetic; they are accepted only by the diverse-criteria gate.
+	// It is the production default for the qwen4exp model; a plan below the row
+	// threshold keeps the tier-1 route either way.
 	PrefillFastNumerics bool
 	// DisablePrefillDenseMultiRow keeps the qwen4exp dense projections on the
 	// row-blocked streaming and batched GEMV routes at every chunk size. It
