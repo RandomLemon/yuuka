@@ -675,6 +675,9 @@ func (m *Qwen4Model) addQwen4PrefillMoE(p *hip.Plan, a *qwen4Activations, layer 
 	gatePath, gateTile := hip.SelectMoEPrefillPath(gate.dtype, rows, u, e, h, f, m.opts.ForceMoEQ8)
 	downPath, downTile := hip.SelectMoEPrefillPath(down.dtype, rows, u, e, f, h, m.opts.ForceMoEQ8)
 	counts, rr, ss, offsets, tiles := pf.moeCounts, pf.moeAssignRows, pf.moeAssignSlots, pf.moeOffsets, pf.moeTiles
+	if m.opts.DisableMoETiles {
+		tiles = nil
+	}
 	path := gatePath
 	if gatePath != downPath || mode == prefillAllLogits || m.opts.ForceMoEF32Grouped ||
 		!m.fastPrefill(rows) {

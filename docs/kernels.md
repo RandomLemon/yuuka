@@ -429,6 +429,9 @@ descriptors scans the expert counts in LDS. Below 128 rows it uses
 assignments and other formats retain their existing schedules. The sweep
 is recorded in the
 [Qwen3.8-Flash-Next benchmark](benchmarks/qwen3.8_flash_next_iq3_s.md#assignment-tile).
+The compact work-tile descriptors are the selected schedule;
+`Options.DisableMoETiles` builds the legacy flat schedule for A/B measurement,
+and the qwen4 512-row attribution measured both at the same wall time.
 On 16- and 32-assignment tiles, the `qwen4exp` int8 WMMA gate/up operation
 stages the input once and quantizes the SwiGLU product directly to Q8_1
 for the down projection. Descriptor launches use 128-value K steps, and

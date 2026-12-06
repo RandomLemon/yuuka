@@ -146,6 +146,12 @@ type Options struct {
 	// leave it false, and the int8 WMMA route is the measured default for the
 	// shapes it serves (docs/kernels.md, docs/benchmarks/qwen3.6_35b_a3b.md).
 	ForceMoEQ8 bool
+	// DisableMoETiles builds the routed-expert prefill with the legacy flat
+	// schedule instead of the compact work-tile descriptors. It exists so the
+	// two schedules can be compared on identical plan inputs; production
+	// sessions leave it false, and the descriptor schedule is the measured
+	// default (docs/kernels.md section 5.8).
+	DisableMoETiles bool
 	// PrequantizedInt8 submits one Q8_1 quantization operation per activation
 	// group instead of letting each int8 matvec block quantize the row itself.
 	// It exists so the two activation sources can be measured against each other;
