@@ -2,7 +2,9 @@
 
 Current single-request comparison of the `Qwen4-35B-A3B-UD-Q4_K_M`
 checkpoint (shards `-00001-of-00002` and `-00002-of-00002`) against
-`../llama.cpp` on gfx1151. Measured 2026-12-06 on the tree at
+`../llama.cpp` and, in [Matched comparison with
+strix-llama.cpp](#matched-comparison-with-strix-llamacpp), against
+`../strix-llama.cpp` on gfx1151. Measured 2026-12-06 on the tree at
 `845e303747c1ed3263e94eb5ff64b4f0541d4cbd`; this document update changes no
 code. This record keeps only the latest measurement; the earlier step-by-step
 tables were removed. The fast quantized prefill route is the default for plans
@@ -20,6 +22,16 @@ Latest matched results:
   path is still faster.
 - The fast-route 0.999 prefill-logit cosine criterion is not met; the top-10,
   greedy continuations, and teacher-forced perplexity criteria are met.
+
+Latest matched results against `../strix-llama.cpp` `1bbb0aa` (a different,
+qwen4-optimized reference; see the added section):
+
+- **Prefill**: 0.62x at 128 prompt tokens, 0.61x at 512, 0.58x at 2048, 0.74x
+  at 4096, and 0.83x at 8192 (yuuka / strix).
+- **Decode**: 0.85x at a 128-token context, 0.85x at 512, and 0.90x from 2048
+  through 8192.
+- The gap is structural: strix's grouped qwen4 expert kernels, its
+  weight-prefetch side stream, and its smaller HC and embedding kernels.
 
 ## Environment and protocol
 
@@ -163,6 +175,130 @@ decode. The 4096- and 8192-token MTP cells were not measured; the MTP prompt
 draft KV is built one token at a time, so the longer prompts were out of scope
 for this record.
 
+## Matched comparison with strix-llama.cpp
+
+The llama.cpp tables above use `../llama.cpp` `1579b02`. `../strix-llama.cpp`
+is a different reference: it gained qwen4 model support and a qwen4-specific
+decode and prefill series after that tree was measured, so the two references
+are not interchangeable. This section records a matched run against
+`../strix-llama.cpp` `1bbb0aa4922d82c71935de2a2cae79b6260adc85`, measured
+2026-12-06 on the same machine, checkpoint, token stream, driver, chunk, and KV
+format.
+
+| Field | Value |
+| --- | --- |
+| Reference implementation | `../strix-llama.cpp` `1bbb0aa49`, Release, `GGML_HIP=ON`, `GGML_HIP_GRAPHS=ON`, `GGML_CUDA_FA=ON`, `GPU_TARGETS=gfx1151` |
+| Driver | `bench/prefill-compare/llama/driver.cpp`, `n_gpu_layers 99`, split mode none, F16 K/V, flash attention auto, `n_batch = n_ubatch = 512` |
+| yuuka route | fast prefill (default), F16 KV, chunk 512, no HIP Graph replay |
+| Warmup / repetitions / statistic | serve mode, 1 warmup and 3 repetitions per case, 5 AB/BA rounds, median of the 5 round medians |
+| Decode stream | 64 greedy continuation tokens per case (all five rounds match yuuka at 64/64) |
+
+The run used `bench/prefill-compare/interleave.py --mode serve` with cases
+`fixed:128,fixed:512,fixed:2048,fixed:4096,fixed:8192`. A one-round
+serve-vs-cold calibration was within the round-to-round spread (measured
+prefill ratio 0.591 vs 0.596 at 128 and 0.822 vs 0.798 at 8192).
+
+### Prefill
+
+| Prompt | yuuka ms | yuuka tok/s | strix ms | strix tok/s | yuuka / strix |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 128 | 228.9 | 559.3 | 140.9 | 908.4 | **0.62x** |
+| 512 | 393.3 | 1301.7 | 239.4 | 2138.6 | **0.61x** |
+| 2048 | 1532.0 | 1336.8 | 888.9 | 2304.1 | **0.58x** |
+| 4096 | 3093.2 | 1324.2 | 2296.0 | 1784.0 | **0.74x** |
+| 8192 | 6232.6 | 1314.7 | 5152.5 | 1589.9 | **0.83x** |
+
+yuuka is 1.6x-1.7x behind at 128-2048 tokens, 1.35x behind at 4096, and 1.21x
+behind at 8192. The cell set is the same as the llama.cpp table, so the
+difference is the reference: strix's prefill path is ahead of both yuuka and
+`../llama.cpp` on this checkpoint.
+
+### Decode
+
+The first five rows generate 64 greedy tokens over a prompt of the stated
+length, averaged over the five rounds.
+
+| Context | yuuka tok/s | yuuka ms/token | strix tok/s | strix ms/token | yuuka / strix |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 128 | 43.09 | 23.21 | 50.58 | 19.77 | **0.85x** |
+| 512 | 42.75 | 23.39 | 50.45 | 19.82 | **0.85x** |
+| 2048 | 40.29 | 24.82 | 44.94 | 22.25 | **0.90x** |
+| 4096 | 40.20 | 24.88 | 44.85 | 22.30 | **0.90x** |
+| 8192 | 40.12 | 24.93 | 44.77 | 22.34 | **0.90x** |
+
+The 128-token-context decode gap is 3.4 ms/token; it falls to 2.6 ms/token at
+2048 and above. The single-shot teacher-forced cells (128, 512, 2048, 4096) and
+the greedy 8192 cell agree with this table within 1%-2%.
+
+### Attribution
+
+Event-instrumented yuuka time is a diagnosis, not the wall measurement; strix
+kernel time from `rocprofv3` is also inflated and overlaps, so compare class
+shares and signs, not absolute totals.
+
+Prefill 512 rows (yuuka fast route, `YUUKA_QWEN4_FAST_NUMERICS=1`,
+`YUUKA_QWEN4_PROFILE_ROWS=512`); strix kernel time is the prefill window of one
+`rocprofv3` trace after excluding model-load repacking:
+
+| Class | yuuka ms | strix ms | Delta |
+| --- | ---: | ---: | ---: |
+| Dense GEMM (`dense_gemm` / `mmb_tq8_dense` + `mmb_dense` + `mmb_g2_glu`) | 113.4 | ~114 | parity |
+| Routed experts (`moe_gate_up_mmq` + `moe_down_mmq` / `mmb_routed*`) | 188.4 | ~109 | -79 |
+| Hyper-connection (elementwise + up/down) | 32.6 | ~28 | -5 |
+| Gated delta-net recurrence (`recurrent_chunk` / `gdn_*`) | 25.3 | ~12 | -13 |
+| Activation quantize (`quant_q8_1`) | 11.3 | folded into the mmb path | -11 |
+| MoE reduce (`moe_reduce_add` / `moe_weighted_reduction`) | 7.7 | 7.0 | parity |
+| QSA attention | 6.0 | ~4.2 | parity |
+| Device total / wall | 393.1 / 399.2 | ~290 / 230 | -163 wall |
+
+The grouped routed-expert GEMM is the largest single prefill loss, and the
+expert dtype mix controls where it sits. The checkpoint uses IQ4_XS gate/up in
+8 trunk layers, Q4_K in 24, and Q5_K in 8 (the MTP layer is Q5_K; every down
+projection is Q5_K except Q6_K in layers 32-39). The expert sweep at the qwen4
+shape measures gate/up at 1.68 ms per IQ4_XS layer, 2.88 ms per Q4_K layer, and
+4.04 ms per Q5_K layer; weighted by the layer counts that is 115 ms, matching
+the 110 ms attribution. strix runs the 24 Q4_K layers through its in-place G2
+repack and `mmb_g2_glu_kernel` (24 calls, 0.92 ms per layer), which is the
+3.1x Q4_K gap; its non-Q4_K routed GLU kernels are about 2.0 ms per layer. A
+naive BF16 decode+WMMA prototype without the repack measured 43% slower than
+the int8 route at the real 4096-assignment scale, so the repack, not the
+arithmetic switch, is the missing piece. Dense GEMM, HC, MoE reduce, and QSA
+are at parity; the rest of the gap is the recurrence and the unfused Q8_1
+quantize plus scheduling.
+
+Decode, one token at 128 context; yuuka classes are event-instrumented, strix
+classes are the kernel-time delta of a trace with and without one decode step:
+
+| Class | yuuka ms | strix ms | Delta |
+| --- | ---: | ---: | ---: |
+| Dense and grouped matvec (`streaming_gemv` + `gemv` + `gemv_pair` / `mul_mat_vec_*`) | 14.0 | ~14.7 | parity |
+| Selected experts (`moe_gate_up_selected` + `moe_down_selected` / `mul_mat_vec_q` + `topk_moe`) | 4.7 | ~2.5 | -2.2 |
+| Output LM head | 2.3 | ~2.3 | parity |
+| Hyper-connection elementwise (`hc` / `hc_*`) | 2.2 | ~0.9 | -1.3 |
+| Embedding | 1.0 | ~0.15 | -0.8 |
+| Recurrent, conv, routing, norms | ~1.5 | ~1.2 | -0.3 |
+| Weight prefetch (side stream) | none | 4.0 | overlapped |
+
+The dense matvec main-stream time is at parity, but strix hides about 4.0 ms of
+weight-prefetch kernel time on a side stream, and its selected-expert, HC, and
+embedding kernels are each smaller. The isolated prefetch A/B (patch
+`set_prefetch_fn` to false, rebuild, same driver) measured 51.47 -> 49.05 tok/s
+at 128 context and 45.75 -> 44.41 tok/s at 2048, so the prefetch is worth about
+1.0 ms/token at short context and 0.7 ms/token at 2048.
+
+### Decisions
+
+- **The `../llama.cpp` tables are kept; this section is a second reference.**
+  The older tree remains the record for the pre-strix comparison. The strix
+  numbers must not be substituted into the llama.cpp tables.
+- **The prefill priority is the Q4_K gate/up.** The 24 Q4_K layers cost
+  2.88 ms each against strix's 0.92 ms G2 path, about 47 ms of the 512-row
+  gap; the IQ4_XS and Q5_K layers add a smaller per-layer loss. Dense GEMM,
+  HC, MoE reduce, and QSA are already at strix parity.
+- **The decode priority is the selected-expert, HC, and embedding kernels.**
+  The dense matvec is at parity on the main stream; the remaining structural
+  loss is strix's overlapped weight prefetch and its smaller small-op kernels.
+
 ## Current attribution
 
 Event-instrumented device time is a diagnosis, not the wall measurement; the
@@ -253,6 +389,42 @@ diagnosis.
   in isolation, but replacing it in the selected kernel changed the dot
   accumulation enough to fail the bitwise selected-MoE gate, so it was
   rejected.
+- **Prefill expert schedule: descriptor and legacy flat are neutral.** On the
+  qwen4 shape at 512 rows both measured 400.4 ms wall and 188 ms in the two
+  expert kernels, so the compact work-tile descriptors are not the cause of the
+  strix gap.
+- **Fused J=64 gate/up with split token groups.** Rejected: at J=64 the gate/up
+  still measured slower than J=32 (1.81 vs 1.61 ms per layer at 512 rows), while
+  only the Q5_K down gained; the fused gate/up stays on J=32.
+- **Expert tile and K-step sweep.** The 256-expert, top-8 IQ4_XS/Q5_K sweep puts
+  J=32 fused at 4.20 ms per layer at 512 rows, ahead of J=16 (4.67) and J=64
+  (5.19), and the legacy K=64 and descriptor K=128 schedules time the same on
+  the real model. The remaining gap is the expert weight decode, not the
+  schedule.
+- **Naive BF16 expert gate/up without a weight repack.** Rejected: the BF16
+  decode+WMMA prototype measured 43% slower on Q4_K, 7% slower on Q5_K, and
+  22% slower on IQ4_XS than the int8 route at the real 4096-assignment scale.
+  The in-place G2 repack is the enabling change, not BF16 alone.
+- **Q4_K G2 repack and vectorized decode.** The in-place G2 repack round-trips
+  exactly (20000 sampled values, max_abs 0), and the vectorized BF16 decode at
+  a 64x32 tile closes the naive deficit to parity with int8 (3.74 vs 3.74 ms
+  at 4096 assignments). On the real layer-8 Q4_K weights and real skewed
+  routing at 512 rows the int8 gate/up is 2.93 ms and the G2 BF16 route is
+  2.79 ms (64x32) and 2.78 ms (128x64), a 5% gain at cosine 0.99998. The
+  remaining gap to strix's 0.92 ms per Q4_K layer is its large-tile schedule,
+  not the decode layout.
+- **G2 PMC comparison (layer 8, 512 rows).** strix's
+  `mmb_g2_glu_kernel<2048,4,8>` executes 10,272 waves and 39.8M VALU per Q4_K
+  layer at 184 VGPR and 18 KiB LDS. yuuka's G2 128x64 runs 8,192 waves and
+  117M VALU at 176 VGPR and 40 KiB LDS; the 64x32 runs 16,384 waves and 167M
+  VALU. LDS bank conflicts stay at or below 1.5% on both. The 3x timing gap is
+  therefore decode VALU per wave, not occupancy or shared-memory pressure.
+- **qwen4 64-assignment prefill tile.** Selected. The real routing leaves 168
+  experts empty and concentrates 22 experts at 64 or more assignments (max
+  460), so the inherited 256-expert J=32 table re-decodes the hot experts. The
+  qwen4 planner now passes J=64: the split gate/up keeps J=32 and the down runs
+  J=64. The 512-row wall falls from 400.4 to 384.8 ms and the real prefill gate
+  keeps its greedy tokens. A fused J=64 gate/up measured 147 ms and stays off.
 
 ## Known limits
 
@@ -268,9 +440,13 @@ diagnosis.
   hyper-connection elementwise path.
 - The fast route does not meet the 0.999 prefill-logit cosine criterion; the
   top-10 and greedy criteria pass.
-- The decode CPU-oracle gate needs `YUUKA_TEST_LLAMA_ROOT`. This run used the
-  main `../llama.cpp` tree; the older `strix-llama.cpp` tree predates the qwen4
-  tokenizer and cannot load this checkpoint.
+- The decode CPU-oracle gate needs `YUUKA_TEST_LLAMA_ROOT`. The gates in this
+  record used the main `../llama.cpp` tree. `../strix-llama.cpp` `1bbb0aa` now
+  loads this checkpoint and is measured in the strix section; the older strix
+  revisions before the qwen4 port cannot load it.
+- The strix attribution uses `rocprofv3` kernel time from single traces. It is
+  a diagnostic; the kernel sums are inflated and overlap, so the class deltas
+  are directional and the wall tables are the result.
 - The comparison covers one checkpoint, one device, and one matched token
   stream. Clocks are not pinned, and only single-request prefill and decode are
   measured; serving throughput is out of scope.

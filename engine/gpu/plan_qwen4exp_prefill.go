@@ -27,6 +27,20 @@ func (m *Qwen4Model) fastPrefill(rows int64) bool {
 	return m.opts.PrefillFastNumerics && rows >= qwen4FastPrefillMinRows
 }
 
+// qwen4MoEPrefillTile returns the routed-expert assignment tile for one
+// qwen4exp chunk. The fast route submits at most 512 rows, so every full chunk
+// uses the 64-assignment tile; a shorter tail steps down.
+func qwen4MoEPrefillTile(rows int64) int64 {
+	switch {
+	case rows >= 512:
+		return 64
+	case rows >= 256:
+		return 32
+	default:
+		return 16
+	}
+}
+
 // selectQwen4PrefillPath returns the prefill route of one projection class.
 // Tier 1 keeps the arithmetic of the 16-row submission: above 16 rows it takes
 // the weight-staged streaming form, which is bitwise equal to it, or the
@@ -674,7 +688,21 @@ func (m *Qwen4Model) addQwen4PrefillMoE(p *hip.Plan, a *qwen4Activations, layer 
 	down := m.weights[prefix+"ffn_down_exps.weight"]
 	gatePath, gateTile := hip.SelectMoEPrefillPath(gate.dtype, rows, u, e, h, f, m.opts.ForceMoEQ8)
 	downPath, downTile := hip.SelectMoEPrefillPath(down.dtype, rows, u, e, f, h, m.opts.ForceMoEQ8)
+	// qwen4exp concentrates most of its 8-of-256 assignments in a few experts:
+	// at 512 rows 168 experts are empty, 22 hold at least 64 assignments, and
+	// the largest holds 460. The 256-expert table inherited from qwen3.6 uses
+	// J=32 there, which re-decodes the hot experts' weights. Use the measured
+	// qwen4 rows per tile instead.
+	if gatePath == hip.MoEPrefillMMQ {
+		gateTile = qwen4MoEPrefillTile(rows)
+	}
+	if downPath == hip.MoEPrefillMMQ {
+		downTile = qwen4MoEPrefillTile(rows)
+	}
 	counts, rr, ss, offsets, tiles := pf.moeCounts, pf.moeAssignRows, pf.moeAssignSlots, pf.moeOffsets, pf.moeTiles
+	if m.opts.DisableMoETiles {
+		tiles = nil
+	}
 	path := gatePath
 	if gatePath != downPath || mode == prefillAllLogits || m.opts.ForceMoEF32Grouped ||
 		!m.fastPrefill(rows) {

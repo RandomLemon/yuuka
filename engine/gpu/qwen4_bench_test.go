@@ -504,6 +504,7 @@ func BenchmarkRealQwen4GPUAttribution(b *testing.B) {
 	// for the attribution measurement; production sessions take the route from
 	// the model options, not from the environment.
 	opts.PrefillFastNumerics = os.Getenv("YUUKA_QWEN4_FAST_NUMERICS") == "1"
+	opts.DisableMoETiles = os.Getenv("YUUKA_QWEN4_NO_MOE_TILES") == "1"
 	switch value := os.Getenv("YUUKA_QWEN4_PACKED_HC_DOWN"); value {
 	case "":
 	case "0":
