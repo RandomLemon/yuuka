@@ -1806,6 +1806,10 @@ yuuka_status validate_hc_plan_op(const yuuka_op & op) {
             bool writable;
         };
         const bool scales = (op.flags & YUUKA_OP_FLAG_HC_NORM_SCALES) != 0;
+        const bool inject_q8 = (op.flags & YUUKA_OP_FLAG_HC_INJECT_Q8) != 0;
+        const uint64_t inject_bytes = inject_q8
+            ? (stream_elements / 32) * 4 * 34
+            : stream_elements * 8;
         hc_span spans[9];
         int count = 0;
         if (write) {
@@ -1815,7 +1819,7 @@ yuuka_status validate_hc_plan_op(const yuuka_op & op) {
             spans[count++] = {3, stream_elements * 4, 4, false};
             spans[count++] = {4, elements * 4, 4, true};
             spans[count++] = {5, elements * 2, 2, true};
-            spans[count++] = {6, stream_elements * 8, 2, false};
+            spans[count++] = {6, inject_bytes, 2, false};
             spans[count++] = {7, groups * 4, 4, true};
             for (int i = 0; i < 4; ++i) {
                 if (op.buf[spans[i].slot] == nullptr) {
@@ -1844,7 +1848,7 @@ yuuka_status validate_hc_plan_op(const yuuka_op & op) {
             spans[count++] = {1, stream_elements * 4, 4, false};
             spans[count++] = {2, elements * 4, 4, true};
             spans[count++] = {3, elements * 2, 2, true};
-            spans[count++] = {4, stream_elements * 8, 2, false};
+            spans[count++] = {4, inject_bytes, 2, false};
             spans[count++] = {5, groups * 4, 4, true};
             for (int i = 0; i < 2; ++i) {
                 if (op.buf[spans[i].slot] == nullptr) {
@@ -3541,29 +3545,32 @@ yuuka_status execute_op(yuuka_op const & op, int32_t token, uint32_t position,
                                         op.n[0], op.n[1], op.n[2], stream);
             break;
         case YUUKA_OP_HC_NORM: {
+            const bool inject_q8 = (op.flags & YUUKA_OP_FLAG_HC_INJECT_Q8) != 0;
             const auto error = (op.flags & YUUKA_OP_FLAG_HC_PACKED_INPUT) != 0
                 ? yuuka::launch_hc_norm_packed_input(op_ptr<float>(op, 0), nullptr, nullptr,
                     op_ptr<const float>(op, 1), op_ptr<float>(op, 2), op_ptr<uint16_t>(op, 3),
                     op_ptr<const uint16_t>(op, 4), op_ptr<float>(op, 5), op_ptr<float>(op, 8),
-                    op.f[0], stream)
+                    op.f[0], stream, inject_q8)
                 : yuuka::launch_hc_norm(
                     op_ptr<float>(op, 2), op_ptr<const float>(op, 0), op_ptr<const float>(op, 1),
                     op.n[0], op.n[1], op.n[2], op.f[0], stream, op_ptr<uint16_t>(op, 3),
-                    op_ptr<const uint16_t>(op, 4), op_ptr<float>(op, 5), op_ptr<float>(op, 8));
+                    op_ptr<const uint16_t>(op, 4), op_ptr<float>(op, 5), op_ptr<float>(op, 8),
+                    inject_q8);
             if (error != hipSuccess) return fail(YUUKA_ERR_DEVICE, "HC norm: %s", hip_error(error));
             break;
         }
         case YUUKA_OP_HC_WRITE_NORM: {
+            const bool inject_q8 = (op.flags & YUUKA_OP_FLAG_HC_INJECT_Q8) != 0;
             const auto error = (op.flags & YUUKA_OP_FLAG_HC_PACKED_INPUT) != 0
                 ? yuuka::launch_hc_norm_packed_input(op_ptr<float>(op, 0),
                     op_ptr<const float>(op, 1), op_ptr<const float>(op, 2), op_ptr<const float>(op, 3),
                     op_ptr<float>(op, 4), op_ptr<uint16_t>(op, 5), op_ptr<const uint16_t>(op, 6),
-                    op_ptr<float>(op, 7), op_ptr<float>(op, 8), op.f[0], stream)
+                    op_ptr<float>(op, 7), op_ptr<float>(op, 8), op.f[0], stream, inject_q8)
                 : yuuka::launch_hc_write_norm(op_ptr<float>(op, 0),
                     op_ptr<const float>(op, 1), op_ptr<const float>(op, 2), op_ptr<const float>(op, 3),
                     op_ptr<float>(op, 4), op_ptr<uint16_t>(op, 5), op.n[0], op.n[1], op.n[2],
                     op.f[0], stream, op_ptr<const uint16_t>(op, 6), op_ptr<float>(op, 7),
-                    op_ptr<float>(op, 8));
+                    op_ptr<float>(op, 8), inject_q8);
             if (error != hipSuccess) return fail(YUUKA_ERR_DEVICE, "HC write/norm: %s", hip_error(error));
             break;
         }

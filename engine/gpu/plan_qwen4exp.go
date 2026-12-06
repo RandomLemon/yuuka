@@ -8,6 +8,7 @@ import (
 	"math"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/tensor"
 )
 
 func (m *Qwen4Model) addDecodeMatvec(p *hip.Plan, name string, x, out *hip.Buffer, nIn, nOut int64) error {
@@ -60,7 +61,7 @@ func (m *Qwen4Model) buildDecodePlan(s *Qwen4Session, trace bool) (_ *hip.Plan, 
 				return nil, fmt.Errorf("gpu: %sPLE: %w", prefix, err)
 			}
 		}
-		if err := m.addQwen4HCMix(p, a, prefix+"hc_attn_", 1, 0, true); err != nil {
+		if err := m.addQwen4HCMix(p, a, prefix+"hc_attn_", 1, 0, true, false); err != nil {
 			return nil, err
 		}
 		if ratio == 0 {
@@ -74,7 +75,7 @@ func (m *Qwen4Model) buildDecodePlan(s *Qwen4Session, trace bool) (_ *hip.Plan, 
 		if err := p.AddHCWriteCombineAt(a.residual, a.subOut, a.hcInject, 0, 0, 0, hidden, c.HCCount, 1); err != nil {
 			return nil, fmt.Errorf("gpu: %sattention HC write: %w", prefix, err)
 		}
-		if err := m.addQwen4HCMix(p, a, prefix+"hc_ffn_", 1, 0, true); err != nil {
+		if err := m.addQwen4HCMix(p, a, prefix+"hc_ffn_", 1, 0, true, false); err != nil {
 			return nil, err
 		}
 		if err := m.addQwen4MoE(p, a, prefix); err != nil {
@@ -90,7 +91,7 @@ func (m *Qwen4Model) buildDecodePlan(s *Qwen4Session, trace bool) (_ *hip.Plan, 
 		}
 	}
 	p.MarkTail()
-	if err := m.addQwen4HCMix(p, a, "output_hc_", 1, 0, false); err != nil {
+	if err := m.addQwen4HCMix(p, a, "output_hc_", 1, 0, false, false); err != nil {
 		return nil, err
 	}
 	if err := m.addDecodeMatvec(p, m.outputName, a.subIn, a.logits, hidden, c.VocabSize); err != nil {
@@ -99,14 +100,24 @@ func (m *Qwen4Model) buildDecodePlan(s *Qwen4Session, trace bool) (_ *hip.Plan, 
 	return p, nil
 }
 
-func (m *Qwen4Model) addQwen4HCMix(p *hip.Plan, a *qwen4Activations, prefix string, rows int64, residualOff uint64, inject bool) error {
+func (m *Qwen4Model) addQwen4HCMix(p *hip.Plan, a *qwen4Activations, prefix string, rows int64, residualOff uint64, inject bool, fuseInject bool) error {
 	c, width := m.config, m.width.hc
-	if err := p.AddHCNormAt(a.residual, m.weights[prefix+"norm.weight"].buf, a.hcNorm,
+	injectWeight := m.weights[prefix+"inject.weight"]
+	fuseInject = fuseInject && inject &&
+		(injectWeight.dtype == tensor.BF16 || injectWeight.dtype == tensor.Q8_0)
+	injectQ8 := fuseInject && injectWeight.dtype == tensor.Q8_0
+	if fuseInject {
+		if err := p.AddHCNormBF16At(a.residual, m.weights[prefix+"norm.weight"].buf, a.hcNorm, nil,
+			injectWeight.buf, a.hcInject, [6]uint64{residualOff}, c.HiddenSize, c.HCCount, rows,
+			float32(c.RMSNormEps), injectQ8); err != nil {
+			return fmt.Errorf("gpu: %snorm: %w", prefix, err)
+		}
+	} else if err := p.AddHCNormAt(a.residual, m.weights[prefix+"norm.weight"].buf, a.hcNorm,
 		residualOff, 0, 0, c.HiddenSize, c.HCCount, rows, float32(c.RMSNormEps)); err != nil {
 		return fmt.Errorf("gpu: %snorm: %w", prefix, err)
 	}
 	projections := []qwen4Projection{{prefix + "down.weight", a.hcLowRank, c.HCLowRank}}
-	if inject {
+	if inject && !fuseInject {
 		projections = append([]qwen4Projection{{prefix + "inject.weight", a.hcInject, c.HCCount}}, projections...)
 	}
 	return errors.Join(

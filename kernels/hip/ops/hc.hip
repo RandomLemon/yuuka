@@ -166,7 +166,7 @@ __device__ __forceinline__ void store_residual_nt(float4 * dst, float4 value) {
 // bit-identical to norm_vec4. The final loop reuses the exact normalized
 // registers for the optional four-channel injection dot product.
 template <bool WriteBF16, bool Update, bool FuseInject, bool WriteScales = false,
-          bool PackedInput = false>
+          bool PackedInput = false, bool InjectQ8 = false>
 __global__ void norm_vec4_row(float4 * dst, uint2 * bf16, const float4 * src,
                               const float4 * weight, uint64_t width, uint64_t streams,
                               float eps, float4 * residual, const float4 * sub_out,
@@ -252,13 +252,35 @@ __global__ void norm_vec4_row(float4 * dst, uint2 * bf16, const float4 * src,
         }
         if constexpr (FuseInject) {
             const uint64_t base = uint64_t(s) * width + c;
-            #pragma unroll
-            for (int out = 0; out < 4; ++out) {
-                const uint2 bits = inject_w[uint64_t(out) * streams * width + base];
-                injection[out].x = fmaf(result.x, expand_bf16(uint16_t(bits.x)), injection[out].x);
-                injection[out].y = fmaf(result.y, expand_bf16(uint16_t(bits.x >> 16)), injection[out].y);
-                injection[out].z = fmaf(result.z, expand_bf16(uint16_t(bits.y)), injection[out].z);
-                injection[out].w = fmaf(result.w, expand_bf16(uint16_t(bits.y >> 16)), injection[out].w);
+            if constexpr (InjectQ8) {
+                // Q8_0 rows are [out, streams*hidden]: four int8 digits per
+                // float4 lane, with one FP16 scale per 32 values.
+                const auto *q8 = reinterpret_cast<const uint8_t *>(inject_w);
+                const uint64_t row_bytes = (uint64_t(streams) * width * 4 / 32) * 34;
+                const uint64_t index = base * 4;
+                const uint64_t block = index / 32;
+                const uint64_t within = index % 32;
+                #pragma unroll
+                for (int out = 0; out < 4; ++out) {
+                    const uint8_t *src = q8 + uint64_t(out) * row_bytes + block * 34;
+                    const float scale = load_f16_device(src);
+                    uint32_t packed = 0;
+                    __builtin_memcpy(&packed, src + 2 + within, 4);
+                    const int8_t *digit = reinterpret_cast<const int8_t *>(&packed);
+                    injection[out].x = fmaf(result.x, scale * float(digit[0]), injection[out].x);
+                    injection[out].y = fmaf(result.y, scale * float(digit[1]), injection[out].y);
+                    injection[out].z = fmaf(result.z, scale * float(digit[2]), injection[out].z);
+                    injection[out].w = fmaf(result.w, scale * float(digit[3]), injection[out].w);
+                }
+            } else {
+                #pragma unroll
+                for (int out = 0; out < 4; ++out) {
+                    const uint2 bits = inject_w[uint64_t(out) * streams * width + base];
+                    injection[out].x = fmaf(result.x, expand_bf16(uint16_t(bits.x)), injection[out].x);
+                    injection[out].y = fmaf(result.y, expand_bf16(uint16_t(bits.x >> 16)), injection[out].y);
+                    injection[out].z = fmaf(result.z, expand_bf16(uint16_t(bits.y)), injection[out].z);
+                    injection[out].w = fmaf(result.w, expand_bf16(uint16_t(bits.y >> 16)), injection[out].w);
+                }
             }
         }
     }
@@ -374,25 +396,29 @@ namespace yuuka {
 
 hipError_t launch_hc_norm_packed_input(float * residual, const float * sub_out, const float * inject,
     const float * weight, float * dst, uint16_t * bf16, const uint16_t * inject_w,
-    float * inject_out, float * scales, float eps, hipStream_t stream) {
+    float * inject_out, float * scales, float eps, hipStream_t stream, bool inject_q8) {
     // The plan validates the fixed shape and adjacent consuming projection.
     constexpr unsigned rows = 512, width = 2560 / 4;
-    const auto launch = [&](auto update, auto write_scales) {
-        norm_vec4_row<true, decltype(update)::value, true, decltype(write_scales)::value, true>
-            <<<rows, kThreads, 0, stream>>>(
+    const auto launch = [&](auto update, auto write_scales, auto q8_tag) {
+        norm_vec4_row<true, decltype(update)::value, true, decltype(write_scales)::value, true,
+                      decltype(q8_tag)::value><<<rows, kThreads, 0, stream>>>(
                 reinterpret_cast<float4 *>(dst), reinterpret_cast<uint2 *>(bf16),
                 reinterpret_cast<const float4 *>(residual), reinterpret_cast<const float4 *>(weight),
                 width, kStreamsPerRow, eps, reinterpret_cast<float4 *>(residual),
                 reinterpret_cast<const float4 *>(sub_out), inject,
                 reinterpret_cast<const uint2 *>(inject_w), inject_out, scales);
     };
-    if (sub_out != nullptr) {
-        if (scales != nullptr) launch(std::true_type{}, std::true_type{});
-        else launch(std::true_type{}, std::false_type{});
-    } else {
-        if (scales != nullptr) launch(std::false_type{}, std::true_type{});
-        else launch(std::false_type{}, std::false_type{});
-    }
+    const auto run = [&](auto q8_tag) {
+        if (sub_out != nullptr) {
+            if (scales != nullptr) launch(std::true_type{}, std::true_type{}, q8_tag);
+            else launch(std::true_type{}, std::false_type{}, q8_tag);
+        } else {
+            if (scales != nullptr) launch(std::false_type{}, std::true_type{}, q8_tag);
+            else launch(std::false_type{}, std::false_type{}, q8_tag);
+        }
+    };
+    if (inject_q8) run(std::true_type{});
+    else run(std::false_type{});
     return hipGetLastError();
 }
 
@@ -410,7 +436,8 @@ void launch_hc_replicate(float * dst, const float * src, uint64_t hidden,
 hipError_t launch_hc_norm(float * dst, const float * src, const float * weight,
                           uint64_t hidden, uint64_t streams, uint64_t rows, float eps,
                           hipStream_t stream, uint16_t * bf16,
-                          const uint16_t * inject_w, float * inject_out, float * scales) {
+                          const uint16_t * inject_w, float * inject_out, float * scales,
+                          bool inject_q8) {
     const bool fused = inject_w != nullptr || inject_out != nullptr;
     const bool write_scales = scales != nullptr;
     if (write_scales && (dst != nullptr || bf16 == nullptr || !fused ||
@@ -434,23 +461,28 @@ hipError_t launch_hc_norm(float * dst, const float * src, const float * weight,
             return hipErrorInvalidValue;
         }
         const auto grid = static_cast<unsigned>(rows);
-        const auto launch = [&](auto write_bf16, auto fuse_inject, auto write_scales) {
+        const auto launch = [&](auto write_bf16, auto fuse_inject, auto write_scales, auto q8_tag) {
             norm_vec4_row<decltype(write_bf16)::value, false,
                           decltype(fuse_inject)::value,
-                          decltype(write_scales)::value><<<grid, kThreads, 0, stream>>>(
+                          decltype(write_scales)::value, false,
+                          decltype(q8_tag)::value><<<grid, kThreads, 0, stream>>>(
                 reinterpret_cast<float4 *>(dst), reinterpret_cast<uint2 *>(bf16),
                 reinterpret_cast<const float4 *>(src), reinterpret_cast<const float4 *>(weight),
                 hidden / 4, streams, eps, nullptr, nullptr, nullptr,
                 reinterpret_cast<const uint2 *>(inject_w), inject_out, scales);
         };
-        if (write_scales) {
-            launch(std::true_type{}, std::true_type{}, std::true_type{});
-        } else if (bf16 != nullptr) {
-            if (fused) launch(std::true_type{}, std::true_type{}, std::false_type{});
-            else launch(std::true_type{}, std::false_type{}, std::false_type{});
-        } else {
-            launch(std::false_type{}, std::true_type{}, std::false_type{});
-        }
+        const auto run = [&](auto q8_tag) {
+            if (write_scales) {
+                launch(std::true_type{}, std::true_type{}, std::true_type{}, q8_tag);
+            } else if (bf16 != nullptr) {
+                if (fused) launch(std::true_type{}, std::true_type{}, std::false_type{}, q8_tag);
+                else launch(std::true_type{}, std::false_type{}, std::false_type{}, q8_tag);
+            } else {
+                launch(std::false_type{}, std::true_type{}, std::false_type{}, q8_tag);
+            }
+        };
+        if (inject_q8) run(std::true_type{});
+        else run(std::false_type{});
         return hipGetLastError();
     }
     const auto groups = static_cast<unsigned>(rows * streams);
@@ -475,7 +507,7 @@ hipError_t launch_hc_norm(float * dst, const float * src, const float * weight,
 hipError_t launch_hc_write_norm(float * residual, const float * sub_out, const float * inject,
     const float * weight, float * dst, uint16_t * bf16, uint64_t hidden, uint64_t streams,
     uint64_t rows, float eps, hipStream_t stream,
-    const uint16_t * inject_w, float * inject_out, float * scales) {
+    const uint16_t * inject_w, float * inject_out, float * scales, bool inject_q8) {
     const bool fused = inject_w != nullptr || inject_out != nullptr;
     const bool write_scales = scales != nullptr;
     if (write_scales && (dst != nullptr || bf16 == nullptr || !fused ||
@@ -501,23 +533,28 @@ hipError_t launch_hc_write_norm(float * residual, const float * sub_out, const f
         }
         auto * src = reinterpret_cast<float4 *>(residual);
         const auto grid = static_cast<unsigned>(rows);
-        const auto launch = [&](auto write_bf16, auto fuse_inject, auto write_scales) {
+        const auto launch = [&](auto write_bf16, auto fuse_inject, auto write_scales, auto q8_tag) {
             norm_vec4_row<decltype(write_bf16)::value, true,
                           decltype(fuse_inject)::value,
-                          decltype(write_scales)::value><<<grid, kThreads, 0, stream>>>(
+                          decltype(write_scales)::value, false,
+                          decltype(q8_tag)::value><<<grid, kThreads, 0, stream>>>(
                 reinterpret_cast<float4 *>(dst), reinterpret_cast<uint2 *>(bf16), src,
                 reinterpret_cast<const float4 *>(weight), hidden / 4, streams, eps, src,
                 reinterpret_cast<const float4 *>(sub_out), inject,
                 reinterpret_cast<const uint2 *>(inject_w), inject_out, scales);
         };
-        if (write_scales) {
-            launch(std::true_type{}, std::true_type{}, std::true_type{});
-        } else if (bf16 != nullptr) {
-            if (fused) launch(std::true_type{}, std::true_type{}, std::false_type{});
-            else launch(std::true_type{}, std::false_type{}, std::false_type{});
-        } else {
-            launch(std::false_type{}, std::true_type{}, std::false_type{});
-        }
+        const auto run = [&](auto q8_tag) {
+            if (write_scales) {
+                launch(std::true_type{}, std::true_type{}, std::true_type{}, q8_tag);
+            } else if (bf16 != nullptr) {
+                if (fused) launch(std::true_type{}, std::true_type{}, std::false_type{}, q8_tag);
+                else launch(std::true_type{}, std::false_type{}, std::false_type{}, q8_tag);
+            } else {
+                launch(std::false_type{}, std::true_type{}, std::false_type{}, q8_tag);
+            }
+        };
+        if (inject_q8) run(std::true_type{});
+        else run(std::false_type{});
         return hipGetLastError();
     }
     if (hidden % 4 == 0 && aligned16(residual) && aligned16(sub_out) &&

@@ -370,7 +370,13 @@ and blends the streams in order.
 
 ABI 17 adds optional BF16 output to HC norm and two fused prefill operators.
 ABI 19 adds an optional fused four-channel injection to both HC norm forms and
-a BF16 norm source for the up/mix read. The four-stream prefill norm runs one
+a BF16 norm source for the up/mix read. The fused injection decodes BF16
+weights, or Q8_0 weights when `YUUKA_OP_FLAG_HC_INJECT_Q8` is set; the Q8_0 form
+lets the Qwen4 checkpoint fuse its inject matrix into the norm on the fast
+prefill route while the HC down/up projections keep the unfused Q8_0 route. The
+one-row decode norm keeps the standalone projection because the fused dot moved
+a greedy token in the real-model prefill gate. The four-stream prefill norm
+runs one
 workgroup per token row: each stream keeps the 64-thread vector RMS reduction,
 so the FP32 norm and BF16 rounding are unchanged. The write/norm form stores
 the updated residual with a non-temporal hint and accumulates the injection

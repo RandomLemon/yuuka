@@ -212,6 +212,8 @@ typedef enum yuuka_op_code {
 // Forces the untyped selected-expert decode kernels for K-quant experts.
 // Validation and measurement only; the typed span decode is the default.
 #define YUUKA_OP_FLAG_MOE_SELECTED_FP32 0x800u
+// HC_NORM / HC_WRITE_NORM fused injection reads Q8_0 weights instead of BF16.
+#define YUUKA_OP_FLAG_HC_INJECT_Q8 0x1000u
 
 /* Pre-built MoE work-tile descriptor and deterministic 16-byte-aligned table
  * layout produced by MOE_ROUTE (when buf[8] is non-null) and consumed by
@@ -314,9 +316,9 @@ static inline int yuuka_moe_tiles_compute_layout(uint64_t rows, uint64_t experts
  *          buf2 [rows,streams,hidden], f[0]=eps. buf2 may alias buf0 exactly.
  *          Optional buf3 stores the same output in BF16 with a two-byte offset.
  *          buf2 may be null when buf3 is present. Optional fused injection
- *          uses buf4 BF16 weights [4,streams*hidden] and
- *          buf5 FP32 output [rows,streams]; buf4 and buf5 are both present or
- *          both null.
+ *          uses buf4 BF16 weights [4,streams*hidden], or Q8_0 weights with
+ *          YUUKA_OP_FLAG_HC_INJECT_Q8, and buf5 FP32 output [rows,streams];
+ *          buf4 and buf5 are both present or both null.
  * HC_SCALE_SILU: buf0 [elements] in place, n={elements}, f[0]=scale.
  * HC_READ_MIX: buf0 normalized and buf1 gate [rows,streams,hidden],
  *              buf2 [rows,hidden]. Mean over streams after sigmoid gating.
@@ -326,9 +328,9 @@ static inline int yuuka_moe_tiles_compute_layout(uint64_t rows, uint64_t experts
  *                HC_WRITE_COMBINE. buf3 weights [streams,hidden], buf4 FP32
  *                norm [rows,streams,hidden], optional buf5 BF16 norm, f[0]=eps.
  *                buf4 may be null when buf5 is present. Optional fused
- *                injection uses buf6 BF16 weights as in HC_NORM and buf7 FP32
- *                output [rows,streams]; buf6 and buf7 are both present or both
- *                null.
+ *                injection uses buf6 weights as in HC_NORM (BF16, or Q8_0 with
+ *                YUUKA_OP_FLAG_HC_INJECT_Q8) and buf7 FP32 output
+ *                [rows,streams]; buf6 and buf7 are both present or both null.
  * HC_UP_READ_MIX: n={rank,hidden,streams,rows}. buf0 BF16 weights
  *                 [streams*hidden,rank], buf1 BF16 input [rows,rank],
  *                 buf2 normalized values [rows,streams,hidden] as FP32, or BF16

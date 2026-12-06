@@ -262,17 +262,18 @@ void launch_hc_replicate(float * dst, const float * src, uint64_t hidden,
                           uint64_t streams, uint64_t rows, hipStream_t stream);
 hipError_t launch_hc_norm_packed_input(float * residual, const float * sub_out, const float * inject,
     const float * weight, float * dst, uint16_t * bf16, const uint16_t * inject_w,
-    float * inject_out, float * scales, float eps, hipStream_t stream);
+    float * inject_out, float * scales, float eps, hipStream_t stream,
+    bool inject_q8 = false);
 hipError_t launch_hc_norm(float * dst, const float * src, const float * weight,
                           uint64_t hidden, uint64_t streams, uint64_t rows, float eps,
                           hipStream_t stream, uint16_t * bf16 = nullptr,
                           const uint16_t * inject_w = nullptr, float * inject_out = nullptr,
-                          float * scales = nullptr);
+                          float * scales = nullptr, bool inject_q8 = false);
 hipError_t launch_hc_write_norm(float * residual, const float * sub_out, const float * inject,
     const float * weight, float * dst, uint16_t * bf16, uint64_t hidden, uint64_t streams,
     uint64_t rows, float eps, hipStream_t stream,
     const uint16_t * inject_w = nullptr, float * inject_out = nullptr,
-    float * scales = nullptr);
+    float * scales = nullptr, bool inject_q8 = false);
 hipError_t launch_hc_up_read_mix(float * out, const uint16_t * x, const uint16_t * w,
     const void * normed, float * scratch, uint64_t rank, uint64_t hidden,
     uint64_t streams, uint64_t rows, hipStream_t stream, bool norm_bf16 = false,

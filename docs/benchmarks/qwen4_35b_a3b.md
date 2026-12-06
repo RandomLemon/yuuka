@@ -58,7 +58,7 @@ hyper-connection inject. No parity claim is made.
 | Sparse QSA 8:1 | `build/yuuka_hip_qsa_sparse_f16_test` | the 16:2 group at 64 rows with a 32-block budget matches a host reference of the same selection within 3.7e-6 max abs; the 12:1 staged/direct pair stays bitwise equal |
 | Go | `go build ./... && go vet ./... && go test ./... && go test -race ./... && go test -tags hip ./...` | pass |
 | Tier-1 multi-row parity | `YUUKA_TEST_QWEN4_MODEL=$M35 go test -tags hip ./engine/gpu -run TestRealQwen4ExpGPUPrefillMultiRowParity -v` | see below |
-| Fast-route numerics gate | `YUUKA_TEST_QWEN4_MODEL=$M35 YUUKA_TEST_QWEN4_FAST_NUMERICS=1 go test -tags hip ./engine/gpu -run '^TestRealQwen4ExpGPUPrefillFastNumerics$'` | **the 0.999 cosine criterion is not met**: 0.987-0.997 on plans of 128 rows or more, with a common top-10 and identical 64-token greedy continuations. The same gate rejected the previous opt-in tier 2 (0.974 at 73 tokens). See the fast-route section |
+| Fast-route numerics gate | `YUUKA_TEST_QWEN4_MODEL=$M35 YUUKA_TEST_QWEN4_FAST_NUMERICS=1 go test -tags hip ./engine/gpu -run '^TestRealQwen4ExpGPUPrefillFastNumerics$'` | **the 0.999 cosine criterion is not met**: 0.990-0.997 on plans of 128 rows or more, with a common top-10 and identical 64-token greedy continuations. The same gate rejected the previous opt-in tier 2 (0.974 at 73 tokens). See the fast-route section |
 | Real-model prefill | `YUUKA_TEST_QWEN4_MODEL=$M35 go test -tags hip ./engine/gpu -run 'TestRealQwen4ExpGPUPrefill$'` | pass; 79, 1055, and 2060 tokens at 1, 17, 128, 256, 512, and 1024 rows agree on greedy tokens |
 | End-to-end smoke | `yuuka run --chat` on HIP and `yuuka-server` on HIP answering `Name the capital of France.` | "The capital of France is Paris." from both, `finish=stop`, server `prefill=312.3ms` for a 29-token prompt |
 
@@ -80,7 +80,9 @@ takes the fast route; `-prefill-exact` is the tier-1 control arm.
 The tier-1 rows are the pre-existing route on the same stream (the 2048-token
 one is computed from its measured 185 tok/s), so the fast route is 5.8x tier 1
 at 512 tokens and 6.0x at 2048. The two routes return the same top-1 token in
-every cell measured.
+every cell measured. The fast rows predate the typed selected decode, the
+decode matvec floor, and the hyper-connection inject fusion; the later sections
+record the current route at each step.
 
 *Historical*: the same 2048-token prompt at the 16-row cap measured 74 tok/s.
 The typed grouped kernels and the batched-GEMV reduction account for the 16-row
@@ -117,7 +119,7 @@ efficiency in the dense projections and not scheduling.
 
 The fast route is not accepted against the 100%-of-llama.cpp gate this record
 was opened for: it reaches 0.81, 0.83, and 0.83 of the reference at 512, 2048,
-and 4096 prompt tokens. Its own numeric gate is also unmet (0.987-0.997 cosine
+and 4096 prompt tokens. Its own numeric gate is also unmet (0.990-0.997 cosine
 against tier 1, with the diverse criteria satisfied), so this record ships the
 route as the default on the strength of the measured 5.8x over tier 1 and
 records both residuals instead of claiming parity. The tier-1 parity gate still
@@ -180,12 +182,12 @@ routes at the same chunk size. Prefill-logit cosine, common top-10, and the
 | Prompt | 128-row arm cosine | 512-row arm cosine | top-10 | greedy equal |
 | --- | --- | --- | --- | --- |
 | 73 | 1.000000 | n/a | 10/10 | yes |
-| 128 | 0.990321 | 0.990321 | 10/10 | yes |
-| 347 | 0.994851 | 0.994970 | 10/10 | yes |
-| 512 | 0.994653 | 0.994653 | 10/10 | yes |
-| 1337 | 0.995226 | 0.993654 | 10/10 | yes |
-| 2048 | 0.987168 | 0.987168 | 10/10 | yes |
-| 8192 | 0.997444 | n/a | 10/10 | yes |
+| 128 | 0.990781 | 0.990781 | 10/10 | yes |
+| 347 | 0.992081 | 0.992958 | 10/10 | yes |
+| 512 | 0.994690 | 0.994690 | 10/10 | yes |
+| 1337 | 0.992787 | 0.993751 | 10/10 | yes |
+| 2048 | 0.990295 | 0.990295 | 10/10 | yes |
+| 8192 | 0.996981 | n/a | 10/10 | yes |
 
 The gate's 0.999 cosine criterion is not met, and the previous opt-in tier 2
 did not meet it either: the same test on `dc2f00b` fails at 73 tokens with
@@ -196,7 +198,7 @@ identical greedy continuation and the full top-10, the teacher-forced perplexity
 at 73 tokens drifts 0.0000%, and the top-1 token matches llama.cpp on the
 512-, 2048-, and 4096-token prompts. The 8192-token cell is the only one that
 crosses the sparse-attention boundary, and it improved from 0.996743 to
-0.997444 when the fast route took the 8:1 sparse kernel against tier 1's scalar
+0.996981 when the fast route took the 8:1 sparse kernel against tier 1's scalar
 one.
 
 ### Q8_0 dense weights on the int8 MMQ tile
@@ -575,6 +577,43 @@ identical at 128, 2048, and 8192 prompt tokens against the previous route, with
 maximum final-logit differences of 1.4e-4, 4.3e-5, and 5.0e-5; the change is a
 reduction reassociation, not an arithmetic change.
 
+### Hyper-connection injection fused into the norm
+
+The checkpoint stores the HC inject matrices as Q8_0, so the fused norm path
+that handles BF16 inject weights did not apply and every sublayer ran a
+standalone 8192→4 projection: 39.5 ms of a 512-row chunk at about 33 GB/s. The
+norm kernel now decodes Q8_0 inject weights under
+`YUUKA_OP_FLAG_HC_INJECT_Q8` and accumulates the four gates from the FP32
+normalized registers. Fast prefill plans fuse it; tier 1 keeps the standalone
+projection, and decode also keeps it: the fused decode dot changed one greedy
+token in `TestRealQwen4ExpGPUPrefill`, so the decode continuation stays on the
+bitwise standalone route.
+
+Measured on the working tree at `1d8ab6d` plus this change, fast route, three
+warmups and five repetitions, median:
+
+| Prompt | before tok/s | after tok/s | llama.cpp tok/s | after / llama |
+| --- | ---: | ---: | ---: | ---: |
+| 128 | 484 | 539 | 919 | 0.59 |
+| 512 | 1073 | 1144 | 1321 | 0.87 |
+| 2048 | 1107 | 1160 | 1326 | 0.88 |
+| 4096 | 1091 | 1149 | 1304 | 0.88 |
+| 8192 | 1087 | 1145 | 1267 | 0.90 |
+
+The 512-row device attribution removes the 39.5 ms `hc_inject` projection
+(dense 146.6 to 108.8 ms) and adds 0.7 ms to the HC norm class (32.0 to
+32.7 ms): 461.3 ms of device time against 489.7 ms, with 79 fewer operations.
+`TestRealQwen4ExpGPUPrefill` passes with the fused prefill route and the
+standalone decode route. The fast-route numerics gate records 0.990-0.997
+cosine with the full top-10 and identical greedy continuations; the 0.999
+criterion remains unmet as recorded above.
+
+Decode fusion was measured separately: with the norm also computing the
+decode inject gates, decode moved from 41.58 to 42.54 tok/s at a 128-token
+context. The same change moved the fourth greedy token at prompt 1055 in
+`TestRealQwen4ExpGPUPrefill` from 6511 to 3296, so it is rejected and the
+decode plan keeps the standalone projection.
+
 ## Decisions and rejected routes
 
 - **Weight-staged form with a shared-memory span and one channel per wave.**
@@ -598,13 +637,20 @@ reduction reassociation, not an arithmetic change.
   32-output recurrent shapes stay per-row. Decode moves from 40.01 to 41.58
   tok/s at a 128-token context with identical greedy tokens; the maximum final
   logit drift is 1.4e-4.
+- **Hyper-connection injection fused into the norm for Q8_0 weights.**
+  Selected on the fast prefill route only: the 512-row device time falls from
+  489.7 to 461.3 ms and the fast-route 0.999 cosine gate stays unmet
+  (0.990-0.997) with the top-10 and greedy continuations intact. Rejected for
+  decode: it raised decode to 42.54 tok/s but moved the fourth greedy token at
+  prompt 1055 in `TestRealQwen4ExpGPUPrefill`, so decode keeps the standalone
+  projection.
 - **Batched GEMV reduction restructure.** Selected: the 256 partials of every
   row are staged together, the three cross-wave levels run once per batch, and
   the remaining levels are the first wave's butterfly. Bitwise equal, and it
   removes 144 barriers per 16-row tile.
 - **The fast quantized multi-row routes.** Selected as the production default
   for plans of at least 128 rows. They drift from the floating-point reference:
-  the diverse-criteria gate records 0.990-0.996 prefill-logit cosine against
+  the diverse-criteria gate records 0.990-0.997 prefill-logit cosine against
   tier 1 with a common top-10 and identical 64-token greedy continuations, so
   the gate's 0.999 cosine criterion is not met and the record states that
   instead of relaxing it. `--prefill-exact` keeps tier 1.
@@ -706,7 +752,7 @@ CGO_LDFLAGS="-L$PWD/build" go build -tags hip -o "$OUT/yuuka" ./cmd/yuuka
   token stream. Clocks were not pinned, and it measures single-request prefill
   and decode only; serving throughput is out of scope.
 - The fast route does not meet the diverse-criteria gate's 0.999 prefill-logit
-  cosine criterion. Measured against tier 1 it records 0.990-0.996 cosine on
+  cosine criterion. Measured against tier 1 it records 0.990-0.997 cosine on
   plans of 128 rows or more, with a common top-10 and identical 64-token greedy
   continuations on the fixed lengths. The same gate rejected the previous
   opt-in tier 2 on this checkpoint (0.974 cosine at 73 tokens at `dc2f00b`),

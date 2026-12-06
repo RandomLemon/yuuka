@@ -804,7 +804,7 @@ func TestQwen4PrefillHCMixedInject(t *testing.T) {
 		return out
 	}
 	want := execute(func(p *hip.Plan) error {
-		return m.addQwen4HCMix(p, &pf.qwen4Activations, "", rows, 0, true)
+		return m.addQwen4HCMix(p, &pf.qwen4Activations, "", rows, 0, true, m.fastPrefill(rows))
 	})
 	got := execute(func(p *hip.Plan) error {
 		_, err := m.addPrefillHCMix(p, "", rows, false, nil, true)

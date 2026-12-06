@@ -321,7 +321,35 @@ void check_up_mix(yuuka_test::Fixture & f, int rows, int hidden, int rank, int o
 #endif
 }
 
-void check_fused_norm_inject(yuuka_test::Fixture & f, int rows, int hidden) {
+float inject_tolerance(bool inject_q8, const std::vector<float> & values) {
+    if (!inject_q8) return 1e-3f;
+    float peak = 1.0f;
+    for (float value : values) peak = std::fmax(peak, std::fabs(value));
+    return 1e-3f * peak;
+}
+
+std::vector<uint8_t> q8_weights(size_t rows, size_t width) {
+    const size_t blocks = width / 32;
+    std::vector<uint8_t> packed(rows * blocks * 34);
+    for (size_t r = 0; r < rows; ++r) {
+        for (size_t b = 0; b < blocks; ++b) {
+            uint8_t * block = packed.data() + (r * blocks + b) * 34;
+            // Vary the FP16 scale so a wrong block or row offset cannot hide
+            // behind a uniform scale of one.
+            const uint16_t scales[4] = {0x3c00, 0x3a00, 0x3800, 0x3b00};
+            const uint16_t scale = scales[(r + b) % 4];
+            block[0] = uint8_t(scale & 0xff);
+            block[1] = uint8_t(scale >> 8);
+            for (size_t j = 0; j < 32; ++j) {
+                block[2 + j] = uint8_t(int8_t(int((r * 31 + b * 7 + j) % 33) - 16));
+            }
+        }
+    }
+    return packed;
+}
+
+void check_fused_norm_inject(yuuka_test::Fixture & f, int rows, int hidden,
+                             bool inject_q8 = false) {
     using yuuka_test::check;
     using yuuka_test::compare;
     constexpr int streams = 4;
@@ -329,33 +357,49 @@ void check_fused_norm_inject(yuuka_test::Fixture & f, int rows, int hidden) {
     std::vector<float> src(size_t(rows) * width), weights(size_t(streams) * hidden);
     for (size_t i = 0; i < src.size(); ++i) src[i] = float(int(i % 47) - 23) * 0.021f;
     for (size_t i = 0; i < weights.size(); ++i) weights[i] = 0.7f + (i % 53) * 0.013f;
-    std::vector<uint16_t> inject_w(size_t(4) * width);
-    for (size_t i = 0; i < inject_w.size(); ++i) {
-        inject_w[i] = uint16_t(0x3d00 + i % 509);
-        if (i % 3 == 0) inject_w[i] |= 0x8000;
+    std::vector<uint16_t> inject_w;
+    std::vector<uint8_t> inject_q8_w;
+    uint32_t ref_dtype = YUUKA_DTYPE_BF16;
+    if (inject_q8) {
+        inject_q8_w = q8_weights(4, width);
+        ref_dtype = YUUKA_DTYPE_Q8_0;
+    } else {
+        inject_w.resize(size_t(4) * width);
+        for (size_t i = 0; i < inject_w.size(); ++i) {
+            inject_w[i] = uint16_t(0x3d00 + i % 509);
+            if (i % 3 == 0) inject_w[i] |= 0x8000;
+        }
     }
     const size_t normed_size = size_t(rows) * width;
     auto * src_buf = f.upload(src);
     auto * weight_buf = f.upload(weights);
-    auto * inject_w_buf = f.upload(inject_w);
+    auto * inject_w_buf = inject_q8 ? f.upload(inject_q8_w) : f.upload(inject_w);
     auto * norm = f.alloc(size_t(rows) * width * sizeof(float));
     auto * rounded = f.alloc(size_t(rows) * width * sizeof(uint16_t));
     auto * expected = f.alloc(size_t(rows) * streams * sizeof(float));
     auto * actual = f.alloc(size_t(rows) * streams * sizeof(float));
     auto * bf16_only = f.alloc(size_t(rows) * streams * sizeof(float));
+    auto * fp32_only = f.alloc(size_t(rows) * streams * sizeof(float));
     auto make = [&] {
         yuuka_op op{};
         op.code = YUUKA_OP_HC_NORM;
         op.buf[0] = src_buf; op.buf[1] = weight_buf; op.buf[2] = norm; op.buf[3] = rounded;
         op.n[0] = hidden; op.n[1] = streams; op.n[2] = rows; op.f[0] = 1e-6f;
+        if (inject_q8) op.flags = YUUKA_OP_FLAG_HC_INJECT_Q8;
         return op;
     };
     auto * split = f.plan();
     auto op = make();
     check(yuuka_plan_add(split, &op), "add split HC norm");
     f.execute(split);
-    check(yuuka_gemm(f.stream, expected, norm, inject_w_buf, width, streams, rows,
-                     YUUKA_DTYPE_BF16, f.event), "reference HC injection");
+    const auto gemm_ref = [&](yuuka_buffer * out, const yuuka_buffer * x) {
+        return inject_q8
+            ? yuuka_gemm_wmma(f.stream, out, x, inject_w_buf, width, streams, rows,
+                              ref_dtype, f.event)
+            : yuuka_gemm(f.stream, out, x, inject_w_buf, width, streams, rows,
+                         ref_dtype, f.event);
+    };
+    check(gemm_ref(expected, norm), "reference HC injection");
     check(yuuka_event_wait(f.event), "wait for reference HC injection");
 
     // An exact in-place norm is allowed; a shifted alias is not.
@@ -386,6 +430,10 @@ void check_fused_norm_inject(yuuka_test::Fixture & f, int rows, int hidden) {
     bf16_op.buf[2] = nullptr;
     bf16_op.buf[5] = bf16_only;
     check(yuuka_plan_add(fused, &bf16_op), "add BF16-only HC norm injection");
+    auto fp32_op = op;
+    fp32_op.buf[3] = nullptr;
+    fp32_op.buf[5] = fp32_only;
+    check(yuuka_plan_add(fused, &fp32_op), "add FP32-only HC norm injection");
     auto invalid = op;
     invalid.buf[5] = inject_w_buf;
     if (yuuka_plan_add(fused, &invalid) != YUUKA_ERR_INVALID_ARGUMENT) {
@@ -398,15 +446,20 @@ void check_fused_norm_inject(yuuka_test::Fixture & f, int rows, int hidden) {
         throw std::runtime_error("HC norm without any output accepted");
     }
     f.execute(fused);
+    const auto expected_host = f.download<float>(expected, size_t(rows) * streams);
+    const float tolerance = inject_tolerance(inject_q8, expected_host);
     compare("fused HC norm injection", f.download<float>(actual, size_t(rows) * streams),
-            f.download<float>(expected, size_t(rows) * streams), 1e-3f);
+            expected_host, tolerance);
     compare("BF16-only HC norm injection", f.download<float>(bf16_only, size_t(rows) * streams),
-            f.download<float>(expected, size_t(rows) * streams), 1e-3f);
+            expected_host, tolerance);
+    compare("FP32-only HC norm injection", f.download<float>(fp32_only, size_t(rows) * streams),
+            expected_host, tolerance);
     compare("BF16-only and FP32 HC norm injection", f.download<float>(bf16_only, size_t(rows) * streams),
             f.download<float>(actual, size_t(rows) * streams), 0.0f);
 }
 
-void check_fused_write_norm_inject(yuuka_test::Fixture & f, int rows, int hidden) {
+void check_fused_write_norm_inject(yuuka_test::Fixture & f, int rows, int hidden,
+                                   bool inject_q8 = false) {
     using yuuka_test::check;
     using yuuka_test::compare;
     constexpr int streams = 4;
@@ -418,17 +471,25 @@ void check_fused_write_norm_inject(yuuka_test::Fixture & f, int rows, int hidden
     for (size_t i = 0; i < sub.size(); ++i) sub[i] = float(int(i % 179) - 89) * 0.0067f;
     for (size_t i = 0; i < gates.size(); ++i) gates[i] = float(int(i % 71) - 35) * 0.03f;
     for (size_t i = 0; i < weights.size(); ++i) weights[i] = 0.7f + (i % 53) * 0.013f;
-    std::vector<uint16_t> inject_w(size_t(4) * width);
-    for (size_t i = 0; i < inject_w.size(); ++i) {
-        inject_w[i] = uint16_t(0x3d00 + i % 509);
-        if (i % 3 == 0) inject_w[i] |= 0x8000;
+    std::vector<uint16_t> inject_w;
+    std::vector<uint8_t> inject_q8_w;
+    uint32_t ref_dtype = YUUKA_DTYPE_BF16;
+    if (inject_q8) {
+        inject_q8_w = q8_weights(4, width);
+        ref_dtype = YUUKA_DTYPE_Q8_0;
+    } else {
+        inject_w.resize(size_t(4) * width);
+        for (size_t i = 0; i < inject_w.size(); ++i) {
+            inject_w[i] = uint16_t(0x3d00 + i % 509);
+            if (i % 3 == 0) inject_w[i] |= 0x8000;
+        }
     }
     auto * expected_res = f.upload(residual);
     auto * actual_res = f.upload(residual);
     auto * sub_buf = f.upload(sub);
     auto * gate_buf = f.upload(gates);
     auto * weight_buf = f.upload(weights);
-    auto * inject_w_buf = f.upload(inject_w);
+    auto * inject_w_buf = inject_q8 ? f.upload(inject_q8_w) : f.upload(inject_w);
     auto * expected_norm = f.alloc(size * sizeof(float));
     auto * expected_bf16 = f.alloc(size * sizeof(uint16_t));
     auto * actual_norm = f.alloc(size * sizeof(float));
@@ -449,8 +510,14 @@ void check_fused_write_norm_inject(yuuka_test::Fixture & f, int rows, int hidden
     norm.n[0] = hidden; norm.n[1] = streams; norm.n[2] = rows; norm.f[0] = 1e-6f;
     check(yuuka_plan_add(split, &norm), "add split HC norm");
     f.execute(split);
-    check(yuuka_gemm(f.stream, expected, expected_norm, inject_w_buf, width, streams, rows,
-                     YUUKA_DTYPE_BF16, f.event), "reference HC write/norm injection");
+    const auto gemm_ref = [&](yuuka_buffer * out, const yuuka_buffer * x) {
+        return inject_q8
+            ? yuuka_gemm_wmma(f.stream, out, x, inject_w_buf, width, streams, rows,
+                              ref_dtype, f.event)
+            : yuuka_gemm(f.stream, out, x, inject_w_buf, width, streams, rows,
+                         ref_dtype, f.event);
+    };
+    check(gemm_ref(expected, expected_norm), "reference HC write/norm injection");
     check(yuuka_event_wait(f.event), "wait for reference HC write/norm injection");
 
     auto * fused = f.plan();
@@ -460,6 +527,7 @@ void check_fused_write_norm_inject(yuuka_test::Fixture & f, int rows, int hidden
     op.buf[3] = weight_buf; op.buf[4] = actual_norm; op.buf[5] = actual_bf16;
     op.buf[6] = inject_w_buf; op.buf[7] = actual;
     op.n[0] = hidden; op.n[1] = streams; op.n[2] = rows; op.f[0] = 1e-6f;
+    if (inject_q8) op.flags = YUUKA_OP_FLAG_HC_INJECT_Q8;
     check(yuuka_plan_add(fused, &op), "add fused HC write/norm injection");
     auto missing = op;
     missing.buf[4] = nullptr;
@@ -485,8 +553,9 @@ void check_fused_write_norm_inject(yuuka_test::Fixture & f, int rows, int hidden
     if (f.download<uint16_t>(actual_bf16, size) != f.download<uint16_t>(expected_bf16, size)) {
         throw std::runtime_error("fused HC write BF16 norm differs");
     }
+    const auto expected_host = f.download<float>(expected, size_t(rows) * streams);
     compare("fused HC write injection", f.download<float>(actual, size_t(rows) * streams),
-            f.download<float>(expected, size_t(rows) * streams), 1e-3f);
+            expected_host, inject_tolerance(inject_q8, expected_host));
 
     // The BF16-only experiment skips the FP32 norm write while keeping the same
     // injection and residual.
@@ -551,6 +620,14 @@ int main() {
         check_fused_norm_inject(fixture, rows, 2048);
         check_fused_write_norm_inject(fixture, rows, 2048);
     }
+    // The qwen4 checkpoint stores the four-channel injection weights as Q8_0,
+    // so the norm kernel decodes them directly with the new flag.
+    for (int rows : {64, 512}) {
+        check_fused_norm_inject(fixture, rows, 2048, true);
+        check_fused_write_norm_inject(fixture, rows, 2048, true);
+    }
+    check_fused_norm_inject(fixture, 73, 2560, true);
+    check_fused_write_norm_inject(fixture, 73, 2560, true);
     check_write_norm(fixture, 73, 2048, 0);
     check_up_mix(fixture, 73, 2048, 256, 0);
     } catch (const std::exception & error) {
