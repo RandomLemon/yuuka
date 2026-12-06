@@ -315,10 +315,12 @@ The assignment tile is selected per row class from the measured table recorded
 in the Qwen3.6 report; the `dp4a` route stays reachable through a planner option
 for A/B measurement.
 
-The router projection is deliberately not on the prefill dispatch table: an `F32`
-router runs the FP32 batched GEMM because an FP16-staged activation tile is
-enough noise to flip near-tie expert selections. Decode always runs the router as
-a per-row matvec.
+The router projection is deliberately not on the quantized prefill dispatch
+table: an `F32` router runs the measured FP32 tiled GEMM for whole 64-row blocks
+of the fast route, because the tiled kernel keeps one ascending-K FP32
+accumulator per output and an FP16-staged tile can flip near-tie expert
+selections. Shorter plans and tier 1 keep the row-blocked FP32 GEMV, and decode
+runs the router as a per-row matvec.
 
 ### 5.6 Gated delta-net
 

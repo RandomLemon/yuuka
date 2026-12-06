@@ -319,12 +319,15 @@ namespace yuuka {
 void launch_gemm_f32(float * out, const float * x, const float * w,
                      uint64_t n_in, uint64_t n_out, uint64_t batch,
                      hipStream_t stream) {
-    // The router projection is the only measured cell; compact and unmeasured
-    // shapes keep the scalar contract, including its exact accumulation order.
-    if (n_in == 2048 && n_out == 256 && batch == 512 &&
+    // The router projection is the only measured cell. Every whole 64-row
+    // block up to 512 rows takes the tiled kernel, which keeps one ascending-K
+    // FP32 accumulator per output; compact and unmeasured shapes keep the
+    // scalar contract.
+    if (n_in == 2048 && n_out == 256 && batch > 0 && batch <= 512 &&
+        batch % kRouterRows == 0 &&
         reinterpret_cast<uintptr_t>(x) % alignof(float4) == 0 &&
         reinterpret_cast<uintptr_t>(w) % alignof(float4) == 0) {
-        const dim3 grid(4, 8);
+        const dim3 grid(4, static_cast<unsigned>(batch / kRouterRows));
         const dim3 block(16, 16);
         gemm_f32_router_tile_kernel<<<grid, block, 0, stream>>>(out, x, w);
         return;

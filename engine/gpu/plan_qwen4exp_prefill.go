@@ -628,14 +628,22 @@ func (m *Qwen4Model) addQwen4PrefillMoE(p *hip.Plan, a *qwen4Activations, layer 
 	h, f, e, u := c.HiddenSize, c.ExpertFFNSize, c.ExpertCount, c.ExpertUsedCount
 	router := m.weights[prefix+"ffn_gate_inp.weight"]
 	var err error
-	// The router always takes the row-blocked GEMV: the FP16-staged GEMM tile
-	// can flip near-tie expert selections, and the 2 MiB router costs nothing
-	// measurable as a row-blocked launch.
-	for i := int64(0); i < rows; i += hip.MaxLMHeadRows {
-		n := min(int64(hip.MaxLMHeadRows), rows-i)
-		if err := p.AddGemvBatchAt(router.buf, 0, pf.subIn, uint64(i*h)*4, pf.moeLogits, uint64(i*e)*4,
-			h, e, n, router.dtype); err != nil {
+	// An FP16-staged GEMM tile can flip near-tie expert selections, but the
+	// measured router kernel is FP32 and keeps one ascending-K accumulator
+	// per output. Whole 64-row blocks take it; other row counts keep the
+	// row-blocked FP32 GEMV.
+	if m.fastPrefill(rows) && rows >= 64 && rows%64 == 0 && rows <= 512 {
+		if err := p.AddGemmPathAt(router.buf, 0, pf.subIn, 0, pf.moeLogits, 0,
+			h, e, rows, router.dtype, hip.GemmAuto); err != nil {
 			return err
+		}
+	} else {
+		for i := int64(0); i < rows; i += hip.MaxLMHeadRows {
+			n := min(int64(hip.MaxLMHeadRows), rows-i)
+			if err := p.AddGemvBatchAt(router.buf, 0, pf.subIn, uint64(i*h)*4, pf.moeLogits, uint64(i*e)*4,
+				h, e, n, router.dtype); err != nil {
+				return err
+			}
 		}
 	}
 	if err != nil {
