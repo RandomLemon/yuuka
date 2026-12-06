@@ -10,7 +10,11 @@ constexpr int kThreads = 256;
 constexpr int kWave = 32;
 constexpr int kWavesPerBlock = kThreads / kWave;
 constexpr int kHeadTile = 256;
-constexpr int kKeyTile = 4;
+// kKeyTile is the number of keys staged in LDS per round of the scalar
+// attention route. The per-key online-softmax order does not depend on the
+// tile width, so this is a staging parameter only. Sixteen keys hold 32 KiB
+// for the K and V tiles and cut the barrier count fourfold against four keys.
+constexpr int kKeyTile = 16;
 constexpr int kHeadsPerBlock = 12;
 // Head groups the sparse WMMA path serves: the 12:1 Qwen3.5 QSA shape and the
 // 8:1 Qwen4 shape.
