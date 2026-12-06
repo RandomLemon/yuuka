@@ -8,11 +8,12 @@ strix-llama.cpp](#matched-comparison-with-strix-llamacpp), against
 2026-12-06 on the tree at `845e303747c1ed3263e94eb5ff64b4f0541d4cbd`; the
 `../strix-llama.cpp` section was re-measured on the tree at
 `95b2b262856823ea9a6910327779e991c12c1fc2`; the device-resident MTP cycle was
-measured on the tree at `ba89de57ca20e384afabca2eabdd00d039f41f11`. This is the
-latest measurement record; the earlier step-by-step tables were removed. The
-fast quantized prefill route is the default for plans of at least 128 rows, and
-`--prefill-exact` keeps the tier-1 arithmetic. Correctness gates are recorded
-below.
+measured on the tree at `ba89de57ca20e384afabca2eabdd00d039f41f11`, and the
+adaptive draft depth on the tree at
+`10c014749c6a4ff2668ace8f715ecdeb7e64fc45`. This is the latest measurement
+record; the earlier step-by-step tables were removed. The fast quantized prefill
+route is the default for plans of at least 128 rows, and `--prefill-exact`
+keeps the tier-1 arithmetic. Correctness gates are recorded below.
 
 Latest matched results:
 
@@ -43,7 +44,7 @@ qwen4-optimized reference; see the added section), re-measured on the tree at
 | --- | --- |
 | Date | 2026-12-06 |
 | Model | `Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf` and `Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf` |
-| Commit | `845e303747c1ed3263e94eb5ff64b4f0541d4cbd` for the `../llama.cpp` tables; `95b2b262856823ea9a6910327779e991c12c1fc2` for the `../strix-llama.cpp` section; `ba89de57ca20e384afabca2eabdd00d039f41f11` for the device-resident MTP cycle |
+| Commit | `845e303747c1ed3263e94eb5ff64b4f0541d4cbd` for the `../llama.cpp` tables; `95b2b262856823ea9a6910327779e991c12c1fc2` for the `../strix-llama.cpp` section; `ba89de57ca20e384afabca2eabdd00d039f41f11` for the device-resident MTP cycle; `10c014749c6a4ff2668ace8f715ecdeb7e64fc45` for the adaptive draft depth |
 | Model SHA-256 | `e726deb276e49404c7f4c9f9b095755f658504fc7a2debd81c23f50be45f7d76` (shard 1), `419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4` (shard 2) |
 | Model size | 23,664,328,800 + 11,520,258,240 bytes |
 | Architecture | `qwen4exp`, 40 trunk layers: 10 sparse-attention (QSA) and 30 gated-delta-net layers |
@@ -194,6 +195,28 @@ with the same direction at 512 and 2048. The selected route reads `rows*used`
 expert slices, while the grouped route reads the smaller union (about 15 of 24
 row-expert slots at three rows). The route is rejected: the grouped work-tile
 verify remains the default and the flag stays an A/B toggle.
+
+#### Adaptive draft depth
+
+`Options.MTPAdaptiveDepth` chooses the draft length from a measured context
+prior and the recent acceptance. Below 1024 prompt tokens it starts at depth 4;
+at or above it starts at depth 3. It keeps depth 4 only while the recent
+accepted/drafted ratio stays at or above 0.75, backs off to depth 3 below that,
+and probes depth 4 again after 64 depth-3 cycles. The all-logits verify plan is
+cached per row count so a depth change does not rebuild it.
+
+| Context | fixed depth 3 | fixed depth 4 | adaptive (`maxDraft` 4) |
+| ---: | ---: | ---: | ---: |
+| 128 | 47.33 | 52.55 | 52.45 |
+| 512 | 42.50 | 46.63 | 45.70 |
+| 2048 | 35.47 | 27.72 | 35.43 |
+
+The adaptive row matches the better fixed cell at every context; the 512 cell
+is 2% below fixed depth 4, within the run-to-run spread. The context prior is
+the measured decision in [Decisions and rejected
+routes](#decisions-and-rejected-routes); the gate and probe interval are the
+constants in `engine/gpu/qwen4_mtp_policy.go`. The flag stays opt-in until the
+caller asks for a maximum draft of at least four.
 
 #### Remaining gap
 
@@ -457,6 +480,18 @@ diagnosis.
   qwen4 planner now passes J=64: the split gate/up keeps J=32 and the down runs
   J=64. The 512-row wall falls from 400.4 to 384.8 ms and the real prefill gate
   keeps its greedy tokens. A fused J=64 gate/up measured 147 ms and stays off.
+- **Device-resident MTP cycle.** Selected. The target checkpoint, draft hidden
+  chain, and verify argmax stay on the device. The 128-token MTP cell rises from
+  37.6 to 47.33 tok/s at depth 3 and 52.55 at depth 4; the checkpoint costs
+  about 93 MiB per session.
+- **Selected-expert MTP verify.** Rejected. It is token-identical but slower
+  than the grouped work-tile verify at every measured context because it reads
+  `rows*used` expert slices instead of the grouped union. The flag stays an A/B
+  toggle.
+- **Adaptive MTP draft depth.** Selected. A context prior (depth 4 below 1024
+  tokens, depth 3 above) plus an accepted/drafted gate keeps the better fixed
+  cell at 128, 512, and 2048. The all-logits verify plan is cached per row count
+  so a depth change does not rebuild it.
 
 ## Known limits
 
