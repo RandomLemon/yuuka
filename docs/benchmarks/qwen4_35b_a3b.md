@@ -133,8 +133,10 @@ small-batch target verify costs about 2.2x a single-row forward on the
 mixture-of-experts layers, and the per-block state snapshot and the sequential
 draft steps add about 6 ms per token. Reusing the first draft step's KV in the
 rebuild removed one redundant draft step per block and lifted the 128-token
-cell from 32.0 to 33.7 tok/s. The reference's optimized draft loop, backend
-draft sampling, and cheap rollback are the difference.
+cell from 32.0 to 33.7 tok/s. At 128 tokens, draft depths 2, 3, and 4 all land
+near 34 tok/s while depth 1 drops to about 29 tok/s, so the verify cost scales
+with the number of rows instead of amortizing. The reference's optimized
+small-batch expert path, draft loop, and cheap rollback are the difference.
 
 The MTP path is not the production decode route. It is recorded because it is
 the measured reference gap: a faster small-batch verify route (decode-style
