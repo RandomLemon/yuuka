@@ -24,6 +24,19 @@ func (w qwen4WeightSpec) bytes() uint64 {
 	return uint64(len(w.packed)) + uint64(len(w.floats))*4
 }
 
+// qwen4Ratios returns the trunk compression ratios followed by the MTP draft
+// block's ratio when the checkpoint carries one. The extra entry sizes the KV
+// and indexer pools; the trunk plans still iterate Config.CompressRatios.
+func qwen4Ratios(c *qwen4exp.Config) []int64 {
+	if c.MTPCompressRatio == 0 {
+		return c.CompressRatios
+	}
+	out := make([]int64, len(c.CompressRatios)+1)
+	copy(out, c.CompressRatios)
+	out[len(c.CompressRatios)] = c.MTPCompressRatio
+	return out
+}
+
 func validateQwen4ModelSupport(reader *gguf.Reader, model *qwen4exp.Model, blockSize int) error {
 	_, err := qwen4Weights(reader, model, blockSize)
 	return err
@@ -226,6 +239,41 @@ func qwen4Weights(reader *gguf.Reader, model *qwen4exp.Model, blockSize int) ([]
 			return nil, weightErr
 		}
 		if w.GateExps.DType != w.UpExps.DType {
+			return nil, fmt.Errorf("gpu: %s expert gate and up dtypes differ", p)
+		}
+	}
+	if mtp := model.MTP; mtp != nil {
+		p := fmt.Sprintf("blk.%d.", c.BlockCount)
+		addHC(p+"hc_attn_", mtp.Block.AttnHC, true, true)
+		addHC(p+"hc_ffn_", mtp.Block.FFNHC, true, true)
+		w := mtp.Block.QSA
+		addMatrix(p+"attn_q.weight", w.Q, false)
+		addMatrix(p+"attn_k.weight", w.K, false)
+		addMatrix(p+"attn_v.weight", w.V, false)
+		addMatrix(p+"attn_output.weight", w.O, false)
+		addMatrix(p+"indexer.q_proj.weight", w.IndexerQ, false)
+		addMatrix(p+"indexer.k_proj.weight", w.IndexerK, false)
+		addFloats(p+"attn_q_norm.weight", w.QNorm)
+		addFloats(p+"attn_k_norm.weight", w.KNorm)
+		addFloats(p+"indexer.q_norm.weight", w.IndexerQNorm)
+		addFloats(p+"indexer.k_norm.weight", w.IndexerKNorm)
+		moe := mtp.Block.MoE
+		addMatrix(p+"ffn_gate_inp.weight", moe.Router, false)
+		addMatrix(p+"ffn_gate_shexp.weight", moe.SharedGateMat, false)
+		addMatrix(p+"ffn_up_shexp.weight", moe.SharedUp, false)
+		addMatrix(p+"ffn_down_shexp.weight", moe.SharedDown, false)
+		addMatrix(p+"ffn_gate_exps.weight", moe.GateExps, true)
+		addMatrix(p+"ffn_up_exps.weight", moe.UpExps, true)
+		addMatrix(p+"ffn_down_exps.weight", moe.DownExps, true)
+		addSpecial(p+"ffn_gate_inp_shexp.weight", tensor.BF16, c.HiddenSize, 1)
+		addMatrix(p+"nextn.eh_proj.weight", mtp.EHProj, false)
+		addFloats(p+"nextn.enorm.weight", mtp.ENorm)
+		addFloats(p+"nextn.hnorm.weight", mtp.HNorm)
+		addHC(p+"nextn.hc_head_", mtp.HeadHC, false, false)
+		if weightErr != nil {
+			return nil, weightErr
+		}
+		if moe.GateExps.DType != moe.UpExps.DType {
 			return nil, fmt.Errorf("gpu: %s expert gate and up dtypes differ", p)
 		}
 	}

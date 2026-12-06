@@ -42,7 +42,7 @@ func qwen4KVGeometry(cfg *qwen4exp.Config, capacity int) (blockSize, blocks int,
 		return 0, 0, fmt.Errorf("gpu: invalid qwen4exp model or capacity %d", capacity)
 	}
 	alignment := int64(1)
-	for _, ratio := range cfg.CompressRatios {
+	for _, ratio := range qwen4Ratios(cfg) {
 		if ratio == 0 {
 			continue
 		}

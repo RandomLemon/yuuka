@@ -290,7 +290,7 @@ func qwen4FusedMTPFixture(t *testing.T) (*gguf.Reader, *qwen4exp.Model) {
 }
 
 // TestQwen4FusedMTPDecodeMatchesCPU uploads the row views of the fused
-// projections and does not upload the MTP draft block to the device.
+// projections and uploads the MTP draft block to the device.
 func TestQwen4FusedMTPDecodeMatchesCPU(t *testing.T) {
 	qwen4RequireHIP(t)
 	reader, model := qwen4FusedMTPFixture(t)
@@ -306,11 +306,11 @@ func TestQwen4FusedMTPDecodeMatchesCPU(t *testing.T) {
 			t.Fatalf("split tensor %q must not exist in the fused fixture", name)
 		}
 	}
-	injectUploaded := false
+	injectUploaded, mtpUploaded := false, false
 	for _, spec := range specs {
 		switch spec.name {
 		case "blk.3.nextn.eh_proj.weight", "blk.3.attn_q.weight":
-			t.Fatalf("MTP tensor %q reached the device weight list", spec.name)
+			mtpUploaded = true
 		case "blk.0.hc_attn_inject.weight":
 			injectUploaded = true
 			inject := model.Layers[0].AttnHC.Inject
@@ -322,6 +322,9 @@ func TestQwen4FusedMTPDecodeMatchesCPU(t *testing.T) {
 	}
 	if !injectUploaded {
 		t.Fatal("the fused injection row view was not uploaded")
+	}
+	if !mtpUploaded {
+		t.Fatal("the MTP draft block was not uploaded")
 	}
 	for _, tc := range []struct {
 		dtype tensor.DType

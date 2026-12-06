@@ -35,6 +35,7 @@ type qwen4Activations struct {
 	q, k, v, attn, idxQ, idxK, idxSel, idxScores, qsaSplit       *hip.Buffer
 	moeLogits, moeIDs, moeWeights, moeAct, moeOut                *hip.Buffer
 	sharedGate, sharedUp, sharedOut, logits                      *hip.Buffer
+	mtpEmb, mtpENorm, mtpHNorm, mtpConcat, hNextn, hNextnOut     *hip.Buffer
 }
 
 // Keep the host-to-device transfer bounded even for a full expert matrix.
@@ -540,7 +541,7 @@ func (m *Qwen4Model) activationSpecs() []qwen4BufferSpec {
 	}
 	var hasGDN bool
 	var maxBudget, maxBlocks int64
-	for _, ratio := range c.CompressRatios {
+	for _, ratio := range qwen4Ratios(c) {
 		if ratio == 0 {
 			hasGDN = true
 		} else {
@@ -577,15 +578,24 @@ func (m *Qwen4Model) activationSpecs() []qwen4BufferSpec {
 	floats(&a.sharedUp, c.SharedFFNSize)
 	floats(&a.sharedOut, c.HiddenSize)
 	floats(&a.logits, c.VocabSize)
+	if c.MTPCompressRatio != 0 {
+		floats(&a.mtpEmb, c.HiddenSize)
+		floats(&a.mtpENorm, c.HiddenSize)
+		floats(&a.mtpHNorm, w.hc)
+		floats(&a.mtpConcat, 2*w.hc)
+		floats(&a.hNextn, w.hc)
+		floats(&a.hNextnOut, w.hc)
+	}
 	return out
 }
 
 func (m *Qwen4Model) poolSpecs() []qwen4BufferSpec {
-	n := len(m.config.CompressRatios)
+	ratios := qwen4Ratios(m.config)
+	n := len(ratios)
 	m.poolK, m.poolV, m.poolIdx = make([]*hip.Buffer, n), make([]*hip.Buffer, n), make([]*hip.Buffer, n)
 	var out []qwen4BufferSpec
 	rows := uint64(m.blocks * m.blockSize)
-	for i, ratio := range m.config.CompressRatios {
+	for i, ratio := range ratios {
 		if ratio > 0 {
 			out = append(out,
 				qwen4BufferSpec{&m.poolK[i], rows * m.kvRow},
@@ -666,7 +676,7 @@ func (m *Qwen4Model) CopyBlock(dst, src int) error {
 	if dst == src {
 		return nil
 	}
-	for i, ratio := range m.config.CompressRatios {
+	for i, ratio := range qwen4Ratios(m.config) {
 		if ratio == 0 {
 			continue
 		}

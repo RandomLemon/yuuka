@@ -16,6 +16,7 @@ type qwen4StatePart struct {
 	buf   *hip.Buffer
 	prev  []int32
 	ratio int
+	mtp   bool
 }
 
 // Qwen4Session binds an immutable device copy of a request's page table and
@@ -40,6 +41,9 @@ type Qwen4Session struct {
 	traceBufs                []*hip.Buffer
 	qsaSelTrace              []*hip.Buffer
 	plan, tracePlan          *hip.Plan
+	mtpPlan                  *hip.Plan
+	mtpPos                   int
+	mtpNextn                 []float32
 	prefillPlans             map[int]*hip.Plan
 	prefillPlansAlt          map[int]*hip.Plan
 	prefillGen               uint64
@@ -72,7 +76,7 @@ func (m *Qwen4Model) NewSession(table *memory.Table, position int, state []byte,
 		position < 0 || position > capacity || (position != 0 && len(state) == 0) {
 		return nil, fmt.Errorf("gpu: invalid qwen4exp session position %d or capacity %d", position, capacity)
 	}
-	n := len(m.config.CompressRatios)
+	n := len(qwen4Ratios(m.config))
 	s := &Qwen4Session{
 		model: m, capacity: capacity, tableBlocks: (capacity-1)/m.blockSize + 1,
 		conv: make([]*hip.Buffer, n), recState: make([]*hip.Buffer, n),
@@ -123,7 +127,7 @@ func (m *Qwen4Model) NewSession(table *memory.Table, position int, state []byte,
 		return nil, err
 	}
 	if opts.TraceQSASelection {
-		s.qsaSelTrace = make([]*hip.Buffer, n)
+		s.qsaSelTrace = make([]*hip.Buffer, len(m.config.CompressRatios))
 		traceBytes := uint64(m.config.IndexerTopK) * uint64(m.prefillRows) * 4
 		for i := range s.qsaSelTrace {
 			s.qsaSelTrace[i], err = s.alloc(traceBytes)
@@ -133,7 +137,7 @@ func (m *Qwen4Model) NewSession(table *memory.Table, position int, state []byte,
 		}
 	}
 	if opts.Trace {
-		s.traceBufs = make([]*hip.Buffer, n)
+		s.traceBufs = make([]*hip.Buffer, len(m.config.CompressRatios))
 		for i := range s.traceBufs {
 			s.traceBufs[i], err = s.alloc(uint64(m.width.hc) * 4)
 			if err != nil {
@@ -186,8 +190,8 @@ func (s *Qwen4Session) initState() error {
 		s.stateBytes += int(size)
 		return nil
 	}
-	for i, ratio := range c.CompressRatios {
-		if len(c.PLE.Layers) == 1 && c.PLE.Layers[0] == int64(i) {
+	for i, ratio := range qwen4Ratios(c) {
+		if int64(i) < c.BlockCount && len(c.PLE.Layers) == 1 && c.PLE.Layers[0] == int64(i) {
 			s.plePrev = make([]int32, c.PLE.NGramSize-1)
 			s.pleRowIDs = make([]uint64, c.PLE.HeadCount)
 			s.pleStageHost = make([]byte, uint64(c.PLE.HeadCount)*m.pleRowBytes)
@@ -200,6 +204,9 @@ func (s *Qwen4Session) initState() error {
 		if ratio != 0 {
 			if err := add(&s.idxTail[i], []int64{ratio - 1, c.IndexerHeadDim}, int(ratio)); err != nil {
 				return err
+			}
+			if int64(i) >= c.BlockCount {
+				s.stateParts[len(s.stateParts)-1].mtp = true
 			}
 		} else {
 			if err := add(&s.conv[i], []int64{c.SSMConvKernel - 1, m.width.conv}, 0); err != nil {
@@ -363,6 +370,61 @@ func (s *Qwen4Session) Decode(token int32) ([]float32, error) {
 	return s.logits, nil
 }
 
+// MTPStep runs the MTP draft block at pos, consuming token paired with the
+// target hidden state hNextn. It returns the draft logits (when wantLogits) and
+// the new draft hidden state, both owned by the session. The step advances the
+// draft position and indexer track without touching the target position.
+func (s *Qwen4Session) MTPStep(token int32, pos int, hNextn []float32, wantLogits bool) ([]float32, []float32, error) {
+	m := s.model
+	m.stepMu.Lock()
+	defer m.stepMu.Unlock()
+	if s.closed {
+		return nil, nil, fmt.Errorf("gpu: qwen4exp session is closed")
+	}
+	if s.failed != nil {
+		return nil, nil, fmt.Errorf("gpu: qwen4exp session needs reset or restore: %w", s.failed)
+	}
+	if token < 0 || int64(token) >= m.config.VocabSize || pos < 0 || pos >= s.capacity {
+		return nil, nil, fmt.Errorf("gpu: invalid MTP token %d or position %d", token, pos)
+	}
+	if len(hNextn) != int(m.width.hc) {
+		return nil, nil, fmt.Errorf("gpu: MTP hidden state has %d values, want %d", len(hNextn), m.width.hc)
+	}
+	if s.mtpPlan == nil {
+		plan, err := m.buildMTPPlan(s)
+		if err != nil {
+			return nil, nil, err
+		}
+		s.mtpPlan = plan
+		s.mtpNextn = make([]float32, m.width.hc)
+	}
+	if err := m.device.UploadFloats(m.act.hNextn, hNextn); err != nil {
+		s.failed = err
+		return nil, nil, err
+	}
+	if err := s.mtpPlan.Execute(m.stream, token, uint32(pos), wantLogits, m.event); err != nil {
+		s.failed = errors.Join(err, m.stream.Synchronize())
+		return nil, nil, s.failed
+	}
+	if err := m.event.Wait(); err != nil {
+		s.failed = err
+		return nil, nil, err
+	}
+	s.mtpPos = pos + 1
+	if err := m.device.DownloadFloats(s.mtpNextn, m.act.hNextnOut); err != nil {
+		s.failed = err
+		return nil, nil, err
+	}
+	if !wantLogits {
+		return nil, s.mtpNextn, nil
+	}
+	if err := m.device.DownloadFloats(s.logits, m.act.logits); err != nil {
+		s.failed = err
+		return nil, nil, err
+	}
+	return s.logits, s.mtpNextn, nil
+}
+
 // ForwardTrace returns final logits and all four residual streams of each
 // layer at the last token. NewSession must enable Trace.
 func (s *Qwen4Session) ForwardTrace(tokens []int32) ([]float32, [][]float32, error) {
@@ -446,7 +508,7 @@ func (s *Qwen4Session) release() error {
 		err = errors.Join(err, s.graph.Close())
 		s.graph = nil
 	}
-	for _, p := range []*hip.Plan{s.tracePlan, s.plan} {
+	for _, p := range []*hip.Plan{s.tracePlan, s.plan, s.mtpPlan} {
 		if p != nil {
 			err = errors.Join(err, p.Close())
 		}
@@ -497,7 +559,11 @@ func (s *Qwen4Session) snapshot() ([]byte, error) {
 			continue
 		}
 		if p.ratio > 0 {
-			tail := s.position % p.ratio
+			pos := s.position
+			if p.mtp {
+				pos = s.mtpPos
+			}
+			tail := pos % p.ratio
 			binary.LittleEndian.PutUint32(part, uint32(tail))
 			part = part[4 : 4+tail*int(s.model.config.IndexerHeadDim)*4]
 		}
@@ -532,7 +598,7 @@ func (s *Qwen4Session) restore(data []byte, position int) error {
 	}
 	off := 8
 	for _, p := range s.stateParts {
-		if p.ratio > 0 && binary.LittleEndian.Uint32(data[off:]) != uint32(position%p.ratio) {
+		if p.ratio > 0 && !p.mtp && binary.LittleEndian.Uint32(data[off:]) != uint32(position%p.ratio) {
 			return fmt.Errorf("gpu: qwen4exp snapshot indexer tail does not match position %d", position)
 		}
 		off += p.size()
@@ -558,7 +624,7 @@ func (s *Qwen4Session) restore(data []byte, position int) error {
 		}
 		off += p.size()
 	}
-	s.position, s.failed = position, nil
+	s.position, s.mtpPos, s.failed = position, position, nil
 	return nil
 }
 
@@ -590,6 +656,6 @@ func (s *Qwen4Session) reset() error {
 	for i := range s.plePrev {
 		s.plePrev[i] = -1
 	}
-	s.position, s.decodeSteps, s.failed = 0, 0, nil
+	s.position, s.mtpPos, s.decodeSteps, s.failed = 0, 0, 0, nil
 	return nil
 }
