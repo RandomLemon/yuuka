@@ -135,8 +135,15 @@ draft steps add about 6 ms per token. Reusing the first draft step's KV in the
 rebuild removed one redundant draft step per block and lifted the 128-token
 cell from 32.0 to 33.7 tok/s. At 128 tokens, draft depths 2, 3, and 4 all land
 near 34 tok/s while depth 1 drops to about 29 tok/s, so the verify cost scales
-with the number of rows instead of amortizing. The reference's optimized
-small-batch expert path, draft loop, and cheap rollback are the difference.
+with the number of rows instead of amortizing.
+
+The router assignment explains most of that scaling. A 3-row verify batch has a
+mean expert union of 0.635 of its 24 row-expert slots, about 15 distinct experts
+against 8 for a single row, so the grouped verify reads roughly 1.9x the expert
+bytes of a single-row forward. The remaining gap is small-batch grouped-kernel
+overhead plus the per-block state snapshot and sequential draft round trips.
+The reference's optimized small-batch expert path, device-side draft loop, and
+cheap rollback are the difference.
 
 The MTP path is not the production decode route. It is recorded because it is
 the measured reference gap: a faster small-batch verify route (decode-style

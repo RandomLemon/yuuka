@@ -911,3 +911,61 @@ func BenchmarkRealQwen4GPUMTP(b *testing.B) {
 			float64(decode.Microseconds())/1000, tps, drafted, accepted, out[0])
 	}
 }
+
+// BenchmarkRealQwen4MoEVerifyUnion reports the routed-expert union of a small
+// verify batch: nonzero(counts)/(rows*used) averaged over layers. A ratio near
+// 1.0 means the rows use disjoint experts, so a grouped verify cannot amortize
+// the expert weight reads.
+func BenchmarkRealQwen4MoEVerifyUnion(b *testing.B) {
+	b.StopTimer()
+	path := os.Getenv("YUUKA_TEST_QWEN4_MODEL")
+	if path == "" {
+		b.Fatal("set YUUKA_TEST_QWEN4_MODEL to the first model shard")
+	}
+	require := func(err error) {
+		b.Helper()
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+	reader, err := gguf.Open(path)
+	require(err)
+	defer func() { require(reader.Close()) }()
+	model, err := qwen4exp.Load(reader)
+	require(err)
+	tok, err := tokenizer.NewFromGGUF(reader)
+	require(err)
+	promptLen := 128
+	if raw := os.Getenv("YUUKA_QWEN4_MTP_PROMPT"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		require(err)
+		promptLen = n
+	}
+	tokensPath := os.Getenv("YUUKA_QWEN4_MTP_TOKENS")
+	var tokens []int32
+	if tokensPath != "" {
+		tokens, err = loadProfileTokens(tokensPath, promptLen+16)
+		require(err)
+	} else {
+		tokens, err = tok.Encode(strings.Repeat("The quick brown fox jumps over the lazy dog. ", promptLen+16))
+		require(err)
+	}
+	r, err := NewQwen4RuntimeWithOptions(reader, model, promptLen+64, Options{PrefillChunk: 512})
+	require(err)
+	defer func() { require(r.Close()) }()
+	used := int(model.Config.ExpertUsedCount)
+	for _, rows := range []int{2, 3, 4} {
+		perLayer := capturePerLayerMoECounts(b, r, tokens, promptLen, rows)
+		var sum float64
+		for layer := range perLayer {
+			nonzero := 0
+			for _, cnt := range perLayer[layer] {
+				if cnt > 0 {
+					nonzero++
+				}
+			}
+			sum += float64(nonzero) / float64(rows*used)
+		}
+		b.Logf("rows=%d mean_union_ratio=%.3f", rows, sum/float64(len(perLayer)))
+	}
+}
