@@ -224,9 +224,10 @@ draft head. When `qwen4exp.nextn_predict_layers` is nonzero the adapter binds
 the draft block's layer, the `nextn` projections, and the head
 hyper-connection, but the text runtime does not execute them: they contribute
 no layer state, no KV pages, and no planned operations on the text path, and
-the reported topology and memory budget cover the trunk. The HIP path does not
-upload the draft block. Draft-block execution and the `mmproj` vision projector
-are outside the text runtime.
+the reported topology and memory budget cover the trunk. The HIP runtime
+uploads the draft block and exposes a single-row MTP draft step with its own KV
+and indexer track. The text path does not use the step for speculative
+decoding yet; the `mmproj` vision projector remains outside the runtime.
 
 One `qwen4exp` prefill submission covers at most `qwen4FastPrefillRowCap`
 rows, which is 512 on gfx1151. Any plan with at least
