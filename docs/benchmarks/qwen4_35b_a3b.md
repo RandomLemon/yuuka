@@ -251,11 +251,20 @@ Prefill 512 rows (yuuka fast route, `YUUKA_QWEN4_FAST_NUMERICS=1`,
 | QSA attention | 6.0 | ~4.2 | parity |
 | Device total / wall | 393.1 / 399.2 | ~290 / 230 | -163 wall |
 
-The grouped routed-expert GEMM is the largest single prefill loss: yuuka reads
-and multiplies the 8-of-256 expert tiles through separate gate/up and down MMQ
-kernels, while strix's `mmb_routed*` family fuses the gate/up GLU and overlaps
-the expert work. Dense GEMM, HC, MoE reduce, and QSA are at parity; the rest of
-the gap is the recurrence and the unfused Q8_1 quantize plus scheduling.
+The grouped routed-expert GEMM is the largest single prefill loss, and the
+expert dtype mix controls where it sits. The checkpoint uses IQ4_XS gate/up in
+8 trunk layers, Q4_K in 24, and Q5_K in 8 (the MTP layer is Q5_K; every down
+projection is Q5_K except Q6_K in layers 32-39). The expert sweep at the qwen4
+shape measures gate/up at 1.68 ms per IQ4_XS layer, 2.88 ms per Q4_K layer, and
+4.04 ms per Q5_K layer; weighted by the layer counts that is 115 ms, matching
+the 110 ms attribution. strix runs the 24 Q4_K layers through its in-place G2
+repack and `mmb_g2_glu_kernel` (24 calls, 0.92 ms per layer), which is the
+3.1x Q4_K gap; its non-Q4_K routed GLU kernels are about 2.0 ms per layer. A
+naive BF16 decode+WMMA prototype without the repack measured 43% slower than
+the int8 route at the real 4096-assignment scale, so the repack, not the
+arithmetic switch, is the missing piece. Dense GEMM, HC, MoE reduce, and QSA
+are at parity; the rest of the gap is the recurrence and the unfused Q8_1
+quantize plus scheduling.
 
 Decode, one token at 128 context; yuuka classes are event-instrumented, strix
 classes are the kernel-time delta of a trace with and without one decode step:
@@ -282,9 +291,10 @@ at 128 context and 45.75 -> 44.41 tok/s at 2048, so the prefetch is worth about
 - **The `../llama.cpp` tables are kept; this section is a second reference.**
   The older tree remains the record for the pre-strix comparison. The strix
   numbers must not be substituted into the llama.cpp tables.
-- **The prefill priority is the grouped expert GEMM.** Dense GEMM, HC, MoE
-  reduce, and QSA are already at strix parity; the expert kernels account for
-  about half of the 512-row wall gap.
+- **The prefill priority is the Q4_K gate/up.** The 24 Q4_K layers cost
+  2.88 ms each against strix's 0.92 ms G2 path, about 47 ms of the 512-row
+  gap; the IQ4_XS and Q5_K layers add a smaller per-layer loss. Dense GEMM,
+  HC, MoE reduce, and QSA are already at strix parity.
 - **The decode priority is the selected-expert, HC, and embedding kernels.**
   The dense matvec is at parity on the main stream; the remaining structural
   loss is strix's overlapped weight prefetch and its smaller small-op kernels.
@@ -389,8 +399,12 @@ diagnosis.
 - **Expert tile and K-step sweep.** The 256-expert, top-8 IQ4_XS/Q5_K sweep puts
   J=32 fused at 4.20 ms per layer at 512 rows, ahead of J=16 (4.67) and J=64
   (5.19), and the legacy K=64 and descriptor K=128 schedules time the same on
-  the real model. The remaining gap is the IQ4_XS gate/up decode arithmetic,
-  not the schedule.
+  the real model. The remaining gap is the expert weight decode, not the
+  schedule.
+- **Naive BF16 expert gate/up without a weight repack.** Rejected: the BF16
+  decode+WMMA prototype measured 43% slower on Q4_K, 7% slower on Q5_K, and
+  22% slower on IQ4_XS than the int8 route at the real 4096-assignment scale.
+  The in-place G2 repack is the enabling change, not BF16 alone.
 
 ## Known limits
 

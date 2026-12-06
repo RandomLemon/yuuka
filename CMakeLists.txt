@@ -148,6 +148,18 @@ if(YUUKA_ENABLE_HIP)
         if(YUUKA_BENCH_IQ4_LDS_CONTROL OR NOT CMAKE_HIP_ARCHITECTURES STREQUAL "gfx1151")
             target_compile_definitions(yuuka_moe_bf16_proto_gate PRIVATE YUUKA_BENCH_IQ4_LDS_CONTROL)
         endif()
+
+        add_executable(yuuka_moe_bf16_gateup_proto
+            bench/hip/moe_bf16_gateup_proto.hip
+            kernels/hip/moe/moe_mmq.hip
+            kernels/hip/gemm/mmq_gemm.hip
+        )
+        target_include_directories(yuuka_moe_bf16_gateup_proto PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/backend/hip/bridge
+            ${CMAKE_CURRENT_SOURCE_DIR}/kernels/hip
+        )
+        target_link_libraries(yuuka_moe_bf16_gateup_proto PRIVATE hip::device roc::rocwmma)
+        target_compile_options(yuuka_moe_bf16_gateup_proto PRIVATE -Wall -Wextra -Werror)
     endif()
 
     if(YUUKA_BUILD_TESTS)
