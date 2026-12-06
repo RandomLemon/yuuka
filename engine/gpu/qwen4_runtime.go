@@ -113,6 +113,12 @@ func (r *Qwen4Runtime) SetPrefillChunk(rows int) error {
 	return r.model.SetPrefillChunk(min(rows, r.Capacity()))
 }
 
+// SetMoEVerifySelected toggles the small-batch selected-expert verify route for
+// subsequent submissions. It invalidates cached prefill plans.
+func (r *Qwen4Runtime) SetMoEVerifySelected(enabled bool) error {
+	return r.model.SetMoEVerifySelected(enabled)
+}
+
 // DeviceArchitecture returns the device's architecture name.
 func (r *Qwen4Runtime) DeviceArchitecture() string { return r.model.DeviceArchitecture() }
 

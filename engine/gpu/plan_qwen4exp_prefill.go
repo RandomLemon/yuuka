@@ -305,12 +305,23 @@ func (m *Qwen4Model) buildPrefillPlan(s *Qwen4Session, rows int, mode prefillOut
 	}
 	w := m.weights[m.outputName]
 	if hip.SelectLMHeadPath(w.dtype, n, c.HiddenSize, c.VocabSize) {
-		return p, p.AddLMHeadAt(w.buf, 0, a.subIn, 0, m.specLogits, 0, c.HiddenSize, c.VocabSize, n, w.dtype)
-	}
-	for i := range n {
-		if err := p.AddGemvAt(w.buf, 0, a.subIn, uint64(4*i*c.HiddenSize), m.specLogits,
-			uint64(4*i*c.VocabSize), c.HiddenSize, c.VocabSize, w.dtype); err != nil {
+		if err := p.AddLMHeadAt(w.buf, 0, a.subIn, 0, m.specLogits, 0, c.HiddenSize, c.VocabSize, n, w.dtype); err != nil {
 			return nil, err
+		}
+	} else {
+		for i := range n {
+			if err := p.AddGemvAt(w.buf, 0, a.subIn, uint64(4*i*c.HiddenSize), m.specLogits,
+				uint64(4*i*c.VocabSize), c.HiddenSize, c.VocabSize, w.dtype); err != nil {
+				return nil, err
+			}
+		}
+	}
+	// The speculative verifier needs only each row's argmax, so the tail that
+	// downloads a full logit row is replaced by one token per row. Non-MTP
+	// sessions leave the buffer nil and keep the full logits.
+	if s.verifyArgmax != nil {
+		if err := p.AddArgmax(m.specLogits, 0, s.verifyArgmax, 0, nil, 0, n, c.VocabSize); err != nil {
+			return nil, fmt.Errorf("gpu: qwen4exp verify argmax: %w", err)
 		}
 	}
 	return p, nil
@@ -639,10 +650,20 @@ func (m *Qwen4Model) addQwen4PrefillQSAQueries(p *hip.Plan, s *Qwen4Session, lay
 	)
 }
 
+// qwen4MoEVerifySelectedMaxRows bounds the row count where the small-batch
+// speculative verify takes the selected-expert kernels instead of the grouped
+// work-tile route. The selected route reads rows*used expert slices, so it is
+// only measured up to the verify row block.
+const qwen4MoEVerifySelectedMaxRows = 8
+
 func (m *Qwen4Model) addQwen4PrefillMoE(p *hip.Plan, a *qwen4Activations, layer int, prefix string, rows int64, mode prefillOutput) error {
 	pf, c := &m.prefill, m.config
 	if rows == 1 {
 		return m.addQwen4MoE(p, a, prefix)
+	}
+	if mode == prefillAllLogits && m.opts.MoEVerifySelected &&
+		rows <= qwen4MoEVerifySelectedMaxRows {
+		return m.addQwen4VerifyMoESelected(p, a, prefix, rows)
 	}
 	h, f, e, u := c.HiddenSize, c.ExpertFFNSize, c.ExpertCount, c.ExpertUsedCount
 	router := m.weights[prefix+"ffn_gate_inp.weight"]
@@ -841,6 +862,55 @@ func (m *Qwen4Model) addQwen4PrefillMoE(p *hip.Plan, a *qwen4Activations, layer 
 		)
 	}
 	if err != nil || dumpThis {
+		return err
+	}
+	gateVec := m.weights[prefix+"ffn_gate_inp_shexp.weight"]
+	return p.AddMoEReduceSharedAddMode(pf.subOut, pf.moeOut, pf.moeWeights, pf.sharedOut,
+		gateVec.buf, pf.subIn, h, rows, u, true, gateVec.dtype, 0)
+}
+
+// addQwen4VerifyMoESelected builds one speculative-verify routed-expert layer
+// with the selected-expert kernels. The binned router writes row-major ids and
+// weights, which the selected gate/up, down, and reduce ops already consume for
+// rows greater than one. This route reads every selected slot instead of the
+// grouped union; it is an A/B alternative to the grouped work-tile route.
+func (m *Qwen4Model) addQwen4VerifyMoESelected(p *hip.Plan, a *qwen4Activations, prefix string, rows int64) error {
+	pf, c := &m.prefill, m.config
+	h, f, e, u := c.HiddenSize, c.ExpertFFNSize, c.ExpertCount, c.ExpertUsedCount
+	router := m.weights[prefix+"ffn_gate_inp.weight"]
+	for i := int64(0); i < rows; i += hip.MaxLMHeadRows {
+		n := min(int64(hip.MaxLMHeadRows), rows-i)
+		if err := p.AddGemvBatchAt(router.buf, 0, pf.subIn, uint64(i*h)*4, pf.moeLogits,
+			uint64(i*e)*4, h, e, n, router.dtype); err != nil {
+			return err
+		}
+	}
+	if err := p.AddMoERouteCompact(pf.moeLogits, pf.moeIDs, pf.moeWeights, pf.moeCounts,
+		pf.moeAssignRows, pf.moeAssignSlots, pf.moeAssignWeights, pf.moeOffsets, rows, e, u); err != nil {
+		return err
+	}
+	gate := m.weights[prefix+"ffn_gate_exps.weight"]
+	up := m.weights[prefix+"ffn_up_exps.weight"]
+	down := m.weights[prefix+"ffn_down_exps.weight"]
+	if err := p.AddMoEGateUpSelected(pf.subIn, pf.moeIDs, gate.buf, up.buf, pf.moeGate,
+		h, f, rows, u, e, gate.dtype); err != nil {
+		return err
+	}
+	if err := p.AddMoEDownSelected(pf.moeGate, pf.moeIDs, down.buf, pf.moeOut,
+		f, h, rows, u, e, down.dtype); err != nil {
+		return err
+	}
+	shared := c.SharedFFNSize
+	if err := errors.Join(
+		m.addQwen4Projections(p, pf.subIn, 0, h, rows, false,
+			qwen4Projection{prefix + "ffn_gate_shexp.weight", pf.sharedGate, shared},
+			qwen4Projection{prefix + "ffn_up_shexp.weight", pf.sharedUp, shared}),
+		p.AddSiluMul(pf.sharedGate, pf.sharedUp, pf.sharedGate, rows*shared),
+	); err != nil {
+		return err
+	}
+	if err := m.addQwen4Projections(p, pf.sharedGate, 0, shared, rows, false,
+		qwen4Projection{prefix + "ffn_down_shexp.weight", pf.sharedOut, h}); err != nil {
 		return err
 	}
 	gateVec := m.weights[prefix+"ffn_gate_inp_shexp.weight"]

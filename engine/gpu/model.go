@@ -213,6 +213,12 @@ type Options struct {
 	// SelectMoEPrefillPath selects a quantized route. It exists so the
 	// quantized and grouped routes can be compared on identical plan inputs.
 	ForceMoEF32Grouped bool
+	// MoEVerifySelected routes the qwen4exp speculative-verify experts through
+	// the selected-expert kernels with rows greater than one instead of the
+	// grouped work-tile route. It exists so the two small-batch verify routes
+	// can be measured on identical plan inputs; the measured default is chosen
+	// in docs/benchmarks/qwen4_35b_a3b.md.
+	MoEVerifySelected bool
 }
 
 const (

@@ -245,6 +245,19 @@ func (d *Device) DownloadFloatsAt(dst []float32, src *Buffer, offset uint64) err
 		C.uint64_t(offset), C.uint64_t(len(bytes))), "memcpy_d2h_at")
 }
 
+// DownloadInt32At copies len(dst) int32 values starting at a byte offset.
+func (d *Device) DownloadInt32At(dst []int32, src *Buffer, offset uint64) error {
+	if len(dst) == 0 {
+		return errors.New("hip: download is empty")
+	}
+	if src == nil || src.closed {
+		return errors.New("hip: download source is closed")
+	}
+	bytes := unsafe.Slice((*byte)(unsafe.Pointer(&dst[0])), len(dst)*4)
+	return status(C.yuuka_memcpy_d2h_at(unsafe.Pointer(&bytes[0]), src.ptr,
+		C.uint64_t(offset), C.uint64_t(len(bytes))), "memcpy_d2h_at")
+}
+
 // UploadInt32 copies an int32 slice into a device buffer.
 func (d *Device) UploadInt32(dst *Buffer, src []int32) error {
 	if len(src) == 0 {
@@ -942,6 +955,39 @@ func (p *Plan) AddScale(x *Buffer, n int64, scale float32) error {
 	op.buf[0] = x.ptr
 	op.n[0] = C.uint64_t(n)
 	op.f[0] = C.float(scale)
+	return p.add(op)
+}
+
+// AddArgmax appends a row-wise lowest-index argmax over logits [rows, vocab].
+// tokens receives one int32 per row and values, when non-nil, the maximum value.
+// The reduction matches the host argmaxFloat32 rule: a tie keeps the lowest
+// index and a NaN never replaces a finite best.
+func (p *Plan) AddArgmax(logits *Buffer, logitsOff uint64, tokens *Buffer, tokensOff uint64,
+	values *Buffer, valuesOff uint64, rows, vocab int64) error {
+	if rows <= 0 || vocab <= 0 {
+		return errors.New("hip: invalid argmax dimensions")
+	}
+	if logitsOff%4 != 0 || tokensOff%4 != 0 || valuesOff%4 != 0 {
+		return errors.New("hip: argmax offsets must be 4-byte aligned")
+	}
+	buffers := []*Buffer{logits, tokens}
+	if values != nil {
+		buffers = append(buffers, values)
+	}
+	if err := p.check(buffers...); err != nil {
+		return err
+	}
+	op := C.yuuka_op{code: C.YUUKA_OP_ARGMAX}
+	op.buf[0] = logits.ptr
+	op.buf[1] = tokens.ptr
+	if values != nil {
+		op.buf[2] = values.ptr
+	}
+	op.off[0] = C.uint64_t(logitsOff)
+	op.off[1] = C.uint64_t(tokensOff)
+	op.off[2] = C.uint64_t(valuesOff)
+	op.n[0] = C.uint64_t(rows)
+	op.n[1] = C.uint64_t(vocab)
 	return p.add(op)
 }
 

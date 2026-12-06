@@ -3,7 +3,9 @@
 package gpu
 
 import (
+	"errors"
 	"fmt"
+	"math"
 	"os"
 	"sort"
 	"time"
@@ -120,58 +122,56 @@ func argmaxFloat32(values []float32) int32 {
 	return int32(best)
 }
 
-// prefillLogitsNextnLocked processes tokens and returns the logits and target
-// hidden state of every row. The hidden state is the trunk residual before the
-// head mixer that the MTP draft head consumes.
-func (s *Qwen4Session) prefillLogitsNextnLocked(tokens []int32, profile bool) ([][]float32, [][]float32, []hip.OpTime, error) {
+// prefillLogitsNextnLocked processes tokens and returns each row's target
+// argmax plus per-op timings. The target hidden states stay in hNextnBatch for
+// the draft rebuild, so only one int32 per row crosses to the host.
+func (s *Qwen4Session) prefillLogitsNextnLocked(tokens []int32, profile bool) ([]int32, []hip.OpTime, error) {
 	m := s.model
 	if err := s.checkTokens(tokens); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
+	}
+	if s.verifyArgmax == nil {
+		return nil, nil, fmt.Errorf("gpu: qwen4exp session has no verify argmax buffer")
 	}
 	var ops []hip.OpTime
-	width, hc := int(m.config.VocabSize), int(m.width.hc)
-	logits := make([][]float32, len(tokens))
-	nextn := make([][]float32, len(tokens))
+	out := make([]int32, len(tokens))
 	for i := 0; i < len(tokens); {
 		n := min(m.prefillRows, maxSpecDraft, len(tokens)-i)
 		if n == 1 {
 			if _, err := s.runStep(tokens[i], s.plan, true, profile); err != nil {
-				return nil, nil, nil, err
+				return nil, nil, err
 			}
-			logits[i] = append([]float32(nil), s.logits...)
-			h := make([]float32, hc)
-			if err := m.device.DownloadFloats(h, m.act.hNextn); err != nil {
+			if err := m.device.DownloadFloats(s.logits, m.act.logits); err != nil {
 				s.failed = err
-				return nil, nil, nil, err
+				return nil, nil, err
 			}
-			nextn[i] = h
+			out[i] = argmaxFloat32(s.logits)
+			// The decode plan writes the trunk residual to act.hNextn, not the
+			// batch buffer; copy it so the rebuild can index hNextnBatch.
+			if err := m.device.CopyBuffer(m.stream, m.prefill.hNextnBatch, 0, m.act.hNextn, 0,
+				uint64(m.width.hc)*4, nil); err != nil {
+				s.failed = errors.Join(err, m.stream.Synchronize())
+				return nil, nil, s.failed
+			}
 			i++
 			continue
 		}
 		chunkOps, err := s.runChunk(tokens[i:i+n], prefillAllLogits, true, profile, 0)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, err
 		}
 		if profile {
 			ops = append(ops, chunkOps...)
 		}
-		for j := 0; j < n; j++ {
-			row := make([]float32, width)
-			if err := m.device.DownloadFloatsAt(row, m.specLogits, uint64(j*width)*4); err != nil {
-				s.failed = err
-				return nil, nil, nil, err
-			}
-			logits[i+j] = row
-			h := make([]float32, hc)
-			if err := m.device.DownloadFloatsAt(h, m.prefill.hNextnBatch, uint64(j*hc)*4); err != nil {
-				s.failed = err
-				return nil, nil, nil, err
-			}
-			nextn[i+j] = h
+		rowTokens := make([]int32, n)
+		if err := m.device.DownloadInt32At(rowTokens, s.verifyArgmax, 0); err != nil {
+			s.failed = err
+			return nil, nil, err
 		}
+		copy(out[i:], rowTokens)
 		i += n
 	}
-	return logits, nextn, ops, nil
+	return out, ops, nil
 }
 
 type qwen4MTPCheckpoint struct {
@@ -212,6 +212,95 @@ func (s *Qwen4Session) restoreMTPCheckpointLocked(cp *qwen4MTPCheckpoint) error 
 	copy(s.mtpPending, cp.pending)
 	copy(s.mtpTargetPending, cp.targetPending)
 	s.mtpLastToken = cp.lastToken
+	return nil
+}
+
+// ensureMTPTargetCheckpointLocked allocates the device copy of the target's
+// non-paged sequence state and builds the save and restore plans. The copied
+// parts are exactly the ones the host snapshot serializes, so a speculative
+// rollback keeps the same state while replacing a ~93 MiB host round trip with
+// device copies on the model stream.
+func (s *Qwen4Session) ensureMTPTargetCheckpointLocked() (err error) {
+	if s.mtpCkpt != nil {
+		return nil
+	}
+	m := s.model
+	var bytes uint64
+	for _, p := range s.stateParts {
+		if p.buf == nil {
+			continue
+		}
+		if bytes > math.MaxUint64-p.buf.Bytes() {
+			return fmt.Errorf("gpu: qwen4exp MTP checkpoint size overflows")
+		}
+		bytes += p.buf.Bytes()
+	}
+	if bytes == 0 {
+		return nil
+	}
+	if s.mtpCkpt, err = s.alloc(bytes); err != nil {
+		return err
+	}
+	save, err := m.device.NewPlan()
+	if err != nil {
+		return err
+	}
+	restore, err := m.device.NewPlan()
+	if err != nil {
+		return errors.Join(err, save.Close())
+	}
+	var off uint64
+	for _, p := range s.stateParts {
+		if p.buf == nil {
+			continue
+		}
+		n := int64(p.buf.Bytes() / 4)
+		if err := errors.Join(
+			save.AddCopyAt(s.mtpCkpt, off, p.buf, 0, n),
+			restore.AddCopyAt(p.buf, 0, s.mtpCkpt, off, n),
+		); err != nil {
+			return fmt.Errorf("gpu: qwen4exp MTP checkpoint plan: %w",
+				errors.Join(err, save.Close(), restore.Close()))
+		}
+		off += p.buf.Bytes()
+	}
+	s.mtpSavePlan, s.mtpRestorePlan = save, restore
+	return nil
+}
+
+// saveMTPTargetCheckpointLocked records the target's non-paged state before a
+// speculative verify. The device copies are ordered on the model stream ahead of
+// the verify, so no host synchronization is needed.
+func (s *Qwen4Session) saveMTPTargetCheckpointLocked() error {
+	if err := s.ensureMTPTargetCheckpointLocked(); err != nil {
+		s.failed = err
+		return err
+	}
+	if s.mtpSavePlan != nil {
+		if err := s.mtpSavePlan.Execute(s.model.stream, 0, uint32(s.position), false, nil); err != nil {
+			s.failed = errors.Join(err, s.model.stream.Synchronize())
+			return s.failed
+		}
+	}
+	s.mtpCkptPLE = append(s.mtpCkptPLE[:0], s.plePrev...)
+	s.mtpCkptPos, s.mtpCkptMTPPos = s.position, s.mtpPos
+	return nil
+}
+
+// restoreMTPTargetCheckpointLocked rolls the target's non-paged state back to
+// the checkpoint. The paged KV and indexer pools are append-only; restoring the
+// position makes the replay overwrite the live prefix and leaves the rejected
+// tail unread, exactly as the host snapshot did.
+func (s *Qwen4Session) restoreMTPTargetCheckpointLocked() error {
+	if s.mtpRestorePlan == nil || s.mtpCkpt == nil {
+		return fmt.Errorf("gpu: qwen4exp has no MTP target checkpoint")
+	}
+	if err := s.mtpRestorePlan.Execute(s.model.stream, 0, uint32(s.mtpCkptPos), false, nil); err != nil {
+		s.failed = errors.Join(err, s.model.stream.Synchronize())
+		return s.failed
+	}
+	copy(s.plePrev, s.mtpCkptPLE)
+	s.position, s.mtpPos, s.failed = s.mtpCkptPos, s.mtpCkptMTPPos, nil
 	return nil
 }
 
@@ -257,22 +346,37 @@ func (s *Qwen4Session) MTPDecodeTimed(prompt []int32, n, maxDraft int) ([]int32,
 }
 
 func (s *Qwen4Session) mtpDecodeLocked(logits []float32, n, maxDraft int) ([]int32, int, int, error) {
+	m := s.model
 	out := make([]int32, 0, n)
 	drafted, accepted := 0, 0
 	var tSnap, tDraft, tTargetSnap, tVerify, tRestore, tRebuild time.Duration
 	profile := os.Getenv("YUUKA_QWEN4_MTP_PROFILE") != ""
 	profiledVerify := false
+	if err := s.ensureMTPBuffersLocked(); err != nil {
+		return nil, 0, 0, err
+	}
+	// Seed the device draft-start rows from the prefill result. Each cycle keeps
+	// them current on the device; only the public MTPDraft path needs the host
+	// copies, which the final download refreshes.
+	if err := m.device.UploadFloats(s.mtpPendingDev, s.mtpPending); err != nil {
+		s.failed = err
+		return nil, 0, 0, err
+	}
+	if err := m.device.UploadFloats(s.mtpTargetDev, s.mtpTargetPending); err != nil {
+		s.failed = err
+		return nil, 0, 0, err
+	}
+	anchor := argmaxFloat32(logits)
 	for len(out) < n {
 		limit := min(maxDraft, n-len(out))
 		ts := time.Now()
-		firstLogits, firstNextn, err := s.mtpStepLocked(s.mtpLastToken, s.mtpPos, s.mtpPending, true)
+		firstToken, err := s.mtpStepDraftTokenLocked(s.mtpLastToken, s.mtpPos, s.mtpPendingDev, 0)
 		if err != nil {
 			return nil, drafted, accepted, err
 		}
 		drafts := make([]int32, 1, limit)
-		drafts[0] = argmaxFloat32(firstLogits)
+		drafts[0] = firstToken
 		token := drafts[0]
-		h := append([]float32(nil), firstNextn...)
 		// Checkpoint after the first step: its draft KV at the last committed
 		// position is reused by the rebuild, so only the emitted rows are built.
 		base, err := s.saveMTPCheckpointLocked()
@@ -281,26 +385,22 @@ func (s *Qwen4Session) mtpDecodeLocked(logits []float32, n, maxDraft int) ([]int
 		}
 		draftPos := s.mtpPos
 		for len(drafts) < limit {
-			stepLogits, stepNextn, err := s.mtpStepLocked(token, draftPos, h, true)
+			tok, err := s.mtpStepDraftTokenLocked(token, draftPos, m.act.hNextnOut, 0)
 			if err != nil {
 				return nil, drafted, accepted, err
 			}
-			tok := argmaxFloat32(stepLogits)
 			drafts = append(drafts, tok)
 			token = tok
-			copy(h, stepNextn)
 			draftPos++
 		}
 		tDraft += time.Since(ts)
 		ts = time.Now()
-		snap, err := s.snapshot()
-		if err != nil {
+		if err := s.saveMTPTargetCheckpointLocked(); err != nil {
 			return nil, drafted, accepted, err
 		}
 		tTargetSnap += time.Since(ts)
-		pos := s.position
 		ts = time.Now()
-		cand, candNext, verifyOps, err := s.prefillLogitsNextnLocked(drafts, profile && !profiledVerify)
+		candTokens, verifyOps, err := s.prefillLogitsNextnLocked(drafts, profile && !profiledVerify)
 		if err != nil {
 			return nil, drafted, accepted, err
 		}
@@ -330,12 +430,11 @@ func (s *Qwen4Session) mtpDecodeLocked(logits []float32, n, maxDraft int) ([]int
 			}
 		}
 		tVerify += time.Since(ts)
-		first := argmaxFloat32(logits)
 		a, correction := 0, int32(-1)
 		for i := range drafts {
-			want := first
+			want := anchor
 			if i > 0 {
-				want = argmaxFloat32(cand[i-1])
+				want = candTokens[i-1]
 			}
 			if want == drafts[i] {
 				a++
@@ -345,47 +444,63 @@ func (s *Qwen4Session) mtpDecodeLocked(logits []float32, n, maxDraft int) ([]int
 			break
 		}
 		var emit []int32
-		var nextLogits []float32
-		var emitNextn [][]float32
+		var nextAnchor int32
 		if a == len(drafts) {
 			emit = drafts
-			nextLogits = cand[len(cand)-1]
-			emitNextn = candNext
+			nextAnchor = candTokens[len(candTokens)-1]
 		} else {
 			ts = time.Now()
-			if err := s.restore(snap, pos); err != nil {
+			if err := s.restoreMTPTargetCheckpointLocked(); err != nil {
 				return nil, drafted, accepted, err
 			}
 			tRestore += time.Since(ts)
 			replay := append(append([]int32(nil), drafts[:a]...), correction)
-			rlog, rnext, _, err := s.prefillLogitsNextnLocked(replay, false)
+			replayTokens, _, err := s.prefillLogitsNextnLocked(replay, false)
 			if err != nil {
 				return nil, drafted, accepted, err
 			}
-			nextLogits = rlog[len(rlog)-1]
-			emitNextn = rnext
+			nextAnchor = replayTokens[len(replayTokens)-1]
 			emit = replay
 		}
 		ts = time.Now()
 		if err := s.restoreMTPCheckpointLocked(base); err != nil {
 			return nil, drafted, accepted, err
 		}
-		hprev := base.targetPending
+		// Rebuild the draft KV for the emitted rows from the target hidden rows
+		// that the verify (or replay) left on the device. The first row uses the
+		// pending hidden captured before the verify; later rows use row j-1.
+		rowBytes := uint64(m.width.hc) * 4
 		for j, tok := range emit {
-			if _, _, err := s.mtpStepLocked(tok, base.pos+j, hprev, false); err != nil {
+			src, srcOff := s.mtpTargetDev, uint64(0)
+			if j > 0 {
+				src, srcOff = m.prefill.hNextnBatch, uint64(j-1)*rowBytes
+			}
+			if _, _, err := s.mtpStepCopyLocked(tok, base.pos+j, src, srcOff, false, false); err != nil {
 				return nil, drafted, accepted, err
 			}
-			hprev = emitNextn[j]
+		}
+		lastOff := uint64(len(emit)-1) * rowBytes
+		if err := errors.Join(
+			m.device.CopyBuffer(m.stream, s.mtpPendingDev, 0, m.prefill.hNextnBatch, lastOff, rowBytes, nil),
+			m.device.CopyBuffer(m.stream, s.mtpTargetDev, 0, m.prefill.hNextnBatch, lastOff, rowBytes, nil),
+		); err != nil {
+			s.failed = errors.Join(err, m.stream.Synchronize())
+			return nil, drafted, accepted, s.failed
 		}
 		s.mtpPos = base.pos + len(emit)
-		copy(s.mtpPending, hprev)
-		copy(s.mtpTargetPending, hprev)
 		s.mtpLastToken = emit[len(emit)-1]
 		tRebuild += time.Since(ts)
 		out = append(out, emit...)
 		drafted += len(drafts)
 		accepted += a
-		logits = nextLogits
+		anchor = nextAnchor
+	}
+	if err := errors.Join(
+		m.device.DownloadFloats(s.mtpPending, s.mtpPendingDev),
+		m.device.DownloadFloats(s.mtpTargetPending, s.mtpTargetDev),
+	); err != nil {
+		s.failed = err
+		return nil, drafted, accepted, err
 	}
 	if profile {
 		fmt.Fprintf(os.Stderr, "mtp-profile snap=%v draft=%v target_snap=%v verify=%v restore=%v rebuild=%v\n",

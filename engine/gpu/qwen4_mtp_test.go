@@ -138,9 +138,9 @@ func TestQwen4MTPDraftMatchesCPU(t *testing.T) {
 	}
 }
 
-// TestQwen4MTPDecodeMatchesGreedy runs the full MTP loop with one draft token
-// per block. The verifier then uses the same single-row decode plan as plain
-// greedy, so the emitted sequence must match exactly.
+// TestQwen4MTPDecodeMatchesGreedy runs the full MTP loop for several draft
+// depths. Every depth must emit the same tokens as plain greedy: the verifier
+// decides acceptance, so a draft error can only cost speed.
 func TestQwen4MTPDecodeMatchesGreedy(t *testing.T) {
 	qwen4RequireHIP(t)
 	reader, model := qwen4FusedMTPFixture(t)
@@ -163,15 +163,18 @@ func TestQwen4MTPDecodeMatchesGreedy(t *testing.T) {
 	rt, err := NewQwen4RuntimeWithKVType(reader, model, 64, tensor.F32)
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, rt.Close()) }()
-	got, drafted, accepted, err := rt.session.MTPDecode(tokens, n, 1)
-	qwen4OK(t, err)
-	if len(got) != n {
-		t.Fatalf("MTP emitted %d tokens, want %d", len(got), n)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("token %d: MTP emitted %d, greedy %d", i, got[i], want[i])
+	for _, maxDraft := range []int{1, 2, 3} {
+		got, drafted, accepted, err := rt.session.MTPDecode(tokens, n, maxDraft)
+		qwen4OK(t, err)
+		if len(got) != n {
+			t.Fatalf("maxDraft %d: MTP emitted %d tokens, want %d", maxDraft, len(got), n)
 		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("maxDraft %d token %d: MTP emitted %d, greedy %d",
+					maxDraft, i, got[i], want[i])
+			}
+		}
+		t.Logf("maxDraft %d: drafted=%d accepted=%d", maxDraft, drafted, accepted)
 	}
-	t.Logf("drafted=%d accepted=%d", drafted, accepted)
 }

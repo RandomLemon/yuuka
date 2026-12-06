@@ -659,6 +659,23 @@ func (m *Qwen4Model) SetPackedHCDown(enabled bool) error {
 	return nil
 }
 
+// SetMoEVerifySelected selects the small-batch selected-expert verify route for
+// subsequent submissions. It is a measurement toggle: the grouped work-tile
+// route remains the default until the A/B in docs/benchmarks/qwen4_35b_a3b.md
+// records a faster, token-identical selected route.
+func (m *Qwen4Model) SetMoEVerifySelected(enabled bool) error {
+	m.stepMu.Lock()
+	defer m.stepMu.Unlock()
+	if m.closed {
+		return fmt.Errorf("gpu: qwen4exp model is closed")
+	}
+	if m.opts.MoEVerifySelected != enabled {
+		m.opts.MoEVerifySelected = enabled
+		m.prefillGen++
+	}
+	return nil
+}
+
 // Allocator returns the allocator shared by the model's KV and indexer pools.
 func (m *Qwen4Model) Allocator() *memory.Allocator { return m.alloc }
 

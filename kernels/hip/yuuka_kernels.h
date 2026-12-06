@@ -293,6 +293,14 @@ void launch_silu_mul_f32(float * out, const float * gate, const float * up,
 void launch_add_f32_buffers(float * x, const float * delta, int64_t n, hipStream_t stream);
 void launch_copy_f32(float * dst, const float * src, int64_t n, hipStream_t stream);
 void launch_scale_f32(float * x, int64_t n, float scale, hipStream_t stream);
+
+// launch_argmax_f32 selects the lowest-index maximum of each of rows logit rows
+// of vocab values. It writes one int32 token per row and, when values is not
+// null, the maximum value. The reduction keeps the serial "replace only on a
+// strictly greater value" rule, so a tie keeps the lowest index and a NaN never
+// replaces a finite best.
+void launch_argmax_f32(const float * logits, int32_t * tokens, float * values,
+                       int rows, int vocab, hipStream_t stream);
 void launch_rope_f32(float * data, int heads, int stride, int head_dim, int rot_dim,
                      int pos, float base, hipStream_t stream);
 void launch_rope_dynamic_f32(float * data, int heads, int stride, int head_dim,

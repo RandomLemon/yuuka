@@ -182,6 +182,11 @@ if(YUUKA_ENABLE_HIP)
         add_test(NAME hip_ops_correctness COMMAND yuuka_hip_ops_test)
         set_tests_properties(hip_ops_correctness PROPERTIES SKIP_RETURN_CODE 77)
 
+        add_executable(yuuka_hip_argmax_test tests/hip/argmax_test.cpp)
+        target_link_libraries(yuuka_hip_argmax_test PRIVATE yuuka_hip)
+        add_test(NAME hip_argmax_correctness COMMAND yuuka_hip_argmax_test)
+        set_tests_properties(hip_argmax_correctness PROPERTIES SKIP_RETURN_CODE 77)
+
         add_executable(yuuka_hip_gemm_test tests/hip/gemm_test.cpp)
         target_link_libraries(yuuka_hip_gemm_test PRIVATE yuuka_hip)
         add_test(NAME hip_gemm_correctness COMMAND yuuka_hip_gemm_test)

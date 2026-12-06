@@ -786,3 +786,87 @@ func TestRealQwen4ExpGPUPrefillFastNumerics(t *testing.T) {
 		t.Fatalf("teacher-forced perplexity drift %.4f%% exceeds 0.5%%", drift*100)
 	}
 }
+
+// TestRealQwen4MTPMatchesGreedy checks that the speculative loop emits exactly
+// the plain greedy continuation on the real checkpoint. The verifier uses the
+// target's argmax, so a draft error can only change acceptance, never the
+// emitted tokens; this gate proves the device-resident MTP path preserves that
+// contract for depth 2 and 3.
+func TestRealQwen4MTPMatchesGreedy(t *testing.T) {
+	path := os.Getenv("YUUKA_TEST_QWEN4_MODEL")
+	if path == "" {
+		t.Skip("set YUUKA_TEST_QWEN4_MODEL to the first model shard")
+	}
+	if testing.Short() {
+		t.Skip("skipping real-model GPU MTP test in -short mode")
+	}
+	envInt := func(name string, fallback int) int {
+		raw := os.Getenv(name)
+		if raw == "" {
+			return fallback
+		}
+		n, err := strconv.Atoi(raw)
+		qwen4OK(t, err)
+		return n
+	}
+	promptLen := envInt("YUUKA_QWEN4_MTP_PROMPT", 128)
+	gen := envInt("YUUKA_QWEN4_MTP_DECODE", 32)
+	if promptLen <= 1 || gen <= 0 {
+		t.Fatalf("invalid MTP sizes prompt=%d decode=%d", promptLen, gen)
+	}
+	reader, err := gguf.Open(path)
+	qwen4OK(t, err)
+	defer func() { qwen4OK(t, reader.Close()) }()
+	model, err := qwen4exp.Load(reader)
+	qwen4OK(t, err)
+	tok, err := tokenizer.NewFromGGUF(reader)
+	qwen4OK(t, err)
+	var tokens []int32
+	if tokensPath := os.Getenv("YUUKA_QWEN4_MTP_TOKENS"); tokensPath != "" {
+		tokens, err = loadProfileTokens(tokensPath, promptLen)
+		qwen4OK(t, err)
+	} else {
+		tokens, err = tok.Encode(strings.Repeat("The quick brown fox jumps over the lazy dog. ", promptLen))
+		qwen4OK(t, err)
+	}
+	if len(tokens) < promptLen {
+		t.Fatalf("token stream has %d tokens, need %d", len(tokens), promptLen)
+	}
+	tokens = tokens[:promptLen]
+	r, err := NewQwen4RuntimeWithOptions(reader, model, promptLen+gen+64, Options{PrefillChunk: 512})
+	qwen4OK(t, err)
+	defer func() { qwen4OK(t, r.Close()) }()
+
+	logits, err := r.session.Prefill(tokens, true)
+	qwen4OK(t, err)
+	plain := make([]int32, gen)
+	for i := range plain {
+		plain[i] = int32(qwen4Argmax(logits))
+		logits, err = r.session.Decode(plain[i])
+		qwen4OK(t, err)
+	}
+	for _, selected := range []bool{false, true} {
+		if err := r.SetMoEVerifySelected(selected); err != nil {
+			t.Fatalf("select verify route: %v", err)
+		}
+		for _, depth := range []int{2, 3} {
+			out, drafted, accepted, prefill, decode, err := r.session.MTPDecodeTimed(tokens, gen, depth)
+			qwen4OK(t, err)
+			if len(out) != gen {
+				t.Fatalf("selected=%t depth %d emitted %d tokens, want %d", selected, depth, len(out), gen)
+			}
+			for i := range plain {
+				if out[i] != plain[i] {
+					t.Fatalf("selected=%t depth %d token %d: MTP %d, greedy %d", selected, depth, i, out[i], plain[i])
+				}
+			}
+			if accepted == 0 {
+				t.Fatalf("selected=%t depth %d accepted no drafts", selected, depth)
+			}
+			tps := float64(gen) / decode.Seconds()
+			t.Logf("selected=%t depth %d: %d/%d tokens match greedy, drafted=%d accepted=%d prefill=%.1fms decode=%.1fms tok/s=%.2f",
+				selected, depth, gen, gen, drafted, accepted, float64(prefill.Microseconds())/1000,
+				float64(decode.Microseconds())/1000, tps)
+		}
+	}
+}

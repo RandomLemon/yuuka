@@ -2259,6 +2259,41 @@ yuuka_status validate_elementwise_plan_op(const yuuka_op & op, int buffers) {
     return YUUKA_OK;
 }
 
+// validate_argmax_plan_op checks a row-wise argmax over logits [rows, vocab].
+// buf[0] is the FP32 logit matrix, buf[1] the int32 token output, and buf[2] an
+// optional FP32 maximum-value output. Only the plan tail flag is accepted.
+yuuka_status validate_argmax_plan_op(const yuuka_op & op) {
+    const uint64_t rows = op.n[0];
+    const uint64_t vocab = op.n[1];
+    if (rows == 0 || vocab == 0) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid argmax dimensions");
+    }
+    if (op.buf[0] == nullptr || op.buf[1] == nullptr) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "argmax logits or tokens buffer is null");
+    }
+    if ((op.flags & ~YUUKA_OP_FLAG_TAIL) != 0) {
+        return fail(YUUKA_ERR_UNSUPPORTED, "argmax plan flags are not supported");
+    }
+    uint64_t logits_elements = 0;
+    uint64_t logits_bytes = 0;
+    uint64_t row_bytes = 0;
+    if (__builtin_mul_overflow(rows, vocab, &logits_elements) ||
+        !checked_float_bytes(logits_elements, &logits_bytes) ||
+        !checked_float_bytes(rows, &row_bytes)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "argmax dimensions overflow");
+    }
+    if (op.off[0] % 4 != 0 || op.off[1] % 4 != 0 ||
+        !buffer_range_ok(op.buf[0], op.off[0], logits_bytes) ||
+        !buffer_range_ok(op.buf[1], op.off[1], row_bytes)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "argmax buffer is too small or misaligned");
+    }
+    if (op.buf[2] != nullptr &&
+        (op.off[2] % 4 != 0 || !buffer_range_ok(op.buf[2], op.off[2], row_bytes))) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "argmax value buffer is too small or misaligned");
+    }
+    return YUUKA_OK;
+}
+
 yuuka_status validate_kv_write_plan_op(const yuuka_op & op) {
     const uint64_t kv_dim = op.n[0];
     if (kv_dim == 0) {
@@ -3723,6 +3758,11 @@ yuuka_status execute_op(yuuka_op const & op, int32_t token, uint32_t position,
         case YUUKA_OP_SCALE:
             yuuka::launch_scale_f32(op_ptr<float>(op, 0),
                                     int64_t(op.n[0]), op.f[0], stream);
+            break;
+        case YUUKA_OP_ARGMAX:
+            yuuka::launch_argmax_f32(op_ptr<const float>(op, 0), op_ptr<int32_t>(op, 1),
+                                     op_ptr<float>(op, 2), int(op.n[0]), int(op.n[1]),
+                                     stream);
             break;
         case YUUKA_OP_EMBEDDING:
             if (dynamic != nullptr) {
@@ -5293,7 +5333,7 @@ YUUKA_API yuuka_status yuuka_plan_add(yuuka_plan * plan, const yuuka_op * op) {
         if (plan == nullptr || op == nullptr) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT, "plan or op is null");
         }
-        if (op->code < YUUKA_OP_GEMV || op->code > YUUKA_OP_MOE_DOWN_GROUPED_WS) {
+        if (op->code < YUUKA_OP_GEMV || op->code > YUUKA_OP_ARGMAX) {
             return fail(YUUKA_ERR_UNSUPPORTED, "unknown op code %u", op->code);
         }
         const bool packed_input = (op->flags & YUUKA_OP_FLAG_HC_PACKED_INPUT) != 0;
@@ -5493,6 +5533,9 @@ YUUKA_API yuuka_status yuuka_plan_add(yuuka_plan * plan, const yuuka_op * op) {
                 break;
             case YUUKA_OP_SCALE:
                 status = validate_elementwise_plan_op(*op, 1);
+                break;
+            case YUUKA_OP_ARGMAX:
+                status = validate_argmax_plan_op(*op);
                 break;
             case YUUKA_OP_KV_WRITE:
                 status = validate_kv_write_plan_op(*op);

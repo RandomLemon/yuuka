@@ -79,6 +79,7 @@ const (
 	OpLMHeadWS              uint32 = uint32(C.YUUKA_OP_LM_HEAD_WS)
 	OpMoEGateUpGroupedWS    uint32 = uint32(C.YUUKA_OP_MOE_GATE_UP_GROUPED_WS)
 	OpMoEDownGroupedWS      uint32 = uint32(C.YUUKA_OP_MOE_DOWN_GROUPED_WS)
+	OpArgmax                uint32 = uint32(C.YUUKA_OP_ARGMAX)
 )
 
 // opFlagTail mirrors YUUKA_OP_FLAG_TAIL.
@@ -87,7 +88,7 @@ const opFlagTail = 0x1
 // MaxOpCode is the highest op code the bound ABI declares. The shadow covers
 // every code in 1..MaxOpCode, and opinfo_test.go fails when one of them has no
 // name or role.
-const MaxOpCode = OpMoEDownGroupedWS
+const MaxOpCode = OpArgmax
 
 // OpRole names what a plan operation holds in one of its buffer slots. The role
 // is a property of the ABI opcode, so it is recorded once per code in opRoles
@@ -235,6 +236,8 @@ func OpName(code uint32) string {
 		return "moe_gate_up_grouped_ws"
 	case OpMoEDownGroupedWS:
 		return "moe_down_grouped_ws"
+	case OpArgmax:
+		return "argmax"
 	case OpGemvQ8_1:
 		return "gemv_q8_1"
 	case OpRecurrentToken:
@@ -421,6 +424,9 @@ func opRoles(code uint32) [3]OpRole {
 		// gate weights, up weights, x, out.
 		return [3]OpRole{RoleWeight, RoleWeight, RoleActivation}
 	case OpQuantQ8_1:
+		return [3]OpRole{RoleActivation, RoleOutput, RoleOutput}
+	case OpArgmax:
+		// logits, token output, optional maximum-value output.
 		return [3]OpRole{RoleActivation, RoleOutput, RoleOutput}
 	default:
 		return [3]OpRole{}

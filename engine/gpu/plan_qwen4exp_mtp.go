@@ -40,7 +40,7 @@ func (m *Qwen4Model) buildMTPPlan(s *Qwen4Session) (_ *hip.Plan, err error) {
 	if err := errors.Join(
 		p.AddEmbedding(emb.buf, a.mtpEmb, hidden, int64(rowBytes), emb.dtype),
 		p.AddRMSNorm(a.mtpEmb, m.weights[prefix+"nextn.enorm.weight"].buf, a.mtpENorm, hidden, eps),
-		p.AddHCNormAt(a.hNextn, m.weights[prefix+"nextn.hnorm.weight"].buf, a.mtpHNorm,
+		p.AddHCNormAt(s.mtpSrc, m.weights[prefix+"nextn.hnorm.weight"].buf, a.mtpHNorm,
 			0, 0, 0, hidden, hc, 1, eps),
 	); err != nil {
 		return nil, fmt.Errorf("gpu: qwen4exp MTP input norm: %w", err)
@@ -86,6 +86,9 @@ func (m *Qwen4Model) buildMTPPlan(s *Qwen4Session) (_ *hip.Plan, err error) {
 	}
 	if err := m.addDecodeMatvec(p, m.outputName, a.subIn, a.logits, hidden, c.VocabSize); err != nil {
 		return nil, err
+	}
+	if err := p.AddArgmax(a.logits, 0, s.mtpArgmax, 0, nil, 0, 1, c.VocabSize); err != nil {
+		return nil, fmt.Errorf("gpu: qwen4exp MTP argmax: %w", err)
 	}
 	return p, nil
 }

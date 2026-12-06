@@ -896,7 +896,10 @@ func BenchmarkRealQwen4GPUMTP(b *testing.B) {
 		b.Fatalf("token stream has %d tokens, need %d", len(tokens), promptLen)
 	}
 	tokens = tokens[:promptLen]
-	r, err := NewQwen4RuntimeWithOptions(reader, model, promptLen+gen+64, Options{PrefillChunk: 512})
+	r, err := NewQwen4RuntimeWithOptions(reader, model, promptLen+gen+64, Options{
+		PrefillChunk:      512,
+		MoEVerifySelected: os.Getenv("YUUKA_QWEN4_MOE_VERIFY_SELECTED") == "1",
+	})
 	require(err)
 	defer func() { require(r.Close()) }()
 

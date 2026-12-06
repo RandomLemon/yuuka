@@ -178,7 +178,8 @@ typedef enum yuuka_op_code {
     YUUKA_OP_HC_UP_READ_MIX = 66,
     YUUKA_OP_LM_HEAD_WS = 67,
     YUUKA_OP_MOE_GATE_UP_GROUPED_WS = 68,
-    YUUKA_OP_MOE_DOWN_GROUPED_WS = 69
+    YUUKA_OP_MOE_DOWN_GROUPED_WS = 69,
+    YUUKA_OP_ARGMAX = 70
 } yuuka_op_code;
 
 #define YUUKA_OP_FLAG_TAIL 0x1u

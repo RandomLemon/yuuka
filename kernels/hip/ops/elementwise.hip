@@ -9,6 +9,77 @@ __global__ void add_f32_kernel(float * dst, const float * a, const float * b, ui
     }
 }
 
+// argmax_f32_kernel picks the lowest-index maximum of one logit row. The
+// reduction replaces a candidate only on a strictly greater value, with a
+// lowest-index tie-break, so it matches a serial ascending scan: a tie keeps
+// the first index and a NaN never replaces a finite best.
+__global__ void argmax_f32_kernel(const float * logits, int32_t * tokens,
+                                  float * values, int vocab) {
+    const int row = blockIdx.x;
+    const float * v = logits + static_cast<size_t>(row) * static_cast<size_t>(vocab);
+    // A serial ascending scan keeps index 0 when v[0] is NaN, because no NaN
+    // satisfies "strictly greater". Otherwise a NaN never becomes the best, so
+    // the reduction ignores NaNs and the final write restores the v[0] case.
+    const bool first_nan = isnan(v[0]);
+    float best = -INFINITY;
+    int best_index = 0x7fffffff;
+    for (int i = threadIdx.x; i < vocab; i += blockDim.x) {
+        const float x = v[i];
+        if (isnan(x)) {
+            continue;
+        }
+        if (x > best || (x == best && i < best_index)) {
+            best = x;
+            best_index = i;
+        }
+    }
+    __shared__ float warp_best[32];
+    __shared__ int warp_index[32];
+    const int lane = threadIdx.x & 31;
+    const int warp = threadIdx.x >> 5;
+    #pragma unroll
+    for (int offset = 16; offset > 0; offset >>= 1) {
+        const float other = __shfl_down_sync(0xffffffffffffffffull, best, offset);
+        const int other_index = __shfl_down_sync(0xffffffffffffffffull, best_index, offset);
+        if (other > best || (other == best && other_index < best_index)) {
+            best = other;
+            best_index = other_index;
+        }
+    }
+    if (lane == 0) {
+        warp_best[warp] = best;
+        warp_index[warp] = best_index;
+    }
+    __syncthreads();
+    if (warp == 0) {
+        const int warps = (blockDim.x + 31) / 32;
+        best = lane < warps ? warp_best[lane] : -INFINITY;
+        best_index = lane < warps ? warp_index[lane] : 0x7fffffff;
+        #pragma unroll
+        for (int offset = 16; offset > 0; offset >>= 1) {
+            const float other = __shfl_down_sync(0xffffffffffffffffull, best, offset);
+            const int other_index = __shfl_down_sync(0xffffffffffffffffull, best_index, offset);
+            if (other > best || (other == best && other_index < best_index)) {
+                best = other;
+                best_index = other_index;
+            }
+        }
+        if (lane == 0) {
+            if (first_nan) {
+                tokens[row] = 0;
+                if (values != nullptr) {
+                    values[row] = v[0];
+                }
+            } else {
+                tokens[row] = best_index;
+                if (values != nullptr) {
+                    values[row] = best;
+                }
+            }
+        }
+    }
+}
+
 } // namespace
 
 namespace yuuka {
@@ -21,6 +92,16 @@ void launch_add_f32(float * dst, const float * a, const float * b, uint64_t n,
     constexpr unsigned threads = 256;
     const unsigned blocks = static_cast<unsigned>((n + threads - 1) / threads);
     add_f32_kernel<<<blocks, threads, 0, stream>>>(dst, a, b, n);
+}
+
+void launch_argmax_f32(const float * logits, int32_t * tokens, float * values,
+                       int rows, int vocab, hipStream_t stream) {
+    if (logits == nullptr || tokens == nullptr || rows <= 0 || vocab <= 0) {
+        return;
+    }
+    constexpr unsigned threads = 256;
+    argmax_f32_kernel<<<static_cast<unsigned>(rows), threads, 0, stream>>>(
+        logits, tokens, values, vocab);
 }
 
 } // namespace yuuka
