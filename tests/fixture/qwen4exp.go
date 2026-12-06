@@ -162,7 +162,7 @@ func WriteTinyQwen4ExpFusedMTP(path string) error {
 			add(p+"indexer.k_norm.weight", tensor.F32, dim)
 		}
 		if i >= layers {
-			add(p+"nextn.eh_proj.weight", tensor.Q8_0, 2*wide, h)
+			add(p+"nextn.eh_proj.weight", tensor.Q8_0, 2*h, h)
 			add(p+"nextn.enorm.weight", tensor.F32, h)
 			add(p+"nextn.hnorm.weight", tensor.F32, wide)
 			add(p+"nextn.hc_head_norm.weight", tensor.F32, wide)

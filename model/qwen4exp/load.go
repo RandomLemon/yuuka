@@ -58,6 +58,18 @@ type Layer struct {
 	MoE           MoE
 }
 
+// MTP is the multi-token-prediction draft head that follows the text trunk.
+// Block is a full-attention QSA layer that runs on a residual synthesized from
+// the target hidden state and the next token embedding. Load binds the block
+// and the nextn projections; only an MTP-capable runtime executes them.
+type MTP struct {
+	Block        Layer
+	Ratio        int64
+	EHProj       tensor.Matrix
+	ENorm, HNorm []float32
+	HeadHC       HyperConnection
+}
+
 // Model owns decoded vectors and borrows read-only packed matrices from the
 // GGUF reader. The caller must keep the reader open while using the model.
 type Model struct {
@@ -66,6 +78,7 @@ type Model struct {
 	OutputHC          HyperConnection
 	PLETable          tensor.Matrix
 	Layers            []Layer
+	MTP               *MTP
 
 	backboneBytes uint64
 }
@@ -148,36 +161,30 @@ func Load(r *gguf.Reader) (*Model, error) {
 		if ratio == 0 {
 			layer.Recurrent = l.recurrent(c)
 		} else {
-			layer.QSA = &QSA{
-				Q:            l.matrix("attn_q.weight", c.HiddenSize, c.queryWidth*2),
-				K:            l.matrix("attn_k.weight", c.HiddenSize, c.kvWidth),
-				V:            l.matrix("attn_v.weight", c.HiddenSize, c.kvWidth),
-				O:            l.matrix("attn_output.weight", c.queryWidth, c.HiddenSize),
-				QNorm:        l.floats("attn_q_norm.weight", c.HeadDim),
-				KNorm:        l.floats("attn_k_norm.weight", c.HeadDim),
-				IndexerQ:     l.matrix("indexer.q_proj.weight", c.HiddenSize, c.indexerWidth),
-				IndexerK:     l.matrix("indexer.k_proj.weight", c.HiddenSize, c.IndexerHeadDim),
-				IndexerQNorm: l.floats("indexer.q_norm.weight", c.IndexerHeadDim),
-				IndexerKNorm: l.floats("indexer.k_norm.weight", c.IndexerHeadDim),
-			}
+			layer.QSA = l.qsa(c)
 		}
-		layer.MoE = MoE{
-			Router:        l.matrix("ffn_gate_inp.weight", c.HiddenSize, c.ExpertCount),
-			SharedGate:    l.floats("ffn_gate_inp_shexp.weight", c.HiddenSize),
-			SharedGateMat: l.matrix("ffn_gate_shexp.weight", c.HiddenSize, c.SharedFFNSize),
-			SharedUp:      l.matrix("ffn_up_shexp.weight", c.HiddenSize, c.SharedFFNSize),
-			SharedDown:    l.matrix("ffn_down_shexp.weight", c.SharedFFNSize, c.HiddenSize),
-			GateExps:      l.matrix("ffn_gate_exps.weight", c.HiddenSize, c.ExpertFFNSize, c.ExpertCount),
-			UpExps:        l.matrix("ffn_up_exps.weight", c.HiddenSize, c.ExpertFFNSize, c.ExpertCount),
-			DownExps:      l.matrix("ffn_down_exps.weight", c.ExpertFFNSize, c.HiddenSize, c.ExpertCount),
-		}
+		layer.MoE = l.moe(c)
 		if l.err != nil {
 			return nil, l.err
 		}
-		if layer.MoE.GateExps.DType != layer.MoE.UpExps.DType {
-			return nil, fmt.Errorf("%w: %sffn_gate_exps.weight and %sffn_up_exps.weight have different dtypes (%s and %s)",
-				gguf.ErrInvalidModel, l.prefix, l.prefix, layer.MoE.GateExps.DType, layer.MoE.UpExps.DType)
+	}
+	if c.NextNPredictLayers == 1 {
+		l.prefix = fmt.Sprintf("blk.%d.", c.BlockCount)
+		mtp := &MTP{
+			Ratio:  c.MTPCompressRatio,
+			EHProj: l.matrix("nextn.eh_proj.weight", 2*c.HiddenSize, c.HiddenSize),
+			ENorm:  l.floats("nextn.enorm.weight", c.HiddenSize),
+			HNorm:  l.floats("nextn.hnorm.weight", c.hcWidth),
+			HeadHC: l.hyperConnection(c, "nextn.hc_head_", false),
 		}
+		mtp.Block.AttnHC = l.hyperConnection(c, "hc_attn_", true)
+		mtp.Block.FFNHC = l.hyperConnection(c, "hc_ffn_", true)
+		mtp.Block.QSA = l.qsa(c)
+		mtp.Block.MoE = l.moe(c)
+		if l.err != nil {
+			return nil, l.err
+		}
+		m.MTP = mtp
 	}
 	for _, info := range r.Tensors() {
 		if info.Name != pleTableName && trunkTensor(info.Name, c.BlockCount) {
@@ -187,9 +194,50 @@ func Load(r *gguf.Reader) (*Model, error) {
 	return m, nil
 }
 
+// qsa binds the sparse-attention projections, norms, and indexer of the
+// current layer prefix.
+func (l *tensorLoader) qsa(c *Config) *QSA {
+	qsa := &QSA{
+		Q:            l.matrix("attn_q.weight", c.HiddenSize, c.queryWidth*2),
+		K:            l.matrix("attn_k.weight", c.HiddenSize, c.kvWidth),
+		V:            l.matrix("attn_v.weight", c.HiddenSize, c.kvWidth),
+		O:            l.matrix("attn_output.weight", c.queryWidth, c.HiddenSize),
+		QNorm:        l.floats("attn_q_norm.weight", c.HeadDim),
+		KNorm:        l.floats("attn_k_norm.weight", c.HeadDim),
+		IndexerQ:     l.matrix("indexer.q_proj.weight", c.HiddenSize, c.indexerWidth),
+		IndexerK:     l.matrix("indexer.k_proj.weight", c.HiddenSize, c.IndexerHeadDim),
+		IndexerQNorm: l.floats("indexer.q_norm.weight", c.IndexerHeadDim),
+		IndexerKNorm: l.floats("indexer.k_norm.weight", c.IndexerHeadDim),
+	}
+	return qsa
+}
+
+// moe binds the router, shared expert, and routed experts of the current layer
+// prefix and requires the two routed gate/up matrices to share a dtype.
+func (l *tensorLoader) moe(c *Config) MoE {
+	moe := MoE{
+		Router:        l.matrix("ffn_gate_inp.weight", c.HiddenSize, c.ExpertCount),
+		SharedGate:    l.floats("ffn_gate_inp_shexp.weight", c.HiddenSize),
+		SharedGateMat: l.matrix("ffn_gate_shexp.weight", c.HiddenSize, c.SharedFFNSize),
+		SharedUp:      l.matrix("ffn_up_shexp.weight", c.HiddenSize, c.SharedFFNSize),
+		SharedDown:    l.matrix("ffn_down_shexp.weight", c.SharedFFNSize, c.HiddenSize),
+		GateExps:      l.matrix("ffn_gate_exps.weight", c.HiddenSize, c.ExpertFFNSize, c.ExpertCount),
+		UpExps:        l.matrix("ffn_up_exps.weight", c.HiddenSize, c.ExpertFFNSize, c.ExpertCount),
+		DownExps:      l.matrix("ffn_down_exps.weight", c.ExpertFFNSize, c.HiddenSize, c.ExpertCount),
+	}
+	if l.err != nil {
+		return moe
+	}
+	if moe.GateExps.DType != moe.UpExps.DType {
+		l.err = fmt.Errorf("%w: %sffn_gate_exps.weight and %sffn_up_exps.weight have different dtypes (%s and %s)",
+			gguf.ErrInvalidModel, l.prefix, l.prefix, moe.GateExps.DType, moe.UpExps.DType)
+	}
+	return moe
+}
+
 // trunkTensor reports whether a tensor name belongs to one of the executed
-// blocks. The MTP draft block and its nextn tensors are validated by the file
-// but never bound, so they stay outside the backbone budget.
+// text-trunk blocks. The MTP draft block is bound for the draft head but kept
+// out of the trunk backbone budget.
 func trunkTensor(name string, blocks int64) bool {
 	rest, ok := strings.CutPrefix(name, "blk.")
 	if !ok {

@@ -120,6 +120,19 @@ func TestLoadTinyFusedMTP(t *testing.T) {
 	if len(m.Layers) != 3 || m.Layers[2].QSA == nil || m.Layers[0].Recurrent == nil || m.Layers[1].PLE == nil {
 		t.Fatal("unexpected trunk topology")
 	}
+	if m.MTP == nil || m.MTP.Ratio != c.MTPCompressRatio || m.MTP.Block.QSA == nil || m.MTP.Block.Recurrent != nil {
+		t.Fatalf("MTP draft block was not bound: %+v", m.MTP)
+	}
+	if m.MTP.EHProj.Rows != c.HiddenSize || m.MTP.EHProj.Cols != 2*c.HiddenSize ||
+		len(m.MTP.ENorm) != int(c.HiddenSize) || len(m.MTP.HNorm) != int(c.hcWidth) {
+		t.Fatalf("MTP projections: eh_proj %dx%d, enorm %d, hnorm %d",
+			m.MTP.EHProj.Rows, m.MTP.EHProj.Cols, len(m.MTP.ENorm), len(m.MTP.HNorm))
+	}
+	if m.MTP.HeadHC.Down.Rows != c.HCLowRank || m.MTP.HeadHC.Down.Cols != c.hcWidth ||
+		m.MTP.HeadHC.Up.Rows != c.hcWidth || m.MTP.HeadHC.Up.Cols != c.HCLowRank {
+		t.Fatalf("MTP head HC down %dx%d up %dx%d",
+			m.MTP.HeadHC.Down.Rows, m.MTP.HeadHC.Down.Cols, m.MTP.HeadHC.Up.Rows, m.MTP.HeadHC.Up.Cols)
+	}
 	layer := m.Layers[0]
 	rec := layer.Recurrent
 	if layer.AttnHC.Down.Rows != c.HCLowRank || layer.AttnHC.Inject.Rows != c.HCCount ||

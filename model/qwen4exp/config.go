@@ -15,7 +15,8 @@ const metadataPrefix = Architecture + "."
 
 // Config describes the validated dimensions and topology of a qwen4exp model.
 // BlockCount counts the executed text-trunk layers only; a trailing MTP draft
-// block is validated from metadata but never bound to a layer.
+// block is validated from metadata and bound as a separate draft head, not as
+// a trunk layer.
 type Config struct {
 	BlockCount, ContextLength, HiddenSize, VocabSize int64
 	HeadCount, KVHeadCount, HeadDim                  int64

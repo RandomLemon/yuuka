@@ -219,12 +219,14 @@ The session commits token history and position after device completion.
 Replay waits on the stream, so a rejected graph launch can retry through the
 direct plan and a failure after submission requires state recovery.
 
-The `qwen4exp` adapter executes the text trunk only. When
-`qwen4exp.nextn_predict_layers` is nonzero, the trailing MTP draft blocks are
-validated from metadata and left unbound: they contribute no layer state, no KV
-pages, no planned operations, and no device weights, and the reported topology
-and memory budget cover the trunk. Draft-block execution and the `mmproj`
-vision projector are outside the text runtime.
+The `qwen4exp` adapter executes the text trunk and binds the trailing MTP
+draft head. When `qwen4exp.nextn_predict_layers` is nonzero the adapter binds
+the draft block's layer, the `nextn` projections, and the head
+hyper-connection, but the text runtime does not execute them: they contribute
+no layer state, no KV pages, and no planned operations on the text path, and
+the reported topology and memory budget cover the trunk. The HIP path does not
+upload the draft block. Draft-block execution and the `mmproj` vision projector
+are outside the text runtime.
 
 One `qwen4exp` prefill submission covers at most `qwen4FastPrefillRowCap`
 rows, which is 512 on gfx1151. Any plan with at least

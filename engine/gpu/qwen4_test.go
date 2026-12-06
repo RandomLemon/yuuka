@@ -290,7 +290,7 @@ func qwen4FusedMTPFixture(t *testing.T) (*gguf.Reader, *qwen4exp.Model) {
 }
 
 // TestQwen4FusedMTPDecodeMatchesCPU uploads the row views of the fused
-// projections and leaves the MTP draft block on the host.
+// projections and does not upload the MTP draft block to the device.
 func TestQwen4FusedMTPDecodeMatchesCPU(t *testing.T) {
 	qwen4RequireHIP(t)
 	reader, model := qwen4FusedMTPFixture(t)
