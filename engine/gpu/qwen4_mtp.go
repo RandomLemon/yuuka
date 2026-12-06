@@ -2,7 +2,11 @@
 
 package gpu
 
-import "fmt"
+import (
+	"fmt"
+	"os"
+	"time"
+)
 
 // PrefillMTP processes the prompt, builds the MTP draft KV for positions
 // 0..N-2 from the target hidden states, and leaves the session ready to draft
@@ -212,31 +216,70 @@ func (s *Qwen4Session) MTPDecode(prompt []int32, n, maxDraft int) ([]int32, int,
 	if maxDraft <= 0 {
 		maxDraft = 1
 	}
+	if err := s.reset(); err != nil {
+		return nil, 0, 0, err
+	}
 	logits, err := s.prefillMTPLocked(prompt, maxDraft)
 	if err != nil {
 		return nil, 0, 0, err
 	}
+	return s.mtpDecodeLocked(logits, n, maxDraft)
+}
+
+// MTPDecodeTimed is MTPDecode with separate prefill and decode durations.
+func (s *Qwen4Session) MTPDecodeTimed(prompt []int32, n, maxDraft int) ([]int32, int, int, time.Duration, time.Duration, error) {
+	m := s.model
+	m.stepMu.Lock()
+	defer m.stepMu.Unlock()
+	if maxDraft <= 0 {
+		maxDraft = 1
+	}
+	if err := s.reset(); err != nil {
+		return nil, 0, 0, 0, 0, err
+	}
+	start := time.Now()
+	logits, err := s.prefillMTPLocked(prompt, maxDraft)
+	prefill := time.Since(start)
+	if err != nil {
+		return nil, 0, 0, prefill, 0, err
+	}
+	start = time.Now()
+	out, drafted, accepted, err := s.mtpDecodeLocked(logits, n, maxDraft)
+	return out, drafted, accepted, prefill, time.Since(start), err
+}
+
+func (s *Qwen4Session) mtpDecodeLocked(logits []float32, n, maxDraft int) ([]int32, int, int, error) {
 	out := make([]int32, 0, n)
 	drafted, accepted := 0, 0
+	var tSnap, tDraft, tTargetSnap, tVerify, tRestore, tRebuild time.Duration
+	profile := os.Getenv("YUUKA_QWEN4_MTP_PROFILE") != ""
 	for len(out) < n {
 		limit := min(maxDraft, n-len(out))
+		ts := time.Now()
 		base, err := s.saveMTPCheckpointLocked()
 		if err != nil {
 			return nil, drafted, accepted, err
 		}
+		tSnap += time.Since(ts)
+		ts = time.Now()
 		drafts, err := s.mtpDraftLocked(limit)
 		if err != nil {
 			return nil, drafted, accepted, err
 		}
+		tDraft += time.Since(ts)
+		ts = time.Now()
 		snap, err := s.snapshot()
 		if err != nil {
 			return nil, drafted, accepted, err
 		}
+		tTargetSnap += time.Since(ts)
 		pos := s.position
+		ts = time.Now()
 		cand, candNext, err := s.prefillLogitsNextnLocked(drafts)
 		if err != nil {
 			return nil, drafted, accepted, err
 		}
+		tVerify += time.Since(ts)
 		first := argmaxFloat32(logits)
 		a, correction := 0, int32(-1)
 		for i := range drafts {
@@ -259,9 +302,11 @@ func (s *Qwen4Session) MTPDecode(prompt []int32, n, maxDraft int) ([]int32, int,
 			nextLogits = cand[len(cand)-1]
 			emitNextn = candNext
 		} else {
+			ts = time.Now()
 			if err := s.restore(snap, pos); err != nil {
 				return nil, drafted, accepted, err
 			}
+			tRestore += time.Since(ts)
 			replay := append(append([]int32(nil), drafts[:a]...), correction)
 			rlog, rnext, err := s.prefillLogitsNextnLocked(replay)
 			if err != nil {
@@ -271,6 +316,7 @@ func (s *Qwen4Session) MTPDecode(prompt []int32, n, maxDraft int) ([]int32, int,
 			emitNextn = rnext
 			emit = replay
 		}
+		ts = time.Now()
 		if err := s.restoreMTPCheckpointLocked(base); err != nil {
 			return nil, drafted, accepted, err
 		}
@@ -288,10 +334,15 @@ func (s *Qwen4Session) MTPDecode(prompt []int32, n, maxDraft int) ([]int32, int,
 		copy(s.mtpPending, hprev)
 		copy(s.mtpTargetPending, hprev)
 		s.mtpLastToken = emit[len(emit)-1]
+		tRebuild += time.Since(ts)
 		out = append(out, emit...)
 		drafted += len(drafts)
 		accepted += a
 		logits = nextLogits
+	}
+	if profile {
+		fmt.Fprintf(os.Stderr, "mtp-profile snap=%v draft=%v target_snap=%v verify=%v restore=%v rebuild=%v\n",
+			tSnap, tDraft, tTargetSnap, tVerify, tRestore, tRebuild)
 	}
 	return out[:n], drafted, accepted, nil
 }

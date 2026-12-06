@@ -844,3 +844,70 @@ func sortedKeys[V any](m map[string]V) []string {
 	slices.Sort(keys)
 	return keys
 }
+
+// BenchmarkRealQwen4GPUMTP measures MTP speculative decode on the real
+// checkpoint. It reports prefill and decode separately; run it with
+// -benchtime=1x and parse the log lines.
+func BenchmarkRealQwen4GPUMTP(b *testing.B) {
+	b.StopTimer()
+	path := os.Getenv("YUUKA_TEST_QWEN4_MODEL")
+	if path == "" {
+		b.Fatal("set YUUKA_TEST_QWEN4_MODEL to the first model shard")
+	}
+	require := func(err error) {
+		b.Helper()
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+	envInt := func(name string, fallback int) int {
+		raw := os.Getenv(name)
+		if raw == "" {
+			return fallback
+		}
+		n, err := strconv.Atoi(raw)
+		require(err)
+		return n
+	}
+	reader, err := gguf.Open(path)
+	require(err)
+	defer func() { require(reader.Close()) }()
+	model, err := qwen4exp.Load(reader)
+	require(err)
+	tok, err := tokenizer.NewFromGGUF(reader)
+	require(err)
+	promptLen := envInt("YUUKA_QWEN4_MTP_PROMPT", 128)
+	gen := envInt("YUUKA_QWEN4_MTP_DECODE", 128)
+	maxDraft := envInt("YUUKA_QWEN4_MTP_DRAFT", 3)
+	if promptLen <= 1 || gen <= 0 || maxDraft <= 0 {
+		b.Fatalf("invalid MTP sizes prompt=%d decode=%d draft=%d", promptLen, gen, maxDraft)
+	}
+	tokensPath := os.Getenv("YUUKA_QWEN4_MTP_TOKENS")
+	var tokens []int32
+	if tokensPath != "" {
+		tokens, err = loadProfileTokens(tokensPath, promptLen)
+		require(err)
+	} else {
+		tokens, err = tok.Encode(strings.Repeat("The quick brown fox jumps over the lazy dog. ", promptLen))
+		require(err)
+	}
+	if len(tokens) < promptLen {
+		b.Fatalf("token stream has %d tokens, need %d", len(tokens), promptLen)
+	}
+	tokens = tokens[:promptLen]
+	r, err := NewQwen4RuntimeWithOptions(reader, model, promptLen+gen+64, Options{PrefillChunk: 512})
+	require(err)
+	defer func() { require(r.Close()) }()
+
+	for rep := 0; rep < 3; rep++ {
+		out, drafted, accepted, prefill, decode, err := r.session.MTPDecodeTimed(tokens, gen, maxDraft)
+		require(err)
+		if len(out) != gen {
+			b.Fatalf("MTP emitted %d tokens, want %d", len(out), gen)
+		}
+		tps := float64(gen) / decode.Seconds()
+		b.Logf("yuuka-mtp prompt=%d gen=%d draft=%d prefill_ms=%.2f decode_ms=%.2f tok_s=%.2f drafted=%d accepted=%d first=%d",
+			promptLen, gen, maxDraft, float64(prefill.Microseconds())/1000,
+			float64(decode.Microseconds())/1000, tps, drafted, accepted, out[0])
+	}
+}
