@@ -292,6 +292,13 @@ weights; other shapes use the binned form whose assignment arrays are sized from
 the expert, row, and routing-slot counts. A plan that would overflow a bucket is
 rejected at construction.
 
+One-token decode takes the compile-time typed span decoder for Q4_K, Q5_K, and
+Q6_K experts. It restates the per-value arithmetic of the generic
+`packed_value` decoder, so the two routes are bitwise equal; the generic arm
+stays reachable through `YUUKA_OP_FLAG_MOE_SELECTED_FP32` for A/B measurement
+and is pinned by `hip_moe_mmq_correctness`. IQ codebooks keep their
+codebook-specific span decoders.
+
 Routed-expert prefill route for chunks of at least sixteen rows:
 
 | Condition | Route |

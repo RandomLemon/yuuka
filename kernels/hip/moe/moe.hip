@@ -1215,7 +1215,7 @@ __device__ __forceinline__ void load_values8(const float * x,
     out[7] = hi.w;
 }
 
-template <MoeCodebook kCodebook>
+template <MoeCodebook kCodebook, uint32_t kDType = 0>
 __global__ void moe_gate_up_selected_tuned_kernel(
     const float * norm, const int32_t * ids, const uint8_t * gate_exps,
     const uint8_t * up_exps, float * act, int used, int hidden, int ffn,
@@ -1255,8 +1255,8 @@ __global__ void moe_gate_up_selected_tuned_kernel(
                 static_cast<int64_t>(expert * ffn + row) * hidden_row_bytes;
             float gate_w[kLaneValues];
             float up_w[kLaneValues];
-            moe_span8<kCodebook>(0, gate_exps + base, idx, gate_w);
-            moe_span8<kCodebook>(0, up_exps + base, idx, up_w);
+            moe_ws_span8<kCodebook, kDType>(0, gate_exps + base, idx, gate_w);
+            moe_ws_span8<kCodebook, kDType>(0, up_exps + base, idx, up_w);
             gate_acc[r] += moe_dot_values(xv, gate_w);
             up_acc[r] += moe_dot_values(xv, up_w);
         }
@@ -1273,7 +1273,7 @@ __global__ void moe_gate_up_selected_tuned_kernel(
     }
 }
 
-template <MoeCodebook kCodebook>
+template <MoeCodebook kCodebook, uint32_t kDType = 0>
 __global__ void moe_down_selected_tuned_kernel(
     const float * act, const int32_t * ids, const uint8_t * down_exps, float * out,
     int used, int hidden, int ffn, uint64_t ffn_row_bytes) {
@@ -1311,7 +1311,7 @@ __global__ void moe_down_selected_tuned_kernel(
             const int64_t base =
                 static_cast<int64_t>(expert * hidden + row) * ffn_row_bytes;
             float w[kLaneValues];
-            moe_span8<kCodebook>(0, down_exps + base, idx, w);
+            moe_ws_span8<kCodebook, kDType>(0, down_exps + base, idx, w);
             acc[r] += moe_dot_values(xv, w);
         }
     }
@@ -1997,34 +1997,55 @@ void launch_moe_gate_up_selected(const float * norm, const int32_t * ids,
                                  const void * gate_exps, const void * up_exps,
                                  float * act, int rows, int used, int hidden,
                                  int ffn, uint64_t hidden_row_bytes,
-                                 uint32_t dtype, hipStream_t stream) {
+                                 uint32_t dtype, bool force_fp32,
+                                 hipStream_t stream) {
     if (rows <= 0 || used <= 0 || hidden <= 0 || ffn <= 0) {
         return;
     }
     const auto * gate = static_cast<const uint8_t *>(gate_exps);
     const auto * up = static_cast<const uint8_t *>(up_exps);
     const auto codebook = moe_codebook(dtype);
-    if (rows == 1 && hidden % kStepK == 0 && codebook != MoeCodebook::Generic) {
+    if (rows == 1 && hidden % kStepK == 0) {
         const dim3 tuned_grid(
             static_cast<unsigned>((ffn + kSelectedRowsPerBlock - 1) / kSelectedRowsPerBlock),
             static_cast<unsigned>(used));
-        #define YUUKA_TUNED_CASE(KIND) \
-            case MoeCodebook::KIND: \
-                moe_gate_up_selected_tuned_kernel<MoeCodebook::KIND> \
+        // K-quants take the compile-time typed span decode, which is the same
+        // arithmetic as packed_value and bitwise equal to the generic kernel.
+        // The IQ codebooks keep their codebook-specific span decoders.
+        #define YUUKA_TYPED_CASE(DT) \
+            case DT: \
+                moe_gate_up_selected_tuned_kernel<MoeCodebook::Generic, DT> \
                     <<<tuned_grid, kSelectedThreads, 0, stream>>>(\
                         norm, ids, gate, up, act, used, hidden, ffn, hidden_row_bytes); \
                 return
-        switch (codebook) {
-            YUUKA_TUNED_CASE(IQ2XXS);
-            YUUKA_TUNED_CASE(IQ2S);
-            YUUKA_TUNED_CASE(IQ3S);
-            YUUKA_TUNED_CASE(IQ3XXS);
-            YUUKA_TUNED_CASE(IQ4NL);
-            YUUKA_TUNED_CASE(IQ4XS);
-            YUUKA_TUNED_CASE(Q2_0);
-            case MoeCodebook::Generic: break;
+        if (!force_fp32) {
+            switch (dtype) {
+                YUUKA_TYPED_CASE(YUUKA_DTYPE_Q4_K);
+                YUUKA_TYPED_CASE(YUUKA_DTYPE_Q5_K);
+                YUUKA_TYPED_CASE(YUUKA_DTYPE_Q6_K);
+                default: break;
+            }
         }
-        #undef YUUKA_TUNED_CASE
+        #undef YUUKA_TYPED_CASE
+        if (codebook != MoeCodebook::Generic) {
+            #define YUUKA_TUNED_CASE(KIND) \
+                case MoeCodebook::KIND: \
+                    moe_gate_up_selected_tuned_kernel<MoeCodebook::KIND> \
+                        <<<tuned_grid, kSelectedThreads, 0, stream>>>(\
+                            norm, ids, gate, up, act, used, hidden, ffn, hidden_row_bytes); \
+                    return
+            switch (codebook) {
+                YUUKA_TUNED_CASE(IQ2XXS);
+                YUUKA_TUNED_CASE(IQ2S);
+                YUUKA_TUNED_CASE(IQ3S);
+                YUUKA_TUNED_CASE(IQ3XXS);
+                YUUKA_TUNED_CASE(IQ4NL);
+                YUUKA_TUNED_CASE(IQ4XS);
+                YUUKA_TUNED_CASE(Q2_0);
+                case MoeCodebook::Generic: break;
+            }
+            #undef YUUKA_TUNED_CASE
+        }
     }
     const dim3 grid(static_cast<unsigned>((ffn + kWarps - 1) / kWarps),
                     static_cast<unsigned>(rows * used));
@@ -2064,33 +2085,50 @@ void launch_moe_down_selected(const float * act, const int32_t * ids,
                               const void * down_exps, float * out, int rows,
                               int used, int hidden, int ffn,
                               uint64_t ffn_row_bytes, uint32_t dtype,
-                              hipStream_t stream) {
+                              bool force_fp32, hipStream_t stream) {
     if (rows <= 0 || used <= 0 || hidden <= 0 || ffn <= 0) {
         return;
     }
     const auto * down = static_cast<const uint8_t *>(down_exps);
     const auto codebook = moe_codebook(dtype);
-    if (rows == 1 && ffn % kLaneValues == 0 && codebook != MoeCodebook::Generic) {
+    if (rows == 1 && ffn % kLaneValues == 0) {
         const dim3 tuned_grid(
             static_cast<unsigned>((hidden + kSelectedRowsPerBlock - 1) / kSelectedRowsPerBlock),
             static_cast<unsigned>(used));
-        #define YUUKA_TUNED_CASE(KIND) \
-            case MoeCodebook::KIND: \
-                moe_down_selected_tuned_kernel<MoeCodebook::KIND> \
+        #define YUUKA_TYPED_CASE(DT) \
+            case DT: \
+                moe_down_selected_tuned_kernel<MoeCodebook::Generic, DT> \
                     <<<tuned_grid, kSelectedThreads, 0, stream>>>(\
                         act, ids, down, out, used, hidden, ffn, ffn_row_bytes); \
                 return
-        switch (codebook) {
-            YUUKA_TUNED_CASE(IQ2XXS);
-            YUUKA_TUNED_CASE(IQ2S);
-            YUUKA_TUNED_CASE(IQ3S);
-            YUUKA_TUNED_CASE(IQ3XXS);
-            YUUKA_TUNED_CASE(IQ4NL);
-            YUUKA_TUNED_CASE(IQ4XS);
-            YUUKA_TUNED_CASE(Q2_0);
-            case MoeCodebook::Generic: break;
+        if (!force_fp32) {
+            switch (dtype) {
+                YUUKA_TYPED_CASE(YUUKA_DTYPE_Q4_K);
+                YUUKA_TYPED_CASE(YUUKA_DTYPE_Q5_K);
+                YUUKA_TYPED_CASE(YUUKA_DTYPE_Q6_K);
+                default: break;
+            }
         }
-        #undef YUUKA_TUNED_CASE
+        #undef YUUKA_TYPED_CASE
+        if (codebook != MoeCodebook::Generic) {
+            #define YUUKA_TUNED_CASE(KIND) \
+                case MoeCodebook::KIND: \
+                    moe_down_selected_tuned_kernel<MoeCodebook::KIND> \
+                        <<<tuned_grid, kSelectedThreads, 0, stream>>>(\
+                            act, ids, down, out, used, hidden, ffn, ffn_row_bytes); \
+                    return
+            switch (codebook) {
+                YUUKA_TUNED_CASE(IQ2XXS);
+                YUUKA_TUNED_CASE(IQ2S);
+                YUUKA_TUNED_CASE(IQ3S);
+                YUUKA_TUNED_CASE(IQ3XXS);
+                YUUKA_TUNED_CASE(IQ4NL);
+                YUUKA_TUNED_CASE(IQ4XS);
+                YUUKA_TUNED_CASE(Q2_0);
+                case MoeCodebook::Generic: break;
+            }
+            #undef YUUKA_TUNED_CASE
+        }
     }
     const dim3 grid(static_cast<unsigned>((hidden + kWarps - 1) / kWarps),
                     static_cast<unsigned>(rows * used));

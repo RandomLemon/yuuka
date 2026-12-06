@@ -209,6 +209,9 @@ typedef enum yuuka_op_code {
  * plan marks that producer to write the group-of-16 packed BF16 layout.
  * The activation span is reserved for this GEMM until overwritten. */
 #define YUUKA_OP_FLAG_HC_PACKED_INPUT 0x400u
+// Forces the untyped selected-expert decode kernels for K-quant experts.
+// Validation and measurement only; the typed span decode is the default.
+#define YUUKA_OP_FLAG_MOE_SELECTED_FP32 0x800u
 
 /* Pre-built MoE work-tile descriptor and deterministic 16-byte-aligned table
  * layout produced by MOE_ROUTE (when buf[8] is non-null) and consumed by

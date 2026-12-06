@@ -116,6 +116,7 @@ void put_half(uint8_t * dst, float value) {
 
 uint64_t block_bytes(uint32_t dtype) {
     return dtype == YUUKA_DTYPE_Q4_K ? 144u
+         : dtype == YUUKA_DTYPE_Q5_K ? 176u
          : dtype == YUUKA_DTYPE_Q6_K ? 210u
                                      : 0u;
 }
@@ -133,6 +134,12 @@ void fill_packed(std::vector<uint8_t> & data, uint32_t dtype, std::mt19937 & rng
             put_half(blk + 2, 0.001f);
             for (int i = 0; i < 12; ++i) blk[4 + i] = uint8_t(rng() & 0xFF);
             for (int i = 0; i < 128; ++i) blk[16 + i] = uint8_t(rng() & 0xFF);
+            continue;
+        }
+        if (dtype == YUUKA_DTYPE_Q5_K) {
+            put_half(blk, 0.002f);
+            put_half(blk + 2, 0.001f);
+            for (int i = 0; i < 172; ++i) blk[4 + i] = uint8_t(rng() & 0xFF);
             continue;
         }
         for (int i = 0; i < 192; ++i) blk[i] = uint8_t(rng() & 0xFF);
@@ -620,6 +627,141 @@ int check_case(context & ctx, uint32_t dtype, int rows, int tile_j) {
     return 0;
 }
 
+// build_selected_plan appends the one-token selected-expert pipeline. flags
+// carries YUUKA_OP_FLAG_MOE_SELECTED_FP32 when the caller wants the untyped
+// generic decode as the control arm.
+yuuka_status build_selected_plan(yuuka_plan * plan, moe_buffers & b, int hidden,
+                                 int ffn, int rows, int experts, int used,
+                                 uint32_t dtype, uint32_t flags) {
+    yuuka_op op{};
+    op.code = YUUKA_OP_MOE_ROUTE;
+    op.buf[0] = b.logits;
+    op.buf[1] = b.ids;
+    op.buf[2] = b.weights;
+    op.buf[3] = b.counts;
+    op.buf[4] = b.assign_rows;
+    op.buf[5] = b.assign_slots;
+    op.buf[6] = b.assign_weights;
+    op.n[0] = rows;
+    op.n[1] = experts;
+    op.n[2] = used;
+    yuuka_status status = add_op(plan, op);
+    if (status != YUUKA_OK) return status;
+
+    op.code = YUUKA_OP_MOE_GATE_UP_SELECTED;
+    op.buf[0] = b.norm;
+    op.buf[1] = b.ids;
+    op.buf[2] = b.gate;
+    op.buf[3] = b.up;
+    op.buf[4] = b.gate_out;
+    op.n[0] = hidden;
+    op.n[1] = ffn;
+    op.n[2] = rows;
+    op.n[3] = used;
+    op.n[4] = experts;
+    op.u[0] = dtype;
+    op.flags = flags;
+    status = add_op(plan, op);
+    if (status != YUUKA_OK) return status;
+
+    op.code = YUUKA_OP_MOE_DOWN_SELECTED;
+    op.buf[0] = b.gate_out;
+    op.buf[1] = b.ids;
+    op.buf[2] = b.down;
+    op.buf[3] = b.expert_out;
+    op.n[0] = ffn;
+    op.n[1] = hidden;
+    op.n[2] = rows;
+    op.n[3] = used;
+    op.n[4] = experts;
+    op.u[0] = dtype;
+    op.flags = flags;
+    status = add_op(plan, op);
+    if (status != YUUKA_OK) return status;
+
+    op.code = YUUKA_OP_MOE_REDUCE_ADD;
+    op.buf[0] = b.x;
+    op.buf[1] = b.expert_out;
+    op.buf[2] = b.weights;
+    op.n[0] = hidden;
+    op.n[1] = rows;
+    op.n[2] = used;
+    op.u[0] = 1;
+    return add_op(plan, op);
+}
+
+// run_selected executes build_selected_plan and returns the reduced row.
+int run_selected(context & ctx, moe_buffers & b, int hidden, int ffn, int rows,
+                 int experts, int used, uint32_t dtype, uint32_t flags,
+                 std::vector<float> & out) {
+    yuuka_plan * plan = nullptr;
+    CHECK_STATUS(yuuka_plan_create(ctx.device, &plan));
+    yuuka_status status = build_selected_plan(plan, b, hidden, ffn, rows, experts,
+                                              used, dtype, flags);
+    if (status == YUUKA_OK) {
+        std::vector<float> zero(size_t(rows) * hidden, 0.0f);
+        CHECK_STATUS(yuuka_memcpy_h2d(b.x, zero.data(), zero.size() * 4));
+        status = yuuka_plan_execute(plan, ctx.stream, 0, 0, 1, ctx.event);
+    }
+    if (status == YUUKA_OK) status = yuuka_event_wait(ctx.event);
+    if (status != YUUKA_OK) {
+        std::fprintf(stderr, "selected plan failed: %s\n", yuuka_last_error());
+        yuuka_plan_destroy(plan);
+        return 1;
+    }
+    yuuka_plan_destroy(plan);
+    out.resize(size_t(rows) * hidden);
+    CHECK_STATUS(yuuka_memcpy_d2h(out.data(), b.x, out.size() * 4));
+    return 0;
+}
+
+// check_selected_typed pins that the K-quant typed span decode in the
+// one-token selected-expert route is bitwise equal to the generic packed_value
+// route it replaces. Both arms consume the same packed bytes, the same routing,
+// and the same FP32 activation, so any difference is a decode or accumulation
+// error in the new path.
+int check_selected_typed(context & ctx) {
+    const int hidden = 2048, ffn = 512, experts = 8, used = 8, rows = 1;
+    std::mt19937 rng(20261205);
+    std::uniform_real_distribution<float> dist(-0.5f, 0.5f);
+    std::vector<float> norm(hidden), logits(experts);
+    for (float & value : norm) value = dist(rng);
+    for (int e = 0; e < experts; ++e) logits[e] = 1.0f - 0.1f * float(e);
+
+    for (uint32_t dtype : {uint32_t(YUUKA_DTYPE_Q4_K), uint32_t(YUUKA_DTYPE_Q5_K),
+                           uint32_t(YUUKA_DTYPE_Q6_K)}) {
+        const uint64_t hidden_row = (uint64_t(hidden) / 256) * block_bytes(dtype);
+        const uint64_t ffn_row = (uint64_t(ffn) / 256) * block_bytes(dtype);
+        std::vector<uint8_t> gate(size_t(experts) * ffn * hidden_row);
+        std::vector<uint8_t> up(size_t(experts) * ffn * hidden_row);
+        std::vector<uint8_t> down(size_t(experts) * hidden * ffn_row);
+        fill_packed(gate, dtype, rng);
+        fill_packed(up, dtype, rng);
+        fill_packed(down, dtype, rng);
+
+        moe_buffers b;
+        CHECK(alloc_buffers(ctx, b, rows, experts, used, hidden, ffn, gate, up, down,
+                            norm, logits));
+        std::vector<float> typed, generic;
+        if (run_selected(ctx, b, hidden, ffn, rows, experts, used, dtype, 0,
+                         typed) != 0 ||
+            run_selected(ctx, b, hidden, ffn, rows, experts, used, dtype,
+                         YUUKA_OP_FLAG_MOE_SELECTED_FP32, generic) != 0) {
+            free_buffers(b);
+            return 1;
+        }
+        free_buffers(b);
+        CHECK(typed.size() == generic.size());
+        float worst = 0.0f;
+        for (size_t i = 0; i < typed.size(); ++i) {
+            worst = std::fmax(worst, std::fabs(typed[i] - generic[i]));
+        }
+        std::printf("selected typed decode dtype %u: max abs diff %.3g\n", dtype, worst);
+        CHECK(worst == 0.0f);
+    }
+    return 0;
+}
+
 // check_rejects pins the plan validation: a dtype without a decoder in this tile
 // layout, a K width that is not a whole number of 256-value blocks, a channel
 // tile that is not a multiple of 128, and an unmeasured assignment tile are
@@ -722,6 +864,10 @@ int main() {
                 }
             }
         }
+    }
+    if (check_selected_typed(ctx) != 0) {
+        teardown(ctx);
+        return 1;
     }
     teardown(ctx);
     std::printf("moe MMQ grouped expert route: pass\n");

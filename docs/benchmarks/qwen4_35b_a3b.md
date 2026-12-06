@@ -479,7 +479,8 @@ One token after a 128-token prompt, per-token times. yuuka is the per-operation
 event profile of one decode step; llama.cpp is a rocprofv3 kernel trace of 64
 teacher-forced decode steps, divided by 64. Bytes are the tensors the step
 must read: 2.42 GiB of dense, shared, and output weights, and 0.60 GiB of
-routed experts (8 of 256 per layer).
+routed experts (8 of 256 per layer). This table is the pre-change route; the
+typed selected-decode subsection below records the current experts.
 
 | Work | yuuka ms | yuuka GB/s | llama.cpp ms | llama.cpp GB/s |
 | --- | --- | --- | --- | --- |
@@ -492,12 +493,13 @@ routed experts (8 of 256 per layer).
 The per-operation rows are kernel times and do not include the same host gaps
 as the wall row; the yuuka event profile sums to 37.35 ms.
 
-- **The routed experts are the decode gap.** The selected-expert kernels reach
-  about 47 GB/s. `kernels/hip/moe/moe.hip` decodes Q4_K/Q5_K/Q6_K one value at
-  a time through `packed_value` and accumulates in FP32; the eight-value span
-  decoders cover only the IQ codebooks. The reference quantizes each activation
-  row to Q8_1 and runs int8 `mul_mat_vec_q` at 204 GB/s, so the same 0.60 GiB
-  costs 3.17 ms instead of 13.79 ms.
+- **The routed experts were the decode gap, and the typed span decode closed
+  most of it.** Before this change the selected-expert kernels reached about
+  47 GB/s: `kernels/hip/moe/moe.hip` decoded Q4_K/Q5_K/Q6_K one value at a time
+  through `packed_value`, and the eight-value span decoders covered only the IQ
+  codebooks. The route now takes the compile-time typed span decoder for those
+  dtypes with the same arithmetic; the typed selected-decode section below
+  records 13.78 to 4.66 ms per token, bitwise equal at every tested context.
 - **Dense decode is close; the narrow shapes are not.** The streaming family
   that carries the wide projections serves 2.14 GB in 11.26 ms (190 GB/s), at
   the reference's level. The per-row `gemv` family, which carries the narrow
@@ -513,10 +515,37 @@ as the wall row; the yuuka event profile sums to 37.35 ms.
 The prefill gap was closed to 1.2x-1.5x by the fast route: the int8 MMQ dense
 and expert routes under a 512-row submission. The remaining prefill gap is
 expert-kernel bandwidth (181 ms against the reference's 101 ms for the same
-19.28 GiB) and the scalar sparse-QSA kernel that serves every chunk beyond one
-selection budget. Closing the decode gap needs a Q8_1/int8 selected-expert
-kernel for the K-quant experts and fused hyper-connection ops. Neither exists
-in this tree.
+19.28 GiB). The decode gap was dominated by the generic K-quant selected
+decode; the typed span route below moves it from 1.46x to 1.05x at a 128-token
+context. What remains is the narrow `gemv` class, the streaming dense matvec,
+the hyper-connection elementwise path, and the QSA indexer at 2k context.
+
+### Typed K-quant selected decode
+
+The one-token selected-expert route now takes the compile-time typed span
+decoder for Q4_K/Q5_K/Q6_K instead of the generic `packed_value` switch. The
+decode restates the same per-value arithmetic, so the new route is bitwise equal
+to the old one; the IQ codebooks keep their codebook-specific decoders and the
+untyped control arm is reachable with `YUUKA_OP_FLAG_MOE_SELECTED_FP32`.
+`hip_moe_mmq_correctness` pins the equality for Q4_K, Q5_K, and Q6_K at the
+qwen4exp decode shape, and the release driver returns identical final logits
+and greedy continuations at 128, 2048, and 8192 prompt tokens.
+
+Measured on the working tree at `34de09e` plus this change: 128 fixed decode
+tokens after a 128- or 2048-token prompt, three warmups and five repetitions,
+median. The llama.cpp column is the matched comparison above.
+
+| Context | yuuka before tok/s | yuuka after tok/s | llama.cpp tok/s | after / llama |
+| --- | --- | --- | --- | --- |
+| 128 | 29.07 | 40.01 | 42.22 | 0.95 |
+| 2048 | 26.69 | 35.66 | 41.46 | 0.86 |
+
+The per-operation event profile at a 128-token context moves the selected
+experts from 13.78 to 4.66 ms per token (gate/up 8.40 to 2.69, down 5.38 to
+1.97). The experts are now 1.5x the reference's 3.17 ms instead of 4.3x, and the
+remaining decode gap is the narrow `gemv` class (7.06 ms against the reference's
+int8 matvec), the streaming dense matvec (8.93 ms), the hyper-connection
+elementwise path (2.22 ms), and the QSA indexer at 2k context.
 
 ## Decisions and rejected routes
 
@@ -531,6 +560,10 @@ in this tree.
   span decode.
 - **Typed grouped kernels.** Selected: 3.6x-4.3x on the K-quant expert route and
   bitwise equal to the grouped kernels.
+- **Typed selected-expert decode.** Selected: the one-token K-quant route takes
+  the same typed span decoder, 13.78 to 4.66 ms per token at a 128-token
+  context, bitwise equal to the generic route at every tested context. The
+  generic arm stays behind `YUUKA_OP_FLAG_MOE_SELECTED_FP32` for measurement.
 - **Batched GEMV reduction restructure.** Selected: the 256 partials of every
   row are staged together, the three cross-wave levels run once per batch, and
   the remaining levels are the first wave's butterfly. Bitwise equal, and it

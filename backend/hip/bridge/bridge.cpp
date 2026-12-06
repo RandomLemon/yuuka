@@ -3961,7 +3961,7 @@ yuuka_status execute_op(yuuka_op const & op, int32_t token, uint32_t position,
                 op_ptr<const float>(op, 0), op_ptr<const int32_t>(op, 1),
                 op_ptr<const void>(op, 2), op_ptr<const void>(op, 3),
                 op_ptr<float>(op, 4), rows, used, hidden, ffn, hidden_row_bytes,
-                op.u[0], stream);
+                op.u[0], (op.flags & YUUKA_OP_FLAG_MOE_SELECTED_FP32) != 0, stream);
             break;
         }
         case YUUKA_OP_MOE_DOWN_SELECTED: {
@@ -3977,7 +3977,8 @@ yuuka_status execute_op(yuuka_op const & op, int32_t token, uint32_t position,
             yuuka::launch_moe_down_selected(
                 op_ptr<const float>(op, 0), op_ptr<const int32_t>(op, 1),
                 op_ptr<const void>(op, 2), op_ptr<float>(op, 3), rows, used,
-                hidden, ffn, ffn_row_bytes, op.u[0], stream);
+                hidden, ffn, ffn_row_bytes, op.u[0],
+                (op.flags & YUUKA_OP_FLAG_MOE_SELECTED_FP32) != 0, stream);
             break;
         }
         case YUUKA_OP_MOE_SHARED_ADD: {

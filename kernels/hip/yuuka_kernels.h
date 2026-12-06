@@ -558,12 +558,13 @@ void launch_moe_gate_up_selected(const float * norm, const int32_t * ids,
                                  const void * gate_exps, const void * up_exps,
                                  float * act, int rows, int used, int hidden,
                                  int ffn, uint64_t hidden_row_bytes,
-                                 uint32_t dtype, hipStream_t stream);
+                                 uint32_t dtype, bool force_fp32,
+                                 hipStream_t stream);
 void launch_moe_down_selected(const float * act, const int32_t * ids,
                               const void * down_exps, float * out, int rows,
                               int used, int hidden, int ffn,
                               uint64_t ffn_row_bytes, uint32_t dtype,
-                              hipStream_t stream);
+                              bool force_fp32, hipStream_t stream);
 void launch_moe_shared_add(float * x, const float * src, const void * gate,
                            const float * norm, int rows, int hidden,
                            uint32_t dtype, hipStream_t stream);
