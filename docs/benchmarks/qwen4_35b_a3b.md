@@ -408,8 +408,11 @@ diagnosis.
 - **Q4_K G2 repack and vectorized decode.** The in-place G2 repack round-trips
   exactly (20000 sampled values, max_abs 0), and the vectorized BF16 decode at
   a 64x32 tile closes the naive deficit to parity with int8 (3.74 vs 3.74 ms
-  at 4096 assignments). It does not beat int8; strix's 0.92 ms per Q4_K layer
-  also depends on its cross-expert large-tile schedule.
+  at 4096 assignments). On the real layer-8 Q4_K weights and real skewed
+  routing at 512 rows the int8 gate/up is 2.93 ms and the G2 BF16 route is
+  2.79 ms (64x32) and 2.78 ms (128x64), a 5% gain at cosine 0.99998. The
+  remaining gap to strix's 0.92 ms per Q4_K layer is its large-tile schedule,
+  not the decode layout.
 - **qwen4 64-assignment prefill tile.** Selected. The real routing leaves 168
   experts empty and concentrates 22 experts at 64 or more assignments (max
   460), so the inherited 256-expert J=32 table re-decodes the hot experts. The

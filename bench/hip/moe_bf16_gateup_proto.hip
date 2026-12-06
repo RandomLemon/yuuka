@@ -24,9 +24,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
+#include <fstream>
 #include <functional>
+#include <iterator>
 #include <random>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 #define HIP_CHECK(call)                                                          \
@@ -211,7 +215,8 @@ __global__ void moe_gateup_bf16_kernel(
                 uint4 v{};
                 if (tok < cnt) {
                     const int64_t j = bucket + a0 + tok;
-                    v = act_bf16[j * (n_in / 8) + k0 / 8 + span];
+                    const int64_t row = assign_rows[j];
+                    v = act_bf16[row * (n_in / 8) + k0 / 8 + span];
                 }
                 act_tile[bf16_tile_offset<kTileJ>(tok, span)] = v;
             }
@@ -422,6 +427,83 @@ float g2_q4k_value(const std::vector<uint8_t> & g2, int experts, int M, int K,
     return d * sc * q - dm * m;
 }
 
+template <typename T>
+std::vector<T> read_bin_file(const std::string & path) {
+    std::ifstream ifs(path, std::ios::binary | std::ios::ate);
+    if (!ifs) {
+        std::fprintf(stderr, "cannot open %s\n", path.c_str());
+        std::exit(1);
+    }
+    const std::streamsize sz = ifs.tellg();
+    if (sz <= 0 || size_t(sz) % sizeof(T) != 0) {
+        std::fprintf(stderr, "invalid size %lld for %s\n", static_cast<long long>(sz), path.c_str());
+        std::exit(1);
+    }
+    ifs.seekg(0);
+    std::vector<T> data(size_t(sz) / sizeof(T));
+    if (!ifs.read(reinterpret_cast<char *>(data.data()), sz)) {
+        std::fprintf(stderr, "failed reading %s\n", path.c_str());
+        std::exit(1);
+    }
+    return data;
+}
+
+std::string read_text(const std::string & path) {
+    std::ifstream ifs(path);
+    if (!ifs) {
+        std::fprintf(stderr, "cannot open %s\n", path.c_str());
+        std::exit(1);
+    }
+    return std::string(std::istreambuf_iterator<char>(ifs), std::istreambuf_iterator<char>());
+}
+
+std::string resolve_shard_path(const std::string & first_shard, int shard_idx) {
+    if (shard_idx == 0) return first_shard;
+    const size_t pos = first_shard.find("-00001-of-");
+    if (pos == std::string::npos) {
+        std::fprintf(stderr, "cannot resolve shard %d from %s\n", shard_idx, first_shard.c_str());
+        std::exit(1);
+    }
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "-%05d-of-", shard_idx + 1);
+    return first_shard.substr(0, pos) + buf + first_shard.substr(pos + 10);
+}
+
+std::vector<uint8_t> pread_tensor(const std::string & path, uint64_t offset, uint64_t bytes) {
+    const int fd = ::open(path.c_str(), O_RDONLY);
+    if (fd < 0) {
+        std::fprintf(stderr, "cannot open GGUF shard %s\n", path.c_str());
+        std::exit(1);
+    }
+    std::vector<uint8_t> out(bytes);
+    uint64_t done = 0;
+    while (done < bytes) {
+        const ssize_t n = ::pread(fd, out.data() + done, bytes - done,
+                                  static_cast<off_t>(offset + done));
+        if (n <= 0) {
+            std::fprintf(stderr, "pread failed on %s at %llu\n", path.c_str(),
+                         static_cast<unsigned long long>(offset + done));
+            ::close(fd);
+            std::exit(1);
+        }
+        done += uint64_t(n);
+    }
+    ::close(fd);
+    return out;
+}
+
+uint64_t json_number(const std::string & doc, const std::string & key) {
+    const std::string needle = "\"" + key + "\"";
+    size_t p = doc.find(needle);
+    if (p == std::string::npos) {
+        std::fprintf(stderr, "meta.json is missing %s\n", key.c_str());
+        std::exit(1);
+    }
+    p = doc.find(':', p);
+    if (p == std::string::npos) std::exit(1);
+    return std::strtoull(doc.c_str() + p + 1, nullptr, 10);
+}
+
 double median(std::vector<double> v) {
     std::sort(v.begin(), v.end());
     return v[v.size() / 2];
@@ -438,10 +520,14 @@ int main(int argc, char ** argv) {
     int reps = 20;
     int dtype = YUUKA_DTYPE_Q4_K;
     bool use_g2 = false;
+    std::string dump_dir, model_path;
     for (int i = 1; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--g2")) { use_g2 = true; continue; }
+        if (!std::strcmp(argv[i], "--dump-dir") && i + 1 < argc) { dump_dir = argv[++i]; continue; }
+        if (!std::strcmp(argv[i], "--model") && i + 1 < argc) { model_path = argv[++i]; continue; }
         if (!std::strcmp(argv[i], "--rows") && i + 1 < argc) rows = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--experts") && i + 1 < argc) experts = std::atoi(argv[++i]);
+        else if (!std::strcmp(argv[i], "--used") && i + 1 < argc) used = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--hidden") && i + 1 < argc) hidden = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--ffn") && i + 1 < argc) ffn = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--reps") && i + 1 < argc) reps = std::atoi(argv[++i]);
@@ -468,38 +554,81 @@ int main(int argc, char ** argv) {
     std::mt19937 rng(1234);
     std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
 
-    std::vector<uint8_t> host_gate(weight_bytes);
-    std::vector<uint8_t> host_up(weight_bytes);
-    auto fill_weights = [&](std::vector<uint8_t> & w) {
-        const __half d = __float2half(0.01f);
-        for (uint64_t row = 0; row < uint64_t(experts) * ffn; ++row) {
-            for (uint64_t blk = 0; blk < uint64_t(hidden / 256); ++blk) {
-                uint8_t * b = w.data() + row * row_bytes + blk * block_bytes;
-                if (dtype == YUUKA_DTYPE_IQ4_XS) {
-                    std::memcpy(b, &d, sizeof(d));
-                    const uint16_t hi = 0xAAAA;
-                    std::memcpy(b + 2, &hi, sizeof(hi));
-                    b[4] = b[5] = b[6] = b[7] = 0x11;
-                    for (int i = 8; i < 136; ++i) b[i] = static_cast<uint8_t>(rng() & 0xffu);
-                } else {
-                    std::memcpy(b, &d, sizeof(d));
-                    std::memcpy(b + 2, &d, sizeof(d));
-                    // sc = 1, min = 0 for every 32-value sub-block
-                    b[4] = b[5] = b[6] = b[7] = 1;
-                    b[8] = b[9] = b[10] = b[11] = 0;
-                    b[12] = b[13] = b[14] = b[15] = 1;
-                    if (dtype == YUUKA_DTYPE_Q4_K) {
-                        for (int i = 16; i < 144; ++i) b[i] = static_cast<uint8_t>(rng() & 0xffu);
+    std::vector<uint8_t> host_gate, host_up;
+    std::vector<float> host_x;
+    std::vector<int32_t> host_counts, host_offsets, host_assign_rows, host_assign_slots;
+    if (!dump_dir.empty()) {
+        if (model_path.empty()) {
+            std::fprintf(stderr, "--dump-dir requires --model\n");
+            return 2;
+        }
+        const std::string meta = read_text(dump_dir + "/meta.json");
+        const uint64_t gate_abs = json_number(meta, "gate_absolute");
+        const uint64_t gate_bytes = json_number(meta, "gate_bytes");
+        const uint64_t up_abs = json_number(meta, "up_absolute");
+        const uint64_t up_bytes = json_number(meta, "up_bytes");
+        const int gate_shard = int(json_number(meta, "gate_shard"));
+        const int up_shard = int(json_number(meta, "up_shard"));
+        host_gate = pread_tensor(resolve_shard_path(model_path, gate_shard), gate_abs, gate_bytes);
+        host_up = pread_tensor(resolve_shard_path(model_path, up_shard), up_abs, up_bytes);
+        host_x = read_bin_file<float>(dump_dir + "/sub_in.f32");
+        host_counts = read_bin_file<int32_t>(dump_dir + "/moe_counts.i32");
+        host_offsets = read_bin_file<int32_t>(dump_dir + "/moe_offsets.i32");
+        host_assign_rows = read_bin_file<int32_t>(dump_dir + "/assign_rows.i32");
+        host_assign_slots = read_bin_file<int32_t>(dump_dir + "/assign_slots.i32");
+        if (host_gate.size() != weight_bytes || host_up.size() != weight_bytes ||
+            host_x.size() != uint64_t(rows) * hidden ||
+            int(host_counts.size()) != experts || int(host_offsets.size()) < experts ||
+            host_assign_rows.size() != uint64_t(rows) * used ||
+            host_assign_slots.size() != uint64_t(rows) * used) {
+            std::fprintf(stderr, "dump sizes do not match the requested shape\n");
+            return 2;
+        }
+        std::printf("dump=%s layer=%llu real weights and routing used=%d\n",
+                    dump_dir.c_str(), (unsigned long long)json_number(meta, "layer_idx"), used);
+    } else {
+        host_gate.assign(weight_bytes, 0);
+        host_up.assign(weight_bytes, 0);
+        auto fill_weights = [&](std::vector<uint8_t> & w) {
+            const __half d = __float2half(0.01f);
+            for (uint64_t row = 0; row < uint64_t(experts) * ffn; ++row) {
+                for (uint64_t blk = 0; blk < uint64_t(hidden / 256); ++blk) {
+                    uint8_t * b = w.data() + row * row_bytes + blk * block_bytes;
+                    if (dtype == YUUKA_DTYPE_IQ4_XS) {
+                        std::memcpy(b, &d, sizeof(d));
+                        const uint16_t hi = 0xAAAA;
+                        std::memcpy(b + 2, &hi, sizeof(hi));
+                        b[4] = b[5] = b[6] = b[7] = 0x11;
+                        for (int i = 8; i < 136; ++i) b[i] = static_cast<uint8_t>(rng() & 0xffu);
                     } else {
-                        for (int i = 16; i < 48; ++i) b[i] = 0;
-                        for (int i = 48; i < 176; ++i) b[i] = static_cast<uint8_t>(rng() & 0xffu);
+                        std::memcpy(b, &d, sizeof(d));
+                        std::memcpy(b + 2, &d, sizeof(d));
+                        // sc = 1, min = 0 for every 32-value sub-block
+                        b[4] = b[5] = b[6] = b[7] = 1;
+                        b[8] = b[9] = b[10] = b[11] = 0;
+                        b[12] = b[13] = b[14] = b[15] = 1;
+                        if (dtype == YUUKA_DTYPE_Q4_K) {
+                            for (int i = 16; i < 144; ++i) b[i] = static_cast<uint8_t>(rng() & 0xffu);
+                        } else {
+                            for (int i = 16; i < 48; ++i) b[i] = 0;
+                            for (int i = 48; i < 176; ++i) b[i] = static_cast<uint8_t>(rng() & 0xffu);
+                        }
                     }
                 }
             }
-        }
-    };
-    fill_weights(host_gate);
-    fill_weights(host_up);
+        };
+        fill_weights(host_gate);
+        fill_weights(host_up);
+        host_x.assign(uint64_t(rows) * hidden, 0);
+        for (auto & v : host_x) v = dist(rng);
+        host_counts.assign(experts, per_expert);
+        host_offsets.assign(experts + 1, 0);
+        for (int e = 0; e < experts; ++e) host_offsets[e] = e * per_expert;
+        host_offsets[experts] = rows;
+        host_assign_rows.assign(rows, 0);
+        host_assign_slots.assign(rows, 0);
+        for (int i = 0; i < rows; ++i) host_assign_rows[i] = i;
+    }
 
     std::vector<uint8_t> host_gate_g2, host_up_g2;
     if (dtype == YUUKA_DTYPE_Q4_K && use_g2) {
@@ -519,17 +648,6 @@ int main(int argc, char ** argv) {
         std::printf("g2_repack q4_k checked=20000 max_abs=%.6g size_match=%d\n",
                     maxabs, int(host_gate_g2.size() == host_gate.size()));
     }
-
-    std::vector<float> host_x(uint64_t(rows) * hidden);
-    for (auto & v : host_x) v = dist(rng);
-
-    std::vector<int32_t> host_counts(experts, per_expert);
-    std::vector<int32_t> host_offsets(experts + 1);
-    for (int e = 0; e < experts; ++e) host_offsets[e] = e * per_expert;
-    host_offsets[experts] = rows;
-    std::vector<int32_t> host_assign_rows(rows);
-    std::vector<int32_t> host_assign_slots(rows, 0);
-    for (int i = 0; i < rows; ++i) host_assign_rows[i] = i;
 
     uint8_t * d_gate = nullptr;
     uint8_t * d_up = nullptr;
@@ -557,14 +675,15 @@ int main(int argc, char ** argv) {
     HIP_CHECK(hipMalloc(&d_qs, uint64_t(rows) * hidden));
     HIP_CHECK(hipMalloc(&d_ds, uint64_t(rows) * (hidden / 32) * sizeof(float2)));
     HIP_CHECK(hipMalloc(&d_xbf, uint64_t(rows) * hidden * sizeof(uint16_t)));
-    HIP_CHECK(hipMalloc(&d_int8_gate, uint64_t(rows) * ffn * sizeof(float)));
-    HIP_CHECK(hipMalloc(&d_int8_up, uint64_t(rows) * ffn * sizeof(float)));
-    HIP_CHECK(hipMalloc(&d_bf16_gate, uint64_t(rows) * ffn * sizeof(float)));
-    HIP_CHECK(hipMalloc(&d_bf16_up, uint64_t(rows) * ffn * sizeof(float)));
+    HIP_CHECK(hipMalloc(&d_int8_gate, uint64_t(rows) * used * ffn * sizeof(float)));
+    HIP_CHECK(hipMalloc(&d_int8_up, uint64_t(rows) * used * ffn * sizeof(float)));
+    HIP_CHECK(hipMalloc(&d_bf16_gate, uint64_t(rows) * used * ffn * sizeof(float)));
+    HIP_CHECK(hipMalloc(&d_bf16_up, uint64_t(rows) * used * ffn * sizeof(float)));
     HIP_CHECK(hipMalloc(&d_counts, experts * sizeof(int32_t)));
+    const uint64_t assignments = uint64_t(rows) * used;
     HIP_CHECK(hipMalloc(&d_offsets, (experts + 1) * sizeof(int32_t)));
-    HIP_CHECK(hipMalloc(&d_rows, rows * sizeof(int32_t)));
-    HIP_CHECK(hipMalloc(&d_slots, rows * sizeof(int32_t)));
+    HIP_CHECK(hipMalloc(&d_rows, assignments * sizeof(int32_t)));
+    HIP_CHECK(hipMalloc(&d_slots, assignments * sizeof(int32_t)));
     HIP_CHECK(hipMemcpy(d_gate, host_gate.data(), weight_bytes, hipMemcpyHostToDevice));
     HIP_CHECK(hipMemcpy(d_up, host_up.data(), weight_bytes, hipMemcpyHostToDevice));
     if (dtype == YUUKA_DTYPE_Q4_K && use_g2) {
@@ -573,9 +692,9 @@ int main(int argc, char ** argv) {
     }
     HIP_CHECK(hipMemcpy(d_x, host_x.data(), uint64_t(rows) * hidden * sizeof(float), hipMemcpyHostToDevice));
     HIP_CHECK(hipMemcpy(d_counts, host_counts.data(), experts * sizeof(int32_t), hipMemcpyHostToDevice));
-    HIP_CHECK(hipMemcpy(d_offsets, host_offsets.data(), (experts + 1) * sizeof(int32_t), hipMemcpyHostToDevice));
-    HIP_CHECK(hipMemcpy(d_rows, host_assign_rows.data(), rows * sizeof(int32_t), hipMemcpyHostToDevice));
-    HIP_CHECK(hipMemcpy(d_slots, host_assign_slots.data(), rows * sizeof(int32_t), hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemcpy(d_offsets, host_offsets.data(), uint64_t(host_offsets.size()) * sizeof(int32_t), hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemcpy(d_rows, host_assign_rows.data(), assignments * sizeof(int32_t), hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemcpy(d_slots, host_assign_slots.data(), assignments * sizeof(int32_t), hipMemcpyHostToDevice));
 
     hipStream_t stream = nullptr;
     HIP_CHECK(hipStreamCreate(&stream));
@@ -637,10 +756,10 @@ int main(int argc, char ** argv) {
     }
     bf16_small();
     HIP_CHECK(hipStreamSynchronize(stream));
-    std::vector<float> int8_gate(uint64_t(rows) * ffn);
-    std::vector<float> int8_up(uint64_t(rows) * ffn);
-    std::vector<float> small_gate(uint64_t(rows) * ffn);
-    std::vector<float> small_up(uint64_t(rows) * ffn);
+    std::vector<float> int8_gate(uint64_t(rows) * used * ffn);
+    std::vector<float> int8_up(uint64_t(rows) * used * ffn);
+    std::vector<float> small_gate(uint64_t(rows) * used * ffn);
+    std::vector<float> small_up(uint64_t(rows) * used * ffn);
     HIP_CHECK(hipMemcpy(int8_gate.data(), d_int8_gate, int8_gate.size() * 4, hipMemcpyDeviceToHost));
     HIP_CHECK(hipMemcpy(int8_up.data(), d_int8_up, int8_up.size() * 4, hipMemcpyDeviceToHost));
     HIP_CHECK(hipMemcpy(small_gate.data(), d_bf16_gate, small_gate.size() * 4, hipMemcpyDeviceToHost));
@@ -648,8 +767,8 @@ int main(int argc, char ** argv) {
 
     bf16_large();
     HIP_CHECK(hipStreamSynchronize(stream));
-    std::vector<float> large_gate(uint64_t(rows) * ffn);
-    std::vector<float> large_up(uint64_t(rows) * ffn);
+    std::vector<float> large_gate(uint64_t(rows) * used * ffn);
+    std::vector<float> large_up(uint64_t(rows) * used * ffn);
     HIP_CHECK(hipMemcpy(large_gate.data(), d_bf16_gate, large_gate.size() * 4, hipMemcpyDeviceToHost));
     HIP_CHECK(hipMemcpy(large_up.data(), d_bf16_up, large_up.size() * 4, hipMemcpyDeviceToHost));
 
