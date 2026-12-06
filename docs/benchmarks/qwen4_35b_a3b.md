@@ -112,6 +112,36 @@ window stays at 2048 and the kernel plateaus, while the reference's masked
 flash attention keeps scanning the longer KV, so the ratio recovers at 4096 and
 exceeds parity at 8192.
 
+### MTP speculative decode
+
+The checkpoint carries one MTP draft block. llama.cpp runs it with
+`--spec-type draft-mtp`; yuuka builds the draft KV from the target hidden
+states, proposes with the MTP head, and verifies the proposals against the
+target. Both engines generate 128 autoregressive greedy tokens after the
+stated prompt from the same token stream. The plain columns are the same
+autoregressive greedy decode without speculation.
+
+| Context | yuuka plain | yuuka MTP | llama.cpp plain | llama.cpp MTP | llama MTP / yuuka MTP |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 128 | 43.06 | 32.0 | 40.23 | 74.42 | 2.33x |
+| 512 | 42.77 | 37.4 | 36.81 | 67.44 | 1.80x |
+| 2048 | 40.22 | 27.5 | 36.67 | 66.02 | 2.40x |
+
+Draft acceptance is 72.8% at 128, 92.4% at 512, and 85.3% at 2048, close to the
+reference. yuuka's loop is nevertheless slower than its own plain decode: the
+small-batch target verify costs about 2.2x a single-row forward on the
+mixture-of-experts layers, and the per-block state snapshot, draft round trips,
+and draft-state rebuild add about 7 ms per token. The reference's optimized
+draft loop, backend draft sampling, and cheap rollback are the difference.
+
+The MTP path is not the production decode route. It is recorded because it is
+the measured reference gap: a faster small-batch verify route (decode-style
+selected experts instead of the grouped prefill path), a device-resident draft
+loop, and a smaller rollback would all have to improve before MTP beats plain
+decode. The 4096- and 8192-token MTP cells were not measured; the MTP prompt
+draft KV is built one token at a time, so the longer prompts were out of scope
+for this record.
+
 ## Current attribution
 
 Event-instrumented device time is a diagnosis, not the wall measurement; the

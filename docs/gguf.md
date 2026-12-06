@@ -258,7 +258,8 @@ executes the first `block_count - nextn_predict_layers` layers, validates the
 draft block's compression ratio against `attention.indexer.top_k`, and binds
 the draft block and its `nextn` tensors as an `MTP` draft head. The text
 runtime does not execute the head; the HIP runtime uploads it and exposes a
-single-row draft step, and its tensors stay out of the backbone budget. At
+single-row draft step plus an MTP decode loop, and its tensors stay out of the
+backbone budget. At
 most one draft block is accepted.
 
 Two tensor layouts are accepted for the same logical projections. Converters
