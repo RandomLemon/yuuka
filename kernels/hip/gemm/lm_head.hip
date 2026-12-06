@@ -273,6 +273,17 @@ __global__ void lm_head_pair_kernel(float * out0, float * out1, const float * x,
     }
 }
 
+template <uint32_t DType, int MaxRows>
+void launch_lm_head_rows(float * out, const float * x, const uint8_t * w,
+                         const float * res, int64_t n_in, int64_t n_out, int64_t rows,
+                         int64_t row_bytes, size_t shared, hipStream_t stream) {
+    constexpr int kChans = kChansPerWarp;
+    const unsigned blocks = static_cast<unsigned>(
+        (n_out + kWarpsPerBlock * kChans - 1) / (kWarpsPerBlock * kChans));
+    lm_head_kernel<DType, MaxRows, kChans><<<blocks, kThreads, shared, stream>>>(
+        out, x, w, res, n_in, n_out, rows, row_bytes);
+}
+
 template <uint32_t DType>
 void launch_lm_head_tile(float * out, const float * x, const uint8_t * w,
                          const float * res, int64_t n_in, int64_t n_out, int64_t rows,
@@ -284,12 +295,19 @@ void launch_lm_head_tile(float * out, const float * x, const uint8_t * w,
             (n_out + kWarpsPerBlock * kChans - 1) / (kWarpsPerBlock * kChans));
         lm_head_kernel<DType, 1, kChans><<<blocks, kThreads, shared, stream>>>(
             out, x, w, res, n_in, n_out, rows, row_bytes);
+        return;
+    }
+    // Size the register accumulator to the actual row block: the 16-row
+    // instantiation uses 127 VGPRs and is far slower than a small-row one on a
+    // speculative verify of two to four rows.
+    if (rows <= 2) {
+        launch_lm_head_rows<DType, 2>(out, x, w, res, n_in, n_out, rows, row_bytes, shared, stream);
+    } else if (rows <= 4) {
+        launch_lm_head_rows<DType, 4>(out, x, w, res, n_in, n_out, rows, row_bytes, shared, stream);
+    } else if (rows <= 8) {
+        launch_lm_head_rows<DType, 8>(out, x, w, res, n_in, n_out, rows, row_bytes, shared, stream);
     } else {
-        constexpr int kChans = kChansPerWarp;
-        const unsigned blocks = static_cast<unsigned>(
-            (n_out + kWarpsPerBlock * kChans - 1) / (kWarpsPerBlock * kChans));
-        lm_head_kernel<DType, kMaxRows, kChans><<<blocks, kThreads, shared, stream>>>(
-            out, x, w, res, n_in, n_out, rows, row_bytes);
+        launch_lm_head_rows<DType, kMaxRows>(out, x, w, res, n_in, n_out, rows, row_bytes, shared, stream);
     }
 }
 

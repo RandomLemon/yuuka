@@ -5,7 +5,10 @@ package gpu
 import (
 	"fmt"
 	"os"
+	"sort"
 	"time"
+
+	"github.com/yuuka-ai/yuuka/backend/hip"
 )
 
 // PrefillMTP processes the prompt, builds the MTP draft KV for positions
@@ -120,50 +123,55 @@ func argmaxFloat32(values []float32) int32 {
 // prefillLogitsNextnLocked processes tokens and returns the logits and target
 // hidden state of every row. The hidden state is the trunk residual before the
 // head mixer that the MTP draft head consumes.
-func (s *Qwen4Session) prefillLogitsNextnLocked(tokens []int32) ([][]float32, [][]float32, error) {
+func (s *Qwen4Session) prefillLogitsNextnLocked(tokens []int32, profile bool) ([][]float32, [][]float32, []hip.OpTime, error) {
 	m := s.model
 	if err := s.checkTokens(tokens); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
+	var ops []hip.OpTime
 	width, hc := int(m.config.VocabSize), int(m.width.hc)
 	logits := make([][]float32, len(tokens))
 	nextn := make([][]float32, len(tokens))
 	for i := 0; i < len(tokens); {
 		n := min(m.prefillRows, maxSpecDraft, len(tokens)-i)
 		if n == 1 {
-			if _, err := s.runStep(tokens[i], s.plan, true, false); err != nil {
-				return nil, nil, err
+			if _, err := s.runStep(tokens[i], s.plan, true, profile); err != nil {
+				return nil, nil, nil, err
 			}
 			logits[i] = append([]float32(nil), s.logits...)
 			h := make([]float32, hc)
 			if err := m.device.DownloadFloats(h, m.act.hNextn); err != nil {
 				s.failed = err
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			nextn[i] = h
 			i++
 			continue
 		}
-		if _, err := s.runChunk(tokens[i:i+n], prefillAllLogits, true, false, 0); err != nil {
-			return nil, nil, err
+		chunkOps, err := s.runChunk(tokens[i:i+n], prefillAllLogits, true, profile, 0)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if profile {
+			ops = append(ops, chunkOps...)
 		}
 		for j := 0; j < n; j++ {
 			row := make([]float32, width)
 			if err := m.device.DownloadFloatsAt(row, m.specLogits, uint64(j*width)*4); err != nil {
 				s.failed = err
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			logits[i+j] = row
 			h := make([]float32, hc)
 			if err := m.device.DownloadFloatsAt(h, m.prefill.hNextnBatch, uint64(j*hc)*4); err != nil {
 				s.failed = err
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			nextn[i+j] = h
 		}
 		i += n
 	}
-	return logits, nextn, nil
+	return logits, nextn, ops, nil
 }
 
 type qwen4MTPCheckpoint struct {
@@ -253,6 +261,7 @@ func (s *Qwen4Session) mtpDecodeLocked(logits []float32, n, maxDraft int) ([]int
 	drafted, accepted := 0, 0
 	var tSnap, tDraft, tTargetSnap, tVerify, tRestore, tRebuild time.Duration
 	profile := os.Getenv("YUUKA_QWEN4_MTP_PROFILE") != ""
+	profiledVerify := false
 	for len(out) < n {
 		limit := min(maxDraft, n-len(out))
 		ts := time.Now()
@@ -291,9 +300,34 @@ func (s *Qwen4Session) mtpDecodeLocked(logits []float32, n, maxDraft int) ([]int
 		tTargetSnap += time.Since(ts)
 		pos := s.position
 		ts = time.Now()
-		cand, candNext, err := s.prefillLogitsNextnLocked(drafts)
+		cand, candNext, verifyOps, err := s.prefillLogitsNextnLocked(drafts, profile && !profiledVerify)
 		if err != nil {
 			return nil, drafted, accepted, err
+		}
+		if len(verifyOps) != 0 {
+			profiledVerify = true
+			var total uint64
+			bins := make(map[string]uint64)
+			for _, op := range verifyOps {
+				bins[hip.OpName(op.Code)] += op.Nanos
+				total += op.Nanos
+			}
+			type kv struct {
+				name string
+				ns   uint64
+			}
+			list := make([]kv, 0, len(bins))
+			for name, ns := range bins {
+				list = append(list, kv{name, ns})
+			}
+			sort.Slice(list, func(i, j int) bool { return list[i].ns > list[j].ns })
+			fmt.Fprintf(os.Stderr, "mtp-verify-profile total=%.1fms rows=%d\n", float64(total)/1e6, len(drafts))
+			for i, e := range list {
+				if i == 8 {
+					break
+				}
+				fmt.Fprintf(os.Stderr, "  %-24s %7.2fms %5.1f%%\n", e.name, float64(e.ns)/1e6, 100*float64(e.ns)/float64(total))
+			}
 		}
 		tVerify += time.Since(ts)
 		first := argmaxFloat32(logits)
@@ -324,7 +358,7 @@ func (s *Qwen4Session) mtpDecodeLocked(logits []float32, n, maxDraft int) ([]int
 			}
 			tRestore += time.Since(ts)
 			replay := append(append([]int32(nil), drafts[:a]...), correction)
-			rlog, rnext, err := s.prefillLogitsNextnLocked(replay)
+			rlog, rnext, _, err := s.prefillLogitsNextnLocked(replay, false)
 			if err != nil {
 				return nil, drafted, accepted, err
 			}
