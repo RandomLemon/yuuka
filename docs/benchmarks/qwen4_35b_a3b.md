@@ -413,6 +413,12 @@ diagnosis.
   2.79 ms (64x32) and 2.78 ms (128x64), a 5% gain at cosine 0.99998. The
   remaining gap to strix's 0.92 ms per Q4_K layer is its large-tile schedule,
   not the decode layout.
+- **G2 PMC comparison (layer 8, 512 rows).** strix's
+  `mmb_g2_glu_kernel<2048,4,8>` executes 10,272 waves and 39.8M VALU per Q4_K
+  layer at 184 VGPR and 18 KiB LDS. yuuka's G2 128x64 runs 8,192 waves and
+  117M VALU at 176 VGPR and 40 KiB LDS; the 64x32 runs 16,384 waves and 167M
+  VALU. LDS bank conflicts stay at or below 1.5% on both. The 3x timing gap is
+  therefore decode VALU per wave, not occupancy or shared-memory pressure.
 - **qwen4 64-assignment prefill tile.** Selected. The real routing leaves 168
   experts empty and concentrates 22 experts at 64 or more assignments (max
   460), so the inherited 256-expert J=32 table re-decodes the hot experts. The
