@@ -23,7 +23,7 @@ type qsaScratch struct {
 
 func newQSAScratch(c *Config, capacity int) qsaScratch {
 	maxCandidates, maxVisible := 0, 0
-	for _, ratio := range c.CompressRatios {
+	for _, ratio := range c.allRatios() {
 		if ratio != 0 {
 			maxCandidates = max(maxCandidates, capacity/int(ratio))
 			fullBudget := min(int64(capacity), c.IndexerTopK)

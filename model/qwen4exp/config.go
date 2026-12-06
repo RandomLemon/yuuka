@@ -56,6 +56,19 @@ type PLEConfig struct {
 	minRows uint64
 }
 
+// allRatios returns the compression ratios of the text-trunk layers followed
+// by the MTP draft block's ratio when the file carries one. The draft block is
+// not a trunk layer, but it owns one sparse-attention KV track.
+func (c *Config) allRatios() []int64 {
+	if c.MTPCompressRatio == 0 {
+		return c.CompressRatios
+	}
+	out := make([]int64, len(c.CompressRatios)+1)
+	copy(out, c.CompressRatios)
+	out[len(c.CompressRatios)] = c.MTPCompressRatio
+	return out
+}
+
 // LoadConfig parses the qwen4exp metadata and validates dependent dimensions
 // before any tensors are bound.
 func LoadConfig(r *gguf.Reader) (*Config, error) {

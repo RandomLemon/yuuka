@@ -77,6 +77,9 @@ func (m *Model) validateInput(tokens []int32, st *State) error {
 		}
 	}
 	for i, layer := range st.layers {
+		if int64(i) >= m.Config.BlockCount {
+			break // the MTP draft layer tracks mtpPos, not Pos
+		}
 		if layer.indexer != nil && layer.indexer.length != st.Pos%layer.ratio {
 			return fmt.Errorf("qwen4exp: layer %d indexer tail disagrees with position %d", i, st.Pos)
 		}
@@ -118,8 +121,14 @@ func (m *Model) forwardOne(token int32, st *State, wantLogits bool, trace Trace)
 }
 
 func (m *Model) forwardLayer(i int, token int32, st *State, trace Trace) error {
+	return m.forwardBlock(&m.Layers[i], i, token, st, trace)
+}
+
+// forwardBlock runs one decoder block on the current residual. The trunk layers
+// call it through forwardLayer; the MTP draft head calls it with its own block
+// and the extra layer index.
+func (m *Model) forwardBlock(layer *Layer, i int, token int32, st *State, trace Trace) error {
 	c, s := m.Config, &st.work
-	layer := &m.Layers[i]
 	history := &st.layers[i]
 	if layer.PLE != nil {
 		if err := m.applyPLE(layer.PLE, history.ple, s, token); err != nil {
@@ -149,4 +158,65 @@ func (m *Model) forwardLayer(i int, token int32, st *State, trace Trace) error {
 	}
 	hcCombine(s)
 	return nil
+}
+
+// MTPForward advances the MTP draft block by one position. hNextn is the
+// target residual before the head mixer that pairs with token, token is the
+// token whose successor the draft predicts, and the block runs at the state's
+// current draft position. It returns the draft logits and the new draft hidden
+// state; both are valid only until the next call.
+func (m *Model) MTPForward(st *State, token int32, hNextn []float32, wantLogits bool) ([]float32, []float32, error) {
+	if m.MTP == nil {
+		return nil, nil, fmt.Errorf("qwen4exp: model has no MTP draft block")
+	}
+	if st == nil || st.config != m.Config {
+		return nil, nil, fmt.Errorf("qwen4exp: incompatible model state")
+	}
+	c, s := m.Config, &st.work
+	if len(hNextn) != int(c.hcWidth) {
+		return nil, nil, fmt.Errorf("qwen4exp: MTP hidden state has %d values, want %d", len(hNextn), c.hcWidth)
+	}
+	if token < 0 || int64(token) >= c.VocabSize {
+		return nil, nil, fmt.Errorf("qwen4exp: MTP token ID %d is out of range", token)
+	}
+	if st.mtpPos >= st.Capacity {
+		return nil, nil, fmt.Errorf("qwen4exp: MTP position %d exceeds context %d", st.mtpPos, st.Capacity)
+	}
+	stride, err := m.Embedding.DType.RowBytes(m.Embedding.Cols)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := lookupRow(s.in, m.Embedding, uint64(token), stride); err != nil {
+		return nil, nil, fmt.Errorf("MTP token embedding: %w", err)
+	}
+	groupedNorm(s.normalized, hNextn, m.MTP.HNorm, int(c.HiddenSize), float32(c.RMSNormEps))
+	cpu.RMSNorm(s.out, s.in, m.MTP.ENorm, float32(c.RMSNormEps))
+	hidden := int(c.HiddenSize)
+	for k := 0; k < int(c.HCCount); k++ {
+		off := k * hidden
+		copy(s.mtpConcat[:hidden], s.out)
+		copy(s.mtpConcat[hidden:], s.normalized[off:off+hidden])
+		if err := m.MTP.EHProj.MatVec(s.residual[off:off+hidden], s.mtpConcat); err != nil {
+			return nil, nil, fmt.Errorf("MTP eh_proj: %w", err)
+		}
+	}
+	saved := st.Pos
+	st.Pos = st.mtpPos
+	err = m.forwardBlock(&m.MTP.Block, int(c.BlockCount), token, st, Trace{})
+	st.Pos = saved
+	if err != nil {
+		return nil, nil, fmt.Errorf("MTP block at position %d: %w", st.mtpPos, err)
+	}
+	st.mtpPos++
+	copy(st.mtpNextn, s.residual)
+	if !wantLogits {
+		return nil, st.mtpNextn, nil
+	}
+	if err := hcMix(s, c, m.MTP.HeadHC, false); err != nil {
+		return nil, nil, fmt.Errorf("MTP head HC: %w", err)
+	}
+	if err := m.Output.MatVec(s.logits, s.in); err != nil {
+		return nil, nil, fmt.Errorf("MTP output projection: %w", err)
+	}
+	return s.logits, st.mtpNextn, nil
 }

@@ -46,6 +46,7 @@ func (l layerState) snapshotSize() int {
 type scratch struct {
 	residual, normalized, lowRank, gate, inject []float32
 	in, out, logits                             []float32
+	mtpConcat                                   []float32
 	gdn                                         cpu.GDNScratchStep
 	moe                                         cpu.MoEScratch
 	ple                                         pleScratch
@@ -56,12 +57,16 @@ type scratch struct {
 // addressed through its block table. It is intended for single-threaded use.
 type State struct {
 	Pos, Capacity int
-	config        *Config
-	pool          *KVPool
-	table         *memory.Table
-	layers        []layerState
-	work          scratch
-	snapshotSize  int
+	// mtpPos counts positions consumed by the MTP draft block. It runs ahead of
+	// Pos while drafts are speculative and is rebuilt from verified rows.
+	mtpPos       int
+	config       *Config
+	pool         *KVPool
+	table        *memory.Table
+	layers       []layerState
+	work         scratch
+	mtpNextn     []float32
+	snapshotSize int
 }
 
 // NewState allocates a private KV pool with the default F16 storage format.
@@ -76,7 +81,7 @@ func NewStateWithFormat(c *Config, capacity int, format memory.KVFormat) (*State
 		return nil, err
 	}
 	alignment := 1
-	for _, ratio := range c.CompressRatios {
+	for _, ratio := range c.allRatios() {
 		if ratio == 0 {
 			continue
 		}
@@ -121,9 +126,11 @@ func NewPagedState(c *Config, p *KVPool, table *memory.Table, capacity int) (*St
 	if c.VocabSize > math.MaxInt32+1 || c.PLE.EOSTokenID > math.MaxInt32 {
 		return nil, fmt.Errorf("qwen4exp: token IDs exceed int32")
 	}
+	ratios := c.allRatios()
 	s := &State{
 		Capacity: capacity, config: c, pool: p, table: table,
-		layers: make([]layerState, c.BlockCount), snapshotSize: 8,
+		layers: make([]layerState, len(ratios)), snapshotSize: 8,
+		mtpNextn: make([]float32, c.hcWidth),
 	}
 	for _, layer := range c.PLE.Layers {
 		s.layers[layer].ple = &pleState{
@@ -131,7 +138,7 @@ func NewPagedState(c *Config, p *KVPool, table *memory.Table, capacity int) (*St
 			conv: make([]float32, (c.PLE.ConvKernel-1)*c.PLE.NGramSize*c.hcWidth),
 		}
 	}
-	for i, ratio := range c.CompressRatios {
+	for i, ratio := range ratios {
 		l := &s.layers[i]
 		l.ratio = int(ratio)
 		if ratio == 0 {
@@ -145,7 +152,8 @@ func NewPagedState(c *Config, p *KVPool, table *memory.Table, capacity int) (*St
 		residual: make([]float32, c.hcWidth), normalized: make([]float32, c.hcWidth),
 		lowRank: make([]float32, c.HCLowRank), gate: make([]float32, c.hcWidth), inject: make([]float32, c.HCCount),
 		in: make([]float32, c.HiddenSize), out: make([]float32, c.HiddenSize), logits: make([]float32, c.VocabSize),
-		gdn: cpu.NewGDNScratchStep(c.gdnConfig()), moe: cpu.NewMoEScratch(c.moeConfig()),
+		mtpConcat: make([]float32, 2*c.HiddenSize),
+		gdn:       cpu.NewGDNScratchStep(c.gdnConfig()), moe: cpu.NewMoEScratch(c.moeConfig()),
 		ple: newPLEScratch(c), qsa: newQSAScratch(c, capacity),
 	}
 	s.Reset()
@@ -178,6 +186,8 @@ func (c *Config) moeConfig() cpu.MoEConfig {
 // by the new sequence, so shared pages are not cleared here.
 func (s *State) Reset() {
 	s.Pos = 0
+	s.mtpPos = 0
+	clear(s.mtpNextn)
 	for _, l := range s.layers {
 		if l.ple != nil {
 			for i := range l.ple.prev {
@@ -269,7 +279,8 @@ func (s *State) restore(data []byte, pos int) error {
 		if l.indexer != nil {
 			start := offset + size - (len(l.indexer.raw)+1)*4
 			length := int64(binary.LittleEndian.Uint32(data[start:]))
-			if length >= int64(l.ratio) || (pos >= 0 && length != int64(pos%l.ratio)) {
+			trunk := int64(i) < s.config.BlockCount
+			if length >= int64(l.ratio) || (trunk && pos >= 0 && length != int64(pos%l.ratio)) {
 				return fmt.Errorf("qwen4exp: invalid snapshot indexer tail for layer %d", i)
 			}
 		}
