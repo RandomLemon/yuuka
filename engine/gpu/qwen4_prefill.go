@@ -21,6 +21,7 @@ type qwen4PrefillBuffers struct {
 	moeAssignRows, moeAssignSlots      *hip.Buffer
 	moeAssignWeights, moeGate, moeUp   *hip.Buffer
 	moeQ8, moeDS, xQ8, xDS, xF16, yF16 *hip.Buffer
+	sharedQ8, sharedDS                 *hip.Buffer
 	hcInjectAlt, hcLowRankBF16         *hip.Buffer
 	hcNormScales                       *hip.Buffer
 	pleStagedAlt                       *hip.Buffer
@@ -151,6 +152,11 @@ func (m *Qwen4Model) prefillSpecs(rows int) []qwen4BufferSpec {
 	}
 	floats(c.SharedFFNSize, &p.sharedGate, &p.sharedUp)
 	floats(c.HiddenSize, &p.sharedOut)
+	// The shared down projection quantizes its own 512-wide input. Keep it
+	// separate from xQ8 so the Q8_1 of subIn produced by the shared gate/up
+	// pair survives for the routed experts.
+	add(&p.sharedQ8, uint64(r*c.SharedFFNSize))
+	add(&p.sharedDS, uint64(r*((c.SharedFFNSize+31)/32))*8)
 
 	maxIn := max(w.hc, c.HiddenSize, w.query, c.SSMInnerSize, c.SharedFFNSize, c.HCLowRank)
 	add(&p.xQ8, uint64(r*maxIn))

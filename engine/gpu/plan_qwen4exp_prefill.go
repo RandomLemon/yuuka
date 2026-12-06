@@ -92,6 +92,15 @@ func (m *Qwen4Model) selectQwen4PrefillPath(dtype tensor.DType, rows, nIn, nOut 
 // addQwen4Projections shares Q8_1 staging and BLAS casts for the same input.
 // ready means the caller already quantized that exact input and row count.
 func (m *Qwen4Model) addQwen4Projections(p *hip.Plan, x *hip.Buffer, off uint64, nIn, rows int64, ready bool, projections ...qwen4Projection) error {
+	return m.addQwen4ProjectionsQ8(p, x, off, nIn, rows, m.prefill.xQ8, m.prefill.xDS, ready, projections...)
+}
+
+// addQwen4ProjectionsQ8 is addQwen4Projections with an explicit Q8_1 staging
+// pair. It exists for projections whose activation must stay quantized for a
+// later consumer while the default xQ8 scratch is reused by another projection
+// in between.
+func (m *Qwen4Model) addQwen4ProjectionsQ8(p *hip.Plan, x *hip.Buffer, off uint64, nIn, rows int64,
+	qs, ds *hip.Buffer, ready bool, projections ...qwen4Projection) error {
 	pf := &m.prefill
 	var castDType tensor.DType
 	for _, proj := range projections {
@@ -112,12 +121,12 @@ func (m *Qwen4Model) addQwen4Projections(p *hip.Plan, x *hip.Buffer, off uint64,
 			err = m.addQwen4ProjectionWS(p, proj, x, off, nIn, rows)
 		case hip.PrefillMMQ:
 			if !ready {
-				if err := p.AddQuantizeQ8_1At(x, off, pf.xQ8, pf.xDS, nIn, rows); err != nil {
+				if err := p.AddQuantizeQ8_1At(x, off, qs, ds, nIn, rows); err != nil {
 					return err
 				}
 				ready = true
 			}
-			err = p.AddGemmMmqAt(w.buf, 0, pf.xQ8, pf.xDS, proj.out, 0, nIn, nOut, rows, w.dtype)
+			err = p.AddGemmMmqAt(w.buf, 0, qs, ds, proj.out, 0, nIn, nOut, rows, w.dtype)
 		case hip.PrefillBLAS:
 			if castDType != w.dtype {
 				if w.dtype == tensor.BF16 {
@@ -656,6 +665,14 @@ func (m *Qwen4Model) addQwen4PrefillQSAQueries(p *hip.Plan, s *Qwen4Session, lay
 // only measured up to the verify row block.
 const qwen4MoEVerifySelectedMaxRows = 8
 
+// qwen4SharedQuantizesSubIn reports whether the shared expert gate/up pair
+// quantizes subIn into the default xQ8 scratch. The routed experts can then
+// reuse that staging instead of running a second quantization pass.
+func (m *Qwen4Model) qwen4SharedQuantizesSubIn(rows, hidden, shared int64, gate, up tensor.DType) bool {
+	return m.selectQwen4PrefillPath(gate, rows, hidden, shared) == hip.PrefillMMQ ||
+		m.selectQwen4PrefillPath(up, rows, hidden, shared) == hip.PrefillMMQ
+}
+
 func (m *Qwen4Model) addQwen4PrefillMoE(p *hip.Plan, a *qwen4Activations, layer int, prefix string, rows int64, mode prefillOutput) error {
 	pf, c := &m.prefill, m.config
 	if rows == 1 {
@@ -743,6 +760,10 @@ func (m *Qwen4Model) addQwen4PrefillMoE(p *hip.Plan, a *qwen4Activations, layer 
 	// Run the shared expert before routed MoE so moe_gate_up -> moe_down ->
 	// fused moe_reduce_add execute back-to-back while pf.moeQ8 and pf.moeOut
 	// stay resident in the 32 MiB MALL.
+	// The shared gate/up pair quantizes subIn for its own MMQ. The shared down
+	// projection uses a separate Q8 scratch, so that staging survives for the
+	// routed experts and the second quantization pass can be skipped.
+	subInQ8Ready := false
 	if !dumpThis {
 		shared := c.SharedFFNSize
 		shGate := m.weights[prefix+"ffn_gate_shexp.weight"]
@@ -751,6 +772,7 @@ func (m *Qwen4Model) addQwen4PrefillMoE(p *hip.Plan, a *qwen4Activations, layer 
 			m.selectQwen4PrefillPath(shGate.dtype, rows, h, shared) == hip.PrefillWMMA {
 			err = p.AddGemmSwigluAt(shGate.buf, 0, shUp.buf, 0, pf.subIn, 0, pf.sharedGate, 0, h, shared, rows, shGate.dtype)
 		} else {
+			subInQ8Ready = m.qwen4SharedQuantizesSubIn(rows, h, shared, shGate.dtype, shUp.dtype)
 			err = errors.Join(
 				m.addQwen4Projections(p, pf.subIn, 0, h, rows, false,
 					qwen4Projection{prefix + "ffn_gate_shexp.weight", pf.sharedGate, shared},
@@ -761,14 +783,16 @@ func (m *Qwen4Model) addQwen4PrefillMoE(p *hip.Plan, a *qwen4Activations, layer 
 		if err != nil {
 			return err
 		}
-		if err := m.addQwen4Projections(p, pf.sharedGate, 0, shared, rows, false,
+		if err := m.addQwen4ProjectionsQ8(p, pf.sharedGate, 0, shared, rows, pf.sharedQ8, pf.sharedDS, false,
 			qwen4Projection{prefix + "ffn_down_shexp.weight", pf.sharedOut, h}); err != nil {
 			return err
 		}
 	}
 	if q8 {
-		if err := p.AddQuantizeQ8_1At(pf.subIn, 0, pf.xQ8, pf.xDS, h, rows); err != nil {
-			return err
+		if !subInQ8Ready {
+			if err := p.AddQuantizeQ8_1At(pf.subIn, 0, pf.xQ8, pf.xDS, h, rows); err != nil {
+				return err
+			}
 		}
 		// Keep intermediate Q8 and split gate/up outputs in compact expert
 		// assignment order so down reads them sequentially with zero gather.

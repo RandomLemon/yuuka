@@ -877,6 +877,92 @@ func TestSelectQwen4PrefillPath(t *testing.T) {
 // TestQwen4FastPrefillRows pins the row floor of the fast route: below it the
 // planner keeps the tier-1 arithmetic even when the option is on, and the Q8_0
 // int8 route is therefore unreachable there.
+func TestQwen4SharedQuantizesSubIn(t *testing.T) {
+	fast := &Qwen4Model{opts: Options{PrefillFastNumerics: true}}
+	tier1 := &Qwen4Model{}
+	for _, test := range []struct {
+		name          string
+		m             *Qwen4Model
+		rows          int64
+		gate, up      tensor.DType
+		hidden, width int64
+		want          bool
+	}{
+		{"q8_0 mmq pair", fast, 512, tensor.Q8_0, tensor.Q8_0, 2048, 512, true},
+		{"bf16 blas pair", fast, 512, tensor.BF16, tensor.BF16, 2048, 512, false},
+		{"mixed q8_0 gate", fast, 512, tensor.Q8_0, tensor.BF16, 2048, 512, true},
+		{"mixed q8_0 up", fast, 512, tensor.BF16, tensor.Q8_0, 2048, 512, true},
+		{"tier-1 rows", tier1, 512, tensor.Q8_0, tensor.Q8_0, 2048, 512, false},
+		{"below fast row floor", fast, qwen4FastPrefillMinRows - 1, tensor.Q8_0, tensor.Q8_0, 2048, 512, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := test.m.qwen4SharedQuantizesSubIn(test.rows, test.hidden, test.width, test.gate, test.up); got != test.want {
+				t.Fatalf("qwen4SharedQuantizesSubIn = %t, want %t", got, test.want)
+			}
+		})
+	}
+}
+
+func TestQwen4ProjectionsQ8Reuse(t *testing.T) {
+	qwen4RequireHIP(t)
+	device, err := hip.Open(0)
+	qwen4OK(t, err)
+	t.Cleanup(func() { qwen4OK(t, device.Close()) })
+	alloc := func(bytes uint64) *hip.Buffer {
+		buf, err := device.Alloc(bytes)
+		qwen4OK(t, err)
+		t.Cleanup(func() { qwen4OK(t, buf.Close()) })
+		return buf
+	}
+	const rows, nIn, nOut = 512, 256, 128
+	rowBytes, err := tensor.Q8_0.RowBytes(nIn)
+	qwen4OK(t, err)
+	m := &Qwen4Model{
+		device: device,
+		opts:   Options{PrefillFastNumerics: true},
+		weights: map[string]weight{
+			"w": {buf: alloc(uint64(rowBytes) * nOut), dtype: tensor.Q8_0},
+		},
+	}
+	x, qs, ds, out := alloc(uint64(rows*nIn)*4), alloc(uint64(rows*nIn)),
+		alloc(uint64(rows*(nIn/32))*8), alloc(uint64(rows*nOut)*4)
+	build := func(ready bool) []hip.OpInfo {
+		plan, err := device.NewPlan()
+		qwen4OK(t, err)
+		t.Cleanup(func() { qwen4OK(t, plan.Close()) })
+		qwen4OK(t, m.addQwen4ProjectionsQ8(plan, x, 0, nIn, rows, qs, ds, ready,
+			qwen4Projection{"w", out, nOut}))
+		return plan.Ops()
+	}
+	count := func(ops []hip.OpInfo, code uint32) int {
+		n := 0
+		for _, op := range ops {
+			if op.Code == code {
+				n++
+			}
+		}
+		return n
+	}
+	for _, test := range []struct {
+		name  string
+		ready bool
+		want  int
+	}{
+		{"cold staging quantizes once", false, 1},
+		{"ready staging reuses the Q8 pair", true, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ops := build(test.ready)
+			if got := count(ops, hip.OpQuantQ8_1); got != test.want {
+				t.Fatalf("quantize ops = %d, want %d", got, test.want)
+			}
+			if got := count(ops, hip.OpGemm); got != 1 {
+				t.Fatalf("gemm ops = %d, want 1", got)
+			}
+		})
+	}
+}
+
 func TestQwen4FastPrefillRows(t *testing.T) {
 	fast := &Qwen4Model{opts: Options{PrefillFastNumerics: true}}
 	exact := &Qwen4Model{opts: Options{DisablePrefillDenseMultiRow: true}}
