@@ -423,6 +423,9 @@ diagnosis.
   8:1 head group once the selection truncates.
 - **Hyper-connection inject** is fused into the norm on the fast prefill route
   only; decode keeps the standalone projection.
+- **Direct Q8_0 token tile** stays at 64 except the measured `8192 → 256` HC
+  down cell, which uses 32; the four-tap GDN convolution uses the two-row tile
+  for every 256-aligned conv width on the prepared 128-state path.
 
 ## Decisions and rejected routes
 
@@ -431,6 +434,14 @@ diagnosis.
   rows; its own numeric gate records 0.986-0.996 cosine with a common top-10,
   identical 64-token greedy continuations, and 0.0000% teacher-forced PPL
   drift. The 0.999 criterion is recorded as unmet rather than relaxed.
+- **32-token direct tile for the Q8_0 HC down.** Selected. At 512 rows the
+  `8192 → 256` cell runs 15.66 → 10.50 ms over 79 operations; the interleaved
+  wall is 381.4 → 372.4 ms over six AB/BA pairs. Other narrow cells measured
+  slower with 32 and keep 64.
+- **Four-tap GDN row-pair convolution for every aligned width.** Selected. The
+  qwen4 `8192`-channel cell drops `recurrent_chunk` from 25.43 to 22.13 ms; the
+  interleaved wall is 379.3 → 370.7 ms over three pairs. The kernel keeps the
+  FP32 tap order and is bitwise equal to the scalar convolution.
 - **Hyper-connection inject fused into the decode norm.** Rejected: it moved
   the fourth greedy token at prompt 1055, so decode keeps the standalone
   projection.

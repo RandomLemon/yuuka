@@ -201,7 +201,10 @@ The default, the row cap, and both tiers are measured in
 [docs/benchmarks/qwen4_35b_a3b.md](benchmarks/qwen4_35b_a3b.md). The Q8_0 dense
 weights use the same direct int8 tile as the K-quants. Q8_0 has no generic MMQ
 tile, so the ABI admits only its 128-aligned shapes at 64 or more rows and
-every other Q8_0 shape stays on the FP16 WMMA route.
+every other Q8_0 shape stays on the FP16 WMMA route. The measured
+`8192 → 256` hyper-connection down cell uses a 32-token direct tile, which
+doubles the CTA count at 512 rows; every other measured Q8_0 cell keeps the
+64-token tile.
 The narrow FP32-activation BF16 GEMM tile keeps aligned outputs
 between 8 and 60 channels divisible by four reusing each activation vector
 across four channels. The wave evaluates four rows at a time and preserves the
@@ -353,11 +356,13 @@ sigmoid output gate through the standalone, token, and chunk plan operators.
   runs as a separate row kernel. Without that span the fallback chunk kernel
   computes the same recurrence, and other state sizes use the fused per-column
   kernel.
-  On gfx1151, the prepared sigmoid path with 16 Q/K groups, 48 recurrent
-  heads, 128-wide state, a 10,240-channel input and a four-tap convolution
-  uses a two-row tile from 2 through 512 rows. Each thread reuses three raw
-  inputs and four coefficients for its channel. The tile preserves the
-  FP32 tap order and the same history update kernel, including short chunks.
+  On gfx1151, the prepared sigmoid path with a 128-wide state, a four-tap
+  convolution and a 256-aligned input width uses a two-row tile from 2 through
+  512 rows. Each thread reuses three raw inputs and four coefficients for its
+  channel, and the launch passes the channel count, so the qwen3.6
+  10,240-channel cell and the qwen4 8,192-channel cell share the kernel. The
+  tile preserves the FP32 tap order and the same history update kernel,
+  including short chunks.
 - The chunkwise WY (triangular-inverse) form of the same recurrence is
   implemented and validated, but it is not the selected path.
 
