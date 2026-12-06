@@ -245,11 +245,11 @@ func TestSelectLMHeadPath(t *testing.T) {
 	}
 }
 
-// TestSelectDecodeGemvPathKQuant512 pins the decode matvec route for the
-// 512-output projections of the K-quant weights: the streaming kernel serves
-// them, and every other dtype keeps the per-row block because its measured
-// crossover stays at 1024 outputs.
-func TestSelectDecodeGemvPathKQuant512(t *testing.T) {
+// TestSelectDecodeGemvPath pins the decode matvec route around the 512-output
+// floor: the streaming kernel serves the 512-output dense projections for every
+// dtype, while the 256-output F32 router and the 32/128-output recurrent and
+// indexer projections keep the per-row block.
+func TestSelectDecodeGemvPath(t *testing.T) {
 	cases := []struct {
 		dtype      tensor.DType
 		nIn, nOut  int64
@@ -259,8 +259,12 @@ func TestSelectDecodeGemvPathKQuant512(t *testing.T) {
 		{tensor.Q5_K, 2048, 512, false, DecodeGemvStreaming},
 		{tensor.Q6_K, 2048, 512, false, DecodeGemvStreaming},
 		{tensor.Q4_K, 2048, 511, false, DecodeGemvPerRow},
-		{tensor.Q8_0, 2048, 512, false, DecodeGemvPerRow},
-		{tensor.F16, 2048, 512, false, DecodeGemvPerRow},
+		{tensor.Q8_0, 2048, 512, false, DecodeGemvStreaming},
+		{tensor.F16, 2048, 512, false, DecodeGemvStreaming},
+		{tensor.Q8_0, 2048, 511, false, DecodeGemvPerRow},
+		{tensor.F32, 2048, 256, false, DecodeGemvPerRow},
+		{tensor.F32, 2048, 32, false, DecodeGemvPerRow},
+		{tensor.F32, 2048, 512, false, DecodeGemvStreaming},
 	}
 	for _, c := range cases {
 		got := SelectDecodeGemvPath(c.dtype, c.nIn, c.nOut, c.int8Matvec)

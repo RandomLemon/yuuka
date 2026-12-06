@@ -117,20 +117,24 @@ The decode selector decides the family from dtype, row count, and output width:
 
 1. A shape in the matvec dtype set, with a K width aligned to the block layout
    and a row block of at most 16 rows, uses the **streaming** family at or above
-   the measured output-width crossover.
+   the measured output-width crossover. One-row decode uses a 512-output floor;
+   the 1-16-row prefill tail keeps its own 512-output (K-quant) and 1024-output
+   (other dtypes) crossover.
 2. Inside that family a one-row block with a suitable K width uses the
    **remapped one-row** form; every other row count and K width uses the
    **channel-parallel** form.
 3. Anything else uses the **per-row** matvec. The narrow recurrent projections
-   (the 32-output `beta` and `alpha` shapes) and the MoE router fall here on
-   purpose.
+   (the 32-output `beta` and `alpha` shapes) and the 256-output MoE router fall
+   here on purpose: the streaming kernel cannot fill the device at 32 outputs,
+   and expert selection is sensitive to the reduction order at the router.
 4. The **int8** matvec replaces the FP32 route only when the corresponding
    planner option is set. It stays off by default because the measured route is
    slower end to end; the model report records the comparison.
 
-The output projection uses the same rule, which is what makes the prefill tail
-and the decode tail one contract. The measured crossovers are recorded in the
-model reports.
+The one-row decode sweep measures the streaming form ahead from 256 outputs, so
+the 512 floor is conservative and leaves the router exact. The vocabulary
+output is wide enough for either predicate, so both tails select the streaming
+form there. The measured crossovers are recorded in the model reports.
 
 ### 5.2 Prefill matmul
 

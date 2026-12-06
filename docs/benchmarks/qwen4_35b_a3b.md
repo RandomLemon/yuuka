@@ -545,7 +545,35 @@ experts from 13.78 to 4.66 ms per token (gate/up 8.40 to 2.69, down 5.38 to
 1.97). The experts are now 1.5x the reference's 3.17 ms instead of 4.3x, and the
 remaining decode gap is the narrow `gemv` class (7.06 ms against the reference's
 int8 matvec), the streaming dense matvec (8.93 ms), the hyper-connection
-elementwise path (2.22 ms), and the QSA indexer at 2k context.
+elementwise path (2.22 ms), and the QSA indexer at 2k context. The next
+subsection routes the 512-output part of the narrow class to the streaming
+kernel.
+
+### Narrow decode matvec floor
+
+The one-row decode selector shared the prefill-tail output threshold, which is
+1024 outputs for Q8_0 and F16. The decode sweep measures the streaming form
+ahead from 256 outputs, so one-row decode now uses a 512-output floor while the
+1-16-row prefill tail keeps its 512/1024 crossover. The 256-output F32 router
+and the 32-output recurrent projections stay per-row: expert selection is
+sensitive to the reduction order, and the streaming kernel cannot fill the
+device at 32 outputs.
+
+Measured on the working tree at `34de09e` plus this change, same protocol:
+
+| Context | before tok/s | after tok/s | llama.cpp tok/s | after / llama |
+| --- | --- | --- | --- | --- |
+| 128 | 40.01 | 41.58 | 42.22 | 0.985 |
+| 2048 | 35.66 | 36.99 | 41.46 | 0.892 |
+
+The 512-output attention K/V, indexer query, and shared-expert gate/up now take
+the streaming route; the shared pair is fused with SwiGLU, which removes 80
+operations per token. The per-operation event profile moves `gemv` from 7.06 to
+5.01 ms and `streaming_gemv` from 8.93 to 9.44 ms, and introduces a 0.62 ms
+`gemv_pair` while the separate `silu_mul` disappears. Greedy continuations are
+identical at 128, 2048, and 8192 prompt tokens against the previous route, with
+maximum final-logit differences of 1.4e-4, 4.3e-5, and 5.0e-5; the change is a
+reduction reassociation, not an arithmetic change.
 
 ## Decisions and rejected routes
 
@@ -564,6 +592,12 @@ elementwise path (2.22 ms), and the QSA indexer at 2k context.
   the same typed span decoder, 13.78 to 4.66 ms per token at a 128-token
   context, bitwise equal to the generic route at every tested context. The
   generic arm stays behind `YUUKA_OP_FLAG_MOE_SELECTED_FP32` for measurement.
+- **Decode matvec floor.** Selected: one-row decode uses a 512-output floor
+  separate from the prefill tail's crossover. The 512-output Q8_0/F16 dense
+  projections take the streaming route, while the 256-output F32 router and the
+  32-output recurrent shapes stay per-row. Decode moves from 40.01 to 41.58
+  tok/s at a 128-token context with identical greedy tokens; the maximum final
+  logit drift is 1.4e-4.
 - **Batched GEMV reduction restructure.** Selected: the 256 partials of every
   row are staged together, the three cross-wave levels run once per batch, and
   the remaining levels are the first wave's butterfly. Bitwise equal, and it

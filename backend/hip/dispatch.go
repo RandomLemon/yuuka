@@ -281,18 +281,15 @@ func streamWidthAlignment(dtype tensor.DType) int64 {
 	return 256
 }
 
-// lmHeadMinOutputsFor is the measured crossover below which the per-row GEMV is
-// still the better route. The threshold is shared by the one-row decode matvec
-// and the 1-16-row prefill tail, so it uses the value measured for the
-// multi-row channel-parallel form: at 2560 input values that form wins from 512
-// outputs upward for Q4_K, Q5_K, and Q6_K and from 1536 upward for Q8_0 and F16.
-// The 1024-output cell of Q8_0 and F16 is level with the per-row form and 1536
-// is the measured win, so they keep the higher threshold. After the one-row
-// remap (gemv_row_kernel) the decode sweep measures the streaming route ahead
-// from 256 outputs for every dtype, but the shared predicate cannot use that
-// without a multi-row measurement for the same widths. Sweeps:
-// build/yuuka_prefill_sweep (LMHEAD cells) and
-// build/yuuka_gemv_decode_sweep --threshold.
+// lmHeadMinOutputsFor is the measured crossover of the 1-16-row prefill tail
+// below which the per-row GEMV is still the better route. It uses the value
+// measured for the multi-row channel-parallel form: at 2560 input values that
+// form wins from 512 outputs upward for Q4_K, Q5_K, and Q6_K and from 1536
+// upward for Q8_0 and F16. The 1024-output cell of Q8_0 and F16 is level with
+// the per-row form and 1536 is the measured win, so they keep the higher
+// threshold. One-row decode no longer shares this predicate; see
+// decodeMinOutputs and SelectDecodeGemvPath. Sweeps: build/yuuka_prefill_sweep
+// (LMHEAD cells) and build/yuuka_gemv_decode_sweep --threshold.
 func lmHeadMinOutputsFor(dtype tensor.DType) int64 {
 	switch dtype {
 	case tensor.Q4_K, tensor.Q5_K, tensor.Q6_K:
@@ -354,15 +351,32 @@ func (p DecodeGemvPath) String() string {
 	}
 }
 
+// decodeMinOutputs is the decode matvec crossover measured on the one-row
+// remapped streaming kernel: from 256 outputs upward the streaming mapping is
+// ahead of the per-row GEMV for every dtype. The floor here is 512 so the F32
+// router at 256 outputs keeps the per-row reduction it was gated with; expert
+// selection is sensitive to the last bits, and docs/kernels.md keeps decode
+// routing on the per-row form. The 512-output dense projections (attention K/V,
+// the BF16 indexer query, and the shared-expert gate/up pair) take the
+// streaming route with this floor. See docs/benchmarks/qwen3.5_4b.md for the
+// decode sweep.
+const decodeMinOutputs = 512
+
+// selectStreamingDecode is the decode-only shape predicate. It is separate
+// from SelectLMHeadPath because the prefill tail keeps the multi-row crossover
+// (512 outputs for K-quants, 1024 for the other dtypes) while the one-row
+// decode sweep measures the streaming form ahead from 256 outputs.
+func selectStreamingDecode(dtype tensor.DType, nIn, nOut int64) bool {
+	return nIn > 0 && nOut >= decodeMinOutputs &&
+		nIn%streamWidthAlignment(dtype) == 0 && dtype.HIPSupported()
+}
+
 // SelectDecodeGemvPath returns the measured decode matvec choice for a weight
-// dtype and shape. It shares the output projection's shape predicate: the
-// streaming mapping is bandwidth bound on every shape the decode graph
-// dispatches (measured 93-230 GB/s in step against 25-76 GB/s for the per-row
-// form), and the per-row GEMV stays below the crossover and for the shapes it
-// cannot serve (a K step that is not 512 values, an unsupported dtype, or more
-// than one row). Sharing one predicate keeps the two tails and the layer
-// matvecs from drifting apart; the crossover measurement is in
-// docs/benchmarks/qwen3.5_4b.md.
+// dtype and shape. The streaming mapping is bandwidth bound on every shape the
+// decode graph dispatches (measured 93-230 GB/s in step against 25-76 GB/s for
+// the per-row form), and the per-row GEMV stays below the crossover and for the
+// shapes it cannot serve (a K step that is not a stream width, an unsupported
+// dtype, or more than one row).
 //
 // The FP32 streaming kernel is the selected route for every dtype. The int8
 // route is implemented and reachable through int8Matvec, and it is measured
@@ -377,7 +391,7 @@ func (p DecodeGemvPath) String() string {
 // device: at 32 outputs it runs one block and measures 3.7 GB/s against 9.5.
 // Merging those launches is a launch-count change that is not implemented.
 func SelectDecodeGemvPath(dtype tensor.DType, nIn, nOut int64, int8Matvec bool) DecodeGemvPath {
-	if !SelectLMHeadPath(dtype, 1, nIn, nOut) {
+	if !selectStreamingDecode(dtype, nIn, nOut) {
 		return DecodeGemvPerRow
 	}
 	if int8Matvec && IsInt8DecodeDType(dtype) {
