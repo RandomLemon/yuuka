@@ -681,11 +681,14 @@ tokens with a 1.1e-4 maximum logit delta and 1.2e-5 relative RMS. Tier-1 prefill
 logits remain bitwise equal at 128 and 512 rows, `TestRealQwen4ExpGPUPrefill`
 passes at 1055 and 2060 tokens, and `ctest` is 22/22.
 
-With QSA attention at 1.143 ms for 2048, the remaining 2048-token gap is the
-context-independent weight path: the event profile records 4.68 ms of selected
-experts, 5.0 ms of narrow `gemv`, and 2.2 ms of hyper-connection work. The QSA
-selector grows only after the 2048-key budget is exceeded: it is 0.059 ms at
-2048 and 0.843 ms at 8192.
+At 2048 the event profile puts yuuka's QSA attention at 1.143 ms, down from
+2.658, while the remaining wall-time gap to the reference is 1.41 ms and is now
+split between that kernel and the context-independent weight path. The profile
+records 4.68 ms of selected experts, 5.0 ms of narrow `gemv`, and 2.2 ms of
+hyper-connection work. The reference's flash-attention QSA is still faster at
+2k. Above the selection budget yuuka's selected-key kernel plateaus while the
+reference keeps scanning the longer KV, which is why the 8192-token gap narrows
+to 1.02x even though the selector grows from 0.059 to 0.843 ms.
 
 ## Decisions and rejected routes
 
