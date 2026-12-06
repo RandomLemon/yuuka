@@ -245,10 +245,12 @@ func TestSelectLMHeadPath(t *testing.T) {
 	}
 }
 
-// TestSelectDecodeGemvPath pins the decode matvec route around the 512-output
-// floor: the streaming kernel serves the 512-output dense projections for every
-// dtype, while the 256-output F32 router and the 32/128-output recurrent and
-// indexer projections keep the per-row block.
+// TestSelectDecodeGemvPath pins the decode matvec route around the per-dtype
+// floor: the streaming kernel serves non-F32 projections from 256 outputs and
+// F32 projections from 512 outputs. The 256-output F32 router keeps the per-row
+// block, while the 256-output Q8_0 hyper-connection down projection takes the
+// streaming route. The 32/128-output recurrent and indexer projections stay
+// below the floor.
 func TestSelectDecodeGemvPath(t *testing.T) {
 	cases := []struct {
 		dtype      tensor.DType
@@ -258,10 +260,13 @@ func TestSelectDecodeGemvPath(t *testing.T) {
 	}{
 		{tensor.Q5_K, 2048, 512, false, DecodeGemvStreaming},
 		{tensor.Q6_K, 2048, 512, false, DecodeGemvStreaming},
-		{tensor.Q4_K, 2048, 511, false, DecodeGemvPerRow},
+		{tensor.Q4_K, 2048, 511, false, DecodeGemvStreaming},
 		{tensor.Q8_0, 2048, 512, false, DecodeGemvStreaming},
 		{tensor.F16, 2048, 512, false, DecodeGemvStreaming},
-		{tensor.Q8_0, 2048, 511, false, DecodeGemvPerRow},
+		{tensor.Q8_0, 2048, 511, false, DecodeGemvStreaming},
+		{tensor.Q8_0, 2048, 256, false, DecodeGemvStreaming},
+		{tensor.F16, 2048, 256, false, DecodeGemvStreaming},
+		{tensor.Q8_0, 2048, 255, false, DecodeGemvPerRow},
 		{tensor.F32, 2048, 256, false, DecodeGemvPerRow},
 		{tensor.F32, 2048, 32, false, DecodeGemvPerRow},
 		{tensor.F32, 2048, 512, false, DecodeGemvStreaming},
@@ -270,6 +275,26 @@ func TestSelectDecodeGemvPath(t *testing.T) {
 		got := SelectDecodeGemvPath(c.dtype, c.nIn, c.nOut, c.int8Matvec)
 		if got != c.want {
 			t.Errorf("%v nIn=%d nOut=%d: got %v want %v", c.dtype, c.nIn, c.nOut,
+				got, c.want)
+		}
+	}
+	// The exact prefill route keeps the old 512-output floor for every dtype so
+	// its final decode step stays bitwise reproducible.
+	exactCases := []struct {
+		dtype     tensor.DType
+		nIn, nOut int64
+		want      DecodeGemvPath
+	}{
+		{tensor.Q8_0, 2048, 256, DecodeGemvPerRow},
+		{tensor.F16, 2048, 256, DecodeGemvPerRow},
+		{tensor.Q4_K, 2048, 511, DecodeGemvPerRow},
+		{tensor.Q8_0, 2048, 512, DecodeGemvStreaming},
+		{tensor.F32, 2048, 512, DecodeGemvStreaming},
+	}
+	for _, c := range exactCases {
+		got := SelectDecodeGemvExactPath(c.dtype, c.nIn, c.nOut, false)
+		if got != c.want {
+			t.Errorf("exact %v nIn=%d nOut=%d: got %v want %v", c.dtype, c.nIn, c.nOut,
 				got, c.want)
 		}
 	}

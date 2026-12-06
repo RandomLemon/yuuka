@@ -577,6 +577,38 @@ identical at 128, 2048, and 8192 prompt tokens against the previous route, with
 maximum final-logit differences of 1.4e-4, 4.3e-5, and 5.0e-5; the change is a
 reduction reassociation, not an arithmetic change.
 
+### 256-output hyper-connection down floor
+
+The 512-output one-row floor in the previous subsection kept the Q8_0
+hyper-connection down projection (8192→256, two per layer) on the per-row block.
+At 80 projections per token that is about 178 MiB of packed weights, and the
+event-profile `gemv` class that carries them measures 5.01 ms. The decode sweep
+already measures the streaming form ahead of the per-row GEMV from 256 outputs
+for every dtype; only the F32 router needs the 512 floor because expert
+selection is sensitive to the last bits of its reduction. Lower the one-row
+floor to 256 for the non-F32 dtypes and keep F32 at 512.
+
+Measured on the working tree at `f93ae6a` plus this change, F16 KV, one
+request, 128-token continuations; three warmups and five repetitions at 128 and
+2048, two warmups and three greedy repetitions at 8192:
+
+| Context | before tok/s | after tok/s | llama.cpp tok/s | after / llama |
+| --- | ---: | ---: | ---: | ---: |
+| 128 | 41.78 | 43.84 | 42.09 | 1.042 |
+| 2048 | 39.09 | 40.85 | 41.37 | 0.988 |
+| 8192 | 38.42 | 40.11 | 39.13 | 1.025 |
+
+The event profile moves `gemv` from 5.01 to 2.64 ms and `streaming_gemv` from
+9.44 to 10.76 ms; the per-row F32 router remains inside the 2.64 ms `gemv`
+class. The reassociation changes the final logits by at most 3.3e-5, 5.7e-6, and
+2.5e-5 after four decode steps at 128, 2048, and 8192, the 128-token greedy
+continuations are identical at all three, and `TestRealQwen4ExpGPUDecode`
+keeps 16/16 CPU-oracle tokens with a 1.1e-4 maximum logit delta and 1.3e-5
+relative RMS. Tier-1 prefill logits remain bitwise equal at 128 and 512 rows:
+the exact route keeps the 512-output floor for its final decode step, so the
+lower floor is confined to the default and fast routes.
+`TestRealQwen4ExpGPUPrefill` passes at 1055 and 2060 tokens.
+
 ### Hyper-connection injection fused into the norm
 
 The checkpoint stores the HC inject matrices as Q8_0, so the fused norm path
@@ -713,6 +745,16 @@ to 1.02x even though the selector grows from 0.059 to 0.843 ms.
   32-output recurrent shapes stay per-row. Decode moves from 40.01 to 41.58
   tok/s at a 128-token context with identical greedy tokens; the maximum final
   logit drift is 1.4e-4.
+- **256-output non-F32 decode floor.** Selected: lower the one-row streaming
+  floor to 256 outputs for the non-F32 dtypes, keeping the F32 router at 512.
+  The 256-output Q8_0 hyper-connection down projection takes streaming; decode
+  moves from 41.78 to 43.84 tok/s at 128 (1.04x llama.cpp), 39.09 to 40.85 at
+  2048, and 38.42 to 40.11 at 8192. Logits shift by at most 3.3e-5 with
+  identical 128-token greedy continuations, and the CPU-oracle decode gate
+  keeps 16/16 tokens. The exact prefill route keeps the 512-output floor for its
+  final decode step, so tier-1 last-row logits remain bitwise equal. Rejected:
+  moving the F32 router too, because expert selection is sensitive to its
+  reduction order.
 - **QSA decode key tile and split count.** Selected: stage sixteen keys per LDS
   round and merge sixteen split-key partials. At 2048 decode moves from 36.96 to
   39.09 tok/s (1.06x llama.cpp) and QSA attention from 2.658 to 1.143 ms; at

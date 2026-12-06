@@ -21,7 +21,14 @@ func (m *Qwen4Model) addDecodeMatvecAt(p *hip.Plan, name string, x *hip.Buffer, 
 		return fmt.Errorf("gpu: missing qwen4exp device weight %q", name)
 	}
 	var err error
-	if !m.opts.ForceDecodeGemv && hip.SelectDecodeGemvPath(w.dtype, nIn, nOut, false) == hip.DecodeGemvStreaming {
+	// The exact prefill route ends with a decode step for the last row, so its
+	// final logits need the pre-change 512-output floor to stay bitwise
+	// reproducible. The fast/default route takes the lower non-F32 floor.
+	selectPath := hip.SelectDecodeGemvPath
+	if !m.opts.PrefillFastNumerics {
+		selectPath = hip.SelectDecodeGemvExactPath
+	}
+	if !m.opts.ForceDecodeGemv && selectPath(w.dtype, nIn, nOut, false) == hip.DecodeGemvStreaming {
 		err = p.AddLMHeadAt(w.buf, 0, x, xOff, out, outOff, nIn, nOut, 1, w.dtype)
 	} else {
 		err = p.AddGemvAt(w.buf, 0, x, xOff, out, outOff, nIn, nOut, w.dtype)

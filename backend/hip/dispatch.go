@@ -351,24 +351,51 @@ func (p DecodeGemvPath) String() string {
 	}
 }
 
-// decodeMinOutputs is the decode matvec crossover measured on the one-row
-// remapped streaming kernel: from 256 outputs upward the streaming mapping is
-// ahead of the per-row GEMV for every dtype. The floor here is 512 so the F32
-// router at 256 outputs keeps the per-row reduction it was gated with; expert
-// selection is sensitive to the last bits, and docs/kernels.md keeps decode
-// routing on the per-row form. The 512-output dense projections (attention K/V,
+// decodeMinOutputs is the F32 decode matvec floor. The one-row streaming
+// mapping is ahead of the per-row GEMV from 256 outputs for every dtype, but
+// the F32 router at 256 outputs keeps the per-row reduction it was gated with:
+// expert selection is sensitive to the last bits. decodeNarrowMinOutputs is the
+// floor for the other dtypes. The 512-output dense projections (attention K/V,
 // the BF16 indexer query, and the shared-expert gate/up pair) take the
 // streaming route with this floor. See docs/benchmarks/qwen3.5_4b.md for the
 // decode sweep.
 const decodeMinOutputs = 512
 
+// decodeNarrowMinOutputs is the measured crossover for the non-F32 decode
+// projections: the one-row streaming mapping is ahead of the per-row GEMV from
+// 256 outputs upward. The 256-output Q8_0 hyper-connection down projection is
+// the shape this floor serves; the F32 router above stays at 512.
+const decodeNarrowMinOutputs = 256
+
 // selectStreamingDecode is the decode-only shape predicate. It is separate
 // from SelectLMHeadPath because the prefill tail keeps the multi-row crossover
 // (512 outputs for K-quants, 1024 for the other dtypes) while the one-row
-// decode sweep measures the streaming form ahead from 256 outputs.
+// decode sweep measures the streaming form ahead from 256 outputs. The F32
+// router keeps the 512 floor because expert selection is sensitive to the last
+// bits of its reduction; the 256-output Q8_0 hyper-connection down projection
+// takes the streaming route.
 func selectStreamingDecode(dtype tensor.DType, nIn, nOut int64) bool {
-	return nIn > 0 && nOut >= decodeMinOutputs &&
+	floor := int64(decodeMinOutputs)
+	if dtype != tensor.F32 {
+		floor = decodeNarrowMinOutputs
+	}
+	return nIn > 0 && nOut >= floor &&
 		nIn%streamWidthAlignment(dtype) == 0 && dtype.HIPSupported()
+}
+
+// SelectDecodeGemvExactPath is the pre-change one-row route used by the exact
+// qwen4exp prefill route for its final decode step. It keeps the 512-output
+// floor for every dtype so the exact route stays bitwise reproducible; the
+// default decode route uses the lower non-F32 floor.
+func SelectDecodeGemvExactPath(dtype tensor.DType, nIn, nOut int64, int8Matvec bool) DecodeGemvPath {
+	if nIn <= 0 || nOut < decodeMinOutputs ||
+		nIn%streamWidthAlignment(dtype) != 0 || !dtype.HIPSupported() {
+		return DecodeGemvPerRow
+	}
+	if int8Matvec && IsInt8DecodeDType(dtype) {
+		return DecodeGemvInt8
+	}
+	return DecodeGemvStreaming
 }
 
 // SelectDecodeGemvPath returns the measured decode matvec choice for a weight
