@@ -899,6 +899,7 @@ func BenchmarkRealQwen4GPUMTP(b *testing.B) {
 	r, err := NewQwen4RuntimeWithOptions(reader, model, promptLen+gen+64, Options{
 		PrefillChunk:      512,
 		MoEVerifySelected: os.Getenv("YUUKA_QWEN4_MOE_VERIFY_SELECTED") == "1",
+		MTPAdaptiveDepth:  os.Getenv("YUUKA_QWEN4_MTP_ADAPTIVE") == "1",
 	})
 	require(err)
 	defer func() { require(r.Close()) }()

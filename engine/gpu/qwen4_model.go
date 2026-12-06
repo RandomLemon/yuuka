@@ -676,6 +676,18 @@ func (m *Qwen4Model) SetMoEVerifySelected(enabled bool) error {
 	return nil
 }
 
+// SetMTPAdaptiveDepth toggles the acceptance-adaptive draft length for
+// subsequent MTP decodes. It does not invalidate cached prefill plans.
+func (m *Qwen4Model) SetMTPAdaptiveDepth(enabled bool) error {
+	m.stepMu.Lock()
+	defer m.stepMu.Unlock()
+	if m.closed {
+		return fmt.Errorf("gpu: qwen4exp model is closed")
+	}
+	m.opts.MTPAdaptiveDepth = enabled
+	return nil
+}
+
 // Allocator returns the allocator shared by the model's KV and indexer pools.
 func (m *Qwen4Model) Allocator() *memory.Allocator { return m.alloc }
 

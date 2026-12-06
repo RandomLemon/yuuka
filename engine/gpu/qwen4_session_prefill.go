@@ -24,14 +24,12 @@ type qwen4PLEGatherScratch struct {
 
 func (s *Qwen4Session) closePrefillPlans() error {
 	var err error
-	for _, plans := range []map[int]*hip.Plan{s.prefillPlans, s.prefillPlansAlt} {
+	for _, plans := range []map[int]*hip.Plan{s.prefillPlans, s.prefillPlansAlt, s.logitsPlans} {
 		for _, plan := range plans {
 			err = errors.Join(err, plan.Close())
 		}
 	}
-	s.prefillPlans, s.prefillPlansAlt = nil, nil
-	err = errors.Join(err, s.logitsPlan.Close())
-	s.logitsPlan, s.logitsRows = nil, 0
+	s.prefillPlans, s.prefillPlansAlt, s.logitsPlans = nil, nil, nil
 	return err
 }
 
@@ -47,8 +45,22 @@ func (s *Qwen4Session) syncPrefillPlans() error {
 // the alternate token and PLE buffers so a chunk can be staged while the other
 // slot runs.
 func (s *Qwen4Session) prefillPlan(n int, mode prefillOutput, slot int) (*hip.Plan, error) {
-	if mode == prefillAllLogits && n == s.logitsRows {
-		return s.logitsPlan, nil
+	if mode == prefillAllLogits {
+		// The all-logits plan is cached per row count: the speculative verify
+		// varies its row block with the chosen draft depth, and rebuilding the
+		// large plan on every depth change dominated the cycle.
+		if p := s.logitsPlans[n]; p != nil {
+			return p, nil
+		}
+		p, err := s.model.buildPrefillPlan(s, n, mode, slot)
+		if err != nil {
+			return nil, fmt.Errorf("gpu: build qwen4exp all-logits plan for %d rows: %w", n, err)
+		}
+		if s.logitsPlans == nil {
+			s.logitsPlans = make(map[int]*hip.Plan)
+		}
+		s.logitsPlans[n] = p
+		return p, nil
 	}
 	plans := s.prefillPlans
 	if slot == 1 {
@@ -61,22 +73,15 @@ func (s *Qwen4Session) prefillPlan(n int, mode prefillOutput, slot int) (*hip.Pl
 	if err != nil {
 		return nil, fmt.Errorf("gpu: build qwen4exp prefill plan for %d rows: %w", n, err)
 	}
-	if mode == prefillAllLogits {
-		if err := s.logitsPlan.Close(); err != nil {
-			return nil, errors.Join(err, p.Close())
+	if plans == nil {
+		plans = make(map[int]*hip.Plan)
+		if slot == 1 {
+			s.prefillPlansAlt = plans
+		} else {
+			s.prefillPlans = plans
 		}
-		s.logitsPlan, s.logitsRows = p, n
-	} else {
-		if plans == nil {
-			plans = make(map[int]*hip.Plan)
-			if slot == 1 {
-				s.prefillPlansAlt = plans
-			} else {
-				s.prefillPlans = plans
-			}
-		}
-		plans[n] = p
 	}
+	plans[n] = p
 	return p, nil
 }
 

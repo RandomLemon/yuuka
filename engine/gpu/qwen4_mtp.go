@@ -367,8 +367,15 @@ func (s *Qwen4Session) mtpDecodeLocked(logits []float32, n, maxDraft int) ([]int
 		return nil, 0, 0, err
 	}
 	anchor := argmaxFloat32(logits)
+	adaptive := m.opts.MTPAdaptiveDepth && maxDraft > 1
+	depthCtl := newQwen4MTPDepth(maxDraft, s.position)
 	for len(out) < n {
-		limit := min(maxDraft, n-len(out))
+		remaining := n - len(out)
+		limit := min(maxDraft, remaining)
+		if adaptive {
+			limit = depthCtl.choose(remaining)
+		}
+		depthChosen := depthCtl.depth
 		ts := time.Now()
 		firstToken, err := s.mtpStepDraftTokenLocked(s.mtpLastToken, s.mtpPos, s.mtpPendingDev, 0)
 		if err != nil {
@@ -494,6 +501,11 @@ func (s *Qwen4Session) mtpDecodeLocked(logits []float32, n, maxDraft int) ([]int
 		drafted += len(drafts)
 		accepted += a
 		anchor = nextAnchor
+		if adaptive {
+			// A chain clipped by the remaining budget does not say whether the
+			// next depth pays; only a full, depth-limited chain grows.
+			depthCtl.observe(a, len(drafts), len(drafts) == limit && limit < depthChosen)
+		}
 	}
 	if err := errors.Join(
 		m.device.DownloadFloats(s.mtpPending, s.mtpPendingDev),

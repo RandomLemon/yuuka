@@ -219,6 +219,12 @@ type Options struct {
 	// can be measured on identical plan inputs; the measured default is chosen
 	// in docs/benchmarks/qwen4_35b_a3b.md.
 	MoEVerifySelected bool
+	// MTPAdaptiveDepth lets the qwen4exp MTP loop choose the draft length from
+	// observed acceptance instead of always using the full maxDraft. It grows
+	// only after fully accepted chains and backs off to the accepted count on a
+	// rejection, so predictable text uses a deeper chain while a context that
+	// rejects the extra draft falls back. maxDraft remains the upper bound.
+	MTPAdaptiveDepth bool
 }
 
 const (

@@ -119,6 +119,11 @@ func (r *Qwen4Runtime) SetMoEVerifySelected(enabled bool) error {
 	return r.model.SetMoEVerifySelected(enabled)
 }
 
+// SetMTPAdaptiveDepth toggles the acceptance-adaptive MTP draft length.
+func (r *Qwen4Runtime) SetMTPAdaptiveDepth(enabled bool) error {
+	return r.model.SetMTPAdaptiveDepth(enabled)
+}
+
 // DeviceArchitecture returns the device's architecture name.
 func (r *Qwen4Runtime) DeviceArchitecture() string { return r.model.DeviceArchitecture() }
 

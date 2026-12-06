@@ -60,9 +60,8 @@ type Qwen4Session struct {
 	mtpLastToken             int32
 	prefillPlans             map[int]*hip.Plan
 	prefillPlansAlt          map[int]*hip.Plan
+	logitsPlans              map[int]*hip.Plan
 	prefillGen               uint64
-	logitsPlan               *hip.Plan
-	logitsRows               int
 	graph                    *hip.Graph
 	graphTried, graphEnabled bool
 	graphMin, decodeSteps    int

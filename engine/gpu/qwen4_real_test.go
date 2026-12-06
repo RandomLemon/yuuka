@@ -869,4 +869,28 @@ func TestRealQwen4MTPMatchesGreedy(t *testing.T) {
 				float64(decode.Microseconds())/1000, tps)
 		}
 	}
+
+	// Adaptive depth grows to 4 on predictable text and backs off otherwise.
+	if err := r.SetMoEVerifySelected(false); err != nil {
+		t.Fatalf("reset verify route: %v", err)
+	}
+	if err := r.SetMTPAdaptiveDepth(true); err != nil {
+		t.Fatalf("enable adaptive depth: %v", err)
+	}
+	out, drafted, accepted, prefill, decode, err := r.session.MTPDecodeTimed(tokens, gen, 4)
+	qwen4OK(t, err)
+	if len(out) != gen {
+		t.Fatalf("adaptive emitted %d tokens, want %d", len(out), gen)
+	}
+	for i := range plain {
+		if out[i] != plain[i] {
+			t.Fatalf("adaptive token %d: MTP %d, greedy %d", i, out[i], plain[i])
+		}
+	}
+	if accepted == 0 {
+		t.Fatal("adaptive accepted no drafts")
+	}
+	t.Logf("adaptive maxDraft=4: %d/%d tokens match greedy, drafted=%d accepted=%d prefill=%.1fms decode=%.1fms tok/s=%.2f",
+		gen, gen, drafted, accepted, float64(prefill.Microseconds())/1000,
+		float64(decode.Microseconds())/1000, float64(gen)/decode.Seconds())
 }
