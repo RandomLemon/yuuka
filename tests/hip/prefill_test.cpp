@@ -3248,6 +3248,10 @@ int main(int argc, char ** argv) {
                            "mmq Q8_0 attn qkv gate", 2048, 12288, 512, q8_rng) && ok;
         ok = test_gemm_mmq(device, stream, event, YUUKA_DTYPE_Q8_0,
                            "mmq Q8_0 shared gate", 2048, 512, 512, q8_rng) && ok;
+        // The 8192->256 cell is the hyper-connection down projection and takes
+        // the measured 32-token direct tile.
+        ok = test_gemm_mmq(device, stream, event, YUUKA_DTYPE_Q8_0,
+                           "mmq Q8_0 hc down", 8192, 256, 512, q8_rng) && ok;
         for (int64_t rows : {73, 129}) {
             ok = test_gemm_mmq(device, stream, event, YUUKA_DTYPE_Q8_0,
                                "mmq Q8_0 masked rows", 2048, 512, rows, q8_rng) && ok;
