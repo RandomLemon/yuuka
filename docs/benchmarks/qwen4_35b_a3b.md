@@ -123,9 +123,9 @@ autoregressive greedy decode without speculation.
 
 | Context | yuuka plain | yuuka MTP | llama.cpp plain | llama.cpp MTP | llama MTP / yuuka MTP |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 128 | 43.06 | 35.2 | 40.23 | 74.42 | 2.11x |
-| 512 | 42.77 | 39.4 | 36.81 | 67.44 | 1.71x |
-| 2048 | 40.22 | 28.9 | 36.67 | 66.02 | 2.28x |
+| 128 | 43.06 | 37.6 | 40.23 | 74.42 | 1.98x |
+| 512 | 42.77 | 43.1 | 36.81 | 67.44 | 1.56x |
+| 2048 | 40.22 | 30.1 | 36.67 | 66.02 | 2.19x |
 
 Draft acceptance is 72.8% at 128, 92.4% at 512, and 85.3% at 2048, close to the
 reference. yuuka's loop is nevertheless slower than its own plain decode: the
@@ -135,15 +135,17 @@ draft steps add about 6 ms per token. Reusing the first draft step's KV in the
 rebuild removed one redundant draft step per block and lifted the 128-token
 cell from 32.0 to 33.7 tok/s, and sizing the LM head register tile to the actual
 verify row block (two, four, or eight rows instead of always sixteen) cut the
-output head from 18.9 to 16.3 ms and lifted the cells a further ~4%, to 35.2,
-39.4, and 28.9 tok/s. At 128 tokens, draft depths 2, 3, and 4 all land near
+output head from 18.9 to 16.3 ms and lifted the cells a further ~4% to 35.2 and
+39.4 tok/s, and a multi-activation-row gemv-row head then cut it to 11.8 ms and
+reached 37.6, 43.1, and 30.1 tok/s. The 512-token cell now matches plain
+decode. At 128 tokens, draft depths 2, 3, and 4 all land near
 35 tok/s while depth 1 drops to about 29 tok/s, so the verify cost scales with
 the number of rows instead of amortizing.
 
 Per-operation profiling of a three-row verify puts the output LM head at about
-16 ms (32%), the dense batched GEMVs at about 12 ms (24%), and the routed
-experts at about 14.5 ms (28%). The LM head tile is latency-bound at small row
-counts, so a latency-hiding small-row output head is the next kernel target.
+11.8 ms (26%), the dense batched GEMVs at about 12.3 ms (27%), and the routed
+experts at about 14.6 ms (32%). The small-row LM head now reuses each decoded
+weight span across the verify rows; the routed experts are the next target.
 
 The router assignment explains most of that scaling. A 3-row verify batch has a
 mean expert union of 0.635 of its 24 row-expert slots, about 15 distinct experts

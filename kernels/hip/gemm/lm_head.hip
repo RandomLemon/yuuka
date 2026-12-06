@@ -284,6 +284,70 @@ void launch_lm_head_rows(float * out, const float * x, const uint8_t * w,
         out, x, w, res, n_in, n_out, rows, row_bytes);
 }
 
+// gemv_row_multi_kernel walks one warp per output row and reuses the decoded
+// weight span across kM activation rows. It keeps the gemv_row mapping: no
+// shared staging, no barrier inside K, and enough blocks to cover DRAM latency.
+// A verify batch of two to five rows therefore reaches the single-row weight
+// bandwidth instead of the latency-bound multi-row tile.
+template <uint32_t DType, int kM>
+__global__ void gemv_row_multi_kernel(float * out, const float * x, const uint8_t * w,
+                                      int64_t n_in, int64_t n_out, int64_t row_bytes) {
+    constexpr int kRowWarps = 4;
+    constexpr int kSpanValues = 16;
+    constexpr int kStepValues = 32 * kSpanValues;
+    const int lane = threadIdx.x & 31;
+    const int warp = threadIdx.x >> 5;
+    const int64_t row = static_cast<int64_t>(blockIdx.x) * kRowWarps + warp;
+    if (row >= n_out) {
+        return;
+    }
+    const int64_t steps = n_in / kStepValues;
+    const uint8_t * wrow = w + row * row_bytes;
+    float acc[kM];
+    #pragma unroll
+    for (int m = 0; m < kM; ++m) {
+        acc[m] = 0.0f;
+    }
+    for (int64_t step = 0; step < steps; ++step) {
+        const int64_t k = step * kStepValues + lane * kSpanValues;
+        float wv[kSpanValues];
+        decode_span16<DType>(wrow, k, wv);
+        #pragma unroll
+        for (int m = 0; m < kM; ++m) {
+            float xv[kSpanValues];
+            #pragma unroll
+            for (int i = 0; i < kSpanValues / 4; ++i) {
+                const float4 v = __ldg(reinterpret_cast<const float4 *>(x + static_cast<int64_t>(m) * n_in + k + 4 * i));
+                xv[4 * i + 0] = v.x;
+                xv[4 * i + 1] = v.y;
+                xv[4 * i + 2] = v.z;
+                xv[4 * i + 3] = v.w;
+            }
+            #pragma unroll
+            for (int i = 0; i < kSpanValues; ++i) {
+                acc[m] = fmaf(wv[i], xv[i], acc[m]);
+            }
+        }
+    }
+    #pragma unroll
+    for (int m = 0; m < kM; ++m) {
+        const float total = warp_reduce_sum(acc[m]);
+        if (lane == 0) {
+            out[static_cast<int64_t>(m) * n_out + row] = total;
+        }
+    }
+}
+
+template <uint32_t DType, int kM>
+void launch_gemv_row_multi(float * out, const float * x, const uint8_t * w,
+                           int64_t n_in, int64_t n_out, int64_t row_bytes,
+                           hipStream_t stream) {
+    constexpr int kRowWarps = 4;
+    const unsigned blocks = static_cast<unsigned>((n_out + kRowWarps - 1) / kRowWarps);
+    gemv_row_multi_kernel<DType, kM><<<blocks, 32 * kRowWarps, 0, stream>>>(
+        out, x, w, n_in, n_out, row_bytes);
+}
+
 template <uint32_t DType>
 void launch_lm_head_tile(float * out, const float * x, const uint8_t * w,
                          const float * res, int64_t n_in, int64_t n_out, int64_t rows,
@@ -296,6 +360,26 @@ void launch_lm_head_tile(float * out, const float * x, const uint8_t * w,
         lm_head_kernel<DType, 1, kChans><<<blocks, kThreads, shared, stream>>>(
             out, x, w, res, n_in, n_out, rows, row_bytes);
         return;
+    }
+    // A small verify batch reuses each weight span across its activation rows
+    // with the gemv_row mapping, which is much faster than the multi-row tile.
+    if (res == nullptr && yuuka::gemv_row_available(DType, static_cast<uint64_t>(n_in))) {
+        switch (rows) {
+            case 2:
+                launch_gemv_row_multi<DType, 2>(out, x, w, n_in, n_out, row_bytes, stream);
+                return;
+            case 3:
+                launch_gemv_row_multi<DType, 3>(out, x, w, n_in, n_out, row_bytes, stream);
+                return;
+            case 4:
+                launch_gemv_row_multi<DType, 4>(out, x, w, n_in, n_out, row_bytes, stream);
+                return;
+            case 5:
+                launch_gemv_row_multi<DType, 5>(out, x, w, n_in, n_out, row_bytes, stream);
+                return;
+            default:
+                break;
+        }
     }
     // Size the register accumulator to the actual row block: the 16-row
     // instantiation uses 127 VGPRs and is far slower than a small-row one on a
