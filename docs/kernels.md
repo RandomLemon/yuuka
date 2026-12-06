@@ -495,9 +495,11 @@ on gfx1151 stage XOR-swizzled queries and keys in LDS. Other supported
 targets use the staged rocWMMA path.
 A chunk whose last row is the first to evict keeps the scalar route, and so
 does any shape outside those two groups. The scalar QSA kernel tiles keys but
-not query rows, so every row re-reads its selected window: Qwen4 at a
-4096-token prompt measured 234.6 ms per chunk on it against 31.0 ms on the
-8:1 sparse path.
+not query rows, so every row re-reads its selected window: before the
+sixteen-key tile, Qwen4 at a 4096-token prompt measured 234.6 ms per chunk on
+it against 31.0 ms on the 8:1 sparse path. The scalar route now stages sixteen
+keys per shared-memory round; the per-key online-softmax update order does not
+depend on the tile width.
 
 The PLE gate and QSA indexer scores preserve ordered FP32 dot products.
 Cancellation can change the sign of the PLE clamp or move a block across the
@@ -505,7 +507,7 @@ QSA selection cutoff.
 
 All PLE operations support graph replay. QSA replay is limited to one row and
 reads the device position from the graph parameters. Single-row QSA attention
-can also merge eight split-key softmax partials. The aligned F16 scalar
+can also merge sixteen split-key softmax partials. The aligned F16 scalar
 path reads packed groups of four values while retaining its scalar dot and
 softmax arithmetic.
 

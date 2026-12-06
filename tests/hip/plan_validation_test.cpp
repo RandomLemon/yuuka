@@ -27,8 +27,14 @@ yuuka_op make_op(uint32_t code, yuuka_buffer * buf) {
 }
 
 bool test_qsa_split_span(yuuka_device * device, yuuka_plan * plan) {
+    // The split scratch holds one accumulator, maximum, and normalizer per
+    // split and head. Derive its size from the ABI constant so the exact-fit
+    // case tracks YUUKA_QSA_DECODE_SPLITS.
+    constexpr uint64_t scratch_offset = 128;
+    constexpr uint64_t scratch_bytes =
+        uint64_t(YUUKA_QSA_DECODE_SPLITS) * 1 * (2 + 2) * sizeof(float);
     yuuka_buffer * arena = nullptr;
-    if (yuuka_buffer_alloc(device, 256, &arena) != YUUKA_OK) {
+    if (yuuka_buffer_alloc(device, scratch_offset + scratch_bytes, &arena) != YUUKA_OK) {
         std::fprintf(stderr, "QSA validation setup: %s\n", yuuka_last_error());
         return false;
     }
@@ -40,7 +46,7 @@ bool test_qsa_split_span(yuuka_device * device, yuuka_plan * plan) {
     op.off[3] = 80;
     op.off[4] = 88;
     op.off[5] = 92;
-    op.off[6] = 128;
+    op.off[6] = scratch_offset;
     op.n[0] = op.n[1] = op.n[4] = op.n[5] = 1;
     op.n[2] = op.n[3] = 2;
     op.u[0] = op.u[1] = 4;

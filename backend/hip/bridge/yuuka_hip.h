@@ -14,7 +14,7 @@ extern "C" {
 #define YUUKA_GATE_SILU 0u
 #define YUUKA_GATE_SIGMOID 1u
 
-#define YUUKA_QSA_DECODE_SPLITS 8u
+#define YUUKA_QSA_DECODE_SPLITS 16u
 
 #if defined(_WIN32)
 #define YUUKA_API __declspec(dllexport)

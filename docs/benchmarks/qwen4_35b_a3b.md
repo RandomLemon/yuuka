@@ -641,6 +641,52 @@ from 2771 to 1562 operations). Tier-1 logits remain bitwise equal at 128 and
 512 rows, `TestRealQwen4ExpGPUPrefill` passes, and the fast-numerics gate
 records 0.986-0.996 cosine with the full top-10 and greedy parity.
 
+### QSA decode key tile and split count
+
+The single-row QSA route is the scalar selected-block kernel: one query row per
+block, two KV heads, and split-key partials. At a 2048-token context the
+selection budget covers all 2048 visible keys, so the ten QSA layers read about
+40 MiB per token. Before this change the kernel staged four keys per LDS round
+and split the key range eight ways: 16 workgroups, 64 rounds of two barriers
+per layer, and 2.658 ms of device time at 2048. The selected configuration
+stages sixteen keys and uses sixteen splits: 32 workgroups and eight rounds per
+layer.
+
+Two staging changes were measured on the working tree at `b5de1f1`, F16 KV, one
+request, 128-token continuations, and the matched llama.cpp driver. The 128- and
+2048-token cells use fixed token IDs with three warmups and five repetitions;
+the 8192-token cell uses greedy continuation with two warmups and three
+repetitions because the token file ends at 8192. Medians:
+
+| Configuration | 128 tok/s | 2048 tok/s | 8192 tok/s | QSA 2048 ms |
+| --- | ---: | ---: | ---: | ---: |
+| four-key tile, 8 splits (before) | 41.59 | 36.96 | 36.29 | 2.658 |
+| sixteen-key tile, 8 splits | 41.69 | 37.71 | 37.02 | 2.119 |
+| sixteen-key tile, 16 splits | 41.78 | 39.09 | 38.42 | 1.143 |
+| llama.cpp | 42.09 | 41.37 | 39.13 | - |
+
+The 2048-token gap narrows from 1.12x to 1.06x and the 8192-token gap from
+1.08x to 1.02x; the 128-token cell was already at 1.01x and stays there.
+Thirty-two splits were also measured: 38.97 tok/s at 2048 and 38.24 at 8192, so
+the extra partials cost more than the added workgroups return and sixteen
+stays.
+
+The wider tile keeps every key's online-softmax update in the same order, so
+four decode steps after 128, 2048, and 8192 prompt tokens are bitwise equal to
+the four-key route. The split count changes the partial-softmax association:
+against the before route, the maximum absolute final-logit deltas are 3.8e-5,
+8.0e-6, and 4.8e-6 at those contexts, the 128-token greedy continuations are
+identical in all three, and `TestRealQwen4ExpGPUDecode` keeps 16/16 CPU-oracle
+tokens with a 1.1e-4 maximum logit delta and 1.2e-5 relative RMS. Tier-1 prefill
+logits remain bitwise equal at 128 and 512 rows, `TestRealQwen4ExpGPUPrefill`
+passes at 1055 and 2060 tokens, and `ctest` is 22/22.
+
+With QSA attention at 1.143 ms for 2048, the remaining 2048-token gap is the
+context-independent weight path: the event profile records 4.68 ms of selected
+experts, 5.0 ms of narrow `gemv`, and 2.2 ms of hyper-connection work. The QSA
+selector grows only after the 2048-key budget is exceeded: it is 0.059 ms at
+2048 and 0.843 ms at 8192.
+
 ## Decisions and rejected routes
 
 - **Weight-staged form with a shared-memory span and one channel per wave.**
@@ -664,6 +710,14 @@ records 0.986-0.996 cosine with the full top-10 and greedy parity.
   32-output recurrent shapes stay per-row. Decode moves from 40.01 to 41.58
   tok/s at a 128-token context with identical greedy tokens; the maximum final
   logit drift is 1.4e-4.
+- **QSA decode key tile and split count.** Selected: stage sixteen keys per LDS
+  round and merge sixteen split-key partials. At 2048 decode moves from 36.96 to
+  39.09 tok/s (1.06x llama.cpp) and QSA attention from 2.658 to 1.143 ms; at
+  8192 decode moves from 36.29 to 38.42 (1.02x). The wider tile preserves the
+  per-key order and is bitwise equal after four decode steps; the split change
+  shifts final logits by at most 3.8e-5 with identical 128-token greedy
+  continuations at 128, 2048, and 8192, and the CPU-oracle decode gate keeps
+  16/16 tokens. Thirty-two splits measure 38.97 and 38.24, so sixteen is kept.
 - **Hyper-connection injection fused into the norm for Q8_0 weights.**
   Selected on the fast prefill route only: the 512-row device time falls from
   489.7 to 461.3 ms and the fast-route 0.999 cosine gate stays unmet
