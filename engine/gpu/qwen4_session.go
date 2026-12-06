@@ -425,6 +425,29 @@ func (s *Qwen4Session) MTPStep(token int32, pos int, hNextn []float32, wantLogit
 	return s.logits, s.mtpNextn, nil
 }
 
+// HNextn returns the target trunk residual captured by the last decode step.
+// The MTP draft head consumes it before the head mixer.
+func (s *Qwen4Session) HNextn() ([]float32, error) {
+	m := s.model
+	m.stepMu.Lock()
+	defer m.stepMu.Unlock()
+	if s.closed {
+		return nil, fmt.Errorf("gpu: qwen4exp session is closed")
+	}
+	if s.failed != nil {
+		return nil, fmt.Errorf("gpu: qwen4exp session needs reset or restore: %w", s.failed)
+	}
+	if m.config.MTPCompressRatio == 0 {
+		return nil, fmt.Errorf("gpu: qwen4exp model has no MTP draft block")
+	}
+	out := make([]float32, m.width.hc)
+	if err := m.device.DownloadFloats(out, m.act.hNextn); err != nil {
+		s.failed = err
+		return nil, err
+	}
+	return out, nil
+}
+
 // ForwardTrace returns final logits and all four residual streams of each
 // layer at the last token. NewSession must enable Trace.
 func (s *Qwen4Session) ForwardTrace(tokens []int32) ([]float32, [][]float32, error) {

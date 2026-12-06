@@ -97,6 +97,12 @@ func (m *Qwen4Model) buildDecodePlan(s *Qwen4Session, trace bool) (_ *hip.Plan, 
 			}
 		}
 	}
+	if m.config.MTPCompressRatio != 0 {
+		// The MTP draft head consumes the trunk residual before the head mixer.
+		if err := p.AddCopy(a.hNextn, a.residual, m.width.hc); err != nil {
+			return nil, fmt.Errorf("gpu: qwen4exp h_nextn copy: %w", err)
+		}
+	}
 	p.MarkTail()
 	if err := m.addQwen4HCMix(p, a, "output_hc_", 1, 0, false, false); err != nil {
 		return nil, err

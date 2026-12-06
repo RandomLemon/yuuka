@@ -60,3 +60,19 @@ func TestQwen4FusedMTPHeadMatchesCPU(t *testing.T) {
 	qwen4Compare(t, gpuNextn, cpuNextn, 1e-2)
 	qwen4Compare(t, gpuLogits, cpuLogits, 1e-2)
 }
+
+// TestQwen4MTPTargetNextn checks that the target decode plan captures the same
+// trunk residual the CPU oracle uses as the MTP input.
+func TestQwen4MTPTargetNextn(t *testing.T) {
+	qwen4RequireHIP(t)
+	reader, model := qwen4FusedMTPFixture(t)
+	rt, err := NewQwen4RuntimeWithKVType(reader, model, 64, tensor.F32)
+	qwen4OK(t, err)
+	defer func() { qwen4OK(t, rt.Close()) }()
+	tokens := []int32{5, 9, 3, 7}
+	_, layers, err := rt.session.ForwardTrace(tokens)
+	qwen4OK(t, err)
+	h, err := rt.session.HNextn()
+	qwen4OK(t, err)
+	qwen4Bitwise(t, h, layers[len(layers)-1])
+}
