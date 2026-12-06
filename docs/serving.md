@@ -300,6 +300,28 @@ default and accept `--prefill-exact` to keep the tier-1 bitwise route for A/B
 and parity runs; the flag changes nothing for the other architectures, whose
 prefill planner is unchanged.
 
+#### 9.1.1 MTP speculative decode (qwen4exp)
+
+`qwen4exp` models with a trailing MTP draft block expose a greedy speculative
+loop. A cycle proposes up to `maxDraft` tokens with the draft head, verifies
+them against the target, and emits the accepted prefix plus the target's
+correction token. The emitted tokens are exactly the plain greedy continuation;
+a draft error only costs speed.
+
+The cycle keeps its state on the device. The target's non-paged sequence state
+is copied into a per-session device checkpoint (about 93 MiB for the 30
+recurrent layers) instead of the former host round trip, the draft hidden chain
+is a device-to-device copy per step, and the draft head and verify return one
+int32 argmax per row instead of a full logit row. A partial acceptance restores
+the device checkpoint and replays only the accepted prefix. The checkpoint is a
+measured trade: it beats the host snapshot at every measured context, but it is
+per-session storage and grows with the recurrent state.
+
+The verify route uses the grouped work-tile experts. `Options.MoEVerifySelected`
+routes the verify through the selected-expert kernels with rows greater than
+one; it is token-identical but measured slower (`docs/benchmarks/qwen4_35b_a3b.md`),
+so it stays an A/B toggle rather than the default.
+
 ### 9.2 HTTP
 
 The server targets an OpenAI-compatible subset and rejects unknown JSON fields:

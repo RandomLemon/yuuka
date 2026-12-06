@@ -4,12 +4,15 @@ Current single-request comparison of the `Qwen4-35B-A3B-UD-Q4_K_M`
 checkpoint (shards `-00001-of-00002` and `-00002-of-00002`) against
 `../llama.cpp` and, in [Matched comparison with
 strix-llama.cpp](#matched-comparison-with-strix-llamacpp), against
-`../strix-llama.cpp` on gfx1151. Measured 2026-12-06 on the tree at
-`845e303747c1ed3263e94eb5ff64b4f0541d4cbd`; this document update changes no
-code. This record keeps only the latest measurement; the earlier step-by-step
-tables were removed. The fast quantized prefill route is the default for plans
-of at least 128 rows, and `--prefill-exact` keeps the tier-1 arithmetic.
-Correctness gates are recorded below.
+`../strix-llama.cpp` on gfx1151. The `../llama.cpp` tables were measured
+2026-12-06 on the tree at `845e303747c1ed3263e94eb5ff64b4f0541d4cbd`; the
+`../strix-llama.cpp` section was re-measured on the tree at
+`95b2b262856823ea9a6910327779e991c12c1fc2`; the device-resident MTP cycle was
+measured on the tree at `ba89de57ca20e384afabca2eabdd00d039f41f11`. This is the
+latest measurement record; the earlier step-by-step tables were removed. The
+fast quantized prefill route is the default for plans of at least 128 rows, and
+`--prefill-exact` keeps the tier-1 arithmetic. Correctness gates are recorded
+below.
 
 Latest matched results:
 
@@ -24,11 +27,12 @@ Latest matched results:
   greedy continuations, and teacher-forced perplexity criteria are met.
 
 Latest matched results against `../strix-llama.cpp` `1bbb0aa` (a different,
-qwen4-optimized reference; see the added section):
+qwen4-optimized reference; see the added section), re-measured on the tree at
+`95b2b26`:
 
-- **Prefill**: 0.62x at 128 prompt tokens, 0.61x at 512, 0.58x at 2048, 0.74x
-  at 4096, and 0.83x at 8192 (yuuka / strix).
-- **Decode**: 0.85x at a 128-token context, 0.85x at 512, and 0.90x from 2048
+- **Prefill**: 0.61x at 128 prompt tokens, 0.63x at 512, 0.60x at 2048, 0.78x
+  at 4096, and 0.87x at 8192 (yuuka / strix).
+- **Decode**: 0.86x at a 128-token context, 0.85x at 512, and 0.90x from 2048
   through 8192.
 - The gap is structural: strix's grouped qwen4 expert kernels, its
   weight-prefetch side stream, and its smaller HC and embedding kernels.
@@ -39,7 +43,7 @@ qwen4-optimized reference; see the added section):
 | --- | --- |
 | Date | 2026-12-06 |
 | Model | `Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf` and `Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf` |
-| Commit | `845e303747c1ed3263e94eb5ff64b4f0541d4cbd`; this record adds only documentation |
+| Commit | `845e303747c1ed3263e94eb5ff64b4f0541d4cbd` for the `../llama.cpp` tables; `95b2b262856823ea9a6910327779e991c12c1fc2` for the `../strix-llama.cpp` section; `ba89de57ca20e384afabca2eabdd00d039f41f11` for the device-resident MTP cycle |
 | Model SHA-256 | `e726deb276e49404c7f4c9f9b095755f658504fc7a2debd81c23f50be45f7d76` (shard 1), `419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4` (shard 2) |
 | Model size | 23,664,328,800 + 11,520,258,240 bytes |
 | Architecture | `qwen4exp`, 40 trunk layers: 10 sparse-attention (QSA) and 30 gated-delta-net layers |
@@ -133,47 +137,72 @@ target. Both engines generate 128 autoregressive greedy tokens after the
 stated prompt from the same token stream. The plain columns are the same
 autoregressive greedy decode without speculation.
 
+The legacy loop, recorded 2026-12-06 on the tree at `95b2b26`, kept the target
+checkpoint and the draft hidden chain on the host:
+
 | Context | yuuka plain | yuuka MTP | llama.cpp plain | llama.cpp MTP | llama MTP / yuuka MTP |
 | ---: | ---: | ---: | ---: | ---: | ---: |
 | 128 | 43.06 | 37.6 | 40.23 | 74.42 | 1.98x |
 | 512 | 42.77 | 43.1 | 36.81 | 67.44 | 1.56x |
 | 2048 | 40.22 | 30.1 | 36.67 | 66.02 | 2.19x |
 
-Draft acceptance is 72.8% at 128, 92.4% at 512, and 85.3% at 2048, close to the
-reference. yuuka's loop is nevertheless slower than its own plain decode: the
-small-batch target verify costs about 2.2x a single-row forward on the
-mixture-of-experts layers, and the per-block state snapshot and the sequential
-draft steps add about 6 ms per token. Reusing the first draft step's KV in the
-rebuild removed one redundant draft step per block and lifted the 128-token
-cell from 32.0 to 33.7 tok/s, and sizing the LM head register tile to the actual
-verify row block (two, four, or eight rows instead of always sixteen) cut the
-output head from 18.9 to 16.3 ms and lifted the cells a further ~4% to 35.2 and
-39.4 tok/s, and a multi-activation-row gemv-row head then cut it to 11.8 ms and
-reached 37.6, 43.1, and 30.1 tok/s. The 512-token cell now matches plain
-decode. At 128 tokens, draft depths 2, 3, and 4 all land near
-35 tok/s while depth 1 drops to about 29 tok/s, so the verify cost scales with
-the number of rows instead of amortizing.
+Draft acceptance there was 72.8% at 128, 92.4% at 512, and 85.3% at 2048. The
+loop was slower than plain decode because the small-batch verify cost about
+2.2x a single-row forward on the mixture-of-experts layers, and the per-block
+state snapshot plus the sequential draft steps added about 6 ms per token. The
+step reductions that preceded this record - reusing the first draft step's KV,
+sizing the LM head tile to the verify rows, and a multi-activation-row
+gemv-row head - took the cells to 37.6, 43.1, and 30.1 tok/s.
 
-Per-operation profiling of a three-row verify puts the output LM head at about
-11.8 ms (26%), the dense batched GEMVs at about 12.3 ms (27%), and the routed
-experts at about 14.6 ms (32%). The small-row LM head now reuses each decoded
-weight span across the verify rows; the routed experts are the next target.
+#### Device-resident cycle
 
-The router assignment explains most of that scaling. A 3-row verify batch has a
-mean expert union of 0.635 of its 24 row-expert slots, about 15 distinct experts
-against 8 for a single row, so the grouped verify reads roughly 1.9x the expert
-bytes of a single-row forward. The remaining gap is small-batch grouped-kernel
-overhead plus the per-block state snapshot and sequential draft round trips.
-The reference's optimized small-batch expert path, device-side draft loop, and
-cheap rollback are the difference.
+The cycle now keeps its state on the device
+(`ba89de57ca20e384afabca2eabdd00d039f41f11`):
 
-The MTP path is not the production decode route. It is recorded because it is
-the measured reference gap: a faster small-batch verify route (decode-style
-selected experts instead of the grouped prefill path), a device-resident draft
-loop, and a smaller rollback would all have to improve before MTP beats plain
-decode. The 4096- and 8192-token MTP cells were not measured; the MTP prompt
-draft KV is built one token at a time, so the longer prompts were out of scope
-for this record.
+- the target's non-paged sequence state is copied into a per-session device
+  checkpoint (about 93 MiB for the 30 recurrent layers) instead of the ~93 MiB
+  host round trip; `target_snap` falls to about 0.1 ms per cycle;
+- the draft hidden chain is a device-to-device copy per step, and the draft
+  head returns one int32 argmax instead of a full logit row;
+- the verify head is followed by a device argmax, so only `rows*4` bytes cross
+  to the host;
+- the rebuild reads the verify or replay `hNextnBatch` rows directly.
+
+| Context | yuuka plain | MTP depth 3 | MTP depth 4 | llama.cpp MTP |
+| ---: | ---: | ---: | ---: | ---: |
+| 128 | 43.06 | 47.33 | 52.55 | 74.42 |
+| 512 | 42.77 | 42.50 | 46.63 | 67.44 |
+| 2048 | 40.22 | 35.47 | 27.72 | 66.02 |
+
+Draft depth sweep at 128: depth 2 is 40.13, depth 3 47.33, depth 4 52.55, and
+depth 5 51.07 tok/s. At 2048, deeper chains lose acceptance (depth 3 accepts
+120 of 128 drafts; depth 4 accepts 103 of 153) and depth 4 is worse, so the
+caller keeps the depth instead of a single global default.
+
+Per-cycle profile at 128 with depth 3 and a three-row verify: the target
+checkpoint is about 0.1 ms, drafting about 10.6 ms, verify 47.5 ms, rebuild
+about 2.6 ms, and restore below 0.01 ms. The verify's operations are dense
+batched GEMV at 12.66 ms (26.6%), the LM head at 12.02 ms (25.3%), the grouped
+gate/up at 7.98 ms (16.8%), and the grouped down at 7.20 ms (15.1%).
+
+#### Selected-expert verify A/B
+
+`Options.MoEVerifySelected` routes the verify through the selected-expert
+kernels with rows greater than one. It is token-identical to the grouped route
+on the real checkpoint, but slower: 37.83 vs 51.48 tok/s at 128 and depth 3,
+with the same direction at 512 and 2048. The selected route reads `rows*used`
+expert slices, while the grouped route reads the smaller union (about 15 of 24
+row-expert slots at three rows). The route is rejected: the grouped work-tile
+verify remains the default and the flag stays an A/B toggle.
+
+#### Remaining gap
+
+MTP now beats plain decode at 128 (depth 3 and 4) and 512 (depth 4), and
+remains behind at 2048. The remaining cycle is the three-row verify. Its routed
+experts are about 32% and the grouped union is why the verify costs about 2x a
+single-row forward. The 4096- and 8192-token MTP cells were not measured; the
+prompt draft KV is still built one token at a time, so the device change removed
+the host round trips there but not the sequential pass.
 
 ## Matched comparison with strix-llama.cpp
 
@@ -181,37 +210,40 @@ The llama.cpp tables above use `../llama.cpp` `1579b02`. `../strix-llama.cpp`
 is a different reference: it gained qwen4 model support and a qwen4-specific
 decode and prefill series after that tree was measured, so the two references
 are not interchangeable. This section records a matched run against
-`../strix-llama.cpp` `1bbb0aa4922d82c71935de2a2cae79b6260adc85`, measured
+`../strix-llama.cpp` `1bbb0aa4922d82c71935de2a2cae79b6260adc85`, re-measured
 2026-12-06 on the same machine, checkpoint, token stream, driver, chunk, and KV
-format.
+format as the tree at `95b2b262856823ea9a6910327779e991c12c1fc2`.
 
 | Field | Value |
 | --- | --- |
 | Reference implementation | `../strix-llama.cpp` `1bbb0aa49`, Release, `GGML_HIP=ON`, `GGML_HIP_GRAPHS=ON`, `GGML_CUDA_FA=ON`, `GPU_TARGETS=gfx1151` |
+| Measured tree | yuuka `95b2b262856823ea9a6910327779e991c12c1fc2`; `libyuuka_hip.so` rebuilt from HEAD, `yuuka-compare` built with `-tags hip` |
 | Driver | `bench/prefill-compare/llama/driver.cpp`, `n_gpu_layers 99`, split mode none, F16 K/V, flash attention auto, `n_batch = n_ubatch = 512` |
 | yuuka route | fast prefill (default), F16 KV, chunk 512, no HIP Graph replay |
 | Warmup / repetitions / statistic | serve mode, 1 warmup and 3 repetitions per case, 5 AB/BA rounds, median of the 5 round medians |
 | Decode stream | 64 greedy continuation tokens per case (all five rounds match yuuka at 64/64) |
 
 The run used `bench/prefill-compare/interleave.py --mode serve` with cases
-`fixed:128,fixed:512,fixed:2048,fixed:4096,fixed:8192`. A one-round
-serve-vs-cold calibration was within the round-to-round spread (measured
-prefill ratio 0.591 vs 0.596 at 128 and 0.822 vs 0.798 at 8192).
+`fixed:128,fixed:512,fixed:2048,fixed:4096,fixed:8192`, five AB/BA rounds, and
+greedy continuations that match yuuka at 64/64 on every case in every round.
 
 ### Prefill
 
 | Prompt | yuuka ms | yuuka tok/s | strix ms | strix tok/s | yuuka / strix |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 128 | 228.9 | 559.3 | 140.9 | 908.4 | **0.62x** |
-| 512 | 393.3 | 1301.7 | 239.4 | 2138.6 | **0.61x** |
-| 2048 | 1532.0 | 1336.8 | 888.9 | 2304.1 | **0.58x** |
-| 4096 | 3093.2 | 1324.2 | 2296.0 | 1784.0 | **0.74x** |
-| 8192 | 6232.6 | 1314.7 | 5152.5 | 1589.9 | **0.83x** |
+| 128 | 229.4 | 558.0 | 140.8 | 908.8 | **0.61x** |
+| 512 | 381.2 | 1343.0 | 238.6 | 2145.5 | **0.63x** |
+| 2048 | 1465.5 | 1397.5 | 884.4 | 2315.6 | **0.60x** |
+| 4096 | 2959.4 | 1384.1 | 2295.0 | 1784.7 | **0.78x** |
+| 8192 | 5934.0 | 1380.5 | 5134.9 | 1595.4 | **0.87x** |
 
-yuuka is 1.6x-1.7x behind at 128-2048 tokens, 1.35x behind at 4096, and 1.21x
+yuuka is 1.60x-1.66x behind at 128-2048 tokens, 1.29x behind at 4096, and 1.16x
 behind at 8192. The cell set is the same as the llama.cpp table, so the
 difference is the reference: strix's prefill path is ahead of both yuuka and
-`../llama.cpp` on this checkpoint.
+`../llama.cpp` on this checkpoint. Relative to the earlier strix run, yuuka is
+3%-5% faster at every length of 512 or more on the current tree, consistent with
+the 64-assignment prefill tile, while strix is unchanged within the
+round-to-round spread.
 
 ### Decode
 
@@ -220,15 +252,15 @@ length, averaged over the five rounds.
 
 | Context | yuuka tok/s | yuuka ms/token | strix tok/s | strix ms/token | yuuka / strix |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 128 | 43.09 | 23.21 | 50.58 | 19.77 | **0.85x** |
-| 512 | 42.75 | 23.39 | 50.45 | 19.82 | **0.85x** |
-| 2048 | 40.29 | 24.82 | 44.94 | 22.25 | **0.90x** |
+| 128 | 43.51 | 22.98 | 50.58 | 19.77 | **0.86x** |
+| 512 | 42.73 | 23.40 | 50.43 | 19.83 | **0.85x** |
+| 2048 | 40.28 | 24.83 | 44.66 | 22.39 | **0.90x** |
 | 4096 | 40.20 | 24.88 | 44.85 | 22.30 | **0.90x** |
-| 8192 | 40.12 | 24.93 | 44.77 | 22.34 | **0.90x** |
+| 8192 | 40.11 | 24.93 | 44.80 | 22.32 | **0.90x** |
 
-The 128-token-context decode gap is 3.4 ms/token; it falls to 2.6 ms/token at
-2048 and above. The single-shot teacher-forced cells (128, 512, 2048, 4096) and
-the greedy 8192 cell agree with this table within 1%-2%.
+The 128-token-context decode gap is 3.2 ms/token; it falls to 2.4-2.6 ms/token
+at 2048 and above. Every cell generates from the same token stream, and the
+greedy continuation matches the reference at 64/64 in all five rounds.
 
 ### Attribution
 

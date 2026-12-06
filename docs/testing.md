@@ -132,7 +132,8 @@ Real-model tests are opt-in and cover:
 - logits tolerance against a llama.cpp CPU reference;
 - layer-by-layer hidden-state comparison between CPU and HIP;
 - the paged HIP executor, the KV formats, and long-context split-key attention;
-- speculative decoding against the plain greedy path;
+- speculative decoding against the plain greedy path, including the real-model
+  MTP loop at draft depths 2 and 3 (`TestRealQwen4MTPMatchesGreedy`);
 - chunked prefill, including partial final chunks and decode after prefill;
 - the `qwen35moe` CPU reference and HIP decoder, including the routed and shared
   expert paths and the IQ codebooks;

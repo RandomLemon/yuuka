@@ -95,7 +95,7 @@ include the format so blocks are never reused across formats.
 | BLAS GEMM route | Prefill, `F16` or `BF16` weights | Matching 16-bit activations and FP32 compute. F16 uses rocBLAS and a cast. BF16 can use gfx1151 native WMMA, or rocBLAS where the native shape and alignment guards fail |
 | Int8 MMQ GEMM | Prefill | Q8_1 activations, exact int32 products, FP32 weight scales. Supports K-quants, IQ4_NL, and IQ4_XS |
 | Embedding | Both | Row gather of packed weights into FP32 |
-| Norm, RoPE, elementwise | Both | RMSNorm, head RMSNorm, L2 norm, gated RMSNorm, RoPE, SiLU·mul, add, copy, scale |
+| Norm, RoPE, elementwise | Both | RMSNorm, head RMSNorm, L2 norm, gated RMSNorm, RoPE, SiLU·mul, add, copy, scale, row argmax |
 | Prefill attention | Prefill | Causal GQA with online softmax; tiled, FP16 MMA, and long-prefix split-key forms |
 | Decode attention | Decode | Paged block table; split-key and serial per-head forms |
 | KV write | Both | Single row, chunk, paged, and device-position variants |
