@@ -256,15 +256,31 @@ func (s *Qwen4Session) mtpDecodeLocked(logits []float32, n, maxDraft int) ([]int
 	for len(out) < n {
 		limit := min(maxDraft, n-len(out))
 		ts := time.Now()
+		firstLogits, firstNextn, err := s.mtpStepLocked(s.mtpLastToken, s.mtpPos, s.mtpPending, true)
+		if err != nil {
+			return nil, drafted, accepted, err
+		}
+		drafts := make([]int32, 1, limit)
+		drafts[0] = argmaxFloat32(firstLogits)
+		token := drafts[0]
+		h := append([]float32(nil), firstNextn...)
+		// Checkpoint after the first step: its draft KV at the last committed
+		// position is reused by the rebuild, so only the emitted rows are built.
 		base, err := s.saveMTPCheckpointLocked()
 		if err != nil {
 			return nil, drafted, accepted, err
 		}
-		tSnap += time.Since(ts)
-		ts = time.Now()
-		drafts, err := s.mtpDraftLocked(limit)
-		if err != nil {
-			return nil, drafted, accepted, err
+		draftPos := s.mtpPos
+		for len(drafts) < limit {
+			stepLogits, stepNextn, err := s.mtpStepLocked(token, draftPos, h, true)
+			if err != nil {
+				return nil, drafted, accepted, err
+			}
+			tok := argmaxFloat32(stepLogits)
+			drafts = append(drafts, tok)
+			token = tok
+			copy(h, stepNextn)
+			draftPos++
 		}
 		tDraft += time.Since(ts)
 		ts = time.Now()
@@ -320,17 +336,14 @@ func (s *Qwen4Session) mtpDecodeLocked(logits []float32, n, maxDraft int) ([]int
 		if err := s.restoreMTPCheckpointLocked(base); err != nil {
 			return nil, drafted, accepted, err
 		}
-		if _, _, err := s.mtpStepLocked(base.lastToken, base.pos, base.pending, false); err != nil {
-			return nil, drafted, accepted, err
-		}
 		hprev := base.targetPending
 		for j, tok := range emit {
-			if _, _, err := s.mtpStepLocked(tok, base.pos+1+j, hprev, false); err != nil {
+			if _, _, err := s.mtpStepLocked(tok, base.pos+j, hprev, false); err != nil {
 				return nil, drafted, accepted, err
 			}
 			hprev = emitNextn[j]
 		}
-		s.mtpPos = base.pos + 1 + len(emit)
+		s.mtpPos = base.pos + len(emit)
 		copy(s.mtpPending, hprev)
 		copy(s.mtpTargetPending, hprev)
 		s.mtpLastToken = emit[len(emit)-1]

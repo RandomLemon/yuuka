@@ -123,16 +123,18 @@ autoregressive greedy decode without speculation.
 
 | Context | yuuka plain | yuuka MTP | llama.cpp plain | llama.cpp MTP | llama MTP / yuuka MTP |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 128 | 43.06 | 32.0 | 40.23 | 74.42 | 2.33x |
-| 512 | 42.77 | 37.4 | 36.81 | 67.44 | 1.80x |
-| 2048 | 40.22 | 27.5 | 36.67 | 66.02 | 2.40x |
+| 128 | 43.06 | 33.7 | 40.23 | 74.42 | 2.21x |
+| 512 | 42.77 | 37.8 | 36.81 | 67.44 | 1.78x |
+| 2048 | 40.22 | 27.9 | 36.67 | 66.02 | 2.37x |
 
 Draft acceptance is 72.8% at 128, 92.4% at 512, and 85.3% at 2048, close to the
 reference. yuuka's loop is nevertheless slower than its own plain decode: the
 small-batch target verify costs about 2.2x a single-row forward on the
-mixture-of-experts layers, and the per-block state snapshot, draft round trips,
-and draft-state rebuild add about 7 ms per token. The reference's optimized
-draft loop, backend draft sampling, and cheap rollback are the difference.
+mixture-of-experts layers, and the per-block state snapshot and the sequential
+draft steps add about 6 ms per token. Reusing the first draft step's KV in the
+rebuild removed one redundant draft step per block and lifted the 128-token
+cell from 32.0 to 33.7 tok/s. The reference's optimized draft loop, backend
+draft sampling, and cheap rollback are the difference.
 
 The MTP path is not the production decode route. It is recorded because it is
 the measured reference gap: a faster small-batch verify route (decode-style
