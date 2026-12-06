@@ -44,6 +44,9 @@ type Qwen4Session struct {
 	mtpPlan                  *hip.Plan
 	mtpPos                   int
 	mtpNextn                 []float32
+	mtpPending               []float32
+	mtpTargetPending         []float32
+	mtpLastToken             int32
 	prefillPlans             map[int]*hip.Plan
 	prefillPlansAlt          map[int]*hip.Plan
 	prefillGen               uint64
@@ -375,9 +378,14 @@ func (s *Qwen4Session) Decode(token int32) ([]float32, error) {
 // the new draft hidden state, both owned by the session. The step advances the
 // draft position and indexer track without touching the target position.
 func (s *Qwen4Session) MTPStep(token int32, pos int, hNextn []float32, wantLogits bool) ([]float32, []float32, error) {
+	s.model.stepMu.Lock()
+	defer s.model.stepMu.Unlock()
+	return s.mtpStepLocked(token, pos, hNextn, wantLogits)
+}
+
+// mtpStepLocked is MTPStep under the model lock.
+func (s *Qwen4Session) mtpStepLocked(token int32, pos int, hNextn []float32, wantLogits bool) ([]float32, []float32, error) {
 	m := s.model
-	m.stepMu.Lock()
-	defer m.stepMu.Unlock()
 	if s.closed {
 		return nil, nil, fmt.Errorf("gpu: qwen4exp session is closed")
 	}

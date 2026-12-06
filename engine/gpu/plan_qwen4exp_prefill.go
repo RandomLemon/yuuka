@@ -273,6 +273,11 @@ func (m *Qwen4Model) buildPrefillPlan(s *Qwen4Session, rows int, mode prefillOut
 	}
 
 	if !cropped {
+		if m.config.MTPCompressRatio != 0 && pf.hNextnBatch != nil {
+			if err := p.AddCopy(pf.hNextnBatch, a.residual, n*m.width.hc); err != nil {
+				return nil, fmt.Errorf("gpu: qwen4exp h_nextn batch copy: %w", err)
+			}
+		}
 		p.MarkTail()
 	}
 	if mode != prefillAllLogits {

@@ -24,6 +24,7 @@ type qwen4PrefillBuffers struct {
 	hcInjectAlt, hcLowRankBF16         *hip.Buffer
 	hcNormScales                       *hip.Buffer
 	pleStagedAlt                       *hip.Buffer
+	hNextnBatch                        *hip.Buffer
 }
 
 const (
@@ -97,6 +98,9 @@ func (m *Qwen4Model) prefillSpecs(rows int) []qwen4BufferSpec {
 		add(&p.hcLowRankBF16, uint64(r*c.HCLowRank)*2)
 	}
 	floats(c.HiddenSize, &p.subIn, &p.subOut)
+	if c.MTPCompressRatio != 0 {
+		floats(w.hc, &p.hNextnBatch)
+	}
 	if len(c.PLE.Layers) > 0 {
 		add(&p.pleStaged, uint64(r*c.PLE.HeadCount)*m.pleRowBytes)
 		add(&p.pleStagedAlt, uint64(r*c.PLE.HeadCount)*m.pleRowBytes)
