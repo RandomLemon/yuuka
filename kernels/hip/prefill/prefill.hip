@@ -4,6 +4,7 @@
 #include "../yuuka_kernels.h"
 
 #include <algorithm>
+#include <cstdlib>
 
 namespace {
 
@@ -254,33 +255,34 @@ __global__ void conv1d_chunk_f32_kernel(const float * weights, const float * qkv
 }
 
 #if defined(YUUKA_GDN_K4_ROW_TILE)
-constexpr int kGdnK4Channels = 10240;
 constexpr int kGdnK4Rows = 2;
-static_assert(kGdnK4Channels % kThreads == 0);
 
 // One thread computes two consecutive rows for a channel, reusing the four
-// coefficients and sliding three raw inputs across the two rows.
+// coefficients and sliding three raw inputs across the two rows. The shape
+// checks live in launch_recurrent_chunk_f32: any 256-aligned conv width with
+// the four-tap kernel is bitwise equal to the generic scalar convolution.
 __global__ void conv1d_chunk_k4_row_pair_f32(const float * weights, const float * qkv,
-                                           const float * state, float * out, int rows) {
+                                           const float * state, float * out, int rows,
+                                           int channels) {
     const int c = blockIdx.x * kThreads + threadIdx.x;
     const int row = blockIdx.y * kGdnK4Rows;
-    const float * input = qkv + int64_t(row) * kGdnK4Channels + c;
-    float * output = out + int64_t(row) * kGdnK4Channels + c;
+    const float * input = qkv + int64_t(row) * channels + c;
+    float * output = out + int64_t(row) * channels + c;
     const float * w = weights + 4 * c;
     const float w0 = w[0], w1 = w[1], w2 = w[2], w3 = w[3];
     const float * history = state + 3 * c;
     // A pair starting at row 2 still needs one value from the preceding chunk.
-    float h0 = row >= 3 ? input[-3 * kGdnK4Channels] : history[row];
-    float h1 = row >= 2 ? input[-2 * kGdnK4Channels] : history[row + 1];
-    float h2 = row >= 1 ? input[-kGdnK4Channels] : history[row + 2];
+    float h0 = row >= 3 ? input[-3 * channels] : history[row];
+    float h1 = row >= 2 ? input[-2 * channels] : history[row + 1];
+    float h2 = row >= 1 ? input[-channels] : history[row + 2];
     const auto step = [&](int i) {
-        const float x = input[i * kGdnK4Channels];
+        const float x = input[i * channels];
         float sum = 0.0f;
         sum += w0 * h0;
         sum += w1 * h1;
         sum += w2 * h2;
         sum += w3 * x;
-        output[i * kGdnK4Channels] = sum / (1.0f + expf(-sum));
+        output[i * channels] = sum / (1.0f + expf(-sum));
         h0 = h1;
         h1 = h2;
         h2 = x;
@@ -977,14 +979,17 @@ void launch_recurrent_chunk_f32(float * conv_state, float * rec_state,
         return;
     }
 #if defined(YUUKA_GDN_K4_ROW_TILE)
-    const bool use_row_pair = prepared != nullptr && scratch == nullptr &&
-        mode == YUUKA_GATE_SIGMOID && state_size == 128 && groups == 16 && heads == 48 &&
-        conv_dim == kGdnK4Channels && inner == 6144 && conv_kernel == 4 &&
-        rows >= 2 && rows <= 512;
+    static const bool row_pair_enabled = [] {
+        const char * value = std::getenv("YUUKA_GDN_ROW_PAIR");
+        return value == nullptr || std::atoi(value) != 0;
+    }();
+    const bool use_row_pair = row_pair_enabled && prepared != nullptr && scratch == nullptr &&
+        mode == YUUKA_GATE_SIGMOID && state_size == 128 && conv_kernel == 4 &&
+        conv_dim % kThreads == 0 && rows >= 2 && rows <= 512;
     if (use_row_pair) {
-        const dim3 grid(kGdnK4Channels / kThreads, (rows + kGdnK4Rows - 1) / kGdnK4Rows);
+        const dim3 grid(conv_dim / kThreads, (rows + kGdnK4Rows - 1) / kGdnK4Rows);
         conv1d_chunk_k4_row_pair_f32<<<grid, kThreads, 0, stream>>>(
-            conv_weights, qkv, conv_state, conv, rows);
+            conv_weights, qkv, conv_state, conv, rows, conv_dim);
     } else
 #endif
     {
