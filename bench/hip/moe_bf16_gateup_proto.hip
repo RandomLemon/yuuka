@@ -44,7 +44,38 @@ namespace {
 constexpr int kThreads = 256;
 [[maybe_unused]] constexpr int kWarps = kThreads / 32;
 
+[[maybe_unused]] constexpr int kG2TileDevice = 16 * 144;
+
 #if defined(__gfx1151__)
+// Decodes eight consecutive Q4_K values of row r from a G2 16-row tile. The
+// header is loaded once and the eight packed bytes are a contiguous 8-byte
+// span inside one 16-byte chunk, so the byte permutation is two v_perm ops.
+__device__ __forceinline__ void g2_decode8(
+    const uint8_t * tile, int r, int within, float * out) {
+    const uint8_t * hdr = tile + r * 16;
+    const float d = load_f16_device(hdr);
+    const float dm = load_f16_device(hdr + 2);
+    uint8_t sc = 0, m = 0;
+    get_scale_min_k4(within / 32, hdr + 4, sc, m);
+    const int byte0 = (within / 64) * 32 + (within % 32);
+    const int c = byte0 / 16;
+    const int b = byte0 % 16;
+    const uint8_t * src = tile + 256 + c * 256 + r * 16 + b;
+    uint32_t w0 = 0, w1 = 0;
+    __builtin_memcpy(&w0, src, 4);
+    __builtin_memcpy(&w1, src + 4, 4);
+    w0 = __builtin_amdgcn_perm(w0, w0, 0x03010200u);
+    w1 = __builtin_amdgcn_perm(w1, w1, 0x03010200u);
+    const bool high = (within % 64) >= 32;
+    #pragma unroll
+    for (int i = 0; i < 8; ++i) {
+        const uint32_t w = i < 4 ? w0 : w1;
+        const int byte = (w >> (8 * (i & 3))) & 0xFF;
+        const int q = high ? (byte >> 4) : (byte & 0xF);
+        out[i] = d * sc * q - dm * m;
+    }
+}
+
 using BF16Operand = short __attribute__((ext_vector_type(16)));
 using BF16Accum = float __attribute__((ext_vector_type(8)));
 using BF16Words = uint32_t __attribute__((ext_vector_type(8)));
@@ -90,7 +121,7 @@ constexpr int dtype_block_bytes(int dtype) {
          : 176;
 }
 
-template <int kDType, int kTileI, int kTileJ, int kStepK, int kWT>
+template <int kDType, int kTileI, int kTileJ, int kStepK, int kWT, bool kG2 = false>
 __global__ void moe_gateup_bf16_kernel(
     float * gate_out, float * up_out, const uint4 * act_bf16,
     const uint8_t * gate_w, const uint8_t * up_w, uint64_t row_bytes,
@@ -144,18 +175,27 @@ __global__ void moe_gateup_bf16_kernel(
                 uint4 gv{};
                 uint4 uv{};
                 if (gn < n_out) {
-                    constexpr int kBlockBytes = dtype_block_bytes(kDType);
-                    const int k = k0 + span * 8;
-                    const int64_t off = gn * row_bytes + (k / 256) * kBlockBytes;
-                    const int within = k % 256;
-                    const uint8_t * gb = gw + off;
-                    const uint8_t * ub = uw + off;
                     float gv8[8];
                     float uv8[8];
-                    #pragma unroll
-                    for (int i = 0; i < 8; ++i) {
-                        gv8[i] = decode_weight_value<kDType>(gb, within + i);
-                        uv8[i] = decode_weight_value<kDType>(ub, within + i);
+                    const int k = k0 + span * 8;
+                    if constexpr (kG2) {
+                        const int s = k / 256;
+                        const int within = k % 256;
+                        const int64_t tile_off =
+                            (int64_t(gn / 16) * (n_in / 256) + s) * kG2TileDevice;
+                        g2_decode8(gw + tile_off, int(gn % 16), within, gv8);
+                        g2_decode8(uw + tile_off, int(gn % 16), within, uv8);
+                    } else {
+                        constexpr int kBlockBytes = dtype_block_bytes(kDType);
+                        const int64_t off = gn * row_bytes + (k / 256) * kBlockBytes;
+                        const int within = k % 256;
+                        const uint8_t * gb = gw + off;
+                        const uint8_t * ub = uw + off;
+                        #pragma unroll
+                        for (int i = 0; i < 8; ++i) {
+                            gv8[i] = decode_weight_value<kDType>(gb, within + i);
+                            uv8[i] = decode_weight_value<kDType>(ub, within + i);
+                        }
                     }
                     gv = pack_bf16x8(make_float4(gv8[0], gv8[1], gv8[2], gv8[3]),
                                      make_float4(gv8[4], gv8[5], gv8[6], gv8[7]));
@@ -275,6 +315,113 @@ void launch_cast_f32_to_bf16_proto(void * dst, const float * src, uint64_t n, hi
         static_cast<uint2 *>(dst), reinterpret_cast<const float4 *>(src), n4);
 }
 
+// Host mirror of get_scale_min_k4 (kernels/hip/quant.cuh).
+void host_scale_min_k4(int j, const uint8_t * q, uint8_t & d, uint8_t & m) {
+    if (j < 4) {
+        d = q[j] & 63;
+        m = q[j + 4] & 63;
+    } else {
+        d = static_cast<uint8_t>((q[j + 4] & 0xF) | ((q[j - 4] >> 6) << 4));
+        m = static_cast<uint8_t>((q[j + 4] >> 4) | ((q[j] >> 6) << 4));
+    }
+}
+
+float host_f16(uint16_t h) {
+    const uint32_t sign = uint32_t(h & 0x8000u) << 16;
+    const uint32_t exp = (h >> 10) & 0x1fu;
+    const uint32_t mant = h & 0x3ffu;
+    uint32_t bits = 0;
+    if (exp == 0) {
+        if (mant) {
+            uint32_t m = mant;
+            int e = -14;
+            while ((m & 0x400u) == 0) { m <<= 1; --e; }
+            bits = sign | (uint32_t(e + 127) << 23) | ((m & 0x3ffu) << 13);
+        } else {
+            bits = sign;
+        }
+    } else if (exp == 31) {
+        bits = sign | 0x7f800000u | (mant << 13);
+    } else {
+        bits = sign | ((exp + 112u) << 23) | (mant << 13);
+    }
+    float f = 0.0f;
+    std::memcpy(&f, &bits, sizeof(f));
+    return f;
+}
+
+float host_q4k_value(const uint8_t * blk, int j) {
+    uint16_t db = 0, mb = 0;
+    std::memcpy(&db, blk, 2);
+    std::memcpy(&mb, blk + 2, 2);
+    const float d = host_f16(db), dm = host_f16(mb);
+    const int group = j / 64;
+    const int within = j % 64;
+    const int sub = group * 2 + (within >= 32 ? 1 : 0);
+    uint8_t sc = 0, m = 0;
+    host_scale_min_k4(sub, blk + 4, sc, m);
+    const int lane = within % 32;
+    const uint8_t q = within < 32 ? (blk[16 + group * 32 + lane] & 0xF)
+                                  : (blk[16 + group * 32 + lane] >> 4);
+    return d * sc * q - dm * m;
+}
+
+// In-place-compatible Q4_K G2 layout: 16-row tiles of 2304 bytes. The header
+// (16 bytes per row) is transposed first, then the eight 16-byte quant chunks
+// of every row are transposed and byte-permuted {0,2,1,3} to match strix's
+// mmb_g2_repack_kernel.
+constexpr int kG2Tile = 16 * 144;
+
+std::vector<uint8_t> g2_repack_q4k(const std::vector<uint8_t> & src, int experts, int M, int K) {
+    const int NSB = K / 256;
+    const int perm[4] = {0, 2, 1, 3};
+    std::vector<uint8_t> dst(src.size());
+    for (int e = 0; e < experts; ++e) {
+        for (int row = 0; row < M; ++row) {
+            for (int s = 0; s < NSB; ++s) {
+                const uint8_t * p = src.data() +
+                    (size_t(e) * M + row) * NSB * 144 + size_t(s) * 144;
+                uint8_t * tile = dst.data() +
+                    size_t(e) * M * NSB * 144 + (size_t(row / 16) * NSB + s) * kG2Tile;
+                std::memcpy(tile + (row % 16) * 16, p, 16);
+                for (int c = 0; c < 8; ++c) {
+                    const uint8_t * q = p + 16 + c * 16;
+                    uint8_t * d = tile + 256 + c * 256 + (row % 16) * 16;
+                    for (int k = 0; k < 16; ++k) {
+                        d[k] = q[(k & ~3) + perm[k & 3]];
+                    }
+                }
+            }
+        }
+    }
+    return dst;
+}
+
+float g2_q4k_value(const std::vector<uint8_t> & g2, int experts, int M, int K,
+                   int e, int row, int j) {
+    (void)experts;
+    const int NSB = K / 256;
+    const int s = j / 256, within = j % 256;
+    const uint8_t * tile = g2.data() +
+        size_t(e) * M * NSB * 144 + (size_t(row / 16) * NSB + s) * kG2Tile;
+    const uint8_t * hdr = tile + (row % 16) * 16;
+    uint16_t db = 0, mb = 0;
+    std::memcpy(&db, hdr, 2);
+    std::memcpy(&mb, hdr + 2, 2);
+    const float d = host_f16(db), dm = host_f16(mb);
+    uint8_t sc = 0, m = 0;
+    host_scale_min_k4(within / 32, hdr + 4, sc, m);
+    // Q4_K packs 64 values per 32-byte group: bytes 0..31 hold the low nibbles
+    // of values 0..31 and the high nibbles of values 32..63, and so on.
+    const int byte = (within / 64) * 32 + (within % 32);
+    const int c = byte / 16;
+    const int b = byte % 16;
+    const int perm[4] = {0, 2, 1, 3};
+    const uint8_t qb = tile[256 + c * 256 + (row % 16) * 16 + ((b & ~3) + perm[b & 3])];
+    const int q = ((within % 64) >= 32) ? ((qb >> 4) & 0xF) : (qb & 0xF);
+    return d * sc * q - dm * m;
+}
+
 double median(std::vector<double> v) {
     std::sort(v.begin(), v.end());
     return v[v.size() / 2];
@@ -290,7 +437,9 @@ int main(int argc, char ** argv) {
     int ffn = 512;
     int reps = 20;
     int dtype = YUUKA_DTYPE_Q4_K;
+    bool use_g2 = false;
     for (int i = 1; i < argc; ++i) {
+        if (!std::strcmp(argv[i], "--g2")) { use_g2 = true; continue; }
         if (!std::strcmp(argv[i], "--rows") && i + 1 < argc) rows = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--experts") && i + 1 < argc) experts = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--hidden") && i + 1 < argc) hidden = std::atoi(argv[++i]);
@@ -308,7 +457,7 @@ int main(int argc, char ** argv) {
         }
     }
     if (rows <= 0 || experts <= 0 || hidden % 256 != 0 || ffn % 128 != 0 || rows % experts != 0) {
-        std::fprintf(stderr, "usage: %s [--rows 512] [--experts 16] [--hidden 2048] [--ffn 512] [--reps 20] [--dtype iq4xs|q4_k|q5_k]\n", argv[0]);
+        std::fprintf(stderr, "usage: %s [--rows 512] [--experts 16] [--hidden 2048] [--ffn 512] [--reps 20] [--dtype iq4xs|q4_k|q5_k] [--g2]\n", argv[0]);
         return 2;
     }
     const int per_expert = rows / experts;
@@ -352,6 +501,25 @@ int main(int argc, char ** argv) {
     fill_weights(host_gate);
     fill_weights(host_up);
 
+    std::vector<uint8_t> host_gate_g2, host_up_g2;
+    if (dtype == YUUKA_DTYPE_Q4_K && use_g2) {
+        host_gate_g2 = g2_repack_q4k(host_gate, experts, ffn, hidden);
+        host_up_g2 = g2_repack_q4k(host_up, experts, ffn, hidden);
+        std::mt19937 r2(99);
+        std::uniform_int_distribution<int> re(0, experts - 1), rr(0, ffn - 1), rj(0, hidden - 1);
+        double maxabs = 0;
+        for (int t = 0; t < 20000; ++t) {
+            const int e = re(r2), row = rr(r2), j = rj(r2);
+            const uint8_t * p = host_gate.data() +
+                ((size_t(e) * ffn + row) * (hidden / 256) + j / 256) * 144;
+            const float a = host_q4k_value(p, j % 256);
+            const float b = g2_q4k_value(host_gate_g2, experts, ffn, hidden, e, row, j);
+            maxabs = std::max(maxabs, std::fabs(double(a) - b));
+        }
+        std::printf("g2_repack q4_k checked=20000 max_abs=%.6g size_match=%d\n",
+                    maxabs, int(host_gate_g2.size() == host_gate.size()));
+    }
+
     std::vector<float> host_x(uint64_t(rows) * hidden);
     for (auto & v : host_x) v = dist(rng);
 
@@ -365,6 +533,8 @@ int main(int argc, char ** argv) {
 
     uint8_t * d_gate = nullptr;
     uint8_t * d_up = nullptr;
+    uint8_t * d_gate_g2 = nullptr;
+    uint8_t * d_up_g2 = nullptr;
     float * d_x = nullptr;
     int8_t * d_qs = nullptr;
     float2 * d_ds = nullptr;
@@ -379,6 +549,10 @@ int main(int argc, char ** argv) {
     int32_t * d_slots = nullptr;
     HIP_CHECK(hipMalloc(&d_gate, weight_bytes));
     HIP_CHECK(hipMalloc(&d_up, weight_bytes));
+    if (dtype == YUUKA_DTYPE_Q4_K && use_g2) {
+        HIP_CHECK(hipMalloc(&d_gate_g2, weight_bytes));
+        HIP_CHECK(hipMalloc(&d_up_g2, weight_bytes));
+    }
     HIP_CHECK(hipMalloc(&d_x, uint64_t(rows) * hidden * sizeof(float)));
     HIP_CHECK(hipMalloc(&d_qs, uint64_t(rows) * hidden));
     HIP_CHECK(hipMalloc(&d_ds, uint64_t(rows) * (hidden / 32) * sizeof(float2)));
@@ -393,6 +567,10 @@ int main(int argc, char ** argv) {
     HIP_CHECK(hipMalloc(&d_slots, rows * sizeof(int32_t)));
     HIP_CHECK(hipMemcpy(d_gate, host_gate.data(), weight_bytes, hipMemcpyHostToDevice));
     HIP_CHECK(hipMemcpy(d_up, host_up.data(), weight_bytes, hipMemcpyHostToDevice));
+    if (dtype == YUUKA_DTYPE_Q4_K && use_g2) {
+        HIP_CHECK(hipMemcpy(d_gate_g2, host_gate_g2.data(), weight_bytes, hipMemcpyHostToDevice));
+        HIP_CHECK(hipMemcpy(d_up_g2, host_up_g2.data(), weight_bytes, hipMemcpyHostToDevice));
+    }
     HIP_CHECK(hipMemcpy(d_x, host_x.data(), uint64_t(rows) * hidden * sizeof(float), hipMemcpyHostToDevice));
     HIP_CHECK(hipMemcpy(d_counts, host_counts.data(), experts * sizeof(int32_t), hipMemcpyHostToDevice));
     HIP_CHECK(hipMemcpy(d_offsets, host_offsets.data(), (experts + 1) * sizeof(int32_t), hipMemcpyHostToDevice));
@@ -432,12 +610,23 @@ int main(int argc, char ** argv) {
                     d_bf16_gate, d_bf16_up, static_cast<const uint4 *>(d_xbf), d_gate, d_up, \
                     row_bytes, d_counts, d_offsets, d_rows, d_slots, used, hidden, ffn); }; \
             break;
-    switch (dtype) {
-        YUUKA_BF16_CASE(YUUKA_DTYPE_IQ4_XS)
-        YUUKA_BF16_CASE(YUUKA_DTYPE_Q4_K)
-        YUUKA_BF16_CASE(YUUKA_DTYPE_Q5_K)
-        default:
-            return 2;
+    if (use_g2 && dtype == YUUKA_DTYPE_Q4_K) {
+        bf16_small = [&]() { cast();
+            moe_gateup_bf16_kernel<YUUKA_DTYPE_Q4_K, 64, 32, 64, 1, true><<<gs, kThreads, 0, stream>>>(
+                d_bf16_gate, d_bf16_up, static_cast<const uint4 *>(d_xbf), d_gate_g2, d_up_g2,
+                row_bytes, d_counts, d_offsets, d_rows, d_slots, used, hidden, ffn); };
+        bf16_large = [&]() { cast();
+            moe_gateup_bf16_kernel<YUUKA_DTYPE_Q4_K, 128, 64, 64, 2, true><<<gl, kThreads, 0, stream>>>(
+                d_bf16_gate, d_bf16_up, static_cast<const uint4 *>(d_xbf), d_gate_g2, d_up_g2,
+                row_bytes, d_counts, d_offsets, d_rows, d_slots, used, hidden, ffn); };
+    } else {
+        switch (dtype) {
+            YUUKA_BF16_CASE(YUUKA_DTYPE_IQ4_XS)
+            YUUKA_BF16_CASE(YUUKA_DTYPE_Q4_K)
+            YUUKA_BF16_CASE(YUUKA_DTYPE_Q5_K)
+            default:
+                return 2;
+        }
     }
     #undef YUUKA_BF16_CASE
 
@@ -521,6 +710,8 @@ int main(int argc, char ** argv) {
     HIP_CHECK(hipStreamDestroy(stream));
     HIP_CHECK(hipFree(d_gate));
     HIP_CHECK(hipFree(d_up));
+    if (d_gate_g2) HIP_CHECK(hipFree(d_gate_g2));
+    if (d_up_g2) HIP_CHECK(hipFree(d_up_g2));
     HIP_CHECK(hipFree(d_x));
     HIP_CHECK(hipFree(d_qs));
     HIP_CHECK(hipFree(d_ds));
