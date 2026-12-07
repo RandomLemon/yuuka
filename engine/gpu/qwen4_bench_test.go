@@ -519,6 +519,7 @@ func BenchmarkRealQwen4GPUAttribution(b *testing.B) {
 	defer func() { require(r.Close()) }()
 
 	moeDiag := os.Getenv("YUUKA_QWEN4_MOE_DIAG") != "" && os.Getenv("YUUKA_QWEN4_MOE_DIAG") != "0"
+	hcDetail := os.Getenv("YUUKA_QWEN4_HC_DETAIL") == "1"
 	dumpLayersEnv := os.Getenv("YUUKA_QWEN4_DUMP_MOE_LAYER")
 	var dumpLayers []int
 	if dumpLayersEnv != "" {
@@ -575,7 +576,9 @@ func BenchmarkRealQwen4GPUAttribution(b *testing.B) {
 			name := hip.OpName(op.Code)
 			switch {
 			case strings.HasPrefix(name, "hc_") && name != "hc_up_read_mix":
-				name = "hc"
+				if !hcDetail {
+					name = "hc"
+				}
 			case strings.HasPrefix(name, "ple_"):
 				name = "ple"
 			case name == "gemm" || name == "gemm_swiglu":

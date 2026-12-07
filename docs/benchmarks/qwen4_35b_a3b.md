@@ -380,6 +380,12 @@ Event instrumentation inflates the per-operation intervals: the timed wall for
 the same cell is 385.4 ms, while the profile sums to 400.5 ms. Use the class
 shares, not the absolute total.
 
+The aggregate hyper-connection row hides the per-operator split. At 512 rows on
+the current fast route, `YUUKA_QWEN4_HC_DETAIL=1` reports `hc_read_mix` 15.5,
+`hc_write_combine` 8.5, `hc_norm` 7.7, `hc_scale_silu` 0.5, `hc_down` 10.4, and
+`hc_up` 11.7 ms. The elementwise bins are close to the measured device memory
+rate; they are traffic bound, not instruction bound.
+
 ### Decode
 
 One token after the stated prompt; same event profile:
@@ -442,6 +448,11 @@ diagnosis.
   qwen4 `8192`-channel cell drops `recurrent_chunk` from 25.43 to 22.13 ms; the
   interleaved wall is 379.3 → 370.7 ms over three pairs. The kernel keeps the
   FP32 tap order and is bitwise equal to the scalar convolution.
+- **Fused qwen4exp hyper-connection write and norm.** Rejected. The fused
+  `hc_write_norm` measured 22.1 ms against `hc_write_combine` 8.5 plus
+  `hc_norm` 7.7 ms on the same 512-row cell, with or without the fused
+  four-channel injection. The separate kernels keep their latency hiding, so
+  the plan retains both operators.
 - **Hyper-connection inject fused into the decode norm.** Rejected: it moved
   the fourth greedy token at prompt 1055, so decode keeps the standalone
   projection.
