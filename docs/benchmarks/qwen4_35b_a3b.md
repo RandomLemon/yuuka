@@ -453,6 +453,14 @@ diagnosis.
   `hc_norm` 7.7 ms on the same 512-row cell, with or without the fused
   four-channel injection. The separate kernels keep their latency hiding, so
   the plan retains both operators.
+- **Fused Q8_0 hyper-connection up projection and mix.** Rejected. A new
+  `HC_UP_MIX_Q8` kernel computes 64 hidden channels x 64 tokens x four streams
+  per block and keeps the gates in registers. It is bitwise equal to the split
+  path on native product tests (64/73/512 rows) and leaves the fast-route
+  logits, greedy tokens and PPL unchanged, but it measures 66.8 ms at 512 rows
+  against `hc_up` 11.7 plus `hc_read_mix` 15.5 ms. Holding four stream gates in
+  one block multiplies the accumulator and costs occupancy; the split kernels
+  stay.
 - **Hyper-connection inject fused into the decode norm.** Rejected: it moved
   the fourth greedy token at prompt 1055, so decode keeps the standalone
   projection.
