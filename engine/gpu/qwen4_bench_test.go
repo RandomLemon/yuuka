@@ -474,7 +474,9 @@ func BenchmarkRealQwen4QSAUnion(b *testing.B) {
 		_, err = r.Forward(tokens[prefix-rows : prefix])
 		require(err)
 		var groupRatios []float64
+		var group2Ratios []float64
 		perLayer := make([]float64, len(cfg.CompressRatios))
+		perLayer2 := make([]float64, len(cfg.CompressRatios))
 		for layer, ratio := range cfg.CompressRatios {
 			if ratio == 0 {
 				continue
@@ -483,7 +485,9 @@ func BenchmarkRealQwen4QSAUnion(b *testing.B) {
 			values, err := r.QSASelection(layer, rows, budget)
 			require(err)
 			var sum float64
+			var sum2 float64
 			groups := 0
+			groups2 := 0
 			seen := make(map[float32]struct{}, int(budget))
 			for r0 := 0; r0+4 <= rows; r0 += 4 {
 				clear(seen)
@@ -497,8 +501,23 @@ func BenchmarkRealQwen4QSAUnion(b *testing.B) {
 				groups++
 				groupRatios = append(groupRatios, ratio4)
 			}
+			for r0 := 0; r0+2 <= rows; r0 += 2 {
+				clear(seen)
+				for row := r0; row < r0+2; row++ {
+					for _, id := range values[int64(row)*budget : int64(row+1)*budget] {
+						seen[id] = struct{}{}
+					}
+				}
+				ratio2 := float64(len(seen)) / float64(2*budget)
+				sum2 += ratio2
+				groups2++
+				group2Ratios = append(group2Ratios, ratio2)
+			}
 			if groups > 0 {
 				perLayer[layer] = sum / float64(groups)
+			}
+			if groups2 > 0 {
+				perLayer2[layer] = sum2 / float64(groups2)
 			}
 		}
 		slices.Sort(groupRatios)
@@ -510,6 +529,14 @@ func BenchmarkRealQwen4QSAUnion(b *testing.B) {
 			mean /= float64(len(groupRatios))
 		}
 		b.ReportMetric(mean, "union4_ratio")
+		mean2 := 0.0
+		if len(group2Ratios) > 0 {
+			for _, v := range group2Ratios {
+				mean2 += v
+			}
+			mean2 /= float64(len(group2Ratios))
+		}
+		b.ReportMetric(mean2, "union2_ratio")
 		percentile := func(q float64) float64 {
 			if len(groupRatios) == 0 {
 				return 0
@@ -519,9 +546,12 @@ func BenchmarkRealQwen4QSAUnion(b *testing.B) {
 		}
 		b.Logf("prefix=%d rows=%d union4 mean=%.3f p10=%.3f p50=%.3f p90=%.3f groups=%d",
 			prefix, rows, mean, percentile(0.1), percentile(0.5), percentile(0.9), len(groupRatios))
+		b.Logf("prefix=%d rows=%d union2 mean=%.3f groups=%d", prefix, rows, mean2,
+			len(group2Ratios))
 		for layer, ratio := range perLayer {
 			if ratio > 0 {
-				b.Logf("  layer=%d compress=%d union4=%.3f", layer, cfg.CompressRatios[layer], ratio)
+				b.Logf("  layer=%d compress=%d union4=%.3f union2=%.3f", layer,
+					cfg.CompressRatios[layer], ratio, perLayer2[layer])
 			}
 		}
 	}
