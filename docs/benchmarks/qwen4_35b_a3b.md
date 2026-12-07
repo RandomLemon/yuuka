@@ -682,6 +682,114 @@ BF16 experiment and stays split; the up/mix epilogue still reads the residual
 with a stream-strided pattern, and the int8 down keeps its 32-token tile. These
 are recorded rather than relaxed, and the HC path gate remains unmet.
 
+### Phase 4 GDN and quantization (2026-12-07)
+
+The phase targets a gated delta-net class of 15 ms or less and an activation
+quantization class of 6 ms or less at 512 rows, and a 260 ms wall. This pass
+measured the class split, swept the recurrence shape, and tried every
+round-trip removal the phase lists. No kernel change met the acceptance bar, so
+the tree is unchanged by this phase and both the GDN and the wall targets are
+recorded as unmet.
+
+Fresh same-tree baseline, `yuuka-compare` with chunk 512, 3 warmups and 5
+repetitions:
+
+| Prompt | Earlier recorded | Phase 4 baseline | Gate |
+| ---: | ---: | ---: | ---: |
+| 128 | 129.4 compare | 126.6 (126.0-127.6) | 160 |
+| 512 | 275.4-277.2 compare | 276.7 (276.3-284.4) | 260 |
+| 2048 | 107.8-110.9 compare | 1067.4 (1052.1-1084.9) | 1050 |
+
+Gated delta-net decomposition at 512 rows. A temporary HIP-event pair around
+each kernel of `launch_recurrent_chunk_f32` (gfx1151, prepared path, 30 layers,
+one 512-row chunk) splits the 22.2 ms event class as follows; the standalone op
+times 0.744 ms per layer and the per-kernel sum is 0.762, so the sub-rows carry
+the expected launch gaps:
+
+| Stage | Per layer ms | 30 layers ms |
+| --- | ---: | ---: |
+| Four-tap convolution + sigmoid, 8,192 channels | 0.147 | 4.4 |
+| Convolution carry state | 0.005 | 0.2 |
+| q/k L2 normalization + decay/write gates | 0.077 | 2.3 |
+| Recurrence, 4 lanes with the state in registers | 0.449 | 13.5 |
+| Gated RMSNorm + sigmoid gate | 0.084 | 2.5 |
+| Op total (event class) | 0.744 | 22.2 |
+
+The recurrence carries 61% of the class. It moves 1.6 GFLOP per layer (three
+state-sized products per row) in 0.449 ms, which is 3.6 TFLOP/s; the 512-row
+fold is serial in the row dimension and holds the state of a column in registers.
+The convolution and the normalization both run at 190-300 GB/s effective, which
+is the measured device range for streaming kernels of this size.
+
+Activation quantization at the same chunk:
+
+| Class | 512 rows ms | 128 rows ms |
+| --- | ---: | ---: |
+| `quant_q8_1` | 1.44 | 0.92 |
+| `silu_mul_quant_q8_1` | 0.42 | 0.25 |
+| Total | 1.86 | 1.17 |
+
+That is already inside the 6 ms gate and is 5-7x below the Phase 0 number the
+target was written against. The wide F16 dense route (Phase 2) and the Q8_0
+hyper-connection pair (Phase 3) are what removed the passes: the F16 route
+quantizes nothing, and `HC_NORM_QUANT_Q8` folds the normalized-row Q8_1 into the
+norm kernel. Consequently the remaining producer fusions are not worth a new
+ABI: the shared-expert SwiGLU plus Q8_1 form was implemented and measured, and it
+moves 0.22 ms from `quant_q8_1` into `silu_mul_quant_q8_1` while adding 0.33 ms
+to it at the 512-wide shared expert, for a net wall of 282.49 -> 282.39 ms,
+inside one run's spread. It was reverted rather than kept as unmeasured churn.
+
+Rejected and neutral variants. Each row is the standalone op at 512 rows, median
+of the last ten of twelve repetitions on one process, so a 0.01 ms row is inside
+the spread:
+
+| Variant | ms/layer |
+| --- | ---: |
+| Current prepared path | 0.746-0.753 |
+| Four partial folds per reference and a hoisted value row | 0.778 |
+| Two / eight / sixteen row parts per column | 0.878 / 0.750 / 1.013 |
+| One row part (whole column in registers, no shuffles) | 5.80 |
+| `float4` q/k row loads | 0.771 |
+| Two state columns per thread | 0.811 |
+| `__launch_bounds__(128, 8)` | 0.749 |
+| `float4` convolution, four channels per thread | 0.754 |
+| Fused conv + L2-normalize kernel for q/k replacing the preparation pass | 1.032 |
+| Same, with 16-row blocks and the convolution narrowed to q/k | 0.945 |
+| Convolution narrowed to q/k + value convolution in the recurrence | 0.758 |
+| Convolution narrowed to q/k + value convolution shared through LDS | 0.748 |
+
+The two conv/normalize fusions are the only structural ones. Both keep the
+convolution arithmetic and the reduction order, and both lose about 0.2 ms per
+layer in the recurrence that follows: with the preparation pass replaced, the
+512-row fold reads its 8.4 MB of q/k from a colder cache than the pass it
+replaced left behind. A timing-only probe in which the recurrence reads the raw
+value row and no convolution writes that segment measures 0.653 ms per layer,
+which is the ceiling those fusions could reach; the value convolution costs the
+same 0.1 ms again when it is moved into the serial row loop, and sharing its
+result through LDS with one barrier per row brings the total back to 0.748. The
+convolution scratch round trip is therefore not recoverable inside this
+decomposition.
+
+Deferred rather than dropped:
+
+- **Z/gate projection on a side stream.** `attn_gate` (2,048 -> 4,096) costs
+  10.9 ms at 512 rows, and the convolution plus recurrence window is about
+  0.65 ms per layer, so a real overlap is worth up to ~7 ms. It needs a
+  plan-level second stream and a fork/join around the norm, because the norm
+  consumes the gated projection inside the recurrent op; the plan list, the
+  executor, the C ABI and HIP Graph capture rules all have to grow that concept
+  first. Recorded as the next step rather than approximated.
+- **Convolution inside the SSM input projection.** The four-tap window is
+  row-local and the int8 tile's epilogue owns a token tile per CTA, so the
+  convolution cannot be fused into the projection without a cross-CTA barrier.
+- **Alpha/beta inside the GDN launch.** The paired Q8_0 projection already runs
+  both rank-32 rows from one activation tile (3.01 ms at 512). Moving it into
+  the recurrent op would relabel dense time as gated-delta-net time without
+  removing work, so the GDN gate is read on the current class boundary.
+- **Chunkwise WY recurrence.** The implemented form measures 3.06 ms per layer
+  at 512 rows against 0.744, so it is not selected; its state passes are not
+  fewer, only batched, and the triangular preparation dominates.
+
 ### Prefill 512 rows, fast route
 
 `YUUKA_QWEN4_FAST_NUMERICS=1 YUUKA_QWEN4_PROFILE_PREFIX=0

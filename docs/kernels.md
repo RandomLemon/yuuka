@@ -397,6 +397,21 @@ sigmoid output gate through the standalone, token, and chunk plan operators.
   including short chunks.
 - The chunkwise WY (triangular-inverse) form of the same recurrence is
   implemented and validated, but it is not the selected path.
+- The prepared prefill recurrence keeps four row parts per column, a contiguous
+  row block per part, and the state slice in registers; that split and the
+  separate convolution and preparation kernels are the measured optimum for the
+  qwen4 geometry at 512 rows. Two or sixteen row parts, one part with the whole
+  column in registers, two state columns per thread, wider row loads, and four
+  partial folds all measure neutral or slower. Folding the q/k convolution into
+  the preparation pass removes a scratch write and read but leaves the following
+  recurrence in a colder cache, which costs more than the pass it replaces; the
+  value-segment convolution either costs four times its standalone form inside
+  the serial row loop or, shared through LDS with one barrier per row, exactly
+  the write and read it saves. The convolution scratch round trip is therefore
+  not recoverable inside this decomposition. A side-stream overlap of the gate
+  projection with the convolution and recurrence needs a second plan stream and a
+  norm split first. The numbers behind these decisions, and the deferred work,
+  are in the Qwen4 model report.
 
 ### 5.7 Hyper-connections
 
