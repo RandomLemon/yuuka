@@ -47,7 +47,7 @@ type Device struct {
 }
 
 // RequiredABI is the shared-library ABI this package was compiled against.
-const RequiredABI = 23
+const RequiredABI = 24
 
 // Open opens a HIP device by index after checking the library ABI version.
 func Open(index int) (*Device, error) {
@@ -1050,6 +1050,11 @@ const (
 	// exact int32 accumulation with FP32 weight scales. It needs the Q8_1
 	// activation and scale buffers, so it is only appended with AddGemmMmqAt.
 	GemmMMQ GemmPath = 3
+	// GemmF16 is the prefill-only wide WMMA route: Q8_0, BF16, or F16 weights
+	// decoded to F16 in shared memory, FP32 activations, a 128-channel by
+	// 128-token tile, and FP32 output. It is gfx1151-only and needs at least
+	// 128 rows with K%64 and N%128 == 0.
+	GemmF16 GemmPath = 5
 
 	// gemmPathBLAS is the rocBLAS route. It is not part of the public path
 	// selection: it needs an FP16 output scratch in addition to FP16 weights and
@@ -1058,8 +1063,8 @@ const (
 )
 
 // AddGemmPathAt appends a GEMM with an explicit implementation path and byte
-// offsets. Only GemmAuto and GemmWMMA are accepted here; the rocBLAS route is
-// appended with AddGemmBlasAt because it needs an FP16 output scratch, and the
+// offsets. GemmAuto, GemmWMMA, and GemmF16 are accepted here; the rocBLAS route
+// is appended with AddGemmBlasAt because it needs an FP16 output scratch, and the
 // int8 route is appended with AddGemmMmqAt because it needs a Q8_1 activation
 // pair.
 func (p *Plan) AddGemmPathAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType, path GemmPath) error {
@@ -1069,8 +1074,19 @@ func (p *Plan) AddGemmPathAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, out
 	if err := checkGemvDType(dtype, nIn); err != nil {
 		return err
 	}
-	if path != GemmAuto && path != GemmWMMA {
+	if path != GemmAuto && path != GemmWMMA && path != GemmF16 {
 		return fmt.Errorf("hip: unknown GEMM path %d", path)
+	}
+	if path == GemmF16 {
+		switch dtype {
+		case tensor.Q8_0, tensor.BF16, tensor.F16:
+		default:
+			return fmt.Errorf("hip: wide F16 GEMM does not decode dtype %s", dtype)
+		}
+		if nIn%64 != 0 || nOut%128 != 0 || batch < 128 {
+			return fmt.Errorf("hip: wide F16 GEMM needs K%%64 and N%%128 == 0 and 128 rows, got %d->%d at %d rows",
+				nIn, nOut, batch)
+		}
 	}
 	if err := p.check(w, x, out); err != nil {
 		return err

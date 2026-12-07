@@ -62,6 +62,9 @@ func (m *Qwen4Model) selectQwen4PrefillPath(dtype tensor.DType, rows, nIn, nOut 
 		}
 		return hip.PrefillBatchedGemv
 	}
+	if m.qwen4DenseF16Eligible(dtype, rows, nIn, nOut) {
+		return hip.PrefillF16
+	}
 	switch dtype {
 	case tensor.BF16:
 		if nOut < 64 {
@@ -87,6 +90,54 @@ func (m *Qwen4Model) selectQwen4PrefillPath(dtype tensor.DType, rows, nIn, nOut 
 		}
 	}
 	return hip.SelectPrefillPath(dtype, rows, nIn, nOut)
+}
+
+// qwen4DenseF16ShapeEligible is the measured shape table of the wide F16 dense
+// route: it wins when one 128-token CTA stage amortizes the weight decode over
+// twice the rows, and it loses on narrow outputs (few CTAs) and on the
+// 2048->4096/8192 projections at the full 512-row chunk. The table is the
+// 2026-12-07 screening recorded in docs/benchmarks/qwen4_35b_a3b.md; other
+// shapes keep the int8 MMQ or rocBLAS route.
+func qwen4DenseF16ShapeEligible(dtype tensor.DType, rows, nIn, nOut int64) bool {
+	if rows < 128 || nIn%64 != 0 || nOut%128 != 0 || nOut <= 256 {
+		return false
+	}
+	switch dtype {
+	case tensor.BF16:
+		// The indexer query projection and the PLE key/value projections.
+		return nOut >= 512
+	case tensor.Q8_0:
+		switch {
+		case nIn == 256 && nOut >= 4096:
+			// The hyper-connection up projection (256 -> 8192).
+			return true
+		case nIn == 4096 && nOut >= 2048 && rows >= 256:
+			// The SSM output and attention output projections (4096 -> 2048).
+			return true
+		case nIn == 2048 && nOut >= 4096 && rows < 256:
+			// The GDN/attention query projections (2048 -> 4096/8192) at
+			// short chunks.
+			return true
+		default:
+			return false
+		}
+	default:
+		return false
+	}
+}
+
+// qwen4DenseF16Eligible reports whether a dense projection takes the wide F16
+// WMMA route. A model without an open device (the plan-selection unit tests)
+// never selects it.
+func (m *Qwen4Model) qwen4DenseF16Eligible(dtype tensor.DType, rows, nIn, nOut int64) bool {
+	if m.opts.DisablePrefillDenseF16 || !m.fastPrefill(rows) || m.device == nil {
+		return false
+	}
+	arch, _, _ := strings.Cut(m.DeviceArchitecture(), ":")
+	if arch != "gfx1151" {
+		return false
+	}
+	return qwen4DenseF16ShapeEligible(dtype, rows, nIn, nOut)
 }
 
 // addQwen4Projections shares Q8_1 staging and BLAS casts for the same input.
@@ -127,6 +178,8 @@ func (m *Qwen4Model) addQwen4ProjectionsQ8(p *hip.Plan, x *hip.Buffer, off uint6
 				ready = true
 			}
 			err = p.AddGemmMmqAt(w.buf, 0, qs, ds, proj.out, 0, nIn, nOut, rows, w.dtype)
+		case hip.PrefillF16:
+			err = p.AddGemmPathAt(w.buf, 0, x, off, proj.out, 0, nIn, nOut, rows, w.dtype, hip.GemmF16)
 		case hip.PrefillBLAS:
 			if castDType != w.dtype {
 				if w.dtype == tensor.BF16 {
@@ -560,12 +613,31 @@ func (m *Qwen4Model) addQwen4PrefillFFN(p *hip.Plan, layer int, prefix string, r
 func (m *Qwen4Model) addQwen4PrefillGDN(p *hip.Plan, s *Qwen4Session, layer int, prefix string, rows int64) error {
 	pf, c, w := &m.prefill, m.config, m.width
 	weight := func(name string) *hip.Buffer { return m.weights[prefix+name].buf }
-	if err := m.addQwen4Projections(p, pf.subIn, 0, c.HiddenSize, rows, false,
-		qwen4Projection{prefix + "attn_qkv.weight", pf.qkv, w.conv},
-		qwen4Projection{prefix + "attn_gate.weight", pf.z, c.SSMInnerSize},
-		qwen4Projection{prefix + "ssm_beta.weight", pf.beta, c.SSMTimeStepRank},
-		qwen4Projection{prefix + "ssm_alpha.weight", pf.alpha, c.SSMTimeStepRank}); err != nil {
+	betaW, alphaW := m.weights[prefix+"ssm_beta.weight"], m.weights[prefix+"ssm_alpha.weight"]
+	arch, _, _ := strings.Cut(m.DeviceArchitecture(), ":")
+	// The paired narrow kernel runs both 32-output Q8_0 projections in one
+	// launch over the shared activation tile. It is measured faster than the
+	// two separate WMMA projections at the fast-route chunk sizes.
+	pair := m.fastPrefill(rows) && !m.opts.NoPairFusion && rows >= 128 && arch == "gfx1151" &&
+		betaW.dtype == tensor.Q8_0 && alphaW.dtype == tensor.Q8_0 &&
+		c.HiddenSize%128 == 0 && c.SSMTimeStepRank%16 == 0
+	projections := []qwen4Projection{
+		{prefix + "attn_qkv.weight", pf.qkv, w.conv},
+		{prefix + "attn_gate.weight", pf.z, c.SSMInnerSize},
+	}
+	if !pair {
+		projections = append(projections,
+			qwen4Projection{prefix + "ssm_beta.weight", pf.beta, c.SSMTimeStepRank},
+			qwen4Projection{prefix + "ssm_alpha.weight", pf.alpha, c.SSMTimeStepRank})
+	}
+	if err := m.addQwen4Projections(p, pf.subIn, 0, c.HiddenSize, rows, false, projections...); err != nil {
 		return err
+	}
+	if pair {
+		if err := p.AddPrefillQ8Pair(betaW.buf, alphaW.buf, pf.subIn, pf.beta, pf.alpha,
+			c.HiddenSize, c.SSMTimeStepRank, rows); err != nil {
+			return fmt.Errorf("gpu: %s beta/alpha pair: %w", prefix, err)
+		}
 	}
 	var prepared *hip.Buffer
 	if m.DeviceArchitecture() == "gfx1151" && c.SSMStateSize == 128 && rows >= gdnPreparedMinRows && !m.opts.LegacyDeltaNet {

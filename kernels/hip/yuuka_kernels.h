@@ -73,6 +73,16 @@ void launch_gemm_wmma_f32out(float * out, const float * x, const void * w,
                              uint64_t n_in, uint64_t n_out, uint64_t batch,
                              uint32_t dtype, hipStream_t stream);
 
+/* Wide F16 WMMA prefill GEMM: 128 output channels and 128 tokens per CTA.
+ * Accepts Q8_0, BF16, and F16 weights with FP32 activations and writes FP32.
+ * The kernel decodes each weight tile to F16 in shared memory and converts the
+ * activation tile in shared memory, so no separate activation cast or weight
+ * copy is materialized. It returns false when the dtype or shape is outside the
+ * 128-channel, 64-value-aligned tile; the caller must not launch then. */
+bool launch_gemm_f16_128(float * out, const float * x, const void * w,
+                         uint64_t n_in, uint64_t n_out, uint64_t batch,
+                         uint32_t dtype, hipStream_t stream);
+
 /* Fused gate/up WMMA GEMM. Both weights have the same shape and dtype and the
  * kernel computes out = silu(W_gate * x) * (W_up * x) without writing the two
  * GEMM intermediates. */

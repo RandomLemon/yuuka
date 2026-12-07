@@ -61,7 +61,8 @@ The repository contains an end-to-end single-node implementation:
   HIP Graph replay.
 - `yuuka` CLI and OpenAI-compatible `yuuka-server`.
 - Native CTest coverage for the ABI, quantized GEMV, operators, GEMM, prefill
-  (including the LM head dtypes), paged KV/graph, embedding, and MoE kernels.
+  (including the LM head dtypes and the wide F16 dense tile), paged KV/graph,
+  embedding, and MoE kernels.
 
 The HIP planner executes `qwen35moe` decode and chunked prefill with grouped
 expert kernels for prefill and selected-expert kernels for decode; expert
@@ -69,7 +70,11 @@ tensors may use any dtype in F32/F16/Q4_0/Q5_0/Q8_0/Q4_K/Q5_K/Q6_K or the
 IQ2_XXS/IQ2_S/IQ3_S codebooks, which only the MoE kernels and
 `yuuka_dequant_f16` decode on the device. The `qwen4exp` F16 prefill route
 decodes Q4_K/Q5_K/Q6_K/Q8_0 experts on the fly, so no materialized F16 expert
-copy is required.
+copy is required. The `qwen4exp` fast prefill route also takes the wide F16
+WMMA dense GEMM (128 output channels by 128 tokens, Q8_0/BF16/F16 weights
+decoded on the fly) for the measured dense projection classes and the paired
+Q8_0 beta/alpha projection; both are gfx1151-only selections with explicit
+opt-outs.
 
 Not yet implemented: model architectures other than `qwen35` and `qwen35moe`,
 NPU execution (the probe is diagnostic), quantization presets outside the

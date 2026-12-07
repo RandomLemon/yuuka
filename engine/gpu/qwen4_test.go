@@ -905,6 +905,43 @@ func TestSelectQwen4PrefillPath(t *testing.T) {
 	})
 }
 
+// TestQwen4DenseF16ShapeEligible pins the measured shape table of the wide F16
+// dense route. The route is gfx1151-only and needs at least 128 rows, so the
+// selector is the shape tier of the decision; the model option and device arch
+// are checked separately.
+func TestQwen4DenseF16ShapeEligible(t *testing.T) {
+	cases := []struct {
+		name          string
+		dtype         tensor.DType
+		rows, in, out int64
+		want          bool
+	}{
+		{"q8_0 hc up", tensor.Q8_0, 128, 256, 8192, true},
+		{"q8_0 hc up 512", tensor.Q8_0, 512, 256, 8192, true},
+		{"q8_0 ssm_out short", tensor.Q8_0, 128, 4096, 2048, false},
+		{"q8_0 ssm_out", tensor.Q8_0, 256, 4096, 2048, true},
+		{"q8_0 attn_output", tensor.Q8_0, 512, 4096, 2048, true},
+		{"q8_0 qkv short", tensor.Q8_0, 128, 2048, 8192, true},
+		{"q8_0 qkv full chunk", tensor.Q8_0, 512, 2048, 8192, false},
+		{"q8_0 shared gate", tensor.Q8_0, 512, 2048, 512, false},
+		{"q8_0 hc down", tensor.Q8_0, 512, 8192, 256, false},
+		{"q8_0 hc inject", tensor.Q8_0, 512, 8192, 260, false},
+		{"q8_0 below row floor", tensor.Q8_0, 127, 256, 8192, false},
+		{"q8_0 unaligned K", tensor.Q8_0, 512, 200, 8192, false},
+		{"bf16 indexer q", tensor.BF16, 512, 2048, 512, true},
+		{"bf16 indexer k", tensor.BF16, 512, 2048, 128, false},
+		{"bf16 ple key", tensor.BF16, 512, 2048, 8192, true},
+		{"q4_k hc up", tensor.Q4_K, 512, 256, 8192, false},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			if got := qwen4DenseF16ShapeEligible(test.dtype, test.rows, test.in, test.out); got != test.want {
+				t.Fatalf("qwen4DenseF16ShapeEligible = %t, want %t", got, test.want)
+			}
+		})
+	}
+}
+
 // TestQwen4FastPrefillRows pins the row floor of the fast route: below it the
 // planner keeps the tier-1 arithmetic even when the option is on, and the Q8_0
 // int8 route is therefore unreachable there.

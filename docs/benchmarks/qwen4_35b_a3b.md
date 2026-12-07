@@ -72,16 +72,16 @@ Commands use `$M35` and `$L` as defined in Reproduction.
 
 | Gate | Command | Result |
 | --- | --- | --- |
-| Native kernels | `ctest --test-dir build --output-on-failure` | 24/24 pass, including QSA, typed selected MoE, MMQ, F16 experts, LM-head, and plan validation |
+| Native kernels | `ctest --test-dir build --output-on-failure` | 25/25 pass, including QSA, typed selected MoE, MMQ, F16 experts, the wide F16 dense tile, LM-head, and plan validation |
 | Go | `go build ./... && go vet ./... && go test ./... && go test -race ./... && go test -tags hip ./...` | pass |
 | Real decode | `YUUKA_TEST_LLAMA_ROOT=$L YUUKA_TEST_QWEN4_MODEL=$M35 go test -tags hip ./engine/gpu -run '^TestRealQwen4ExpGPUDecode$' -v` | 16/16 CPU-oracle greedy tokens; max logit abs 1.12e-4; logit relative RMS 1.28e-5; graph replay bitwise equal to direct decode |
 | Real prefill | `YUUKA_TEST_QWEN4_MODEL=$M35 go test -tags hip ./engine/gpu -run '^TestRealQwen4ExpGPUPrefill$' -v` | pass at 79/1055/2060 prompt tokens and chunks 1/512/1024 |
 | Tier-1 exact | `yuuka-compare -prefill-exact` logits compared with `cmp` at 128 and 512 rows | bitwise equal; the exact route keeps the 512-output decode floor for its final row |
 | Typed selected MoE | `build/yuuka_hip_moe_mmq_test` | bitwise equal to the generic selected route for Q4_K, Q5_K, and Q6_K at the qwen4exp decode shape |
 | Sparse QSA 8:1 | `build/yuuka_hip_qsa_sparse_f16_test` | pass; the 16:2 group at 64 rows with a 32-block budget matches the host reference |
-| Fast-route numerics | `YUUKA_TEST_QWEN4_MODEL=$M35 YUUKA_TEST_QWEN4_FAST_NUMERICS=1 go test -tags hip ./engine/gpu -run '^TestRealQwen4ExpGPUPrefillFastNumerics$'` | 0.986-0.996 cosine; top-10, greedy, and PPL pass; the 0.999 criterion is unmet |
+| Fast-route numerics | `YUUKA_TEST_QWEN4_MODEL=$M35 YUUKA_TEST_QWEN4_FAST_NUMERICS=1 go test -tags hip ./engine/gpu -run '^TestRealQwen4ExpGPUPrefillFastNumerics$'` | 0.987-0.997 cosine; top-10, greedy, and PPL pass; the 0.999 criterion is unmet |
 
-The fast-route gate records 0.986-0.996 cosine on plans of 128 or more rows
+The fast-route gate records 0.987-0.997 cosine on plans of 128 or more rows
 (1.000 at 73), a common top-10 on every cell, identical 64-token greedy
 continuations, and 0.0000% teacher-forced PPL drift at 73 tokens. The 0.999
 cosine criterion is not met, so the test exits nonzero; the record keeps the
@@ -390,6 +390,9 @@ Measurement-only harness:
 - `YUUKA_QWEN4_DISABLE_MOE_F16=1` keeps the int8 WMMA route for the routed
   experts on Auto dispatch, so the F16 and int8 routes run on identical plan
   inputs without forcing a route that the two-row gate plans do not support.
+- `YUUKA_QWEN4_DISABLE_DENSE_F16=1` keeps the int8 MMQ and rocBLAS routes for
+  the dense projections, so the wide F16 dense route and the previous routes run
+  on identical plan inputs.
 - `YUUKA_QWEN4_COUNTS_DIR` makes `BenchmarkRealQwen4MoECounts` write the real
   per-layer histograms at 128, 512, and 2048 rows.
 - `build/yuuka_moe_sweep --counts <path> ...` runs the synthetic expert sweep
@@ -499,6 +502,119 @@ independent host decoder and F16 reference; the relative RMS is below 3e-4.
 1/512/1024, and the fast numerics gate keeps its top-10, greedy, and PPL
 criteria.
 
+### Phase 2 wide F16 dense route and paired beta/alpha (2026-12-07)
+
+The fast route adds two prefill-only gfx1151 selections:
+
+- the wide F16 WMMA dense GEMM (`YUUKA_GEMM_PATH_F16_128`): 128 output
+  channels by 128 tokens per CTA, Q8_0/BF16/F16 weights decoded to F16 in
+  shared memory, FP32 activations and output. One weight stage serves twice the
+  rows of the 64-token int8 direct tile, and the route skips the Q8_1 activation
+  pass for the projections it serves;
+- the paired Q8_0 beta/alpha projection (`PREFILL_Q8_0_PAIR`), which writes
+  both rank-32 GDN rows from one shared activation tile instead of two
+  32-output WMMA launches.
+
+The wide route is selected per measured shape. The 2048 -> 4096/8192
+projections keep int8 MMQ at the full 512-row chunk, the 512-wide outputs keep
+int8 MMQ at every row count, and the 8192 -> 256 hyper-connection down keeps the
+32-token int8 tile. The 4096 -> 2048 cells (SSM output and attention output),
+the 256 -> 8192 hyper-connection up, and the 2048-wide BF16 indexer/PLE classes
+take the F16 route. `Options.DisablePrefillDenseF16` restores the previous dense
+routes for A/B; `Options.NoPairFusion` restores the separate beta/alpha
+projections.
+
+Matched wall, `yuuka-compare` with chunk 512, 3 warmups and 5 repetitions,
+interleaved A/B/B/A with the previous dense routes (`-disable-dense-f16
+-no-pair-fusion`), median of the interleaved runs per arm (2-8 runs):
+
+| Prompt | Previous routes | Phase 2 | Phase 2 target | Result |
+| ---: | ---: | ---: | ---: | --- |
+| 128 | 139.3 compare | 129.4 compare | 160 | met (secondary) |
+| 512 | 301.8 compare | 291.8 compare | 280 | 12 ms short |
+| 2048 | 1177.0 compare | 1140.4 compare | 1050 | 90 ms short |
+| 8192 | 4851.8 compare | 4696.3 compare | no regression | met |
+
+The `-disable-dense-f16` arm keeps the int8 MMQ and rocBLAS dense routes and
+`-no-pair-fusion` keeps the separate beta/alpha projections, so the two columns
+run on the same binary and thermal state. The Phase 2 samples at 512 were
+291.3-292.7 ms and the previous-route samples 301.4-302.2 ms; at 2048 the Phase
+2 samples were 1139.5-1157.8 and the previous 1173.6-1183.1; at 8192 the Phase
+2 samples were 4683.2-4709.5 and the previous 4834.1-4869.6; at 128 the Phase 2
+samples were 129.2-129.7 and the previous 139.3-139.6. The same-arm spread is
+about 1-6 ms, so the single-run cells recorded during development (288.0 /
+1119.0 / 4651.0) are not used. The strix cells recorded earlier in this report
+were not re-run on this tree; as a directional wall-time ratio (yuuka / strix)
+the Phase 2 cells are 0.92 at 128, 1.22 at 512, 1.29 at 2048, and 0.91 at 8192,
+against 1.63/1.60/1.66/1.16 for the Phase 0 tree. The 8192 cell now measures
+below the recorded strix wall; that comparison remains directional because the
+reference was not rerun.
+
+Attribution at 512 rows (`YUUKA_QWEN4_FAST_NUMERICS=1`,
+`YUUKA_QWEN4_PROFILE_ROWS=512`), event-instrumented; the wall is the timed
+replay and the totals are not additive with it. The values are one repetition;
+the replay wall repeated at 301.7 ms and the dense class at 99.1 ms on a second
+run, so the differences below are read against that spread:
+
+| Class | Phase 1 ms | Phase 2 ms |
+| --- | ---: | ---: |
+| Dense GEMM | 109.0 | 97.7 |
+| Expert gate/up (F16 + remaining int8) | 61.4 | 60.9 |
+| Expert down (F16 + remaining int8) | 46.7 | 46.1 |
+| Hyper-connection | 32.3 | 31.6 |
+| Gated delta-net recurrence | 22.4 | 21.7 |
+| Activation quantize | 9.5 | 9.0 |
+| MoE reduce | 7.9 | 8.0 |
+| QSA | 7.1 | 6.9 |
+| Wall | 311-314 replay | 299.8 replay, 291.8 compare |
+
+Per-projection dense cells at 512 rows (ms, event-instrumented over the layer
+count in the first column):
+
+| Projection | Phase 1 | Phase 2 | Selected route |
+| --- | ---: | ---: | --- |
+| attn_qkv 2048->8192 (30) | 20.62 | 20.47 | int8 MMQ |
+| attn_q 2048->8192 (10) | 6.93 | 6.88 | int8 MMQ |
+| attn_gate 2048->4096 (30) | 10.91 | 10.87 | int8 MMQ |
+| attn k/v 2048->512 (20) | 1.35 | 1.33 | int8 MMQ |
+| SSM output 4096->2048 (30) | 10.78 | 9.72 | F16 wide |
+| attention output 4096->2048 (10) | 3.54 | 3.31 | F16 wide |
+| HC up 256->8192 (79) | 11.73 | 11.33 | F16 wide |
+| indexer query BF16 2048->512 (10) | 6.16 | 5.01 | F16 wide |
+| PLE key/value BF16 (2) | 3.24 | 3.05 | F16 wide |
+| shared expert Q8_0 (117) | 7.64 | 7.85 | int8 MMQ |
+| beta/alpha 2048->32 (60) | 7.96 | 3.01 | paired Q8_0 |
+| HC down 8192->256 (79) | 10.55 | 10.61 | 32-token int8 |
+| router F32 2048->256 (39) | 6.52 | 6.72 | FP32 tile |
+
+The synthetic Q8_0 screening behind the shape table measured the F16 route at
+23.1-27.1 TFLOP/s against 21.5-25.3 for the int8 direct tile: it wins on the
+4096 -> 2048 cells and the 256 -> 8192 cell, ties on 512 -> 2048, and loses on
+the 2048 -> 4096/8192 cells at 512 rows and on 512-wide outputs. The beta/alpha
+pair uses the existing paired Q8_0 kernel (one 128-row wave tile per output
+group) and is selected at 128 rows or more when both recurrent weights are
+Q8_0. The 128-row dense class falls from 53.9 to 44.9 ms: the pair drops
+beta/alpha from about 7.1 to 1.4 ms, the 2048 -> 4096/8192 cells at that row
+count take the F16 route, and the activation quantize pass falls from 2.5 to
+1.9 ms. The 128-row dense 54.5 -> 35 ms sub-gate is therefore still unmet, but
+the production 128-token wall is below its 160 ms gate.
+
+Accuracy: the fast-route gate records top-10 10/10 and identical 64-token
+greedy continuations on every 128-row and 512-row cell, with 0.0000%
+teacher-forced PPL drift at 73 tokens. The cosine cells are 0.9886-0.9974 at
+128 rows and 0.9870-0.9956 at 512 rows, so the 0.999 criterion remains unmet
+and the test exits nonzero on it, exactly as recorded for Phase 1. The Phase 2
+routes are equal to or better than the Phase 1 range at 128 rows and within
+noise at 512 rows; the remaining error is still in the dense,
+hyper-connection, and recurrent stages.
+
+Verification: `hip_gemm_f16_correctness` covers Q8_0 at K=64/128/256/2048 and
+N=128/256/512 with 128/129/512 rows, BF16 and F16 at K=256/2048, a partial row
+tile, and a deterministic rerun; the relative RMS against the F16-operand host
+reference is 2e-7 to 6e-6. `TestGemmF16WideRoute` exercises the Go plan path and
+its rejections, and `TestQwen4DenseF16ShapeEligible` pins the shape table.
+Native CTest is 25/25.
+
 ### Prefill 512 rows, fast route
 
 `YUUKA_QWEN4_FAST_NUMERICS=1 YUUKA_QWEN4_PROFILE_PREFIX=0
@@ -558,8 +674,11 @@ diagnosis.
 
 - **Fast prefill is the default** for `qwen4exp` plans of at least 128 rows;
   submissions cover up to 512 rows. Shorter chunks and every plan under
-  `--prefill-exact` keep the tier-1 arithmetic. The fast route uses int8 MMQ for
-  Q8_0 dense weights, the F16 WMMA route for Q4_K/Q5_K/Q6_K/Q8_0 routed experts
+  `--prefill-exact` keep the tier-1 arithmetic. The fast route uses the wide
+  F16 WMMA dense GEMM for the measured Q8_0/BF16 projection classes
+  (`Options.DisablePrefillDenseF16` keeps the previous dense routes for A/B),
+  the paired Q8_0 beta/alpha projection, int8 MMQ for the remaining Q8_0 dense
+  weights, the F16 WMMA route for Q4_K/Q5_K/Q6_K/Q8_0 routed experts
   (`Options.DisableMoEPrefillF16` keeps int8 for A/B), int8 MMQ for IQ4_XS
   experts, the tiled FP32 router for whole 64-row blocks, the BF16
   hyper-connection up/read-mix fusion, and the 8:1 sparse WMMA QSA kernel
@@ -706,6 +825,34 @@ diagnosis.
   decode keeps the original Q6_K weights for both prefill and decode; a later
   phase can add the conversion as an opt-in if the Q6_K path becomes a
   bottleneck.
+- **Wide F16 WMMA dense route.** Selected per measured shape. The 128-channel by
+  128-token tile halves the weight stages of the 64-token int8 direct tile and
+  skips the Q8_1 activation pass for the cells it serves. The activation tile is
+  converted from FP32 to F16 in shared memory per CTA instead of materializing a
+  shared F16 activation copy; the screening times include that conversion, and
+  the route still beats the cast-plus-rocBLAS BF16 path. It is the fast-route
+  default for the 4096 -> 2048 cells, the 256 -> 8192 hyper-connection up, and
+  the 2048-wide BF16 indexer/PLE classes; the 2048 -> 4096/8192 cells, the
+  512-wide outputs, and the 8192 -> 256 hyper-connection down keep int8 MMQ.
+  The dense class at 512 rows falls from 109.0 to 97.7 ms and the interleaved
+  512 wall from 301.8 to 291.8 ms. `Options.DisablePrefillDenseF16` keeps the
+  previous routes for A/B.
+- **Paired Q8_0 beta/alpha projection.** Selected. The existing paired kernel
+  writes both rank-32 GDN rows from one activation tile; the cell falls from
+  7.96 to 3.01 ms at 512 rows.
+- **Fused WMMA SwiGLU for the Q8_0 shared expert.** Rejected. Routing the shared
+  gate/up pair through the existing fused WMMA SwiGLU op measured 11.73 ms
+  against 5.2 ms for the two int8 MMQ GEMMs (plus the shared SwiGLU pass) at 512
+  rows. The separate int8 gate/up and down projections stay.
+- **rocBLAS Sgemm for the F32 router.** Rejected. The router-shaped Sgemm
+  (2048 -> 256 at 512 rows) measured 0.228 ms per projection against 0.164 ms
+  for the tiled FP32 kernel, and a 32x32 tile measured 0.173 ms. The tiled
+  64x64 FP32 router stays, and the 6.5 -> 2 ms item is not implemented.
+- **Remaining Phase 2 items not implemented.** The QSA norm/RoPE/KV-write
+  epilogue fusion, the shared-expert int8 pair, the GDN convolution/side-stream
+  overlap, and the F16 MoE reduce are not in this change. The measured gaps
+  against the Phase 2 acceptance are 12 ms at 512 rows (291.8 vs 280) and 90 ms
+  at 2048 (1140.4 vs 1050); they are recorded rather than relaxed.
 
 ## Known limits
 
@@ -721,6 +868,12 @@ diagnosis.
   hyper-connection elementwise path.
 - The fast route does not meet the 0.999 prefill-logit cosine criterion; the
   top-10 and greedy criteria pass.
+- The Phase 2 wall targets are not met: 291.8 against 280 ms at 512 rows and
+  1140.4 against 1050 ms at 2048. The remaining Phase 2 work (router tiled
+  GEMM, shared-expert int8 pair, QSA norm/RoPE/KV-write fusion, GDN
+  convolution/side-stream overlap, and the F16 MoE reduce) is listed in
+  Decisions and rejected routes; the measured alternatives that were tried are
+  recorded as rejected.
 - The decode CPU-oracle gate needs `YUUKA_TEST_LLAMA_ROOT`. The gates in this
   record used the main `../llama.cpp` tree. `../strix-llama.cpp` `1bbb0aa` now
   loads this checkpoint and is measured in the strix section; the older strix

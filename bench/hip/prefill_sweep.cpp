@@ -346,6 +346,104 @@ bool run_direct_mmq(yuuka_device * device, yuuka_stream * stream, yuuka_event * 
     return ok;
 }
 
+// run_wide_f16 compares the int8 MMQ direct tile against the 128-token F16
+// WMMA route on the same Q8_0 weights and activations. Both routes are plan
+// operations, so the comparison exercises the production dispatch layout.
+bool run_wide_f16(yuuka_device * device, yuuka_stream * stream, yuuka_event * event,
+                  int64_t n_in, int64_t n_out, int64_t rows) {
+    const uint64_t rb = row_bytes(YUUKA_DTYPE_Q8_0, n_in);
+    std::mt19937 rng(12345);
+    std::vector<uint8_t> weights(rb * uint64_t(n_out));
+    for (auto & value : weights) value = static_cast<uint8_t>(rng());
+    for (size_t i = 0; i < weights.size(); i += 34) {
+        weights[i] = 0x00;
+        weights[i + 1] = 0x3c;  // f16 1.0 scale, no minimum
+    }
+    std::vector<float> x(n_in * rows);
+    for (size_t i = 0; i < x.size(); ++i) {
+        x[i] = 0.001f * static_cast<float>(i % 97) - 0.04f;
+    }
+    Buffer wb, xb, ob, qs, ds, ref;
+    bool ok = alloc(device, wb, weights.size()) && alloc(device, xb, x.size() * 4) &&
+              alloc(device, ob, size_t(n_out * rows) * 4) &&
+              alloc(device, ref, size_t(n_out * rows) * 4) &&
+              alloc(device, qs, x.size()) && alloc(device, ds, x.size() / 32 * 8) &&
+              check(yuuka_memcpy_h2d(wb.buf, weights.data(), weights.size()), "h2d w") &&
+              check(yuuka_memcpy_h2d(xb.buf, x.data(), x.size() * 4), "h2d x") &&
+              check(yuuka_quantize_q8_1(stream, qs.buf, ds.buf, xb.buf, n_in, rows, event),
+                    "quantize") &&
+              check(yuuka_event_wait(event), "quantize wait");
+
+    const auto run_plan = [&](uint32_t path, const char * name, yuuka_buffer * out) {
+        yuuka_plan * plan = nullptr;
+        if (!check(yuuka_plan_create(device, &plan), "plan create")) {
+            return Result{name, 0, false};
+        }
+        yuuka_op op{};
+        op.code = YUUKA_OP_GEMM;
+        op.buf[0] = wb.buf;
+        op.buf[1] = path == YUUKA_GEMM_PATH_MMQ ? qs.buf : xb.buf;
+        if (path == YUUKA_GEMM_PATH_MMQ) {
+            op.buf[3] = ds.buf;
+        }
+        op.buf[2] = out;
+        op.n[0] = uint64_t(n_in);
+        op.n[1] = uint64_t(n_out);
+        op.n[2] = uint64_t(rows);
+        op.u[0] = YUUKA_DTYPE_Q8_0;
+        op.u[1] = path;
+        const bool added = check(yuuka_plan_add(plan, &op), name);
+        Result result{name, 0, false};
+        if (added) {
+            result = bench_rows(device, stream, event, plan, name, 9, [&]() {
+                ok = check(yuuka_plan_execute(plan, stream, 0, 0, 1, event), name);
+            }, [&]() { return ok && check(yuuka_event_wait(event), "wait"); });
+        }
+        yuuka_plan_destroy(plan);
+        return result;
+    };
+    const auto mmq = run_plan(YUUKA_GEMM_PATH_MMQ, "mmq", ref.buf);
+    ok = ok && mmq.ok;
+    const auto f16 = run_plan(YUUKA_GEMM_PATH_F16_128, "f16", ob.buf);
+    ok = ok && f16.ok;
+    if (ok) {
+        const size_t elements = size_t(n_out * rows);
+        std::vector<float> a(elements), b(elements);
+        ok = check(yuuka_memcpy_d2h(a.data(), ref.buf, elements * 4), "d2h mmq") &&
+             check(yuuka_memcpy_d2h(b.data(), ob.buf, elements * 4), "d2h f16");
+        if (ok) {
+            double diff = 0.0, scale = 0.0;
+            float max_abs = 0.0f;
+            for (size_t i = 0; i < elements; ++i) {
+                const double d = double(a[i]) - double(b[i]);
+                diff += d * d;
+                scale += double(a[i]) * double(a[i]);
+                max_abs = std::max(max_abs, std::abs(float(d)));
+            }
+            const double rms = scale > 0.0 ? std::sqrt(diff / scale) : 0.0;
+            std::printf("  check rel_rms=%.3e max_abs=%.3e\n", rms, double(max_abs));
+            // The int8 reference keeps the exact digits, while this route
+            // rounds the weights and the activation tile to F16; the observed
+            // relative RMS is 3.3e-3 on full-range random digits.
+            ok = rms < 5e-3;
+        }
+    }
+    if (ok) {
+        const double flops = 2.0 * double(n_in) * double(n_out) * double(rows);
+        std::printf("Q8_0 M=%lld N=%lld K=%lld mmq=%.6fms %.1fTF/s f16=%.6fms %.1fTF/s\n",
+                    static_cast<long long>(rows), static_cast<long long>(n_out),
+                    static_cast<long long>(n_in), mmq.ms, flops / (mmq.ms / 1000.0) / 1e12,
+                    f16.ms, flops / (f16.ms / 1000.0) / 1e12);
+    }
+    release(ref);
+    release(ds);
+    release(qs);
+    release(ob);
+    release(xb);
+    release(wb);
+    return ok;
+}
+
 std::vector<uint8_t> load_bytes(const char * path, uint64_t expected) {
     std::ifstream ifs(path, std::ios::binary | std::ios::ate);
     if (!ifs) {
@@ -988,6 +1086,17 @@ int main(int argc, char ** argv) {
             for (int64_t rows : {128, 347, 512}) {
                 ok = run_direct_mmq(device, stream, event, YUUKA_DTYPE_Q8_0, shape[0],
                                     shape[1], rows) && ok;
+            }
+        }
+        // The wide F16 route applies only to the 128-aligned outputs; the
+        // 8192->256 hyper-connection down keeps its 32-token int8 tile.
+        constexpr int64_t f16_shapes[][2] = {
+            {2048, 12288}, {2048, 8192}, {2048, 512}, {512, 2048}, {4096, 2048},
+            {256, 8192},
+        };
+        for (const auto & shape : f16_shapes) {
+            for (int64_t rows : {128, 347, 512}) {
+                ok = run_wide_f16(device, stream, event, shape[0], shape[1], rows) && ok;
             }
         }
         yuuka_event_destroy(event);

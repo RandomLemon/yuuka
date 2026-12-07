@@ -683,6 +683,7 @@ func TestRealQwen4ExpGPUPrefillFastNumerics(t *testing.T) {
 		// plans this gate builds, so the int8 arm keeps Auto dispatch and turns
 		// the F16 route off instead.
 		opts.DisableMoEPrefillF16 = os.Getenv("YUUKA_QWEN4_DISABLE_MOE_F16") == "1"
+		opts.DisablePrefillDenseF16 = os.Getenv("YUUKA_QWEN4_DISABLE_DENSE_F16") == "1"
 		r, err := NewQwen4RuntimeWithOptions(reader, spec, capacity, opts)
 		qwen4OK(t, err)
 		defer func() { qwen4OK(t, r.Close()) }()

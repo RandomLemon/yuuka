@@ -208,6 +208,13 @@ type Options struct {
 	// exists so the weight-staged multi-row route can be compared against the
 	// blocked route on identical plan inputs.
 	DisablePrefillDenseMultiRow bool
+	// DisablePrefillDenseF16 keeps the int8 MMQ and rocBLAS routes for the
+	// qwen4exp dense projections on plans where the wide F16 WMMA route would
+	// otherwise be selected. It exists so the two dense routes can be compared
+	// on identical plan inputs; the wide F16 route is the measured default for
+	// the Q8_0 and BF16 projection cells listed in its shape table on gfx1151
+	// at 128 rows or more.
+	DisablePrefillDenseF16 bool
 	// ForceMoEF32Grouped keeps the qwen4exp routed experts on the FP32 grouped
 	// route at every row count, including the row counts where
 	// SelectMoEPrefillPath selects a quantized route. It exists so the

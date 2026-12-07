@@ -600,6 +600,7 @@ func BenchmarkRealQwen4GPUAttribution(b *testing.B) {
 	opts.PrefillFastNumerics = os.Getenv("YUUKA_QWEN4_FAST_NUMERICS") == "1"
 	opts.PrefillExpertRoute = qwen4ExpertRouteEnv(b)
 	opts.DisableMoEPrefillF16 = os.Getenv("YUUKA_QWEN4_DISABLE_MOE_F16") == "1"
+	opts.DisablePrefillDenseF16 = os.Getenv("YUUKA_QWEN4_DISABLE_DENSE_F16") == "1"
 	opts.DisableMoETiles = os.Getenv("YUUKA_QWEN4_NO_MOE_TILES") == "1"
 	fmt.Printf("expert_route %s\n", opts.PrefillExpertRoute)
 	switch value := os.Getenv("YUUKA_QWEN4_PACKED_HC_DOWN"); value {

@@ -29,6 +29,12 @@ const (
 	// decodes each K step of a wave's channels once for the whole submission
 	// and stays bitwise equal to the 16-row streaming tile.
 	PrefillStreamingWS
+	// PrefillF16 is the prefill-only wide F16 WMMA route: Q8_0, BF16, or F16
+	// weights are decoded to F16 in shared memory and dotted with F16 WMMA over
+	// a 128-channel by 128-token tile with FP32 accumulation. It needs
+	// gfx1151, at least 128 rows, K%64 == 0, and N%128 == 0; every other shape
+	// keeps the measured route.
+	PrefillF16
 )
 
 // String returns the diagnostic name of a prefill path.
@@ -48,6 +54,8 @@ func (p PrefillPath) String() string {
 		return "tile"
 	case PrefillStreamingWS:
 		return "streaming-ws"
+	case PrefillF16:
+		return "f16-wide"
 	default:
 		return "unknown"
 	}

@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define YUUKA_HIP_ABI_VERSION 23
+#define YUUKA_HIP_ABI_VERSION 24
 
 /* Output activation for gated RMSNorm and recurrent operators. */
 #define YUUKA_GATE_SILU 0u
@@ -308,6 +308,10 @@ static inline int yuuka_moe_tiles_compute_layout(uint64_t rows, uint64_t experts
 #define YUUKA_GEMM_PATH_WMMA 2u
 #define YUUKA_GEMM_PATH_MMQ 3u
 #define YUUKA_GEMM_PATH_BF16_HC_PACKED 4u
+/* F16_128 is the prefill-only wide WMMA route: FP32 activations, Q8_0/BF16/F16
+ * weights decoded to F16 in shared memory, 128 output channels and 128 tokens
+ * per CTA, and FP32 output. It takes the same buffer slots as WMMA. */
+#define YUUKA_GEMM_PATH_F16_128 5u
 
 #define YUUKA_MOE_GATE_UP_MMQ_SPLIT 0u
 #define YUUKA_MOE_GATE_UP_MMQ_SWIGLU_Q8 1u

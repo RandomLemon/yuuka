@@ -758,6 +758,7 @@ yuuka_status validate_gemm_plan_op(const yuuka_op & op) {
     const uint32_t dtype = op.u[0];
     const uint32_t path = op.u[1];
     const bool packed_hc = path == YUUKA_GEMM_PATH_BF16_HC_PACKED;
+    const bool wide_f16 = path == YUUKA_GEMM_PATH_F16_128;
     const bool input_16bit = path == YUUKA_GEMM_PATH_BLAS || packed_hc;
     if (!check_gemv_shapes(n_in, dtype)) {
         return fail(YUUKA_ERR_UNSUPPORTED,
@@ -765,8 +766,18 @@ yuuka_status validate_gemm_plan_op(const yuuka_op & op) {
                     dtype, static_cast<unsigned long long>(n_in));
     }
     if (path != YUUKA_GEMM_PATH_AUTO && path != YUUKA_GEMM_PATH_BLAS &&
-        path != YUUKA_GEMM_PATH_WMMA && path != YUUKA_GEMM_PATH_MMQ && !packed_hc) {
+        path != YUUKA_GEMM_PATH_WMMA && path != YUUKA_GEMM_PATH_MMQ &&
+        !packed_hc && !wide_f16) {
         return fail(YUUKA_ERR_UNSUPPORTED, "unknown gemm path %u", path);
+    }
+    if (wide_f16 && (dtype != YUUKA_DTYPE_Q8_0 && dtype != YUUKA_DTYPE_BF16 &&
+                     dtype != YUUKA_DTYPE_F16)) {
+        return fail(YUUKA_ERR_UNSUPPORTED,
+                    "wide F16 GEMM requires Q8_0, BF16, or F16 weights, got %u", dtype);
+    }
+    if (wide_f16 && (n_in % 64 != 0 || n_out % 128 != 0 || batch < 128)) {
+        return fail(YUUKA_ERR_UNSUPPORTED,
+                    "wide F16 GEMM needs K%%64 and N%%128 == 0 and at least 128 rows");
     }
     if (packed_hc && (dtype != YUUKA_DTYPE_BF16 || n_in != 10240 || n_out != 320 ||
                       batch < 32 || batch > 4096)) {
@@ -3295,6 +3306,18 @@ yuuka_status launch_gemm_dispatch(yuuka_op const & op, yuuka_stream * owner) {
         const hipError_t err = hipGetLastError();
         if (err != hipSuccess) {
             return fail(YUUKA_ERR_DEVICE, "packed HC BF16 WMMA launch: %s", hip_error(err));
+        }
+        return YUUKA_OK;
+    }
+    if (path == YUUKA_GEMM_PATH_F16_128) {
+        if (!yuuka::launch_gemm_f16_128(out, op_ptr<const float>(op, 1), w,
+                                        n_in, n_out, batch, dtype, stream)) {
+            return fail(YUUKA_ERR_UNSUPPORTED,
+                        "wide F16 GEMM requires native gfx1151 WMMA");
+        }
+        const hipError_t err = hipGetLastError();
+        if (err != hipSuccess) {
+            return fail(YUUKA_ERR_DEVICE, "wide F16 WMMA launch: %s", hip_error(err));
         }
         return YUUKA_OK;
     }

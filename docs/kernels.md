@@ -189,13 +189,33 @@ exact. Two tiers sit above the 16-row streaming matvec family:
   because it stages BF16 operands. Its row cap stays at `qwen4PrefillRowCap`,
   which is 128.
 - **The fast route (default)** takes the quantized multi-row routes: int8 WMMA
-  MMQ for the packed projections including the Q8_0 dense weights, BF16
-  rocBLAS for the BF16 weights, the fused SwiGLU gate/up pair for the shared
-  expert, the fused hyper-connection mix, and the int8 WMMA assignment tiles
-  for the routed experts. Those routes drift from the FP32 reference on the
-  qwen4exp checkpoints: measured relative logit RMS is 0.12-0.17 against 2e-5
-  at or below 16 rows, which can move greedy tokens. They are accepted only by
-  the diverse-criteria gate, never by the tier-1 parity gate.
+  MMQ for the packed projections including most Q8_0 dense weights, the wide
+  F16 WMMA dense GEMM (`YUUKA_GEMM_PATH_F16_128`) for the measured Q8_0 and
+  BF16 projection classes, the paired Q8_0 beta/alpha projection, BF16
+  rocBLAS for the remaining BF16 weights, the fused SwiGLU gate/up pair for
+  the shared expert, the fused hyper-connection mix, and the int8 WMMA
+  assignment tiles for the routed experts. Those routes drift from the FP32
+  reference on the qwen4exp checkpoints: measured relative logit RMS is
+  0.12-0.17 against 2e-5 at or below 16 rows, which can move greedy tokens.
+  They are accepted only by the diverse-criteria gate, never by the tier-1
+  parity gate.
+
+The wide F16 dense route is a prefill-only GEMM: FP32 activations, Q8_0, BF16,
+or F16 weights decoded to F16 in shared memory, 128 output channels by 128
+tokens per CTA, and FP32 output. It stages the activation tile and the decoded
+weight tile in the same 16 KiB + 16 KiB shared-memory layout as the direct int8
+tile, so one weight stage serves twice the rows. The planner selects it per
+measured shape; the 512-row screening and the exact cell table are in
+[docs/benchmarks/qwen4_35b_a3b.md](benchmarks/qwen4_35b_a3b.md). The
+2048 -> 4096/8192 projections keep int8 MMQ at the full 512-row chunk, the
+512-wide outputs keep int8 MMQ at every row count, and the 8192 -> 256
+hyper-connection down keeps the 32-token int8 tile. `MoEPrefillF16` is
+unrelated: it is the grouped routed-expert route.
+
+The paired Q8_0 beta/alpha projection replaces the two 32-output WMMA
+projections of one GDN layer with one launch that writes both rank-32 rows from
+a shared activation tile. It is selected on gfx1151 at 128 rows or more when
+both recurrent weights are Q8_0 and the hidden width is 128-aligned.
 
 The default, the row cap, and both tiers are measured in
 [docs/benchmarks/qwen4_35b_a3b.md](benchmarks/qwen4_35b_a3b.md). The Q8_0 dense
@@ -394,6 +414,11 @@ keeps the scalar accumulation and reduction order. For the four-stream,
 2560-wide prefill shape from 128 rows, read-mix assigns one wave per stream
 and blends the streams in order.
 
+ABI 24 adds the wide F16 dense GEMM path `YUUKA_GEMM_PATH_F16_128` to the
+`GEMM` opcode; the buffer slots and output contract are the same as
+`YUUKA_GEMM_PATH_WMMA`. The route is gfx1151-only, takes Q8_0, BF16, or F16
+weights with FP32 activations, and requires at least 128 rows with K%64 and
+N%128 == 0.
 ABI 23 adds the F16 WMMA routed-expert prefill ops `MOE_GATE_UP_F16` and
 `MOE_DOWN_F16`.
 ABI 17 adds optional BF16 output to HC norm and two fused prefill operators.

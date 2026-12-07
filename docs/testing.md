@@ -160,7 +160,11 @@ environment, run `TestRealQwen4ExpGPUDecode` to check FP16 KV traces, UMA
 residency, 16 raw-token greedy matches, and bitwise graph replay. The synthetic
 prefill matrix checks chunk boundaries, all-row logits, and workspace resizing.
 Run `TestRealQwen4ExpGPUPrefill` with the same GGUF for real-model chunk
-consistency, final-layer cropping, and the first sparse eviction.
+consistency, final-layer cropping, and the first sparse eviction. The wide F16
+dense route is covered by the native `hip_gemm_f16_correctness` test and the Go
+`TestGemmF16WideRoute` plan test; `TestQwen4DenseF16ShapeEligible` pins its
+measured selection table, and `TestRealQwen4ExpGPUPrefillFastNumerics` remains
+the cosine/top-10/greedy/PPL gate for the fast route.
 
 ### 3.5 Serving tests
 
@@ -288,8 +292,11 @@ or background load without labeling the difference.
 
 The HIP comparison driver uses the automatic packed HC down selection for
 `qwen4exp` by default. Pass `-no-packed-hc-down` for the original-layout control
-or `-packed-hc-down` to require the packed route. The driver records model
-open time and resident packed bytes on stderr. For the GPU attribution
+or `-packed-hc-down` to require the packed route. Pass `-disable-dense-f16` to
+keep the int8/rocBLAS dense routes and `-no-pair-fusion` to keep the separate
+beta/alpha projections, so the qwen4exp Phase 2 routes can be compared on the
+same binary. The driver records model open time and resident packed bytes on
+stderr. For the GPU attribution
 benchmark, set `YUUKA_QWEN4_PACKED_HC_DOWN` to `0` for the control or `1` to
 require the packed route.
 

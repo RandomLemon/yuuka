@@ -60,7 +60,21 @@ __device__ __forceinline__ void decode_span(const uint8_t * row, int64_t k,
         }
         return;
     }
-    if (DType == YUUKA_DTYPE_Q4_0) {
+    if constexpr (DType == YUUKA_DTYPE_F32) {
+        const auto * values = reinterpret_cast<const float *>(row) + k;
+        for (int j = 0; j < valid; ++j) {
+            out[j] = __float2half(values[j]);
+        }
+    } else if constexpr (DType == YUUKA_DTYPE_F16) {
+        const auto * values = reinterpret_cast<const __half *>(row) + k;
+        for (int j = 0; j < valid; ++j) {
+            out[j] = values[j];
+        }
+    } else if constexpr (DType == YUUKA_DTYPE_BF16) {
+        for (int j = 0; j < valid; ++j) {
+            out[j] = __float2half(load_bf16_device(row + 2 * (k + j)));
+        }
+    } else if (DType == YUUKA_DTYPE_Q4_0) {
         const uint8_t * blk = row + (k / 32) * 18;
         const float d = load_f16_device(blk);
         const int lane0 = static_cast<int>(k & 31);
@@ -841,6 +855,27 @@ bool launch_wmma_direct(float * out, const float * x, const uint8_t * gate,
     }
     return true;
 }
+
+// The wide prefill tile covers 128 output channels by 128 tokens. The eight
+// waves each own one 16-channel fragment and all eight token fragments, so one
+// decoded weight tile serves the whole row tile. It is the F16 route's answer to
+// the 64-token int8 direct tile: half as many weight stages and global weight
+// reads for a 128-row submission, at the same 16 KiB + 16 KiB shared-memory
+// footprint per CTA as the two int8 token subtiles it replaces.
+template <uint32_t DType>
+bool launch_wmma_direct_wide(float * out, const float * x, const uint8_t * w,
+                             int64_t n_in, int64_t n_out, int64_t rows,
+                             uint64_t row_bytes, hipStream_t stream) {
+    if (rows < 128 || n_in <= 0 || n_in % 64 != 0 || n_out <= 0 ||
+        n_out % 128 != 0 ||
+        reinterpret_cast<uintptr_t>(x) % alignof(float4) != 0 ||
+        reinterpret_cast<uintptr_t>(w) % 2 != 0) {
+        return false;
+    }
+    launch_wmma_direct_tile<DType, 128, 128, 64, false>(
+        out, x, w, nullptr, n_in, n_out, rows, row_bytes, stream);
+    return true;
+}
 #endif
 
 // launch_wmma_selected chooses the measured tile. The 64x64 tile with a 32-wide
@@ -1023,6 +1058,47 @@ void launch_prefill_q8_0_pair(float * out0, float * out1, const float * x,
     prefill_q8_0_pair_wmma_kernel<waves><<<grid, waves * 32, 0, stream>>>(
         out0, out1, x, static_cast<const uint8_t *>(w0), static_cast<const uint8_t *>(w1),
         n_in, n_out, rows);
+}
+
+bool launch_gemm_f16_128(float * out, const float * x, const void * w,
+                         uint64_t n_in, uint64_t n_out, uint64_t batch,
+                         uint32_t dtype, hipStream_t stream) {
+#if defined(YUUKA_DIRECT_FP16_WMMA)
+    const uint64_t row_bytes = yuuka_packed_row_bytes(dtype, n_in);
+    if (row_bytes == 0) {
+        return false;
+    }
+    const auto * weights = static_cast<const uint8_t *>(w);
+    switch (dtype) {
+        case YUUKA_DTYPE_Q8_0:
+            return launch_wmma_direct_wide<YUUKA_DTYPE_Q8_0>(
+                out, x, weights, static_cast<int64_t>(n_in),
+                static_cast<int64_t>(n_out), static_cast<int64_t>(batch),
+                row_bytes, stream);
+        case YUUKA_DTYPE_BF16:
+            return launch_wmma_direct_wide<YUUKA_DTYPE_BF16>(
+                out, x, weights, static_cast<int64_t>(n_in),
+                static_cast<int64_t>(n_out), static_cast<int64_t>(batch),
+                row_bytes, stream);
+        case YUUKA_DTYPE_F16:
+            return launch_wmma_direct_wide<YUUKA_DTYPE_F16>(
+                out, x, weights, static_cast<int64_t>(n_in),
+                static_cast<int64_t>(n_out), static_cast<int64_t>(batch),
+                row_bytes, stream);
+        default:
+            return false;
+    }
+#else
+    (void)out;
+    (void)x;
+    (void)w;
+    (void)n_in;
+    (void)n_out;
+    (void)batch;
+    (void)dtype;
+    (void)stream;
+    return false;
+#endif
 }
 
 void launch_gemm_wmma_f32out(float * out, const float * x, const void * w,
