@@ -152,6 +152,11 @@ func (d *qwen4MoEDiag) isDumpLayer(layer int) bool {
 // OpenQwen4 validates the loaded model and admits its device footprint before
 // allocating. The reader and model must describe the same GGUF weights.
 func OpenQwen4(reader *gguf.Reader, model *qwen4exp.Model, opts Options) (_ *Qwen4Model, err error) {
+	if opts.PrefillExpertRoute != hip.MoEPrefillRouteAuto &&
+		(opts.ForceMoEQ8 || opts.ForceMoEF32Grouped) {
+		return nil, fmt.Errorf("gpu: PrefillExpertRoute %s cannot be combined with ForceMoEQ8 or ForceMoEF32Grouped",
+			opts.PrefillExpertRoute)
+	}
 	if opts.PackedHCDown && opts.DisablePackedHCDown {
 		return nil, fmt.Errorf("gpu: packed HC down cannot be both required and disabled")
 	}

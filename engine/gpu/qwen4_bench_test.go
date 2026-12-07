@@ -118,8 +118,9 @@ func dumpQwen4MoELayerSnapshot(
 	gateW := r.model.weights[pfx+"ffn_gate_exps.weight"]
 	upW := r.model.weights[pfx+"ffn_up_exps.weight"]
 	downW := r.model.weights[pfx+"ffn_down_exps.weight"]
-	gatePath, gateTile := hip.SelectMoEPrefillPath(gateW.dtype, r64, u, e, h, f, r.model.opts.ForceMoEQ8)
-	downPath, downTile := hip.SelectMoEPrefillPath(downW.dtype, r64, u, e, f, h, r.model.opts.ForceMoEQ8)
+	gatePath, gateTile, downPath, downTile, err := r.model.selectQwen4MoEPaths(
+		gateW.dtype, downW.dtype, r64, u, e, h, f)
+	require(err)
 	path := gatePath
 	if gatePath != downPath || r.model.opts.ForceMoEF32Grouped {
 		path = hip.MoEPrefillF32Grouped
@@ -278,7 +279,7 @@ func dumpDenseTensorSnapshot(b *testing.B, reader *gguf.Reader, modelPath, outDi
 	b.Logf("dumped dense tensor %s (%s, %d bytes) to %s", name, t.DType, t.Bytes, outDir)
 }
 
-func capturePerLayerMoECounts(b *testing.B, r *Qwen4Runtime, tokens []int32, prefix, rows int) [][]int32 {
+func capturePerLayerMoECounts(b testing.TB, r *Qwen4Runtime, tokens []int32, prefix, rows int) [][]int32 {
 	b.Helper()
 	require := func(err error) {
 		b.Helper()
@@ -321,6 +322,99 @@ func capturePerLayerMoECounts(b *testing.B, r *Qwen4Runtime, tokens []int32, pre
 		perLayer[l] = flat[l*experts : (l+1)*experts]
 	}
 	return perLayer
+}
+
+// writeQwen4MoECounts writes one layer's routed-expert histogram in the
+// whitespace-separated format consumed by build/yuuka_moe_sweep --counts:
+// the expert count followed by one count per expert.
+func writeQwen4MoECounts(dir string, rows, layer int, counts []int32) error {
+	var text strings.Builder
+	fmt.Fprintf(&text, "%d", len(counts))
+	for _, count := range counts {
+		fmt.Fprintf(&text, " %d", count)
+	}
+	text.WriteByte('\n')
+	name := fmt.Sprintf("rows%d_layer%02d.counts", rows, layer)
+	return os.WriteFile(filepath.Join(dir, name), []byte(text.String()), 0o644)
+}
+
+// BenchmarkRealQwen4MoECounts captures the checkpoint's real per-layer routing
+// histograms at 128, 512, and 2048 rows for the native expert sweep. The files
+// let bench/hip/moe_sweep.cpp run with the checkpoint's actual expert skew
+// instead of a synthetic histogram, so a tile or dtype A/B uses the same
+// distribution as the model. YUUKA_QWEN4_COUNTS_DIR selects the output
+// directory; the default is /tmp/opencode/yuuka-moe-counts. Run with
+// -benchtime=1x; the benchmark writes data and does not make a throughput
+// claim.
+func BenchmarkRealQwen4MoECounts(b *testing.B) {
+	b.StopTimer()
+	path := os.Getenv("YUUKA_TEST_QWEN4_MODEL")
+	if path == "" {
+		b.Fatal("set YUUKA_TEST_QWEN4_MODEL to the first model shard")
+	}
+	require := func(err error) {
+		b.Helper()
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+	reader, err := gguf.Open(path)
+	require(err)
+	defer func() { require(reader.Close()) }()
+	model, err := qwen4exp.Load(reader)
+	require(err)
+	tok, err := tokenizer.NewFromGGUF(reader)
+	require(err)
+	const maxRows = 2048
+	tokensPath := os.Getenv("YUUKA_QWEN4_PROFILE_TOKENS")
+	var tokens []int32
+	if tokensPath != "" {
+		tokens, err = loadProfileTokens(tokensPath, maxRows)
+		require(err)
+	} else {
+		tokens, err = tok.Encode(strings.Repeat(
+			"The quick brown fox jumps over the lazy dog. ", maxRows))
+		require(err)
+	}
+	if len(tokens) < maxRows {
+		b.Fatalf("token stream has %d tokens, need %d", len(tokens), maxRows)
+	}
+	tokens = tokens[:maxRows]
+	r, err := NewQwen4RuntimeWithOptions(reader, model, maxRows+64, Options{
+		PrefillChunk: maxRows, PrefillRowLimit: maxRows, PrefillFastNumerics: true,
+	})
+	require(err)
+	defer func() { require(r.Close()) }()
+
+	dir := os.Getenv("YUUKA_QWEN4_COUNTS_DIR")
+	if dir == "" {
+		dir = "/tmp/opencode/yuuka-moe-counts"
+	}
+	require(os.MkdirAll(dir, 0o755))
+	rowsSet := []int{128, 512, 2048}
+	meta := fmt.Sprintf("model=%s\nlayers=%d\nexperts=%d\nused=%d\ntokens=%d\n",
+		path, len(model.Config.CompressRatios), model.Config.ExpertCount,
+		model.Config.ExpertUsedCount, maxRows)
+	hash := sha256.New()
+	var sizeBuf [8]byte
+	binary.LittleEndian.PutUint64(sizeBuf[:], uint64(len(tokens)))
+	hash.Write(sizeBuf[:])
+	for _, token := range tokens {
+		binary.LittleEndian.PutUint32(sizeBuf[:4], uint32(token))
+		hash.Write(sizeBuf[:4])
+	}
+	meta += fmt.Sprintf("tokens_sha256=%x\n", hash.Sum(nil))
+	require(os.WriteFile(filepath.Join(dir, "meta.txt"), []byte(meta), 0o644))
+
+	b.StartTimer()
+	for range b.N {
+		for _, rows := range rowsSet {
+			perLayer := capturePerLayerMoECounts(b, r, tokens, 0, rows)
+			for layer, counts := range perLayer {
+				require(writeQwen4MoECounts(dir, rows, layer, counts))
+			}
+		}
+	}
 }
 
 // BenchmarkRealQwen4QSAUnion reports the four-row union ratio of the sparse
@@ -504,7 +598,9 @@ func BenchmarkRealQwen4GPUAttribution(b *testing.B) {
 	// for the attribution measurement; production sessions take the route from
 	// the model options, not from the environment.
 	opts.PrefillFastNumerics = os.Getenv("YUUKA_QWEN4_FAST_NUMERICS") == "1"
+	opts.PrefillExpertRoute = qwen4ExpertRouteEnv(b)
 	opts.DisableMoETiles = os.Getenv("YUUKA_QWEN4_NO_MOE_TILES") == "1"
+	fmt.Printf("expert_route %s\n", opts.PrefillExpertRoute)
 	switch value := os.Getenv("YUUKA_QWEN4_PACKED_HC_DOWN"); value {
 	case "":
 	case "0":

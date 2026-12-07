@@ -4,6 +4,7 @@ package hip
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/tensor"
@@ -192,6 +193,109 @@ func TestSelectMoEPrefillPath(t *testing.T) {
 		got, tile := SelectMoEPrefillPath(c.dtype, c.rows, c.used, c.experts, c.nIn,
 			c.nOut, c.forceQ8)
 		t.Logf("%s: path=%s tile=%d", c.name, got, tile)
+		if got != c.want {
+			t.Errorf("%s: got path %s, want %s", c.name, got, c.want)
+			continue
+		}
+		if c.want == MoEPrefillMMQ && tile != c.wantTile {
+			t.Errorf("%s: got tile %d, want %d", c.name, tile, c.wantTile)
+		}
+	}
+}
+
+func TestSelectMoEPrefillPathForced(t *testing.T) {
+	cases := []struct {
+		name      string
+		route     MoEPrefillRoute
+		dtype     tensor.DType
+		rows      int64
+		used      int64
+		experts   int64
+		nIn, nOut int64
+		want      MoEPrefillPath
+		wantTile  int64
+		wantErr   string
+	}{
+		{
+			name: "auto matches measured q4k", route: MoEPrefillRouteAuto,
+			dtype: tensor.Q4_K, rows: 512, used: 8, experts: 256, nIn: 2048, nOut: 512,
+			want: MoEPrefillMMQ, wantTile: 32,
+		},
+		{
+			name: "auto matches measured q8 tail", route: MoEPrefillRouteAuto,
+			dtype: tensor.Q4_K, rows: 512, used: 8, experts: 256, nIn: 2048, nOut: 500,
+			want: MoEPrefillF32Grouped,
+		},
+		{
+			name: "forced mmq q4k", route: MoEPrefillRouteMMQ,
+			dtype: tensor.Q4_K, rows: 512, used: 8, experts: 256, nIn: 2048, nOut: 512,
+			want: MoEPrefillMMQ, wantTile: 32,
+		},
+		{
+			name: "forced mmq iq4xs", route: MoEPrefillRouteMMQ,
+			dtype: tensor.IQ4XS, rows: 1024, used: 8, experts: 256, nIn: 2048, nOut: 512,
+			want: MoEPrefillMMQ, wantTile: 32,
+		},
+		{
+			name: "forced mmq odd K", route: MoEPrefillRouteMMQ,
+			dtype: tensor.Q4_K, rows: 512, used: 8, experts: 256, nIn: 2000, nOut: 512,
+			wantErr: "route mmq needs",
+		},
+		{
+			name: "forced mmq output tail", route: MoEPrefillRouteMMQ,
+			dtype: tensor.Q4_K, rows: 512, used: 8, experts: 256, nIn: 2048, nOut: 500,
+			wantErr: "route mmq needs",
+		},
+		{
+			name: "forced q8 iq2xxs", route: MoEPrefillRouteQ8,
+			dtype: tensor.IQ2XXS, rows: 512, used: 8, experts: 256, nIn: 2048, nOut: 512,
+			want: MoEPrefillQ8,
+		},
+		{
+			name: "forced q8 q4k rejected", route: MoEPrefillRouteQ8,
+			dtype: tensor.Q4_K, rows: 512, used: 8, experts: 256, nIn: 2048, nOut: 512,
+			wantErr: "route q8 does not decode",
+		},
+		{
+			name: "forced fp32", route: MoEPrefillRouteF32,
+			dtype: tensor.Q4_K, rows: 512, used: 8, experts: 256, nIn: 2048, nOut: 512,
+			want: MoEPrefillF32Grouped,
+		},
+		{
+			name: "forced fp32 one row", route: MoEPrefillRouteF32,
+			dtype: tensor.Q4_K, rows: 1, used: 8, experts: 256, nIn: 2048, nOut: 512,
+			want: MoEPrefillF32Grouped,
+		},
+		{
+			name: "forced f16 reserved", route: MoEPrefillRouteF16,
+			dtype: tensor.Q4_K, rows: 512, used: 8, experts: 256, nIn: 2048, nOut: 512,
+			wantErr: "not implemented",
+		},
+		{
+			name: "forced mmq below rows", route: MoEPrefillRouteMMQ,
+			dtype: tensor.Q4_K, rows: 8, used: 8, experts: 256, nIn: 2048, nOut: 512,
+			wantErr: "at least 16 rows",
+		},
+		{
+			name: "unknown route", route: MoEPrefillRoute(99),
+			dtype: tensor.Q4_K, rows: 512, used: 8, experts: 256, nIn: 2048, nOut: 512,
+			wantErr: "unknown expert route",
+		},
+	}
+	for _, c := range cases {
+		got, tile, err := SelectMoEPrefillPathForced(c.route, c.dtype, c.rows, c.used,
+			c.experts, c.nIn, c.nOut)
+		t.Logf("%s: path=%s tile=%d err=%v", c.name, got, tile, err)
+		if c.wantErr != "" {
+			if err == nil || !strings.Contains(err.Error(), c.wantErr) {
+				t.Errorf("%s: got error %v, want substring %q", c.name, err, c.wantErr)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: unexpected error: %v", c.name, err)
+			continue
+		}
 		if got != c.want {
 			t.Errorf("%s: got path %s, want %s", c.name, got, c.want)
 			continue

@@ -673,9 +673,12 @@ func TestRealQwen4ExpGPUPrefillFastNumerics(t *testing.T) {
 		greedy map[int][]int32
 		ppl    float64
 	}
-	run := func(fast bool, chunk int, lengths []int, perplexity bool) arm {
+	route := qwen4ExpertRouteEnv(t)
+	t.Logf("expert_route=%s", route)
+	run := func(fast bool, route hip.MoEPrefillRoute, chunk int, lengths []int, perplexity bool) arm {
 		t.Helper()
-		opts := Options{PrefillChunk: chunk, PrefillRowLimit: chunk, PrefillFastNumerics: fast}
+		opts := Options{PrefillChunk: chunk, PrefillRowLimit: chunk, PrefillFastNumerics: fast,
+			PrefillExpertRoute: route}
 		r, err := NewQwen4RuntimeWithOptions(reader, spec, capacity, opts)
 		qwen4OK(t, err)
 		defer func() { qwen4OK(t, r.Close()) }()
@@ -766,13 +769,13 @@ func TestRealQwen4ExpGPUPrefillFastNumerics(t *testing.T) {
 		}
 	}
 	all := append(append([]int{}, fixed...), diverse...)
-	baseTier1 := run(false, qwen4PrefillRowCap, all, true)
-	fastTier2 := run(true, qwen4PrefillRowCap, all, true)
+	baseTier1 := run(false, hip.MoEPrefillRouteAuto, qwen4PrefillRowCap, all, true)
+	fastTier2 := run(true, route, qwen4PrefillRowCap, all, true)
 	check("tier-2 128 rows", baseTier1, fastTier2, all, fixed)
 
 	wide := append(append([]int{}, wideFixed...), wideDiverse...)
-	wideTier1 := run(false, qwen4FastPrefillRowCap, wide, false)
-	wideTier2 := run(true, qwen4FastPrefillRowCap, wide, false)
+	wideTier1 := run(false, hip.MoEPrefillRouteAuto, qwen4FastPrefillRowCap, wide, false)
+	wideTier2 := run(true, route, qwen4FastPrefillRowCap, wide, false)
 	check("tier-2 512 rows", wideTier1, wideTier2, wide, wideFixed)
 
 	for _, failure := range failures {

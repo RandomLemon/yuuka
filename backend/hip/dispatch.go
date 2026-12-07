@@ -3,6 +3,8 @@
 package hip
 
 import (
+	"fmt"
+
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -167,6 +169,98 @@ func SelectMoEPrefillPath(dtype tensor.DType, rows, used, experts, nIn, nOut int
 		}
 	}
 	return MoEPrefillF32Grouped, 0
+}
+
+// MoEPrefillRoute forces one routed-expert prefill route for benchmark and
+// differential runs. Auto keeps the measured dispatch; every other value is
+// explicit, and a value the dtype or shape does not support is a plan-build
+// error instead of a silent fallback. The route is a measurement-only option:
+// production sessions leave it at Auto.
+type MoEPrefillRoute int
+
+const (
+	// MoEPrefillRouteAuto keeps the measured routed-expert dispatch.
+	MoEPrefillRouteAuto MoEPrefillRoute = iota
+	// MoEPrefillRouteMMQ forces the grouped int8 WMMA route.
+	MoEPrefillRouteMMQ
+	// MoEPrefillRouteQ8 forces the grouped Q8_1 dp4a route.
+	MoEPrefillRouteQ8
+	// MoEPrefillRouteF32 forces the FP32 grouped route.
+	MoEPrefillRouteF32
+	// MoEPrefillRouteF16 is reserved for the prefill-only F16 WMMA route. The
+	// kernel is not implemented yet, so selecting it fails explicitly rather
+	// than silently profiling another route.
+	MoEPrefillRouteF16
+)
+
+// String returns the diagnostic name of a routed-expert route override.
+func (r MoEPrefillRoute) String() string {
+	switch r {
+	case MoEPrefillRouteAuto:
+		return "auto"
+	case MoEPrefillRouteMMQ:
+		return "mmq"
+	case MoEPrefillRouteQ8:
+		return "q8"
+	case MoEPrefillRouteF32:
+		return "fp32-grouped"
+	case MoEPrefillRouteF16:
+		return "f16"
+	default:
+		return "unknown"
+	}
+}
+
+// SelectMoEPrefillPathForced returns the routed-expert path and assignment
+// tile for one explicit route. Auto delegates to SelectMoEPrefillPath with the
+// measured dispatch. A forced route validates the dtype, row floor, and K/N
+// alignment; unsupported combinations return an error so an A/B run cannot
+// silently profile a different route. The qwen4 planner overrides the returned
+// tile with its measured qwen4 table.
+func SelectMoEPrefillPathForced(route MoEPrefillRoute, dtype tensor.DType,
+	rows, used, experts, nIn, nOut int64) (MoEPrefillPath, int64, error) {
+	if route == MoEPrefillRouteAuto {
+		path, tile := SelectMoEPrefillPath(dtype, rows, used, experts, nIn, nOut, false)
+		return path, tile, nil
+	}
+	if rows <= 0 || used <= 0 || experts <= 0 || nIn <= 0 || nOut <= 0 {
+		return 0, 0, fmt.Errorf("invalid expert shape rows=%d used=%d experts=%d nIn=%d nOut=%d",
+			rows, used, experts, nIn, nOut)
+	}
+	// The FP32 grouped route is the fallback for every shape, including the
+	// one-row final FFN, so it has no quantized row floor.
+	if route == MoEPrefillRouteF32 {
+		return MoEPrefillF32Grouped, 0, nil
+	}
+	if rows < MoEPrefillMinRows {
+		return 0, 0, fmt.Errorf("route %s needs at least %d rows, got %d",
+			route, MoEPrefillMinRows, rows)
+	}
+	switch route {
+	case MoEPrefillRouteMMQ:
+		if !MoEMMQDType(dtype) {
+			return 0, 0, fmt.Errorf("route mmq does not decode dtype %v", dtype)
+		}
+		if nIn%MoEMMQMinK(dtype) != 0 || nOut%128 != 0 {
+			return 0, 0, fmt.Errorf("route mmq needs K%%%d and N%%128 == 0, got %d->%d",
+				MoEMMQMinK(dtype), nIn, nOut)
+		}
+		return MoEPrefillMMQ, moeAssignmentTile(rows, experts, used), nil
+	case MoEPrefillRouteQ8:
+		switch dtype {
+		case tensor.IQ2XXS, tensor.IQ2S, tensor.IQ3S:
+		default:
+			return 0, 0, fmt.Errorf("route q8 does not decode dtype %v", dtype)
+		}
+		if nIn%256 != 0 || nOut%256 != 0 {
+			return 0, 0, fmt.Errorf("route q8 needs K%%256 and N%%256 == 0, got %d->%d", nIn, nOut)
+		}
+		return MoEPrefillQ8, 0, nil
+	case MoEPrefillRouteF16:
+		return 0, 0, fmt.Errorf("route f16 is reserved but not implemented")
+	default:
+		return 0, 0, fmt.Errorf("unknown expert route %d", route)
+	}
 }
 
 // MoEMMQMinK returns the input alignment for a supported int8 WMMA expert dtype.

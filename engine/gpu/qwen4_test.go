@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -24,6 +25,29 @@ func qwen4OK(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// qwen4ExpertRouteEnv returns the routed-expert prefill route selected by
+// YUUKA_QWEN4_EXPERT_ROUTE for benchmark and differential runs. The empty
+// value and "auto" keep the measured dispatch; an unknown value fails instead
+// of silently profiling another route.
+func qwen4ExpertRouteEnv(t testing.TB) hip.MoEPrefillRoute {
+	t.Helper()
+	switch route := os.Getenv("YUUKA_QWEN4_EXPERT_ROUTE"); route {
+	case "", "auto":
+		return hip.MoEPrefillRouteAuto
+	case "mmq":
+		return hip.MoEPrefillRouteMMQ
+	case "q8":
+		return hip.MoEPrefillRouteQ8
+	case "f32":
+		return hip.MoEPrefillRouteF32
+	case "f16":
+		return hip.MoEPrefillRouteF16
+	default:
+		t.Fatalf("YUUKA_QWEN4_EXPERT_ROUTE=%q is not auto, mmq, q8, f32, or f16", route)
+		return hip.MoEPrefillRouteAuto
 	}
 }
 
@@ -142,6 +166,13 @@ func TestQwen4ValidateAndMemoryGate(t *testing.T) {
 	if _, err := OpenQwen4(reader, model, Options{BlockSize: 16, Blocks: 4, PackedHCDown: true}); err == nil ||
 		!strings.Contains(err.Error(), "10240 by 320") {
 		t.Fatalf("packed HC down did not reject the fixture shape: %v", err)
+	}
+	if _, err := OpenQwen4(reader, model, Options{
+		BlockSize: 16, Blocks: 4,
+		PrefillExpertRoute: hip.MoEPrefillRouteMMQ,
+		ForceMoEQ8:         true,
+	}); err == nil || !strings.Contains(err.Error(), "cannot be combined") {
+		t.Fatalf("forced expert route did not reject the legacy A/B flag: %v", err)
 	}
 }
 

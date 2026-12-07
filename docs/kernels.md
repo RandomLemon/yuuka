@@ -325,6 +325,13 @@ The assignment tile is selected per row class from the measured table recorded
 in the Qwen3.6 report; the `dp4a` route stays reachable through a planner option
 for A/B measurement.
 
+The `qwen4exp` planner also exposes `Options.PrefillExpertRoute` for
+measurement: `Auto` keeps the measured dispatch, while `MMQ`, `Q8`, and `F32`
+force one route and fail plan construction when the dtype or shape does not
+support it. `F16` is reserved for the prefill-only F16 WMMA route and fails
+explicitly until that kernel lands. Production sessions leave the option at
+`Auto`; the Qwen4 report owns the A/B workflow.
+
 The router projection is deliberately not on the quantized prefill dispatch
 table: an `F32` router runs the measured FP32 tiled GEMM for whole 64-row blocks
 of the fast route, because the tiled kernel keeps one ascending-K FP32

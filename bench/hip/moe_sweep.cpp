@@ -22,6 +22,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <numeric>
 #include <queue>
 #include <string>
 #include <string_view>
@@ -152,10 +154,37 @@ int fill_device(yuuka_stream * stream, yuuka_buffer * dst, uint64_t bytes,
     return 0;
 }
 
+// place_counts places exactly counts[e] assignments for every expert into the
+// rows x used router slots. Each row receives used distinct experts and no
+// expert receives more assignments than there are rows. The resulting logits
+// make the route op reproduce the target histogram.
+bool place_counts(std::vector<float> & logits, int rows, int experts, int used,
+                  const std::vector<int> & counts) {
+    if (int(counts.size()) != experts) return false;
+    std::priority_queue<std::pair<int, int>> queue;
+    for (int e = 0; e < experts; ++e) {
+        if (counts[e] < 0 || counts[e] > rows) return false;
+        if (counts[e] > 0) queue.emplace(counts[e], e);
+    }
+    std::vector<std::pair<int, int>> selected(used);
+    for (int row = 0; row < rows; ++row) {
+        for (int slot = 0; slot < used; ++slot) {
+            if (queue.empty()) return false;
+            selected[slot] = queue.top();
+            queue.pop();
+            logits[size_t(row) * experts + selected[slot].second] += 2.0f;
+        }
+        for (const auto & [left, expert] : selected) {
+            if (left > 1) queue.emplace(left - 1, expert);
+        }
+    }
+    return queue.empty();
+}
+
 void skew_logits(std::vector<float> & logits, int rows, int experts, int used) {
     const int active = std::max(used, (55 * experts + 99) / 100);
     const int small = std::min(37 * experts / 100, active - 1);
-    std::vector<int> counts(active, 0);
+    std::vector<int> counts(experts, 0);
     int remaining = rows * used;
     counts[0] = std::max(1, rows * 413 / 512);
     remaining -= counts[0];
@@ -175,23 +204,36 @@ void skew_logits(std::vector<float> & logits, int rows, int experts, int used) {
         counts[e] += add;
         remaining -= add;
     }
-    std::priority_queue<std::pair<int, int>> queue;
-    for (int e = 0; e < active; ++e) {
-        if (counts[e] > 0) queue.emplace(counts[e], e);
+    if (remaining != 0 || !place_counts(logits, rows, experts, used, counts)) {
+        std::fprintf(stderr, "internal error: synthetic routing histogram does not place\n");
+        std::abort();
     }
-    // Greedily place the largest outstanding buckets in distinct slots of
-    // each row. No expert can have more assignments left than rows left.
-    std::vector<std::pair<int, int>> selected(used);
-    for (int row = 0; row < rows; ++row) {
-        for (int slot = 0; slot < used; ++slot) {
-            selected[slot] = queue.top();
-            queue.pop();
-            logits[size_t(row) * experts + selected[slot].second] += 2.0f;
-        }
-        for (const auto & [left, expert] : selected) {
-            if (left > 1) queue.emplace(left - 1, expert);
+}
+
+bool read_counts(const char * path, int experts, std::vector<int> & counts) {
+    std::ifstream in(path);
+    if (!in) {
+        std::fprintf(stderr, "cannot open counts file %s\n", path);
+        return false;
+    }
+    int n = 0;
+    if (!(in >> n) || n != experts) {
+        std::fprintf(stderr, "counts file %s has %d experts, expected %d\n", path, n, experts);
+        return false;
+    }
+    counts.assign(experts, 0);
+    for (int e = 0; e < experts; ++e) {
+        if (!(in >> counts[e])) {
+            std::fprintf(stderr, "counts file %s ends at expert %d\n", path, e);
+            return false;
         }
     }
+    int extra = 0;
+    if (in >> extra) {
+        std::fprintf(stderr, "counts file %s has trailing values\n", path);
+        return false;
+    }
+    return true;
 }
 
 } // namespace
@@ -216,6 +258,7 @@ int main(int argc, char ** argv) {
     bool compact = false;
     bool fused = false;
     bool diverse_skew = false;
+    const char * counts_path = nullptr;
     int tile_j = 16;
     int experts = 128, used = 8, hidden = 2048, ffn = 768;
     std::vector<int> row_sweep{1, 2, 4, 8, 16, 32};
@@ -245,6 +288,8 @@ int main(int argc, char ** argv) {
             fused = true;
         } else if (flag == "--diverse-skew") {
             diverse_skew = true;
+        } else if (flag == "--counts" && arg + 1 < argc) {
+            counts_path = argv[++arg];
         } else if (flag == "--rows" && arg + 1 < argc) {
             row_sweep.clear();
             std::string text(argv[++arg]);
@@ -266,7 +311,8 @@ int main(int argc, char ** argv) {
             std::fprintf(stderr,
                          "usage: %s [--route fp32|q8|mmq] [--dtype q4_k|q5_k|q6_k|"
                          "iq2xxs|iq2s|iq3s|iq3xxs|iq4xs|iq4nl|q2_0] [--down-dtype DTYPE] "
-                         "[--compact] [--fused] [--typed] [--diverse-skew] [--tile-j 16|32|64|128] "
+                         "[--compact] [--fused] [--typed] [--diverse-skew] [--counts PATH] "
+                         "[--tile-j 16|32|64|128] "
                          "[--rows 16,32,64] [--experts 256] [--used 8] "
                          "[--hidden 2048] [--ffn 512]\n",
                          argv[0]);
@@ -304,6 +350,26 @@ int main(int argc, char ** argv) {
         std::fprintf(stderr, "invalid MoE shape or dtype block alignment\n");
         return 2;
     }
+    std::vector<int> real_counts;
+    if (counts_path != nullptr) {
+        if (diverse_skew) {
+            std::fprintf(stderr, "--counts and --diverse-skew are mutually exclusive\n");
+            return 2;
+        }
+        if (row_sweep.size() != 1) {
+            std::fprintf(stderr, "--counts requires exactly one --rows value\n");
+            return 2;
+        }
+        if (!read_counts(counts_path, experts, real_counts)) {
+            return 2;
+        }
+        const long long total = std::accumulate(real_counts.begin(), real_counts.end(), 0LL);
+        if (total != static_cast<long long>(row_sweep[0]) * used) {
+            std::fprintf(stderr, "counts sum %lld does not match rows*used %lld\n", total,
+                         static_cast<long long>(row_sweep[0]) * used);
+            return 2;
+        }
+    }
     const uint64_t gate_bytes = uint64_t(experts) * ffn * row_bytes(hidden, *gate_format);
     const uint64_t down_bytes = uint64_t(experts) * hidden * row_bytes(ffn, *down_format);
     std::mt19937 rng(7);
@@ -330,7 +396,7 @@ int main(int argc, char ** argv) {
     if (mmq) {
         std::printf(" tile_j=%d fused=%d", tile_j, fused);
     }
-    std::printf(" routing=%s\n", diverse_skew ? "diverse-skew" : "uniform");
+    std::printf(" routing=%s\n", counts_path != nullptr ? "counts" : (diverse_skew ? "diverse-skew" : "uniform"));
     std::printf("rows,route_ms,gate_up_ms,down_ms,reduce_ms,total_ms,tokens_per_s\n");
 
     for (int rows : row_sweep) {
@@ -372,7 +438,14 @@ int main(int argc, char ** argv) {
         std::vector<float> host_x(uint64_t(rows) * hidden, 0.0f);
         std::uniform_real_distribution<float> dist(-0.5f, 0.5f);
         for (float & v : host_logits) v = dist(rng);
-        if (diverse_skew) skew_logits(host_logits, rows, experts, used);
+        if (counts_path != nullptr) {
+            if (!place_counts(host_logits, rows, experts, used, real_counts)) {
+                std::fprintf(stderr, "counts file %s cannot place rows=%d used=%d\n", counts_path, rows, used);
+                return 2;
+            }
+        } else if (diverse_skew) {
+            skew_logits(host_logits, rows, experts, used);
+        }
         for (float & v : host_norm) v = dist(rng);
         CHECK_STATUS(yuuka_memcpy_h2d(logits, host_logits.data(), host_logits.size() * 4));
         CHECK_STATUS(yuuka_memcpy_h2d(norm, host_norm.data(), host_norm.size() * 4));

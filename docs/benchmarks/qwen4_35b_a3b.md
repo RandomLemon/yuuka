@@ -359,6 +359,56 @@ at 128 context and 45.75 -> 44.41 tok/s at 2048, so the prefetch is worth about
 Event-instrumented device time is a diagnosis, not the wall measurement; the
 per-operation events add host gaps.
 
+### Phase 0 harness baseline (2026-12-07)
+
+This subsection records the pre-optimization harness baseline. It does not
+change a dispatch default. The 512-row class shares match the table below
+within run-to-run spread; the wall number is the timed replay.
+
+| Prompt | Wall ms | tok/s | Largest classes |
+| ---: | ---: | ---: | --- |
+| 128 | 233.0 | 549 | Expert gate/up 105.2 ms (46.1%), down 46.4 (20.3%), dense 54.5 (23.9%) |
+| 512 | 380.2 | 1347 | Dense 109.2 ms (29.1%), expert gate/up 107.7 (28.7%), down 67.3 (18.0%) |
+| 1024, one chunk | 845.1 | 1212 | Dense 173.7 (20.9%), expert gate/up 158.3 (19.1%), down 103.1 (12.4%), HC 102.5 (12.4%) |
+
+The 1024-row cell is a measurement-only one-chunk submission through
+`Options.PrefillRowLimit`; it is not a production default. It is slower per
+token than 512 because HC rises from 32.7 to 102.5 ms and GDN from 22.1 to
+55.7 ms while the GEMMs amortize. Keep the 512 cap until the HC and GDN paths
+are fixed.
+
+The 128-token cell is weight-decode bound: expert gate/up and down cost 151.6
+ms, almost the same as at 512 rows, and dense costs 54.5 ms. The per-dtype
+split at 512 rows is Q4_K gate/up 2.90 ms/layer, Q5_K 4.20, IQ4_XS 1.40; down
+Q5_K 1.68, Q6_K 1.95.
+
+Measurement-only harness:
+
+- `YUUKA_QWEN4_EXPERT_ROUTE=auto|mmq|q8|f32|f16` forces the qwen4
+  routed-expert prefill route. `f16` is reserved and fails explicitly until
+  the kernel lands.
+- `YUUKA_QWEN4_COUNTS_DIR` makes `BenchmarkRealQwen4MoECounts` write the real
+  per-layer histograms at 128, 512, and 2048 rows.
+- `build/yuuka_moe_sweep --counts <path> ...` runs the synthetic expert sweep
+  with a captured histogram.
+
+```bash
+YUUKA_TEST_QWEN4_MODEL=$HOME/llm/models/qwen4-35b-a3b/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf \
+YUUKA_QWEN4_COUNTS_DIR=/tmp/opencode/yuuka-moe-counts \
+go test -tags hip ./engine/gpu -run '^$' \
+  -bench BenchmarkRealQwen4MoECounts -benchtime=1x -v
+build/yuuka_moe_sweep --counts /tmp/opencode/yuuka-moe-counts/rows512_layer08.counts \
+  --dtype q4_k --down-dtype q5_k --rows 512 --experts 256 --used 8 \
+  --hidden 2048 --ffn 512 --route mmq --tile-j 64 --compact
+```
+
+A temporary J=128 change to `qwen4MoEPrefillTile` measured 380.2 -> 440.3 ms
+(gate/up 107.7 -> 132.3, down 67.3 -> 105.1) because the int8 `Tile<128>`
+halves `kTileI` and the K step. The counts-driven layer-8 sweep reproduces the
+same direction: J=64 4.42 ms (gate/up 2.70, down 1.56) against J=128 5.78 ms
+(gate/up 3.06, down 2.52). The experiment was reverted; J=64 stays until the
+F16 128-token kernel lands.
+
 ### Prefill 512 rows, fast route
 
 `YUUKA_QWEN4_FAST_NUMERICS=1 YUUKA_QWEN4_PROFILE_PREFIX=0

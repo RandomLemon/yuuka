@@ -673,6 +673,37 @@ func (m *Qwen4Model) qwen4SharedQuantizesSubIn(rows, hidden, shared int64, gate,
 		m.selectQwen4PrefillPath(up, rows, hidden, shared) == hip.PrefillMMQ
 }
 
+// selectQwen4MoEPaths returns the routed-expert gate/up and down paths for one
+// chunk. The benchmark-only route override is explicit: an unsupported dtype
+// or shape is an error, not a fallback. When Auto is selected the measured
+// dispatch keeps ForceMoEQ8/ForceMoEF32Grouped available, and the qwen4
+// planner applies its measured assignment tile to the int8 WMMA route.
+func (m *Qwen4Model) selectQwen4MoEPaths(gate, down tensor.DType, rows, used, experts, hidden, ffn int64) (hip.MoEPrefillPath, int64, hip.MoEPrefillPath, int64, error) {
+	var gatePath, downPath hip.MoEPrefillPath
+	var gateTile, downTile int64
+	if route := m.opts.PrefillExpertRoute; route != hip.MoEPrefillRouteAuto {
+		var err error
+		gatePath, gateTile, err = hip.SelectMoEPrefillPathForced(route, gate, rows, used, experts, hidden, ffn)
+		if err != nil {
+			return 0, 0, 0, 0, fmt.Errorf("gate expert route: %w", err)
+		}
+		downPath, downTile, err = hip.SelectMoEPrefillPathForced(route, down, rows, used, experts, ffn, hidden)
+		if err != nil {
+			return 0, 0, 0, 0, fmt.Errorf("down expert route: %w", err)
+		}
+	} else {
+		gatePath, gateTile = hip.SelectMoEPrefillPath(gate, rows, used, experts, hidden, ffn, m.opts.ForceMoEQ8)
+		downPath, downTile = hip.SelectMoEPrefillPath(down, rows, used, experts, ffn, hidden, m.opts.ForceMoEQ8)
+	}
+	if gatePath == hip.MoEPrefillMMQ {
+		gateTile = qwen4MoEPrefillTile(rows)
+	}
+	if downPath == hip.MoEPrefillMMQ {
+		downTile = qwen4MoEPrefillTile(rows)
+	}
+	return gatePath, gateTile, downPath, downTile, nil
+}
+
 func (m *Qwen4Model) addQwen4PrefillMoE(p *hip.Plan, a *qwen4Activations, layer int, prefix string, rows int64, mode prefillOutput) error {
 	pf, c := &m.prefill, m.config
 	if rows == 1 {
@@ -724,19 +755,16 @@ func (m *Qwen4Model) addQwen4PrefillMoE(p *hip.Plan, a *qwen4Activations, layer 
 	gate := m.weights[prefix+"ffn_gate_exps.weight"]
 	up := m.weights[prefix+"ffn_up_exps.weight"]
 	down := m.weights[prefix+"ffn_down_exps.weight"]
-	gatePath, gateTile := hip.SelectMoEPrefillPath(gate.dtype, rows, u, e, h, f, m.opts.ForceMoEQ8)
-	downPath, downTile := hip.SelectMoEPrefillPath(down.dtype, rows, u, e, f, h, m.opts.ForceMoEQ8)
+	gatePath, gateTile, downPath, downTile, err := m.selectQwen4MoEPaths(
+		gate.dtype, down.dtype, rows, u, e, h, f)
+	if err != nil {
+		return fmt.Errorf("gpu: %s expert route: %w", prefix, err)
+	}
 	// qwen4exp concentrates most of its 8-of-256 assignments in a few experts:
 	// at 512 rows 168 experts are empty, 22 hold at least 64 assignments, and
 	// the largest holds 460. The 256-expert table inherited from qwen3.6 uses
 	// J=32 there, which re-decodes the hot experts' weights. Use the measured
 	// qwen4 rows per tile instead.
-	if gatePath == hip.MoEPrefillMMQ {
-		gateTile = qwen4MoEPrefillTile(rows)
-	}
-	if downPath == hip.MoEPrefillMMQ {
-		downTile = qwen4MoEPrefillTile(rows)
-	}
 	counts, rr, ss, offsets, tiles := pf.moeCounts, pf.moeAssignRows, pf.moeAssignSlots, pf.moeOffsets, pf.moeTiles
 	if m.opts.DisableMoETiles {
 		tiles = nil

@@ -213,6 +213,13 @@ type Options struct {
 	// SelectMoEPrefillPath selects a quantized route. It exists so the
 	// quantized and grouped routes can be compared on identical plan inputs.
 	ForceMoEF32Grouped bool
+	// PrefillExpertRoute forces the qwen4exp routed-expert prefill route for
+	// benchmark and differential runs. Auto keeps the measured dispatch; MMQ,
+	// Q8, and F32 select one explicit route, and an unsupported dtype or shape
+	// fails plan construction. F16 is reserved for the prefill-only F16 WMMA
+	// route and currently fails explicitly until that kernel lands. It is
+	// mutually exclusive with ForceMoEQ8 and ForceMoEF32Grouped.
+	PrefillExpertRoute hip.MoEPrefillRoute
 	// MoEVerifySelected routes the qwen4exp speculative-verify experts through
 	// the selected-expert kernels with rows greater than one instead of the
 	// grouped work-tile route. It exists so the two small-batch verify routes
