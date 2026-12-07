@@ -4,40 +4,47 @@ Current single-request comparison of the `Qwen4-35B-A3B-UD-Q4_K_M`
 checkpoint (shards `-00001-of-00002` and `-00002-of-00002`) against
 `../llama.cpp` and, in [Matched comparison with
 strix-llama.cpp](#matched-comparison-with-strix-llamacpp), against
-`../strix-llama.cpp` on gfx1151. The `../llama.cpp` tables were measured
-2026-12-06 on the tree at `845e303747c1ed3263e94eb5ff64b4f0541d4cbd`; the
-`../strix-llama.cpp` section was re-measured on the tree at
+`../strix-llama.cpp` on gfx1151. The `../llama.cpp` tables were re-measured
+2026-12-07 against the reference build at
+`1579b02545274244eb159d204218d8dfab37baf0`; the yuuka implementation tree for
+the Phase 6 release record is
+`c93c7693d37dfd5da28b7a771143640b262e54e7`. The `../strix-llama.cpp` section
+remains the 2026-12-06 record at
 `95b2b262856823ea9a6910327779e991c12c1fc2`; the device-resident MTP cycle was
 measured on the tree at `ba89de57ca20e384afabca2eabdd00d039f41f11`, and the
 adaptive draft depth on the tree at
 `10c014749c6a4ff2668ace8f715ecdeb7e64fc45`. This is the latest measurement
 record; the earlier step-by-step tables were removed. The fast quantized prefill
 route is the default for plans of at least 128 rows, and `--prefill-exact`
-keeps the tier-1 arithmetic. Correctness gates are recorded below.
+keeps the tier-1 arithmetic. The Phase 6 release section records the final
+acceptance cells. Correctness gates are recorded below.
 
 Latest matched results:
 
-- **Prefill**: 0.62x the reference at 128 prompt tokens, 0.995x at 512, and
-  1.026x-1.060x from 2048 through 8192.
+- **Prefill**: 0.91x the reference time at 128 prompt tokens, 0.71x at 512,
+  and 0.65x-0.66x from 2048 through 8192 (yuuka / llama.cpp time).
 - **Decode**: 1.043x at a 128-token context, 1.037x at 512, 0.988x at 2048,
-  1.006x at 4096, and 1.024x at 8192.
-- The remaining loss is the 2048-token decode cell, where the QSA selection
+  1.006x at 4096, and 1.024x at 8192 (yuuka / llama.cpp tokens per second).
+- The remaining decode loss is the 2048-token cell, where the QSA selection
   budget covers the whole visible window and the reference's flash-attention
   path is still faster.
 - The fast-route 0.999 prefill-logit cosine criterion is not met; the top-10,
   greedy continuations, and teacher-forced perplexity criteria are met.
-- The matched tables below are the 2026-12-06 run at chunk 512. Phase 5 raises
-  the fast prefill cap to 2048 rows; at that chunk the 2048-token prefill is
-  1002.7 ms and the 8192-token prefill 4229.5 ms (the
-  [Phase 5 section](#phase-5-chunk-policy-and-long-context-qsa-2026-12-07) has
-  the current cells and their gates).
+- The matched tables below are the 2026-12-07 run. The yuuka 128/512 cells use
+  chunk 512 and the 2048/4096/8192 cells use chunk 2048; the reference uses
+  `n_batch = n_ubatch = 512`. The
+  [Phase 6 section](#phase-6-release-record-2026-12-07) has the final
+  acceptance cells and their gates.
 
 Latest matched results against `../strix-llama.cpp` `1bbb0aa` (a different,
 qwen4-optimized reference; see the added section), re-measured on the tree at
 `95b2b26`:
 
-- **Prefill**: 0.61x at 128 prompt tokens, 0.63x at 512, 0.60x at 2048, 0.78x
-  at 4096, and 0.87x at 8192 (yuuka / strix).
+- **Prefill**: 1.63x the strix time at 128 prompt tokens, 1.60x at 512, 1.66x
+  at 2048, 1.29x at 4096, and 1.16x at 8192 (yuuka / strix) on the `95b2b26`
+  tree. With the Phase 6 final yuuka cells the ratios are 0.90, 1.16, 1.13,
+  0.90, and 0.82; the strix cells were not re-run and the chunk differs, so
+  that comparison is directional.
 - **Decode**: 0.86x at a 128-token context, 0.85x at 512, and 0.90x from 2048
   through 8192.
 - The gap is structural: strix's grouped qwen4 expert kernels, its
@@ -47,9 +54,9 @@ qwen4-optimized reference; see the added section), re-measured on the tree at
 
 | Field | Value |
 | --- | --- |
-| Date | 2026-12-06 |
+| Date | 2026-12-07 for the `../llama.cpp` and Phase 6 cells; 2026-12-06 for the `../strix-llama.cpp`, decode, and MTP cells |
 | Model | `Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf` and `Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf` |
-| Commit | `845e303747c1ed3263e94eb5ff64b4f0541d4cbd` for the `../llama.cpp` tables; `95b2b262856823ea9a6910327779e991c12c1fc2` for the `../strix-llama.cpp` section; `ba89de57ca20e384afabca2eabdd00d039f41f11` for the device-resident MTP cycle; `10c014749c6a4ff2668ace8f715ecdeb7e64fc45` for the adaptive draft depth |
+| Commit | `c93c7693d37dfd5da28b7a771143640b262e54e7` for the Phase 6 yuuka cells; `1579b02545274244eb159d204218d8dfab37baf0` for the `../llama.cpp` reference; `95b2b262856823ea9a6910327779e991c12c1fc2` for the `../strix-llama.cpp` section; `ba89de57ca20e384afabca2eabdd00d039f41f11` for the device-resident MTP cycle; `10c014749c6a4ff2668ace8f715ecdeb7e64fc45` for the adaptive draft depth |
 | Model SHA-256 | `e726deb276e49404c7f4c9f9b095755f658504fc7a2debd81c23f50be45f7d76` (shard 1), `419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4` (shard 2) |
 | Model size | 23,664,328,800 + 11,520,258,240 bytes |
 | Architecture | `qwen4exp`, 40 trunk layers: 10 sparse-attention (QSA) and 30 gated-delta-net layers |
@@ -58,15 +65,15 @@ qwen4-optimized reference; see the added section), re-measured on the tree at
 | Device | AMD Radeon 8060S (gfx1151), 20 CUs reported by `yuuka_hardware_probe`, 120 GiB UMA |
 | ROCm / HIP | ROCm 10.1.0-3 packages, HIP 7.16.26385-0000000 |
 | Host | AMD Ryzen AI MAX+ 395, 32 threads, 120 GiB |
-| Kernel / driver / firmware | 7.0.14-30-pve; amdgpu version not recorded |
-| Power / thermal | not pinned |
+| Kernel / driver / firmware | 7.3.7-1-pve for the Phase 6 and `../llama.cpp` cells; 7.0.14-30-pve for the 2026-12-06 cells; amdgpu version not recorded |
+| Power / thermal | not pinned; CPU governor `performance`, GPU 78 C and 2636 MHz (of 2900 MHz) at the start of the Phase 6 run |
 | Go | go1.24.4, `-tags hip` |
 | Reference implementation | `../llama.cpp` `1579b02545274244eb159d204218d8dfab37baf0` (build 12977, version 1.1.1-dev, Release, `GGML_HIP=ON`, ROCm backend), `n_gpu_layers 99`, split mode none, F16 K/V, flash attention auto, `n_batch = n_ubatch = 512` |
-| yuuka route | fast prefill (default), F16 KV, chunk 512, no HIP Graph replay |
+| yuuka route | fast prefill (default), F16 KV, chunk 512 or 2048 as selected per cell, no HIP Graph replay |
 | Sampling | greedy |
 | KV format | F16 |
-| Prefill chunk | 512 (the fast route caps a submission at 512 rows; a 128-token prompt is one 128-row submission) |
-| Warmup / repetitions / statistic | 3 warmups and 5 timed repetitions, median; the 8192-token decode cell uses greedy continuation with 2 warmups and 3 repetitions |
+| Prefill chunk | 512 for the 128/512-token cells and the `../llama.cpp` comparison; 2048 for the 2048/4096/8192 Phase 6 cells (the fast cap); the CLI/server default stays 512 |
+| Warmup / repetitions / statistic | 3 warmups and 5 timed repetitions, median; the `../strix-llama.cpp` section uses serve mode with 1 warmup, 3 repetitions, and 5 AB/BA rounds; the 8192-token decode cell uses greedy continuation with 2 warmups and 3 repetitions |
 | Concurrency | 1 |
 | Prompt set / token stream | one 8192-token file, `sha256 e613216db780a72fdbe796b31c63b4afabf273199dbc67f799b5c082d18e3e30` |
 | Exclusions | model load, tokenization, and warmup are excluded; one process on the GPU at a time; clocks are not pinned |
@@ -79,18 +86,18 @@ Commands use `$M35` and `$L` as defined in Reproduction.
 | --- | --- | --- |
 | Native kernels | `ctest --test-dir build --output-on-failure` | 25/25 pass, including QSA, typed selected MoE, MMQ, F16 experts, the wide F16 dense tile, LM-head, and plan validation |
 | Go | `go build ./... && go vet ./... && go test ./... && go test -race ./... && go test -tags hip ./...` | pass |
-| Real decode | `YUUKA_TEST_LLAMA_ROOT=$L YUUKA_TEST_QWEN4_MODEL=$M35 go test -tags hip ./engine/gpu -run '^TestRealQwen4ExpGPUDecode$' -v` | 16/16 CPU-oracle greedy tokens; max logit abs 1.12e-4; logit relative RMS 1.28e-5; graph replay bitwise equal to direct decode |
-| Real prefill | `YUUKA_TEST_QWEN4_MODEL=$M35 go test -tags hip ./engine/gpu -run '^TestRealQwen4ExpGPUPrefill$' -v` | pass at 79/1055/2060 prompt tokens and chunks 1/512/1024 |
+| Real decode | `YUUKA_TEST_LLAMA_ROOT=$L YUUKA_TEST_QWEN4_MODEL=$M35 go test -tags hip ./engine/gpu -run '^TestRealQwen4ExpGPUDecode$' -v` | 16/16 CPU-oracle greedy tokens; max logit abs 1.06e-4; logit relative RMS 1.20e-5; graph replay bitwise equal to direct decode; peak VmHWM 22.63 GiB |
+| Real prefill | `YUUKA_TEST_QWEN4_MODEL=$M35 go test -tags hip ./engine/gpu -run '^TestRealQwen4ExpGPUPrefill$' -v` | pass at 79/1055/2060 prompt tokens and chunks 1/17/128/256/512/1024/2048; greedy tokens identical |
 | Tier-1 exact | `yuuka-compare -prefill-exact` logits compared with `cmp` at 128 and 512 rows | bitwise equal; the exact route keeps the 512-output decode floor for its final row |
 | Typed selected MoE | `build/yuuka_hip_moe_mmq_test` | bitwise equal to the generic selected route for Q4_K, Q5_K, and Q6_K at the qwen4exp decode shape |
 | Sparse QSA 8:1 | `build/yuuka_hip_qsa_sparse_f16_test` | pass; the 16:2 group at 64 rows with a 32-block budget matches the host reference |
-| Fast-route numerics | `YUUKA_TEST_QWEN4_MODEL=$M35 YUUKA_TEST_QWEN4_FAST_NUMERICS=1 go test -tags hip ./engine/gpu -run '^TestRealQwen4ExpGPUPrefillFastNumerics$'` | 0.987-0.997 cosine; top-10, greedy, and PPL pass; the 0.999 criterion is unmet |
+| Fast-route numerics | `YUUKA_TEST_QWEN4_MODEL=$M35 YUUKA_TEST_QWEN4_FAST_NUMERICS=1 go test -tags hip ./engine/gpu -run '^TestRealQwen4ExpGPUPrefillFastNumerics$'` | 0.9896-0.9973 cosine; top-10 10/10, greedy equal, and PPL 0.0000% pass; the 0.999 criterion is unmet |
 
-The fast-route gate records 0.987-0.997 cosine on plans of 128 or more rows
-(1.000 at 73), a common top-10 on every cell, identical 64-token greedy
-continuations, and 0.0000% teacher-forced PPL drift at 73 tokens. The 0.999
-cosine criterion is not met, so the test exits nonzero; the record keeps the
-measured criterion rather than relaxing it.
+The fast-route gate records 0.9896-0.9973 cosine on plans of 128 or more rows
+(1.000000 at 73, below the fast row floor), a common top-10 on every cell,
+identical 64-token greedy continuations, and 0.0000% teacher-forced PPL drift at
+73 tokens. The 0.999 cosine criterion is not met, so the test exits nonzero; the
+record keeps the measured criterion rather than relaxing it.
 
 ## Matched comparison with llama.cpp
 
@@ -99,20 +106,30 @@ excluded. The top-1 token agrees in every cell.
 
 ### Prefill
 
-| Prompt | yuuka ms | yuuka tok/s | llama.cpp ms | llama.cpp tok/s | yuuka / llama |
+The last column is yuuka time divided by llama.cpp time, so a value below 1
+means yuuka is faster. The yuuka 128/512 cells use chunk 512 and the
+2048/4096/8192 cells use chunk 2048; the reference uses its recorded
+`n_batch = n_ubatch = 512`.
+
+| Prompt | yuuka ms | yuuka tok/s | llama.cpp ms | llama.cpp tok/s | yuuka / llama.cpp |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 128 | 226.5 | 565.2 | 139.3 | 918.7 | **0.62x** |
-| 512 | 385.4 | 1328.6 | 383.4 | 1335.4 | **0.995x** |
-| 2048 | 1484.5 | 1379.5 | 1523.1 | 1344.6 | **1.026x** |
-| 4096 | 3066.8 | 1335.6 | 3161.4 | 1295.6 | **1.031x** |
-| 8192 | 6165.4 | 1328.7 | 6537.2 | 1253.1 | **1.060x** |
+| 128 | 127.3 | 1005.2 | 139.3 | 919.1 | **0.91x** |
+| 512 | 276.1 | 1854.4 | 386.5 | 1324.6 | **0.71x** |
+| 2048 | 1002.4 | 2043.2 | 1551.5 | 1320.0 | **0.65x** |
+| 4096 | 2066.7 | 1981.9 | 3127.6 | 1309.7 | **0.66x** |
+| 8192 | 4211.9 | 1945.0 | 6461.9 | 1267.8 | **0.65x** |
 
 The 128-token cell is one 128-row fast submission and remains weight-read
 bound: a single request reads the dense and expert weights once without another
-request to amortize them. At 512 tokens the two engines are level; from 2048
-upward the fast quantized routes are ahead.
+request to amortize them. yuuka is 1.09x faster at 128 tokens, 1.40x at 512,
+1.55x at 2048, 1.51x at 4096, and 1.53x at 8192. All cells return the same
+top-1 token as the reference.
 
 ### Decode
+
+The decode cells are the 2026-12-06 matched record; the Phase 1-6 changes are
+prefill-only, so decode is unchanged. The fresh Phase 6 oracle check is in the
+Correctness gates table.
 
 The first five rows generate 128 continuation tokens after a prompt of the
 stated length; the last row generates 256 tokens after the 128-token prompt.
@@ -259,19 +276,25 @@ greedy continuations that match yuuka at 64/64 on every case in every round.
 
 | Prompt | yuuka ms | yuuka tok/s | strix ms | strix tok/s | yuuka / strix |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 128 | 229.4 | 558.0 | 140.8 | 908.8 | **0.61x** |
-| 512 | 381.2 | 1343.0 | 238.6 | 2145.5 | **0.63x** |
-| 2048 | 1465.5 | 1397.5 | 884.4 | 2315.6 | **0.60x** |
-| 4096 | 2959.4 | 1384.1 | 2295.0 | 1784.7 | **0.78x** |
-| 8192 | 5934.0 | 1380.5 | 5134.9 | 1595.4 | **0.87x** |
+| 128 | 229.4 | 558.0 | 140.8 | 908.8 | **1.63x** |
+| 512 | 381.2 | 1343.0 | 238.6 | 2145.5 | **1.60x** |
+| 2048 | 1465.5 | 1397.5 | 884.4 | 2315.6 | **1.66x** |
+| 4096 | 2959.4 | 1384.1 | 2295.0 | 1784.7 | **1.29x** |
+| 8192 | 5934.0 | 1380.5 | 5134.9 | 1595.4 | **1.16x** |
 
-yuuka is 1.60x-1.66x behind at 128-2048 tokens, 1.29x behind at 4096, and 1.16x
-behind at 8192. The cell set is the same as the llama.cpp table, so the
-difference is the reference: strix's prefill path is ahead of both yuuka and
-`../llama.cpp` on this checkpoint. Relative to the earlier strix run, yuuka is
-3%-5% faster at every length of 512 or more on the current tree, consistent with
-the 64-assignment prefill tile, while strix is unchanged within the
-round-to-round spread.
+The last column is yuuka time divided by strix time. yuuka is 1.60x-1.66x
+behind at 128-2048 tokens, 1.29x behind at 4096, and 1.16x behind at 8192 on
+this tree. The cell set is the same as the llama.cpp table, so the difference is
+the reference: strix's prefill path is ahead of both yuuka and `../llama.cpp`
+on this checkpoint. Relative to the earlier strix run, yuuka is 3%-5% faster at
+every length of 512 or more on this tree, consistent with the 64-assignment
+prefill tile, while strix is unchanged within the round-to-round spread.
+
+The Phase 6 final yuuka cells (127.3, 276.1, 1002.4, 2066.7, and 4211.9 ms at
+chunk 2048 for the last three) are 0.90x, 1.16x, 1.13x, 0.90x, and 0.82x the
+recorded strix times. The strix cells were not re-run on this tree and the chunk
+differs, so that comparison is directional; the table above remains the matched
+record.
 
 ### Decode
 
@@ -879,6 +902,92 @@ The fast numerics gate at the raised cap keeps 10/10 top-10 and identical
 drift. The cosine cells are 0.9888-0.9965, so the 0.999 criterion remains
 unmet and the test exits nonzero on it, as recorded since Phase 1.
 
+### Phase 6 release record (2026-12-07)
+
+This is the release record for the Qwen4 prefill optimization plan. Phases 1-5
+changed kernels and planner selection; Phase 6 is documentation and
+verification, so the measured implementation tree is
+`c93c7693d37dfd5da28b7a771143640b262e54e7` and the documentation change follows
+it. No opcode was added after ABI 25: the chunk-policy, router partial-block,
+and hyper-connection block-scheduling changes are plan-level selections over
+existing opcodes. The ABI therefore stays at 25, and the C ABI smoke test
+continues to pin it; a forced bump would reject compatible libraries without a
+contract change. The Q6_K-to-Q8_0 load-time conversion also stays unimplemented
+for the reason recorded in Phase 1: direct Q6_K F16 decode is inside its gate,
+and the original weights serve both prefill and decode.
+
+Final acceptance against the plan targets. `yuuka-compare`, F16 KV, greedy,
+three warmups and five repetitions, median of five samples, one process on the
+GPU; chunk 512 for the 128/512 cells and chunk 2048 for the 2048/4096/8192
+cells:
+
+| Prompt | Phase 0 ms | Final ms | Final tok/s | Plan target ms | Result |
+| ---: | ---: | ---: | ---: | ---: | --- |
+| 128 | 233.0 | 127.3 | 1005.2 | 150 | met |
+| 512 | 380.2 | 276.1 | 1854.4 | 255 | 21 ms short |
+| 2048 | 1484.5 | 1002.4 | 2043.2 | 950 | 52 ms short |
+| 4096 | not recorded | 2066.7 | 1981.9 | - | - |
+| 8192 | 6165.4 | 4211.9 | 1945.0 | 5200 | met |
+
+The 2048-token prompt at the default chunk 512 measures 1087.7 ms (1883.0
+tok/s). The repeat pass after the reference run measured 281.3 ms at 512 and
+1011.1 ms at 2048, within 2% and 1% of the quoted cells. The top-1 tokens are
+5388 at 128, 13477 at 512, 5388 at 2048, 279 at 4096, and 13477 at 8192.
+
+The fresh matched table in
+[Matched comparison with llama.cpp](#matched-comparison-with-llamacpp) is the
+same tree and protocol: yuuka is 1.09x faster at 128 tokens, 1.40x at 512, and
+1.51x-1.55x from 2048 through 8192. The reference cells are 0-2% from the
+2026-12-06 run, so the fresh comparison is used without reusing the old yuuka
+cells.
+
+Final attribution at 512 rows (`YUUKA_QWEN4_FAST_NUMERICS=1`,
+`YUUKA_QWEN4_PROFILE_ROWS=512`), event-instrumented; the wall is the timed
+replay and the totals are not additive with it:
+
+| Class | ms | Share |
+| --- | ---: | ---: |
+| Dense GEMM | 94.22 | 32.4% |
+| Expert gate/up (F16 + remaining int8) | 64.44 (52.78 + 11.65) | 22.2% |
+| Expert down (F16 + remaining int8) | 48.01 (35.84 + 12.17) | 16.5% |
+| Hyper-connection path (elementwise + down + up/mix) | 43.24 | 14.9% |
+| Gated delta-net recurrence | 22.70 | 7.8% |
+| MoE reduce | 8.05 | 2.8% |
+| QSA attention, indexer, and select | 7.14 | 2.5% |
+| Activation quantize | 1.52 | 0.5% |
+| Wall | 295.1 | - |
+
+The routed-expert total is 112.4 ms against the 120 ms Phase 1 gate. The
+per-dtype split at 512 rows from `YUUKA_QWEN4_MOE_DIAG=1`:
+
+| Matrix | Layers | Route | ms/layer | Total ms |
+| --- | ---: | --- | ---: | ---: |
+| IQ4_XS gate/up | 8 | int8 WMMA | 1.512 | 12.10 |
+| Q4_K gate/up | 24 | F16 WMMA | 1.639 | 39.34 |
+| Q5_K gate/up | 7 | F16 WMMA | 1.921 | 13.45 |
+| Q5_K down | 32 | F16 WMMA | 1.239 | 39.66 |
+| Q6_K down | 7 | F16 WMMA | 1.193 | 8.35 |
+
+The Q4_K gate/up cell (1.64 ms) still misses its 1.2 ms sub-gate while the
+aggregate expert gate is met; the Phase 1 record explains the measured cause and
+the deferred repack. The Phase 6 per-layer cells are about 4% above the Phase 1
+record (1.57 ms Q4_K), consistent with the run-to-run and thermal spread; the
+aggregate expert total stays below its gate. The hyper-connection elementwise
+total is 14.5 ms, inside the Phase 3 25 ms gate, and the full HC path is 43.2 ms
+against the 40 ms gate, also as recorded.
+
+Release verification uses the commands and observed results in the
+[Correctness gates](#correctness-gates) table. CTest passed 25/25 in 69.5 s; the
+Go suites passed with and without `-tags hip`, including `-race`; the real decode
+gate returned 16/16 CPU-oracle greedy tokens with bitwise graph replay; the real
+prefill gate returned identical greedy tokens across its chunks; and the
+fast-numerics gate kept its top-10, greedy, and PPL criteria. The final cosine
+cells are 0.9896-0.9973 at 128 rows and 0.9931-0.9956 at 512 rows; the
+73-token cell is 1.000000 because it is below the fast row floor. Every cell has
+top-10 10/10 and identical greedy continuations, and the teacher-forced PPL
+drift is 0.0000%. The 0.999 cosine criterion still fails, so the gate exits
+nonzero exactly as recorded since Phase 1.
+
 ### Prefill 512 rows, fast route
 
 `YUUKA_QWEN4_FAST_NUMERICS=1 YUUKA_QWEN4_PROFILE_PREFIX=0
@@ -1096,7 +1205,13 @@ diagnosis.
   ~2.3 GiB prefill copy were not needed to meet the Phase 1 gates. The direct
   decode keeps the original Q6_K weights for both prefill and decode; a later
   phase can add the conversion as an opt-in if the Q6_K path becomes a
-  bottleneck.
+  bottleneck. The planned `MoEQ6KToQ8` option is therefore not implemented and
+  has no CLI or server flag to promote.
+- **No ABI bump after 25.** Selected. Phases 4-6 add plan-level selection and
+  documentation only; the routed-expert, wide dense, and hyper-connection
+  opcodes are already in ABI 23-25. The C ABI smoke test keeps
+  `YUUKA_HIP_ABI_VERSION` at 25, and the version stays a compatibility contract
+  rather than a release counter.
 - **Wide F16 WMMA dense route.** Selected per measured shape. The 128-channel by
   128-token tile halves the weight stages of the 64-token int8 direct tile and
   skips the Q8_1 activation pass for the cells it serves. The activation tile is
@@ -1159,6 +1274,11 @@ diagnosis.
 
 ## Known limits
 
+- The plan's final targets are met at 128 tokens (127.3 vs 150 ms) and 8192
+  (4211.9 vs 5200 ms), and missed at 512 (276.1 vs 255, 21 ms short) and 2048
+  (1002.4 vs 950, 52 ms short). The fast-route logit cosine remains
+  0.9896-0.9973 against the 0.999 target; the top-10, greedy, and PPL gates
+  pass. Both misses and the cosine target are recorded rather than relaxed.
 - The pure-Go CPU reference diverges from the GPU above 17 tokens: relative
   logit RMS is 5.6e-6 at 3 tokens, 1.6e-5 at 17, and 3.3e-2 at 33, independent
   of chunk size. The tier-1 gate anchors against the CPU reference at 17 tokens
@@ -1217,8 +1337,8 @@ cmake --build build -j"$(nproc)"
 ctest --test-dir build --output-on-failure
 go build ./... && go vet ./... && go test ./... && go test -race ./... && go test -tags hip ./...
 
-M35=/mnt/data/ai/llm/models/qwen4-35b-a3b/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf
-L=/mnt/data/ai/llm/engines/llama.cpp
+M35=${M35:-$HOME/llm/models/qwen4-35b-a3b/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf}
+L=${L:-../llama.cpp}
 sha256sum "$M35" "${M35/00001-of-00002/00002-of-00002}"
 YUUKA_TEST_LLAMA_ROOT=$L YUUKA_TEST_QWEN4_MODEL=$M35 go test -tags hip ./engine/gpu \
   -run '^TestRealQwen4ExpGPUDecode$' -v -timeout 45m
@@ -1237,8 +1357,12 @@ CGO_LDFLAGS="-L$PWD/build" go build -tags hip -o "$OUT/yuuka-compare" ./bench/pr
 export LD_LIBRARY_PATH="$PWD/build:$L/build/bin"
 "$OUT/yuuka-compare" -model "$M35" -tokens "$OUT/tokens.i32" -prompt 8192 -write-tokens
 
-for p in 128 512 2048 4096 8192; do
+for p in 128 512; do
   "$OUT/yuuka-compare" -model "$M35" -tokens "$OUT/tokens.i32" -prompt "$p" -chunk 512 -warmup 3 -reps 5
+  "$OUT/llama-compare" "$M35" "$OUT/tokens.i32" "$p" 512 3 5 "$OUT/logits-$p.f32"
+done
+for p in 2048 4096 8192; do
+  "$OUT/yuuka-compare" -model "$M35" -tokens "$OUT/tokens.i32" -prompt "$p" -chunk 2048 -warmup 3 -reps 5
   "$OUT/llama-compare" "$M35" "$OUT/tokens.i32" "$p" 512 3 5 "$OUT/logits-$p.f32"
 done
 for p in 128 512 2048 4096; do
@@ -1249,4 +1373,12 @@ done
 "$OUT/llama-compare" "$M35" "$OUT/tokens.i32" 8192 512 2 3 "$OUT/dec-8192.f32" 128 greedy
 "$OUT/yuuka-compare" -model "$M35" -tokens "$OUT/tokens.i32" -prompt 128 -chunk 512 -decode 256 -warmup 3 -reps 5
 "$OUT/llama-compare" "$M35" "$OUT/tokens.i32" 128 512 3 5 "$OUT/dec-128-256.f32" 256
+
+# Phase 6 final attribution and routed-expert dtype split
+go test -c -tags hip -o "$OUT/yuuka-gpu.test" ./engine/gpu
+LD_LIBRARY_PATH=$PWD/build YUUKA_TEST_QWEN4_MODEL="$M35" YUUKA_QWEN4_FAST_NUMERICS=1 \
+  YUUKA_QWEN4_PROFILE_ROWS=512 YUUKA_QWEN4_PROFILE_PREFIX=0 YUUKA_QWEN4_MOE_DIAG=1 \
+  YUUKA_QWEN4_HC_DETAIL=1 \
+  "$OUT/yuuka-gpu.test" -test.run '^$' -test.bench BenchmarkRealQwen4GPUAttribution \
+  -test.benchtime=1x -test.v
 ```

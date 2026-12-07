@@ -276,6 +276,12 @@ Event -> Go completion -> sampling/streaming
   The plan validates and marks its preceding norm when the GEMM is appended.
 - ABI 23 adds the F16 WMMA routed-expert prefill ops `MOE_GATE_UP_F16` and
   `MOE_DOWN_F16` with their compact-assignment argument layouts.
+- ABI 24 adds the wide F16 dense GEMM path `YUUKA_GEMM_PATH_F16_128` to the
+  existing `GEMM` opcode. It takes Q8_0, BF16, or F16 weights with FP32
+  activations at 128 or more rows.
+- ABI 25 adds the Qwen4 Q8_0 `HC_NORM_QUANT_Q8` and `HC_UP_READ_MIX_Q8` prefill
+  hyper-connection ops. ABI 25 is the current version; the chunk-policy and QSA
+  work above it is plan-level selection and reuses existing opcodes.
 
 ABI 17 lets a prefill HC norm write a packed BF16 copy alongside its FP32
 output. ABI 19 lets both HC norm forms accumulate the four-channel injection

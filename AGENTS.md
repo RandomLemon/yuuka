@@ -70,9 +70,12 @@ tensors may use any dtype in F32/F16/Q4_0/Q5_0/Q8_0/Q4_K/Q5_K/Q6_K or the
 IQ2_XXS/IQ2_S/IQ3_S codebooks, which only the MoE kernels and
 `yuuka_dequant_f16` decode on the device. The `qwen4exp` F16 prefill route
 decodes Q4_K/Q5_K/Q6_K/Q8_0 experts on the fly, so no materialized F16 expert
-copy is required. The `qwen4exp` fast prefill route also takes the wide F16
-WMMA dense GEMM (128 output channels by 128 tokens, Q8_0/BF16/F16 weights
-decoded on the fly) for the measured dense projection classes, the paired
+copy is required; the planned Q6_K-to-Q8_0 load-time re-encode is not
+implemented because direct Q6_K F16 decode measured inside its gate, so the
+original Q6_K weights serve both prefill and decode. The `qwen4exp` fast prefill
+route also takes the wide F16 WMMA dense GEMM (128 output channels by 128
+tokens, Q8_0/BF16/F16 weights decoded on the fly) for the measured dense
+projection classes, the paired
 Q8_0 beta/alpha projection, and the Q8_0 hyper-connection fusions
 (`HC_NORM_QUANT_Q8` for norm/inject/Q8_1 and `HC_UP_READ_MIX_Q8` for the
 Q8_0/Q6_K up projection plus read-mix); these are gfx1151-only selections with
@@ -82,10 +85,10 @@ as adjacent 512-row blocks, and the FP32 router tile serves partial 64-row
 blocks. The packed two-row sparse QSA tile was measured slower than the
 single-row tile and is not selected.
 
-Not yet implemented: model architectures other than `qwen35` and `qwen35moe`,
-NPU execution (the probe is diagnostic), quantization presets outside the
-documented set, speculative decoding for non-greedy sampling, and fused
-mixed-shape multi-request batching.
+Not yet implemented: model architectures other than `qwen35`, `qwen35moe`, and
+`qwen4exp`; NPU execution (the probe is diagnostic); quantization presets
+outside the documented set; speculative decoding for non-greedy sampling; and
+fused mixed-shape multi-request batching.
 See `docs/README.md` for release scope and `docs/benchmarks.md` for measured
 status.
 

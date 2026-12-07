@@ -197,9 +197,10 @@ above the 16-row streaming matvec family:
   F16 WMMA dense GEMM (`YUUKA_GEMM_PATH_F16_128`) for the measured Q8_0 and
   BF16 projection classes, the paired Q8_0 beta/alpha projection, BF16
   rocBLAS for the remaining BF16 weights, the fused SwiGLU gate/up pair for
-  the shared expert, the fused hyper-connection mix, and the int8 WMMA
-  assignment tiles for the routed experts. Those routes drift from the FP32
-  reference on the qwen4exp checkpoints: measured relative logit RMS is
+  the shared expert, the fused hyper-connection mix, the F16 WMMA assignment
+  tiles for Q4_K/Q5_K/Q6_K/Q8_0 routed experts, and the int8 WMMA assignment
+  tiles for the remaining IQ4_XS and IQ experts. Those routes drift from the
+  FP32 reference on the qwen4exp checkpoints: measured relative logit RMS is
   0.12-0.17 against 2e-5 at or below 16 rows, which can move greedy tokens.
   They are accepted only by the diverse-criteria gate, never by the tier-1
   parity gate.
@@ -360,9 +361,13 @@ Routed-expert prefill route for chunks of at least sixteen rows:
 | IQ expert dtype, aligned K and a wider output alignment | Q8_1 `dp4a` grouped |
 | every other dtype and shape | FP32 grouped |
 
-The assignment tile is selected per row class from the measured table recorded
-in the Qwen3.6 report; the `dp4a` route stays reachable through a planner option
-for A/B measurement.
+The int8 assignment tile is selected per row class from the measured table
+recorded in the Qwen3.6 report; the `dp4a` route stays reachable through a
+planner option for A/B measurement. The F16 route walks each compact bucket in
+128-assignment tiles. It is the `qwen4exp` gfx1151 default at 128 rows or more. Q6_K expert matrices are decoded directly to F16; no load-time
+Q6_K-to-Q8_0 copy is materialized. A layer whose gate/up is IQ4_XS keeps the
+int8 route end to end because the down kernel consumes the F16 SwiGLU tile the
+gate/up kernel writes.
 
 The `qwen4exp` planner also exposes `Options.PrefillExpertRoute` for
 measurement: `Auto` keeps the measured dispatch, while `MMQ`, `Q8`, `F32`, and
@@ -508,6 +513,11 @@ weight tile. The plan selects the pair on gfx1151 for the Qwen4 fast prefill at
 128 rows or more when the down and injection are Q8_0 and the up is Q8_0 or
 Q6_K; `Options.DisablePrefillHCQ8` and `--prefill-exact` keep the split route,
 and other dtypes or shapes fall back to the split projection and read-mix.
+
+ABI 25 is the current version. The changes after it — the chunk-policy raise,
+the router partial-block tile, and the hyper-connection block scheduling — are
+plan-level selections over existing opcodes, so they add no ABI surface and do
+not require a version bump.
 
 ### 5.8 Routed and shared experts
 
@@ -689,9 +699,11 @@ options so the comparison is reproducible.
 | --- | --- |
 | Matvec | Host dot product over dequantized weights |
 | Prefill GEMM | Float reference built from the exact packed weights; a tighter bound when the reference itself is FP16 |
+| Prefill F16 dense GEMM | Host reference built from the exact packed weights with F16 operands; relative RMS at most 6e-6 on the measured cells |
 | Prefill attention | FP32 reference; a looser bound for an `F16` pool |
 | Chunked prefill | Identical top-1 token and logits inside a documented bound against the unchunked CPU reference |
 | MoE experts | Exact-arithmetic comparison on identical Q8_1 inputs; the int8 pipeline against a host computation over the dequantized weights |
+| Routed-expert F16 WMMA | Independent host decode and F16 reference; relative RMS at most 3e-4 at 1-512 rows |
 | Dequantization and gated delta-net | Independent host implementation of the documented order of operations |
 
 The exact tolerance of each stage is documented and enforced by the test that
@@ -725,6 +737,15 @@ Rules that apply to every stage:
   prefill graph with a multi-row output tail.
 - Prefill does not fuse query/key/value projections or RMSNorm into a projection
   kernel.
+- The fast prefill route does not meet the 0.999 logit-cosine criterion on the
+  Qwen4 checkpoint; the measured cells are 0.990-0.997. The top-10, greedy, and
+  teacher-forced PPL gates pass, so the route stays the default under the
+  diverse-criteria precedent. The Qwen4 report owns the per-cell record.
+- The explicit Q6_K-to-Q8_0 load-time prefill re-encode is not implemented. The
+  Q6_K expert down and dense Q6_K matrices decode directly, the original weights
+  serve both prefill and decode, and no materialized F16 model copy exists. The
+  optional conversion and its approximately 2.3 GiB prefill copy remain a
+  candidate only if the direct Q6_K path becomes a bottleneck.
 - Device-specific tiles exist only on gfx1151 builds; other targets keep the
   generic tiles.
 - Dense int8 MMQ accepts Q4_K, Q5_K, Q6_K, IQ4_NL, and IQ4_XS. IQ4_NL uses

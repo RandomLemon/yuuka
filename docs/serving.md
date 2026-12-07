@@ -295,10 +295,13 @@ generation on the tokenizer EOS or the PLE reset token. Benchmarks ignore both
 stops to measure a fixed decode length. All three entry points select the
 [packed HC down route](kernels.md#52-prefill-matmul) when eligible.
 `--no-packed-hc-down` selects the original HC path for comparison. `yuuka run`,
-`yuuka bench`, and `yuuka-server` take the `qwen4exp` fast prefill route by
-default and accept `--prefill-exact` to keep the tier-1 bitwise route for A/B
-and parity runs; the flag changes nothing for the other architectures, whose
-prefill planner is unchanged.
+`yuuka bench`, and `yuuka-server` take the `qwen4exp` fast prefill route for
+plans of at least 128 rows by default, and accept `--prefill-exact` to keep the
+tier-1 bitwise route for A/B and parity runs; shorter final chunks keep tier 1.
+The fast route accepts up to 2048 rows per submission, while the default
+`--prefill-chunk` of the CLI and server stays 512, so a caller must raise the
+option to use the larger chunk. The flag changes nothing for the other
+architectures, whose prefill planner is unchanged.
 
 #### 9.1.1 MTP speculative decode (qwen4exp)
 

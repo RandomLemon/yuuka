@@ -171,6 +171,15 @@ digits and block scales bit for bit at 64, 128, 512, and 73 rows, and the fused
 Q8_0 up/read-mix must match the split WMMA projection plus read-mix at 128, 130,
 512, and 128 rows of the 2560-wide checkpoint.
 
+The Phase 1 routed-expert F16 route is covered by the native
+`hip_moe_f16_correctness` test: Q4_K/Q5_K/Q6_K/Q8_0 weights at 1/16/17/127/128/
+129 rows, empty, small, and hot compact buckets, deterministic reruns, and a
+relative RMS below 3e-4 against an independent host decoder and F16 reference.
+`TestSelectMoEPrefillPath` and `TestSelectMoEPrefillPathForced` pin the route
+selection and the forced-route rejection rules. The qwen4 route A/B uses
+`YUUKA_QWEN4_EXPERT_ROUTE=auto|mmq|q8|f32|f16` for a forced route and
+`YUUKA_QWEN4_DISABLE_MOE_F16=1` to keep int8 on Auto dispatch.
+
 The Phase 5 chunk policy adds these gates.
 `hip_gemm_correctness` runs the FP32 router tile against the scalar kernel at
 512, 1024, and 2048 rows and at partial 65, 1000, 1055, and 2047-row
@@ -316,8 +325,9 @@ separate beta/alpha projections, so the qwen4exp Phase 2 and Phase 3 routes can
 be compared on the same binary. The driver records model open time and resident
 packed bytes on stderr. For the GPU attribution
 benchmark, set `YUUKA_QWEN4_PACKED_HC_DOWN` to `0` for the control or `1` to
-require the packed route, and `YUUKA_QWEN4_DISABLE_HC_Q8=1` to keep the split
-hyper-connection route.
+require the packed route, `YUUKA_QWEN4_DISABLE_HC_Q8=1` to keep the split
+hyper-connection route, and `YUUKA_QWEN4_EXPERT_ROUTE=auto|mmq|q8|f32|f16` or
+`YUUKA_QWEN4_DISABLE_MOE_F16=1` to fix the routed-expert route for A/B.
 
 #### Persistent `-serve` mode and AB/BA round interleaving
 
