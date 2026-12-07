@@ -87,6 +87,7 @@ const PackedFormat * find_format(std::string_view name) {
         {"q4_k", YUUKA_DTYPE_Q4_K, 256, 144},
         {"q5_k", YUUKA_DTYPE_Q5_K, 256, 176},
         {"q6_k", YUUKA_DTYPE_Q6_K, 256, 210},
+        {"q8_0", YUUKA_DTYPE_Q8_0, 32, 34},
         {"iq2xxs", YUUKA_DTYPE_IQ2_XXS, 256, 66},
         {"iq2s", YUUKA_DTYPE_IQ2_S, 256, 82},
         {"iq3s", YUUKA_DTYPE_IQ3_S, 256, 110},
@@ -309,7 +310,7 @@ int main(int argc, char ** argv) {
             }
         } else {
             std::fprintf(stderr,
-                         "usage: %s [--route fp32|q8|mmq] [--dtype q4_k|q5_k|q6_k|"
+                         "usage: %s [--route fp32|q8|mmq|f16] [--dtype q4_k|q5_k|q6_k|"
                          "iq2xxs|iq2s|iq3s|iq3xxs|iq4xs|iq4nl|q2_0] [--down-dtype DTYPE] "
                          "[--compact] [--fused] [--typed] [--diverse-skew] [--counts PATH] "
                          "[--tile-j 16|32|64|128] "
@@ -321,7 +322,8 @@ int main(int argc, char ** argv) {
     }
     const bool mmq = std::string_view(route) == "mmq";
     const bool q8 = std::string_view(route) == "q8";
-    if (!mmq && !q8 && std::string_view(route) != "fp32") {
+    const bool f16 = std::string_view(route) == "f16";
+    if (!mmq && !q8 && !f16 && std::string_view(route) != "fp32") {
         std::fprintf(stderr, "unsupported route %s\n", route);
         return 2;
     }
@@ -335,6 +337,21 @@ int main(int argc, char ** argv) {
     if (gate_format == nullptr || down_format == nullptr) {
         std::fprintf(stderr, "unsupported dtype pair %s/%s\n", dtype, down_dtype);
         return 2;
+    }
+    if (f16) {
+        const auto f16_dtype = [](const PackedFormat & format) {
+            return format.dtype == YUUKA_DTYPE_Q4_K || format.dtype == YUUKA_DTYPE_Q5_K ||
+                   format.dtype == YUUKA_DTYPE_Q6_K || format.dtype == YUUKA_DTYPE_Q8_0;
+        };
+        if (!gate_format || !down_format) {
+            std::fprintf(stderr, "the f16 route needs a known dtype pair\n");
+            return 2;
+        }
+        if (!f16_dtype(*gate_format) || !f16_dtype(*down_format) ||
+            hidden % 256 != 0 || ffn % 256 != 0) {
+            std::fprintf(stderr, "the f16 route needs q4_k/q5_k/q6_k/q8_0 and 256-aligned widths\n");
+            return 2;
+        }
     }
     const auto supports_q8 = [](const PackedFormat & format) {
         return format.dtype == YUUKA_DTYPE_IQ2_XXS || format.dtype == YUUKA_DTYPE_IQ2_S ||
@@ -396,6 +413,9 @@ int main(int argc, char ** argv) {
     if (mmq) {
         std::printf(" tile_j=%d fused=%d", tile_j, fused);
     }
+    if (f16) {
+        std::printf(" tile_j=128");
+    }
     std::printf(" routing=%s\n", counts_path != nullptr ? "counts" : (diverse_skew ? "diverse-skew" : "uniform"));
     std::printf("rows,route_ms,gate_up_ms,down_ms,reduce_ms,total_ms,tokens_per_s\n");
 
@@ -424,12 +444,15 @@ int main(int argc, char ** argv) {
             quantized ? alloc(device, uint64_t(rows) * used * ffn) : nullptr;
         yuuka_buffer * act_ds =
             quantized ? alloc(device, uint64_t(rows) * used * (ffn / 32) * 8) : nullptr;
+        yuuka_buffer * norm_f16 = f16 ? alloc(device, uint64_t(rows) * hidden * 2) : nullptr;
+        yuuka_buffer * act_f16 = f16 ? alloc(device, uint64_t(rows) * used * ffn * 2) : nullptr;
         if (logits == nullptr || norm == nullptr || ids == nullptr || weights == nullptr ||
             counts == nullptr || (compact && offsets == nullptr) || assign_rows == nullptr || assign_slots == nullptr ||
             assign_weights == nullptr || gate_out == nullptr || up_out == nullptr ||
             act_out == nullptr || expert_out == nullptr || x == nullptr ||
             (quantized && (norm_q8 == nullptr || norm_ds == nullptr ||
-                           act_q8 == nullptr || act_ds == nullptr))) {
+                           act_q8 == nullptr || act_ds == nullptr)) ||
+            (f16 && (norm_f16 == nullptr || act_f16 == nullptr))) {
             std::fprintf(stderr, "activation allocation failed\n");
             return 1;
         }
@@ -468,7 +491,48 @@ int main(int argc, char ** argv) {
         op.n[2] = used;
         CHECK_STATUS(yuuka_plan_add(plan, &op));
 
-        if (quantized) {
+        if (f16) {
+            op = yuuka_op{};
+            op.code = YUUKA_OP_CAST_F16;
+            op.buf[0] = norm;
+            op.buf[1] = norm_f16;
+            op.n[0] = uint64_t(rows) * hidden;
+            CHECK_STATUS(yuuka_plan_add(plan, &op));
+
+            op = yuuka_op{};
+            op.code = YUUKA_OP_MOE_GATE_UP_F16;
+            op.buf[0] = norm_f16;
+            op.buf[1] = gate_buf;
+            op.buf[2] = up_buf;
+            op.buf[3] = counts;
+            op.buf[4] = assign_rows;
+            op.buf[5] = act_f16;
+            op.buf[6] = offsets;
+            op.n[0] = hidden;
+            op.n[1] = ffn;
+            op.n[2] = rows;
+            op.n[3] = experts;
+            op.n[4] = used;
+            op.u[0] = gate_format->dtype;
+            CHECK_STATUS(yuuka_plan_add(plan, &op));
+
+            op = yuuka_op{};
+            op.code = YUUKA_OP_MOE_DOWN_F16;
+            op.buf[0] = act_f16;
+            op.buf[1] = down_buf;
+            op.buf[2] = counts;
+            op.buf[3] = assign_rows;
+            op.buf[4] = assign_slots;
+            op.buf[5] = expert_out;
+            op.buf[6] = offsets;
+            op.n[0] = ffn;
+            op.n[1] = hidden;
+            op.n[2] = rows;
+            op.n[3] = experts;
+            op.n[4] = used;
+            op.u[0] = down_format->dtype;
+            CHECK_STATUS(yuuka_plan_add(plan, &op));
+        } else if (quantized) {
             op = yuuka_op{};
             op.code = YUUKA_OP_QUANT_Q8_1;
             op.buf[0] = norm;
@@ -610,11 +674,14 @@ int main(int argc, char ** argv) {
                 case YUUKA_OP_MOE_GATE_UP_GROUPED_WS:
                 case YUUKA_OP_MOE_GATE_UP_Q8:
                 case YUUKA_OP_SILU_MUL_QUANT_Q8_1:
-                case YUUKA_OP_MOE_GATE_UP_MMQ: gate_ns += double(op_times[i]); break;
+                case YUUKA_OP_MOE_GATE_UP_MMQ:
+                case YUUKA_OP_MOE_GATE_UP_F16:
+                case YUUKA_OP_CAST_F16: gate_ns += double(op_times[i]); break;
                 case YUUKA_OP_MOE_DOWN:
                 case YUUKA_OP_MOE_DOWN_GROUPED_WS:
                 case YUUKA_OP_MOE_DOWN_Q8:
-                case YUUKA_OP_MOE_DOWN_MMQ: down_ns += double(op_times[i]); break;
+                case YUUKA_OP_MOE_DOWN_MMQ:
+                case YUUKA_OP_MOE_DOWN_F16: down_ns += double(op_times[i]); break;
                 case YUUKA_OP_MOE_REDUCE_ADD: reduce_ns += double(op_times[i]); break;
                 default: break;
             }
@@ -641,7 +708,7 @@ int main(int argc, char ** argv) {
         for (yuuka_buffer * buffer : {logits, norm, ids, weights, counts, offsets, assign_rows,
                                       assign_slots, assign_weights, gate_out, up_out,
                                       act_out, expert_out, x, norm_q8, norm_ds, act_q8,
-                                      act_ds}) {
+                                      act_ds, norm_f16, act_f16}) {
             yuuka_buffer_free(buffer);
         }
     }

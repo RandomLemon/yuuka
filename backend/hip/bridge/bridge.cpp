@@ -2827,6 +2827,128 @@ yuuka_status validate_moe_down_mmq_plan_op(const yuuka_op & op) {
         {count_bytes, 4, false, true}, {tiles_bytes, 16, false, true}});
 }
 
+// check_moe_f16_dtype reports whether the F16 WMMA expert kernels decode the
+// dtype. They decode the K-quants and Q8_0 with one scale per 32-value group
+// (Q6_K per 16) and require K to be a multiple of 256 so every 64-value stage
+// stays inside whole quantization blocks.
+bool check_moe_f16_dtype(uint64_t n_in, uint32_t dtype) {
+    switch (dtype) {
+        case YUUKA_DTYPE_Q4_K:
+        case YUUKA_DTYPE_Q5_K:
+        case YUUKA_DTYPE_Q6_K:
+        case YUUKA_DTYPE_Q8_0:
+            return n_in % 256 == 0;
+        default:
+            return false;
+    }
+}
+
+// validate_moe_gate_up_f16_plan_op checks the F16 WMMA gate/up projection. The
+// kernel takes an F16 copy of the layer input and writes the F16 SwiGLU rows in
+// compact assignment order, so it requires the compact offsets.
+yuuka_status validate_moe_gate_up_f16_plan_op(const yuuka_op & op) {
+    const uint64_t hidden = op.n[0];
+    const uint64_t ffn = op.n[1];
+    const uint64_t rows = op.n[2];
+    const uint64_t experts = op.n[3];
+    const uint64_t used = op.n[4];
+    const uint32_t dtype = op.u[0];
+    if (hidden == 0 || ffn == 0 || rows == 0 || experts == 0 || used == 0 ||
+        used > experts || hidden % 256 != 0 || ffn % 256 != 0 ||
+        !check_moe_f16_dtype(hidden, dtype)) {
+        return fail(YUUKA_ERR_UNSUPPORTED,
+                    "invalid F16 MoE gate/up dimensions or dtype");
+    }
+    for (int i = 0; i < 7; ++i) {
+        if (op.buf[i] == nullptr) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "F16 MoE gate/up buffer %d is null", i);
+        }
+    }
+    uint64_t hidden_row = 0;
+    uint64_t weight_rows = 0;
+    uint64_t weight_bytes = 0;
+    uint64_t norm_bytes = 0;
+    uint64_t row_used = 0;
+    uint64_t out_elems = 0;
+    uint64_t out_bytes = 0;
+    uint64_t count_bytes = 0;
+    uint64_t assign_bytes = 0;
+    if (!moe_row_bytes(hidden, dtype, &hidden_row) ||
+        __builtin_mul_overflow(ffn, experts, &weight_rows) ||
+        __builtin_mul_overflow(weight_rows, hidden_row, &weight_bytes) ||
+        __builtin_mul_overflow(rows, hidden, &norm_bytes) ||
+        __builtin_mul_overflow(rows, used, &row_used) ||
+        __builtin_mul_overflow(row_used, ffn, &out_elems) ||
+        __builtin_mul_overflow(out_elems, uint64_t(2), &out_bytes) ||
+        !checked_float_bytes(experts, &count_bytes) ||
+        !checked_float_bytes(row_used, &assign_bytes)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "F16 MoE gate/up dimensions overflow");
+    }
+    // The F16 route reads a whole 256-value block with 16-byte vector loads at
+    // block boundaries, so the K-quant weight buffer must be 16-byte aligned.
+    const uint64_t weight_alignment =
+        dtype == YUUKA_DTYPE_Q4_K || dtype == YUUKA_DTYPE_Q5_K ? 16 : 2;
+    if ((op.flags & ~YUUKA_OP_FLAG_TAIL) != 0) {
+        return fail(YUUKA_ERR_UNSUPPORTED, "unsupported F16 MoE gate/up flags %u", op.flags);
+    }
+    return validate_plan_spans(op, {{norm_bytes, 2}, {weight_bytes, weight_alignment},
+        {weight_bytes, weight_alignment}, {count_bytes, 4}, {assign_bytes, 4},
+        {out_bytes, 16}, {count_bytes, 4}});
+}
+
+// validate_moe_down_f16_plan_op checks the F16 WMMA down projection. The
+// activation is the F16 SwiGLU tile in compact assignment order and the output
+// is FP32 in (row, slot) order for the existing reduce-add.
+yuuka_status validate_moe_down_f16_plan_op(const yuuka_op & op) {
+    const uint64_t ffn = op.n[0];
+    const uint64_t hidden = op.n[1];
+    const uint64_t rows = op.n[2];
+    const uint64_t experts = op.n[3];
+    const uint64_t used = op.n[4];
+    const uint32_t dtype = op.u[0];
+    if (ffn == 0 || hidden == 0 || rows == 0 || experts == 0 || used == 0 ||
+        used > experts || ffn % 256 != 0 || hidden % 128 != 0 ||
+        !check_moe_f16_dtype(ffn, dtype)) {
+        return fail(YUUKA_ERR_UNSUPPORTED,
+                    "invalid F16 MoE down dimensions or dtype");
+    }
+    for (int i = 0; i < 7; ++i) {
+        if (op.buf[i] == nullptr) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "F16 MoE down buffer %d is null", i);
+        }
+    }
+    uint64_t ffn_row = 0;
+    uint64_t weight_rows = 0;
+    uint64_t weight_bytes = 0;
+    uint64_t row_used = 0;
+    uint64_t act_bytes = 0;
+    uint64_t out_elems = 0;
+    uint64_t out_bytes = 0;
+    uint64_t count_bytes = 0;
+    uint64_t act_elems = 0;
+    uint64_t assign_bytes = 0;
+    if (!moe_row_bytes(ffn, dtype, &ffn_row) ||
+        __builtin_mul_overflow(hidden, experts, &weight_rows) ||
+        __builtin_mul_overflow(weight_rows, ffn_row, &weight_bytes) ||
+        __builtin_mul_overflow(rows, used, &row_used) ||
+        __builtin_mul_overflow(row_used, ffn, &act_elems) ||
+        __builtin_mul_overflow(act_elems, uint64_t(2), &act_bytes) ||
+        __builtin_mul_overflow(row_used, hidden, &out_elems) ||
+        !checked_float_bytes(out_elems, &out_bytes) ||
+        !checked_float_bytes(experts, &count_bytes) ||
+        !checked_float_bytes(row_used, &assign_bytes)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "F16 MoE down dimensions overflow");
+    }
+    const uint64_t weight_alignment =
+        dtype == YUUKA_DTYPE_Q4_K || dtype == YUUKA_DTYPE_Q5_K ? 16 : 2;
+    if ((op.flags & ~YUUKA_OP_FLAG_TAIL) != 0) {
+        return fail(YUUKA_ERR_UNSUPPORTED, "unsupported F16 MoE down flags %u", op.flags);
+    }
+    return validate_plan_spans(op, {{act_bytes, 16}, {weight_bytes, weight_alignment},
+        {count_bytes, 4}, {assign_bytes, 4}, {assign_bytes, 4}, {out_bytes, 4},
+        {count_bytes, 4}});
+}
+
 // validate_moe_down_q8_plan_op checks the grouped down projection over the Q8_1
 // SwiGLU activations, with the same dtype and width rules.
 yuuka_status validate_moe_down_q8_plan_op(const yuuka_op & op) {
@@ -4153,6 +4275,58 @@ yuuka_status execute_op(yuuka_op const & op, int32_t token, uint32_t position,
             }
             break;
         }
+        case YUUKA_OP_MOE_GATE_UP_F16: {
+            const int hidden = int(op.n[0]);
+            const int ffn = int(op.n[1]);
+            const int rows = int(op.n[2]);
+            const int experts = int(op.n[3]);
+            const int used = int(op.n[4]);
+            uint64_t hidden_row_bytes = 0;
+            if (!moe_row_bytes(uint64_t(hidden), op.u[0], &hidden_row_bytes)) {
+                return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                            "F16 MoE gate/up row size overflow");
+            }
+            const int status = yuuka::launch_moe_gate_up_f16(
+                op_ptr<const uint16_t>(op, 0), op_ptr<const void>(op, 1),
+                op_ptr<const void>(op, 2), op_ptr<const int32_t>(op, 3),
+                op_ptr<const int32_t>(op, 4), op_ptr<uint16_t>(op, 5), rows,
+                experts, used, hidden, ffn, hidden_row_bytes, op.u[0],
+                op_ptr<const int32_t>(op, 6), stream);
+            if (status != YUUKA_OK) {
+                return fail(static_cast<yuuka_status>(status), "F16 MoE gate/up launch");
+            }
+            const hipError_t err = hipGetLastError();
+            if (err != hipSuccess) {
+                return fail(YUUKA_ERR_DEVICE, "F16 MoE gate/up launch: %s", hip_error(err));
+            }
+            break;
+        }
+        case YUUKA_OP_MOE_DOWN_F16: {
+            const int ffn = int(op.n[0]);
+            const int hidden = int(op.n[1]);
+            const int rows = int(op.n[2]);
+            const int experts = int(op.n[3]);
+            const int used = int(op.n[4]);
+            uint64_t ffn_row_bytes = 0;
+            if (!moe_row_bytes(uint64_t(ffn), op.u[0], &ffn_row_bytes)) {
+                return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                            "F16 MoE down row size overflow");
+            }
+            const int status = yuuka::launch_moe_down_f16(
+                op_ptr<const uint16_t>(op, 0), op_ptr<const void>(op, 1),
+                op_ptr<const int32_t>(op, 2), op_ptr<const int32_t>(op, 3),
+                op_ptr<const int32_t>(op, 4), op_ptr<void>(op, 5), rows,
+                experts, used, hidden, ffn, ffn_row_bytes, op.u[0],
+                op_ptr<const int32_t>(op, 6), stream);
+            if (status != YUUKA_OK) {
+                return fail(static_cast<yuuka_status>(status), "F16 MoE down launch");
+            }
+            const hipError_t err = hipGetLastError();
+            if (err != hipSuccess) {
+                return fail(YUUKA_ERR_DEVICE, "F16 MoE down launch: %s", hip_error(err));
+            }
+            break;
+        }
         default:
             return fail(YUUKA_ERR_UNSUPPORTED, "unknown plan op %u", op.code);
     }
@@ -5333,7 +5507,7 @@ YUUKA_API yuuka_status yuuka_plan_add(yuuka_plan * plan, const yuuka_op * op) {
         if (plan == nullptr || op == nullptr) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT, "plan or op is null");
         }
-        if (op->code < YUUKA_OP_GEMV || op->code > YUUKA_OP_ARGMAX) {
+        if (op->code < YUUKA_OP_GEMV || op->code > YUUKA_OP_MOE_DOWN_F16) {
             return fail(YUUKA_ERR_UNSUPPORTED, "unknown op code %u", op->code);
         }
         const bool packed_input = (op->flags & YUUKA_OP_FLAG_HC_PACKED_INPUT) != 0;
@@ -5480,6 +5654,12 @@ YUUKA_API yuuka_status yuuka_plan_add(yuuka_plan * plan, const yuuka_op * op) {
                 break;
             case YUUKA_OP_MOE_DOWN_MMQ:
                 status = validate_moe_down_mmq_plan_op(*op);
+                break;
+            case YUUKA_OP_MOE_GATE_UP_F16:
+                status = validate_moe_gate_up_f16_plan_op(*op);
+                break;
+            case YUUKA_OP_MOE_DOWN_F16:
+                status = validate_moe_down_f16_plan_op(*op);
                 break;
             case YUUKA_OP_RMSNORM:
                 status = validate_rmsnorm_plan_op(*op);

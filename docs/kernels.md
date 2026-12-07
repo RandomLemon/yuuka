@@ -57,8 +57,8 @@ matvec family of section 4.
 | `F32` | per-row, streaming | rocWMMA, batched matvec | grouped | yes | yes |
 | `F16` | per-row, streaming | rocWMMA, rocBLAS, batched matvec | grouped | yes (default) | yes |
 | `Q4_0`, `Q5_0` | per-row, streaming | rocWMMA, batched matvec | grouped | no | yes |
-| `Q8_0` | per-row, streaming, int8 (opt-in) | rocWMMA, batched matvec | grouped | yes | yes |
-| `Q4_K`, `Q5_K`, `Q6_K` | per-row, streaming, int8 (opt-in) | rocWMMA, int8 MMQ, batched matvec | grouped, Q8_1 `dp4a`, int8 WMMA | no | yes |
+| `Q8_0` | per-row, streaming, int8 (opt-in) | rocWMMA, batched matvec | grouped, F16 WMMA | yes | yes |
+| `Q4_K`, `Q5_K`, `Q6_K` | per-row, streaming, int8 (opt-in) | rocWMMA, int8 MMQ, batched matvec | grouped, Q8_1 `dp4a`, int8 WMMA, F16 WMMA | no | yes |
 | `BF16` | per-row, streaming | rocWMMA, rocBLAS, FP32-activation AUTO, batched matvec | grouped | no | yes |
 | `IQ4_NL` | per-row, streaming | rocWMMA, int8 MMQ, batched matvec | grouped, int8 WMMA | no | yes |
 | `IQ4_XS` | per-row, streaming | rocWMMA, int8 MMQ, batched matvec | grouped, int8 WMMA | no | yes |
@@ -317,6 +317,7 @@ Routed-expert prefill route for chunks of at least sixteen rows:
 
 | Condition | Route |
 | --- | --- |
+| Q4_K/Q5_K/Q6_K/Q8_0 expert dtype, at least 128 rows, aligned K and output width, gfx1151 | F16 WMMA grouped |
 | K-quant or IQ expert dtype, aligned K and output width | int8 WMMA grouped |
 | IQ expert dtype, aligned K and a wider output alignment | Q8_1 `dp4a` grouped |
 | every other dtype and shape | FP32 grouped |
@@ -326,11 +327,15 @@ in the Qwen3.6 report; the `dp4a` route stays reachable through a planner option
 for A/B measurement.
 
 The `qwen4exp` planner also exposes `Options.PrefillExpertRoute` for
-measurement: `Auto` keeps the measured dispatch, while `MMQ`, `Q8`, and `F32`
-force one route and fail plan construction when the dtype or shape does not
-support it. `F16` is reserved for the prefill-only F16 WMMA route and fails
-explicitly until that kernel lands. Production sessions leave the option at
-`Auto`; the Qwen4 report owns the A/B workflow.
+measurement: `Auto` keeps the measured dispatch, while `MMQ`, `Q8`, `F32`, and
+`F16` force one route and fail plan construction when the dtype or shape does
+not support it. `Options.DisableMoEPrefillF16` keeps the int8 route where the
+F16 route would otherwise be selected, so the two routes
+can be compared on identical plan inputs. The F16 route needs both the gate/up
+and down matrices to be dtypes it decodes, because the gate/up kernel writes
+the F16 SwiGLU tile the down kernel consumes; a layer with an IQ gate/up keeps
+the int8 route end to end. Production sessions leave the option at `Auto`; the
+Qwen4 report owns the A/B workflow.
 
 The router projection is deliberately not on the quantized prefill dispatch
 table: an `F32` router runs the measured FP32 tiled GEMM for whole 64-row blocks
@@ -389,6 +394,8 @@ keeps the scalar accumulation and reduction order. For the four-stream,
 2560-wide prefill shape from 128 rows, read-mix assigns one wave per stream
 and blends the streams in order.
 
+ABI 23 adds the F16 WMMA routed-expert prefill ops `MOE_GATE_UP_F16` and
+`MOE_DOWN_F16`.
 ABI 17 adds optional BF16 output to HC norm and two fused prefill operators.
 ABI 19 adds an optional fused four-channel injection to both HC norm forms and
 a BF16 norm source for the up/mix read. The fused injection decodes BF16
@@ -468,6 +475,26 @@ ascending-K FP32 accumulation. Its aligned 64-by-64 tile vector-loads packed
 weights and activations. Other shapes and offsets use bounds-checked loads.
 Chunks up to 16 rows keep full-precision dense and grouped-expert activations
 for all-row verification.
+
+`moe_gate_up_pair_f16` and `moe_down_f16` are the F16 WMMA prefill route for
+Q4_K/Q5_K/Q6_K/Q8_0 experts. A 256-thread CTA owns one expert and either 64
+gate plus 64 up channels (gate/up) or 128 hidden channels (down), and walks the
+compact assignment bucket in 128-assignment tiles; the 16-row subtiles past the
+live bucket rows are skipped. Each wave packs eight gate and eight up channels
+into one 16-row B fragment, so one 16x16x16 F16 WMMA multiplies both
+projections; the gate and up lanes of a channel exchange their eight F32
+accumulators and evaluate `silu(gate) * up`, which is rounded to F16 once and
+written in compact assignment order. The down kernel consumes those F16 rows
+and writes FP32 in `(row, slot)` order for the existing reduce-add. Weights are
+decoded to F16 with one FP32 scale/min application per 32-value group (Q6_K and
+Q8_0 per 16 or 32 values) and the lane-half exchange is a `shfl_xor(16)` over
+the four packed half2 words. On gfx1151 the Q4_K and Q5_K kernels cache one
+256-value, 128-channel weight block (18 or 22 KiB) in LDS and read it with fully
+coalesced 16-byte loads; Q6_K and Q8_0 keep the direct strided row reads. The
+activation tile is a double-buffered 128-row LDS span so the next stage's
+gather and weight-block load overlap the current stage's WMMA. The ABI
+opcodes are `MOE_GATE_UP_F16` and `MOE_DOWN_F16`, and the plan requires the
+compact `MOE_ROUTE` offsets.
 
 ### 5.9 Per-layer embedding and sparse attention
 
@@ -551,6 +578,7 @@ dispatch benefits.
 | Prefill FFN | gate + up + SwiGLU in one kernel, including the short-chunk form |
 | Prefill FFN, MMQ | SwiGLU plus Q8_1 quantization of the product |
 | Qwen4 routed experts, MMQ | Grouped gate/up, SwiGLU, and Q8_1 output for eligible 16- and 32-assignment tiles |
+| Qwen4 routed experts, F16 | Grouped gate/up pair and the F16 SwiGLU product for the F16 down kernel |
 | Qwen4 hyper-connections | Residual update plus norm, BF16 conversion, and the next sublayer's four-channel injection; BF16 up projection plus read-mix |
 | Prefill Q8_1 reuse | One activation quantization per projection group; the shared-expert pair reuses the routed experts' tile |
 | Prefill norms and RoPE | Row/head batching of RMSNorm, head RMSNorm, and RoPE over a chunk |

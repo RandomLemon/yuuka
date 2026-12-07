@@ -80,6 +80,8 @@ const (
 	OpMoEGateUpGroupedWS    uint32 = uint32(C.YUUKA_OP_MOE_GATE_UP_GROUPED_WS)
 	OpMoEDownGroupedWS      uint32 = uint32(C.YUUKA_OP_MOE_DOWN_GROUPED_WS)
 	OpArgmax                uint32 = uint32(C.YUUKA_OP_ARGMAX)
+	OpMoEGateUpF16          uint32 = uint32(C.YUUKA_OP_MOE_GATE_UP_F16)
+	OpMoEDownF16            uint32 = uint32(C.YUUKA_OP_MOE_DOWN_F16)
 )
 
 // opFlagTail mirrors YUUKA_OP_FLAG_TAIL.
@@ -88,7 +90,7 @@ const opFlagTail = 0x1
 // MaxOpCode is the highest op code the bound ABI declares. The shadow covers
 // every code in 1..MaxOpCode, and opinfo_test.go fails when one of them has no
 // name or role.
-const MaxOpCode = OpArgmax
+const MaxOpCode = OpMoEDownF16
 
 // OpRole names what a plan operation holds in one of its buffer slots. The role
 // is a property of the ABI opcode, so it is recorded once per code in opRoles
@@ -264,6 +266,10 @@ func OpName(code uint32) string {
 		return "moe_gate_up_mmq"
 	case OpMoEDownMMQ:
 		return "moe_down_mmq"
+	case OpMoEGateUpF16:
+		return "moe_gate_up_f16"
+	case OpMoEDownF16:
+		return "moe_down_f16"
 	case OpMoERouteSelected:
 		return "moe_route_selected"
 	case OpPLEDequant:
@@ -420,6 +426,12 @@ func opRoles(code uint32) [3]OpRole {
 		return [3]OpRole{RoleActivation, RoleScratch, RoleWeight}
 	case OpMoEDownMMQ:
 		return [3]OpRole{RoleActivation, RoleScratch, RoleWeight}
+	case OpMoEGateUpF16:
+		// F16 norm tile, gate weights, up weights; counts and assignments follow.
+		return [3]OpRole{RoleActivation, RoleWeight, RoleWeight}
+	case OpMoEDownF16:
+		// F16 SwiGLU tile, down weights, counts.
+		return [3]OpRole{RoleActivation, RoleWeight, RoleControl}
 	case OpGemmSwiglu:
 		// gate weights, up weights, x, out.
 		return [3]OpRole{RoleWeight, RoleWeight, RoleActivation}

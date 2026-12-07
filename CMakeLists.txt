@@ -58,6 +58,7 @@ if(YUUKA_ENABLE_HIP)
         kernels/hip/gemm/dequant.hip
         kernels/hip/moe/moe.hip
         kernels/hip/moe/moe_mmq.hip
+        kernels/hip/moe/moe_f16.hip
         kernels/hip/ops/elementwise.hip
         kernels/hip/ops/hc.hip
         kernels/hip/ops/ple.hip
@@ -243,6 +244,11 @@ if(YUUKA_ENABLE_HIP)
         target_link_libraries(yuuka_hip_moe_mmq_test PRIVATE yuuka_hip)
         add_test(NAME hip_moe_mmq_correctness COMMAND yuuka_hip_moe_mmq_test)
         set_tests_properties(hip_moe_mmq_correctness PROPERTIES SKIP_RETURN_CODE 77)
+
+        add_executable(yuuka_hip_moe_f16_test tests/hip/moe_f16_test.cpp)
+        target_link_libraries(yuuka_hip_moe_f16_test PRIVATE yuuka_hip)
+        add_test(NAME hip_moe_f16_correctness COMMAND yuuka_hip_moe_f16_test)
+        set_tests_properties(hip_moe_f16_correctness PROPERTIES SKIP_RETURN_CODE 77)
 
         add_executable(yuuka_hip_iq_moe_mmq_test tests/hip/iq_moe_mmq_test.cpp)
         target_link_libraries(yuuka_hip_iq_moe_mmq_test PRIVATE yuuka_hip)

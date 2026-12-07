@@ -274,6 +274,8 @@ Event -> Go completion -> sampling/streaming
   build through `yuuka_device_info`.
 - ABI 22 adds the packed HC activation flag to the existing packed HC down GEMM.
   The plan validates and marks its preceding norm when the GEMM is appended.
+- ABI 23 adds the F16 WMMA routed-expert prefill ops `MOE_GATE_UP_F16` and
+  `MOE_DOWN_F16` with their compact-assignment argument layouts.
 
 ABI 17 lets a prefill HC norm write a packed BF16 copy alongside its FP32
 output. ABI 19 lets both HC norm forms accumulate the four-channel injection

@@ -215,10 +215,9 @@ type Options struct {
 	ForceMoEF32Grouped bool
 	// PrefillExpertRoute forces the qwen4exp routed-expert prefill route for
 	// benchmark and differential runs. Auto keeps the measured dispatch; MMQ,
-	// Q8, and F32 select one explicit route, and an unsupported dtype or shape
-	// fails plan construction. F16 is reserved for the prefill-only F16 WMMA
-	// route and currently fails explicitly until that kernel lands. It is
-	// mutually exclusive with ForceMoEQ8 and ForceMoEF32Grouped.
+	// Q8, F32, and F16 select one explicit route, and an unsupported dtype or
+	// shape fails plan construction. It is mutually exclusive with ForceMoEQ8
+	// and ForceMoEF32Grouped.
 	PrefillExpertRoute hip.MoEPrefillRoute
 	// MoEVerifySelected routes the qwen4exp speculative-verify experts through
 	// the selected-expert kernels with rows greater than one instead of the
@@ -226,6 +225,12 @@ type Options struct {
 	// can be measured on identical plan inputs; the measured default is chosen
 	// in docs/benchmarks/qwen4_35b_a3b.md.
 	MoEVerifySelected bool
+	// DisableMoEPrefillF16 keeps the int8 WMMA route for the qwen4exp routed
+	// experts on plans where the F16 WMMA route would otherwise be selected. It
+	// exists so the two routes can be compared on identical plan inputs; the
+	// F16 route is the measured default for Q4_K/Q5_K/Q6_K/Q8_0 experts on
+	// gfx1151 at 128 rows or more.
+	DisableMoEPrefillF16 bool
 	// MTPAdaptiveDepth lets the qwen4exp MTP loop choose the draft length from
 	// observed acceptance instead of always using the full maxDraft. It grows
 	// only after fully accepted chains and backs off to the accepted count on a

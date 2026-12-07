@@ -47,7 +47,7 @@ type Device struct {
 }
 
 // RequiredABI is the shared-library ABI this package was compiled against.
-const RequiredABI = 22
+const RequiredABI = 23
 
 // Open opens a HIP device by index after checking the library ABI version.
 func Open(index int) (*Device, error) {
@@ -2291,6 +2291,89 @@ func (p *Plan) addMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignR
 	if tiles != nil {
 		op.buf[10] = tiles.ptr
 	}
+	return p.add(op)
+}
+
+// AddMoEGateUpF16 appends the grouped gate/up expert projections over an F16
+// activation tile with the F16 WMMA route. normF16 holds the F16 copy of
+// [rows, hidden]; counts and assignments come from AddMoERoute with compact
+// offsets, and out is the F16 SwiGLU tile [rows*used, ffn] in compact
+// assignment order. Both expert matrices must share dtype.
+func (p *Plan) AddMoEGateUpF16(normF16, gateExps, upExps, counts, assignRows, out, offsets *Buffer, hidden, ffn, rows, experts, used int64, dtype tensor.DType) error {
+	if hidden <= 0 || ffn <= 0 || rows <= 0 || experts <= 0 || used <= 0 || used > experts {
+		return errors.New("hip: invalid F16 MoE gate/up dimensions")
+	}
+	if !MoEF16DType(dtype) {
+		return fmt.Errorf("hip: F16 expert route does not decode dtype %s", dtype)
+	}
+	if hidden%MoEF16MinK() != 0 || ffn%256 != 0 {
+		return fmt.Errorf("hip: F16 expert gate/up needs K%%%d and N%%256 == 0, got %d->%d",
+			MoEF16MinK(), hidden, ffn)
+	}
+	if err := p.check(normF16, gateExps, upExps, counts, assignRows, out, offsets); err != nil {
+		return err
+	}
+	if want := rows * hidden * 2; int64(normF16.bytes) < want {
+		return fmt.Errorf("hip: F16 norm tile holds %d bytes, want %d", normF16.bytes, want)
+	}
+	if want := rows * used * ffn * 2; int64(out.bytes) < want {
+		return fmt.Errorf("hip: F16 SwiGLU tile holds %d bytes, want %d", out.bytes, want)
+	}
+	op := C.yuuka_op{code: C.YUUKA_OP_MOE_GATE_UP_F16}
+	op.buf[0] = normF16.ptr
+	op.buf[1] = gateExps.ptr
+	op.buf[2] = upExps.ptr
+	op.buf[3] = counts.ptr
+	op.buf[4] = assignRows.ptr
+	op.buf[5] = out.ptr
+	op.buf[6] = offsets.ptr
+	op.n[0] = C.uint64_t(hidden)
+	op.n[1] = C.uint64_t(ffn)
+	op.n[2] = C.uint64_t(rows)
+	op.n[3] = C.uint64_t(experts)
+	op.n[4] = C.uint64_t(used)
+	op.u[0] = C.uint32_t(dtype)
+	return p.add(op)
+}
+
+// AddMoEDownF16 appends the grouped expert down projections over the F16
+// SwiGLU tile with the F16 WMMA route. act holds the compact [rows*used, ffn]
+// F16 rows; out is [rows*used, hidden] FP32 in (row, slot) order for the
+// existing reduce-add.
+func (p *Plan) AddMoEDownF16(act, downExps, counts, assignRows, assignSlots, out, offsets *Buffer, ffn, hidden, rows, experts, used int64, dtype tensor.DType) error {
+	if ffn <= 0 || hidden <= 0 || rows <= 0 || experts <= 0 || used <= 0 || used > experts {
+		return errors.New("hip: invalid F16 MoE down dimensions")
+	}
+	if !MoEF16DType(dtype) {
+		return fmt.Errorf("hip: F16 expert route does not decode dtype %s", dtype)
+	}
+	if ffn%MoEF16MinK() != 0 || hidden%128 != 0 {
+		return fmt.Errorf("hip: F16 expert down needs K%%%d and N%%128 == 0, got %d->%d",
+			MoEF16MinK(), ffn, hidden)
+	}
+	if err := p.check(act, downExps, counts, assignRows, assignSlots, out, offsets); err != nil {
+		return err
+	}
+	if want := rows * used * ffn * 2; int64(act.bytes) < want {
+		return fmt.Errorf("hip: F16 SwiGLU tile holds %d bytes, want %d", act.bytes, want)
+	}
+	if want := rows * used * hidden * 4; int64(out.bytes) < want {
+		return fmt.Errorf("hip: F16 expert output holds %d bytes, want %d", out.bytes, want)
+	}
+	op := C.yuuka_op{code: C.YUUKA_OP_MOE_DOWN_F16}
+	op.buf[0] = act.ptr
+	op.buf[1] = downExps.ptr
+	op.buf[2] = counts.ptr
+	op.buf[3] = assignRows.ptr
+	op.buf[4] = assignSlots.ptr
+	op.buf[5] = out.ptr
+	op.buf[6] = offsets.ptr
+	op.n[0] = C.uint64_t(ffn)
+	op.n[1] = C.uint64_t(hidden)
+	op.n[2] = C.uint64_t(rows)
+	op.n[3] = C.uint64_t(experts)
+	op.n[4] = C.uint64_t(used)
+	op.u[0] = C.uint32_t(dtype)
 	return p.add(op)
 }
 

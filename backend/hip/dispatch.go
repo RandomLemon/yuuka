@@ -114,6 +114,13 @@ const (
 	// so one decoded weight tile serves the whole assignment tile. It decodes
 	// the K-quants and the IQ2_XXS/IQ2_S/IQ3_S codebooks.
 	MoEPrefillMMQ
+	// MoEPrefillF16 is the grouped F16 WMMA route: packed Q4_K/Q5_K/Q6_K and
+	// Q8_0 expert weights are decoded to F16 once per K32 stage, kept in
+	// registers across a 128-assignment tile, and dotted with 16x16x16 F16
+	// WMMA. The activation tile is an F16 copy of the layer input (gate/up) or
+	// the F16 SwiGLU rows (down). It writes the SwiGLU product directly, so the
+	// route skips the separate Q8_1 quantization pass.
+	MoEPrefillF16
 )
 
 // String returns the diagnostic name of a MoE prefill path.
@@ -125,6 +132,8 @@ func (p MoEPrefillPath) String() string {
 		return "q8-dp4a"
 	case MoEPrefillMMQ:
 		return "mmq"
+	case MoEPrefillF16:
+		return "f16"
 	default:
 		return "unknown"
 	}
@@ -187,9 +196,8 @@ const (
 	MoEPrefillRouteQ8
 	// MoEPrefillRouteF32 forces the FP32 grouped route.
 	MoEPrefillRouteF32
-	// MoEPrefillRouteF16 is reserved for the prefill-only F16 WMMA route. The
-	// kernel is not implemented yet, so selecting it fails explicitly rather
-	// than silently profiling another route.
+	// MoEPrefillRouteF16 forces the prefill-only F16 WMMA route. It decodes the
+	// K-quants and Q8_0 and requires at least MoEF16MinRows rows.
 	MoEPrefillRouteF16
 )
 
@@ -257,9 +265,44 @@ func SelectMoEPrefillPathForced(route MoEPrefillRoute, dtype tensor.DType,
 		}
 		return MoEPrefillQ8, 0, nil
 	case MoEPrefillRouteF16:
-		return 0, 0, fmt.Errorf("route f16 is reserved but not implemented")
+		if !MoEF16DType(dtype) {
+			return 0, 0, fmt.Errorf("route f16 does not decode dtype %v", dtype)
+		}
+		if rows < MoEF16MinRows {
+			return 0, 0, fmt.Errorf("route f16 needs at least %d rows, got %d",
+				MoEF16MinRows, rows)
+		}
+		if nIn%MoEF16MinK() != 0 || nOut%128 != 0 {
+			return 0, 0, fmt.Errorf("route f16 needs K%%%d and N%%128 == 0, got %d->%d",
+				MoEF16MinK(), nIn, nOut)
+		}
+		return MoEPrefillF16, MoEF16Tile, nil
 	default:
 		return 0, 0, fmt.Errorf("unknown expert route %d", route)
+	}
+}
+
+// MoEF16MinRows is the smallest chunk the F16 expert route serves. The route
+// decodes a whole expert K stage into registers, so it needs enough assignments
+// to amortize the decode; the measured cell starts at the fast-prefill minimum
+// of 128 rows.
+const MoEF16MinRows = 128
+
+// MoEF16Tile is the assignment tile width of the F16 expert route.
+const MoEF16Tile = 128
+
+// MoEF16MinK returns the input alignment of the F16 expert route. The decode
+// stage is 32 values wide and every quantization block is 256 values, so K must
+// be a multiple of 256.
+func MoEF16MinK() int64 { return 256 }
+
+// MoEF16DType reports whether the F16 expert route decodes a weight dtype.
+func MoEF16DType(dtype tensor.DType) bool {
+	switch dtype {
+	case tensor.Q4_K, tensor.Q5_K, tensor.Q6_K, tensor.Q8_0:
+		return true
+	default:
+		return false
 	}
 }
 

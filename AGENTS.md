@@ -46,10 +46,14 @@ The repository contains an end-to-end single-node implementation:
   decode and chunked prefill graphs. MoE prefill runs the grouped expert
   kernels, which have an int8 `dp4a` form over a Q8_1 activation tile for the
   IQ2_XXS/IQ2_S/IQ3_S experts, an FP32 form for every other dtype and shape,
-  and the int8 WMMA (`moe_gate_up_mmq` / `moe_down_mmq`) form for the K-quant
-  and IQ expert dtypes, which is the measured default at the tile table of
-  `SelectMoEPrefillPath` (`Options.ForceMoEQ8` keeps the `dp4a` route for A/B);
-  MoE decode runs the selected-expert kernels.
+  the int8 WMMA (`moe_gate_up_mmq` / `moe_down_mmq`) form for the K-quant and IQ
+  expert dtypes, and the F16 WMMA (`moe_gate_up_pair_f16` / `moe_down_f16`)
+  prefill route for Q4_K/Q5_K/Q6_K/Q8_0 experts at 128 or more rows. The int8
+  WMMA form is the measured default at the tile table of
+  `SelectMoEPrefillPath` (`Options.ForceMoEQ8` keeps the `dp4a` route for A/B),
+  and the F16 form is the measured `qwen4exp` gfx1151 default
+  (`Options.DisableMoEPrefillF16` keeps int8 for A/B); MoE decode runs the
+  selected-expert kernels.
 - rocWMMA/rocBLAS prefill GEMM, an int8 MMQ prefill GEMM for K-quant weights, a
   streaming prefill LM head over a row block of up to 16 rows, causal GQA Flash
   Attention, and chunked prefill.
@@ -63,7 +67,9 @@ The HIP planner executes `qwen35moe` decode and chunked prefill with grouped
 expert kernels for prefill and selected-expert kernels for decode; expert
 tensors may use any dtype in F32/F16/Q4_0/Q5_0/Q8_0/Q4_K/Q5_K/Q6_K or the
 IQ2_XXS/IQ2_S/IQ3_S codebooks, which only the MoE kernels and
-`yuuka_dequant_f16` decode on the device.
+`yuuka_dequant_f16` decode on the device. The `qwen4exp` F16 prefill route
+decodes Q4_K/Q5_K/Q6_K/Q8_0 experts on the fly, so no materialized F16 expert
+copy is required.
 
 Not yet implemented: model architectures other than `qwen35` and `qwen35moe`,
 NPU execution (the probe is diagnostic), quantization presets outside the

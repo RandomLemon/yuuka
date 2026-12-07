@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define YUUKA_HIP_ABI_VERSION 22
+#define YUUKA_HIP_ABI_VERSION 23
 
 /* Output activation for gated RMSNorm and recurrent operators. */
 #define YUUKA_GATE_SILU 0u
@@ -179,7 +179,9 @@ typedef enum yuuka_op_code {
     YUUKA_OP_LM_HEAD_WS = 67,
     YUUKA_OP_MOE_GATE_UP_GROUPED_WS = 68,
     YUUKA_OP_MOE_DOWN_GROUPED_WS = 69,
-    YUUKA_OP_ARGMAX = 70
+    YUUKA_OP_ARGMAX = 70,
+    YUUKA_OP_MOE_GATE_UP_F16 = 71,
+    YUUKA_OP_MOE_DOWN_F16 = 72
 } yuuka_op_code;
 
 #define YUUKA_OP_FLAG_TAIL 0x1u
@@ -765,6 +767,22 @@ YUUKA_API yuuka_status yuuka_gemv_batch(yuuka_stream * stream, yuuka_buffer * ou
  *                 n={ffn,hidden,rows,experts,used,tile_j}; u[0]=dtype;
  *                 flags may include YUUKA_OP_FLAG_MOE_COMPACT_ACT (requires
  *                 buf7 offsets) and YUUKA_OP_FLAG_MOE_OUT_BF16.
+ *
+ * F16 WMMA expert family. These are the grouped kernels over an F16 activation
+ * tile; the packed K-quant or Q8_0 weights are decoded to F16 once per K64
+ * stage and kept in registers across a 128-assignment tile. They serve Q4_K,
+ * Q5_K, Q6_K, and Q8_0 experts with K and output width multiples of 256, and
+ * require the compact offsets from MOE_ROUTE. The assignment tile is always
+ * 128 and the kernel skips the 16-row subtiles past the live bucket rows.
+ *   MOE_GATE_UP_F16: buf0 norm uint16[rows,hidden], buf1 gate_exps,
+ *                    buf2 up_exps, buf3 counts, buf4 assign_rows,
+ *                    buf5 out uint16[rows*used,ffn] (compact assignment order),
+ *                    buf6 offsets; n={hidden,ffn,rows,experts,used};
+ *                    u[0]=dtype.
+ *   MOE_DOWN_F16: buf0 act uint16[rows*used,ffn], buf1 down_exps,
+ *                 buf2 counts, buf3 assign_rows, buf4 assign_slots,
+ *                 buf5 out float[rows*used,hidden], buf6 offsets;
+ *                 n={ffn,hidden,rows,experts,used}; u[0]=dtype.
  *
  * Per-layer embedding operations support graph replay at any row count:
  *   PLE_DEQUANT: buf0 packed [rows,cols], buf1 F32 [rows,cols].

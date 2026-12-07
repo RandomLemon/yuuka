@@ -197,7 +197,7 @@ func TestSelectMoEPrefillPath(t *testing.T) {
 			t.Errorf("%s: got path %s, want %s", c.name, got, c.want)
 			continue
 		}
-		if c.want == MoEPrefillMMQ && tile != c.wantTile {
+		if (c.want == MoEPrefillMMQ || c.want == MoEPrefillF16) && tile != c.wantTile {
 			t.Errorf("%s: got tile %d, want %d", c.name, tile, c.wantTile)
 		}
 	}
@@ -267,9 +267,29 @@ func TestSelectMoEPrefillPathForced(t *testing.T) {
 			want: MoEPrefillF32Grouped,
 		},
 		{
-			name: "forced f16 reserved", route: MoEPrefillRouteF16,
+			name: "forced f16 q4k", route: MoEPrefillRouteF16,
 			dtype: tensor.Q4_K, rows: 512, used: 8, experts: 256, nIn: 2048, nOut: 512,
-			wantErr: "not implemented",
+			want: MoEPrefillF16, wantTile: MoEF16Tile,
+		},
+		{
+			name: "forced f16 q8", route: MoEPrefillRouteF16,
+			dtype: tensor.Q8_0, rows: 128, used: 8, experts: 256, nIn: 2048, nOut: 512,
+			want: MoEPrefillF16, wantTile: MoEF16Tile,
+		},
+		{
+			name: "forced f16 iq4xs rejected", route: MoEPrefillRouteF16,
+			dtype: tensor.IQ4XS, rows: 512, used: 8, experts: 256, nIn: 2048, nOut: 512,
+			wantErr: "route f16 does not decode",
+		},
+		{
+			name: "forced f16 below rows", route: MoEPrefillRouteF16,
+			dtype: tensor.Q4_K, rows: 127, used: 8, experts: 256, nIn: 2048, nOut: 512,
+			wantErr: "at least 128 rows",
+		},
+		{
+			name: "forced f16 odd K", route: MoEPrefillRouteF16,
+			dtype: tensor.Q4_K, rows: 512, used: 8, experts: 256, nIn: 2000, nOut: 512,
+			wantErr: "route f16 needs",
 		},
 		{
 			name: "forced mmq below rows", route: MoEPrefillRouteMMQ,
@@ -300,7 +320,7 @@ func TestSelectMoEPrefillPathForced(t *testing.T) {
 			t.Errorf("%s: got path %s, want %s", c.name, got, c.want)
 			continue
 		}
-		if c.want == MoEPrefillMMQ && tile != c.wantTile {
+		if (c.want == MoEPrefillMMQ || c.want == MoEPrefillF16) && tile != c.wantTile {
 			t.Errorf("%s: got tile %d, want %d", c.name, tile, c.wantTile)
 		}
 	}

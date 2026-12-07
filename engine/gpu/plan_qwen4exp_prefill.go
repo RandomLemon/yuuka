@@ -673,6 +673,27 @@ func (m *Qwen4Model) qwen4SharedQuantizesSubIn(rows, hidden, shared int64, gate,
 		m.selectQwen4PrefillPath(up, rows, hidden, shared) == hip.PrefillMMQ
 }
 
+// qwen4MoEF16Available reports whether this model may use the F16 routed-expert
+// prefill route at all: the route is gfx1151-only and has an explicit opt-out.
+func (m *Qwen4Model) qwen4MoEF16Available() bool {
+	arch, _, _ := strings.Cut(m.DeviceArchitecture(), ":")
+	return !m.opts.DisableMoEPrefillF16 && arch == "gfx1151"
+}
+
+// qwen4MoEF16Eligible reports whether one layer's routed experts take the F16
+// WMMA route. Both the gate/up and down matrices must be dtypes the route
+// decodes, because the gate/up kernel writes the F16 SwiGLU tile the down
+// kernel consumes; a layer with an IQ codebook on either side keeps the int8
+// route end to end.
+func (m *Qwen4Model) qwen4MoEF16Eligible(gate, down tensor.DType, rows, used, experts, hidden, ffn int64) bool {
+	if !m.qwen4MoEF16Available() || rows < hip.MoEF16MinRows ||
+		used <= 0 || used > experts || hidden <= 0 || ffn <= 0 {
+		return false
+	}
+	return hip.MoEF16DType(gate) && hip.MoEF16DType(down) &&
+		hidden%hip.MoEF16MinK() == 0 && ffn%hip.MoEF16MinK() == 0
+}
+
 // selectQwen4MoEPaths returns the routed-expert gate/up and down paths for one
 // chunk. The benchmark-only route override is explicit: an unsupported dtype
 // or shape is an error, not a fallback. When Auto is selected the measured
@@ -691,6 +712,9 @@ func (m *Qwen4Model) selectQwen4MoEPaths(gate, down tensor.DType, rows, used, ex
 		if err != nil {
 			return 0, 0, 0, 0, fmt.Errorf("down expert route: %w", err)
 		}
+	} else if m.qwen4MoEF16Eligible(gate, down, rows, used, experts, hidden, ffn) {
+		gatePath, gateTile = hip.MoEPrefillF16, hip.MoEF16Tile
+		downPath, downTile = hip.MoEPrefillF16, hip.MoEF16Tile
 	} else {
 		gatePath, gateTile = hip.SelectMoEPrefillPath(gate, rows, used, experts, hidden, ffn, m.opts.ForceMoEQ8)
 		downPath, downTile = hip.SelectMoEPrefillPath(down, rows, used, experts, ffn, hidden, m.opts.ForceMoEQ8)
@@ -780,8 +804,16 @@ func (m *Qwen4Model) addQwen4PrefillMoE(p *hip.Plan, a *qwen4Activations, layer 
 	// the untyped kernels for A/B measurement.
 	useWS := path == hip.MoEPrefillF32Grouped && !m.opts.ForceMoEF32Grouped &&
 		!m.fastPrefill(rows)
-	q8 := path != hip.MoEPrefillF32Grouped
 	dumpThis := m.moeDiag.isDumpLayer(layer)
+	if dumpThis && path == hip.MoEPrefillF16 {
+		// The diagnostic dump records the FP32 gate/up and Q8_1 SwiGLU tensors,
+		// which the F16 route does not materialize. Keep the measured int8 route
+		// for the dump layer so the snapshot stays complete.
+		path = hip.MoEPrefillMMQ
+		gateTile = qwen4MoEPrefillTile(rows)
+		downTile = qwen4MoEPrefillTile(rows)
+	}
+	q8 := path != hip.MoEPrefillF32Grouped && path != hip.MoEPrefillF16
 	// Gate-tested on all 10 fixed prompt lengths: BF16 moeOut regresses L=73
 	// greedy parity (27/64 vs 64/64), so production retains coalesced FP32
 	// moeOut while keeping the tested YUUKA_OP_FLAG_MOE_OUT_BF16 ABI path.
@@ -816,7 +848,23 @@ func (m *Qwen4Model) addQwen4PrefillMoE(p *hip.Plan, a *qwen4Activations, layer 
 			return err
 		}
 	}
-	if q8 {
+	if path == hip.MoEPrefillF16 {
+		// The gate/up kernel consumes an F16 copy of subIn and writes the F16
+		// SwiGLU tile the down kernel reads, so the layer skips the standalone
+		// Q8_1 quantization pass entirely.
+		if pf.moeF16 == nil || pf.xF16 == nil || offsets == nil {
+			return fmt.Errorf("gpu: %s F16 expert route is missing its staging buffers", prefix)
+		}
+		if err := errors.Join(
+			p.AddCastF16At(pf.subIn, 0, pf.xF16, 0, rows*h),
+			p.AddMoEGateUpF16(pf.xF16, gate.buf, up.buf, counts, rr, pf.moeF16,
+				offsets, h, f, rows, e, u, gate.dtype),
+			p.AddMoEDownF16(pf.moeF16, down.buf, counts, rr, ss, pf.moeOut,
+				offsets, f, h, rows, e, u, down.dtype),
+		); err != nil {
+			return err
+		}
+	} else if q8 {
 		if !subInQ8Ready {
 			if err := p.AddQuantizeQ8_1At(pf.subIn, 0, pf.xQ8, pf.xDS, h, rows); err != nil {
 				return err

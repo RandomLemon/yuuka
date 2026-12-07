@@ -21,6 +21,7 @@ type qwen4PrefillBuffers struct {
 	moeAssignRows, moeAssignSlots      *hip.Buffer
 	moeAssignWeights, moeGate, moeUp   *hip.Buffer
 	moeQ8, moeDS, xQ8, xDS, xF16, yF16 *hip.Buffer
+	moeF16                             *hip.Buffer
 	sharedQ8, sharedDS                 *hip.Buffer
 	hcInjectAlt, hcLowRankBF16         *hip.Buffer
 	hcNormScales                       *hip.Buffer
@@ -150,6 +151,9 @@ func (m *Qwen4Model) prefillSpecs(rows int) []qwen4BufferSpec {
 		add(&p.moeQ8, uint64(r*used*ffn))
 		add(&p.moeDS, uint64(r*used*(ffn/32))*8)
 	}
+	if m.qwen4MoEF16Available() {
+		add(&p.moeF16, uint64(r)*uint64(used*ffn)*2)
+	}
 	floats(c.SharedFFNSize, &p.sharedGate, &p.sharedUp)
 	floats(c.HiddenSize, &p.sharedOut)
 	// The shared down projection quantizes its own 512-wide input. Keep it
@@ -161,10 +165,12 @@ func (m *Qwen4Model) prefillSpecs(rows int) []qwen4BufferSpec {
 	maxIn := max(w.hc, c.HiddenSize, w.query, c.SSMInnerSize, c.SharedFFNSize, c.HCLowRank)
 	add(&p.xQ8, uint64(r*maxIn))
 	add(&p.xDS, uint64(r*((maxIn+31)/32))*8)
-	if m.prefillBLAS {
+	if m.prefillBLAS || m.qwen4MoEF16Available() {
 		maxOut := max(maxIn, w.conv, 2*w.query, w.indexer, c.ExpertCount)
 		add(&p.xF16, uint64(r*maxIn)*2)
-		add(&p.yF16, uint64(r*maxOut)*2)
+		if m.prefillBLAS {
+			add(&p.yF16, uint64(r*maxOut)*2)
+		}
 	}
 	return specs
 }

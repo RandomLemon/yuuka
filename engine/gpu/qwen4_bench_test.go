@@ -599,6 +599,7 @@ func BenchmarkRealQwen4GPUAttribution(b *testing.B) {
 	// the model options, not from the environment.
 	opts.PrefillFastNumerics = os.Getenv("YUUKA_QWEN4_FAST_NUMERICS") == "1"
 	opts.PrefillExpertRoute = qwen4ExpertRouteEnv(b)
+	opts.DisableMoEPrefillF16 = os.Getenv("YUUKA_QWEN4_DISABLE_MOE_F16") == "1"
 	opts.DisableMoETiles = os.Getenv("YUUKA_QWEN4_NO_MOE_TILES") == "1"
 	fmt.Printf("expert_route %s\n", opts.PrefillExpertRoute)
 	switch value := os.Getenv("YUUKA_QWEN4_PACKED_HC_DOWN"); value {
@@ -698,7 +699,7 @@ func BenchmarkRealQwen4GPUAttribution(b *testing.B) {
 			}
 			if moeDiag {
 				switch op.Code {
-				case hip.OpMoEGateUpMMQ:
+				case hip.OpMoEGateUpMMQ, hip.OpMoEGateUpF16:
 					if tensorName := weightNames[info[i].Bufs[2]]; strings.HasPrefix(tensorName, "blk.") {
 						numStr, _, _ := strings.Cut(strings.TrimPrefix(tensorName, "blk."), ".")
 						if idx, err := strconv.Atoi(numStr); err == nil && idx >= 0 && idx < len(layers) {
@@ -708,6 +709,9 @@ func BenchmarkRealQwen4GPUAttribution(b *testing.B) {
 							layers[idx].upDType = r.model.weights[pfx+"ffn_up_exps.weight"].dtype.String()
 							layers[idx].fused = info[i].U[1] != 0
 							layers[idx].gateTile = info[i].N[5]
+							if op.Code == hip.OpMoEGateUpF16 {
+								layers[idx].gateTile = hip.MoEF16Tile
+							}
 							layers[idx].gateUpNanos += op.Nanos
 							lastGateLayer = idx
 						}
@@ -716,14 +720,21 @@ func BenchmarkRealQwen4GPUAttribution(b *testing.B) {
 					if lastGateLayer >= 0 && lastGateLayer < len(layers) {
 						layers[lastGateLayer].siluNanos += op.Nanos
 					}
-				case hip.OpMoEDownMMQ:
-					if tensorName := weightNames[info[i].Bufs[2]]; strings.HasPrefix(tensorName, "blk.") {
+				case hip.OpMoEDownMMQ, hip.OpMoEDownF16:
+					downBuf := info[i].Bufs[2]
+					if op.Code == hip.OpMoEDownF16 {
+						downBuf = info[i].Bufs[1]
+					}
+					if tensorName := weightNames[downBuf]; strings.HasPrefix(tensorName, "blk.") {
 						numStr, _, _ := strings.Cut(strings.TrimPrefix(tensorName, "blk."), ".")
 						if idx, err := strconv.Atoi(numStr); err == nil && idx >= 0 && idx < len(layers) {
 							pfx := fmt.Sprintf("blk.%d.", idx)
 							layers[idx].seen = true
 							layers[idx].downDType = r.model.weights[pfx+"ffn_down_exps.weight"].dtype.String()
 							layers[idx].downTile = info[i].N[5]
+							if op.Code == hip.OpMoEDownF16 {
+								layers[idx].downTile = hip.MoEF16Tile
+							}
 							layers[idx].downNanos += op.Nanos
 							lastGateLayer = -1
 						}

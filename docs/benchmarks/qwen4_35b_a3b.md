@@ -72,7 +72,7 @@ Commands use `$M35` and `$L` as defined in Reproduction.
 
 | Gate | Command | Result |
 | --- | --- | --- |
-| Native kernels | `ctest --test-dir build --output-on-failure` | 22/22 pass, including QSA, typed selected MoE, MMQ, LM-head, and plan validation |
+| Native kernels | `ctest --test-dir build --output-on-failure` | 24/24 pass, including QSA, typed selected MoE, MMQ, F16 experts, LM-head, and plan validation |
 | Go | `go build ./... && go vet ./... && go test ./... && go test -race ./... && go test -tags hip ./...` | pass |
 | Real decode | `YUUKA_TEST_LLAMA_ROOT=$L YUUKA_TEST_QWEN4_MODEL=$M35 go test -tags hip ./engine/gpu -run '^TestRealQwen4ExpGPUDecode$' -v` | 16/16 CPU-oracle greedy tokens; max logit abs 1.12e-4; logit relative RMS 1.28e-5; graph replay bitwise equal to direct decode |
 | Real prefill | `YUUKA_TEST_QWEN4_MODEL=$M35 go test -tags hip ./engine/gpu -run '^TestRealQwen4ExpGPUPrefill$' -v` | pass at 79/1055/2060 prompt tokens and chunks 1/512/1024 |
@@ -385,8 +385,11 @@ Q5_K 1.68, Q6_K 1.95.
 Measurement-only harness:
 
 - `YUUKA_QWEN4_EXPERT_ROUTE=auto|mmq|q8|f32|f16` forces the qwen4
-  routed-expert prefill route. `f16` is reserved and fails explicitly until
-  the kernel lands.
+  routed-expert prefill route. `f16` selects the F16 WMMA route and fails
+  explicitly on a dtype or shape it does not decode.
+- `YUUKA_QWEN4_DISABLE_MOE_F16=1` keeps the int8 WMMA route for the routed
+  experts on Auto dispatch, so the F16 and int8 routes run on identical plan
+  inputs without forcing a route that the two-row gate plans do not support.
 - `YUUKA_QWEN4_COUNTS_DIR` makes `BenchmarkRealQwen4MoECounts` write the real
   per-layer histograms at 128, 512, and 2048 rows.
 - `build/yuuka_moe_sweep --counts <path> ...` runs the synthetic expert sweep
@@ -406,8 +409,95 @@ A temporary J=128 change to `qwen4MoEPrefillTile` measured 380.2 -> 440.3 ms
 (gate/up 107.7 -> 132.3, down 67.3 -> 105.1) because the int8 `Tile<128>`
 halves `kTileI` and the K step. The counts-driven layer-8 sweep reproduces the
 same direction: J=64 4.42 ms (gate/up 2.70, down 1.56) against J=128 5.78 ms
-(gate/up 3.06, down 2.52). The experiment was reverted; J=64 stays until the
-F16 128-token kernel lands.
+(gate/up 3.06, down 2.52). The experiment was reverted; the int8 route keeps J=64. The Phase 1 F16 route
+uses 128-assignment tiles and supersedes this note for the K-quant experts.
+
+### Phase 1 F16 expert route (2026-12-07)
+
+The routed K-quant experts now take the prefill-only F16 WMMA route
+(`MOE_GATE_UP_F16` / `MOE_DOWN_F16`, `kernels/hip/moe/moe_f16.hip`). A CTA owns
+one expert and 64 gate + 64 up channels (or 128 down channels), walks the
+compact bucket in 128-assignment tiles, and skips the 16-row subtiles past the
+live rows. Q4_K/Q5_K weights are read from a 256-value, 128-channel LDS block
+with coalesced 16-byte loads; Q6_K/Q8_0 keep direct row reads. The activation
+tile is double-buffered so the next K32 stage overlaps the current WMMA. The
+gate/up pair writes the F16 SwiGLU rows directly; the down kernel consumes them
+and writes FP32 for the existing reduce-add. Layers whose gate/up is IQ4_XS
+keep the int8 route end to end, because the F16 down kernel needs the F16 tile.
+
+Matched wall, `yuuka-compare` with chunk 512, one warmup and three timed
+repetitions, same token stream and checkpoint as the Phase 0 baseline:
+
+| Prompt | Phase 0 ms | F16 route ms | Target ms | Result |
+| ---: | ---: | ---: | ---: | --- |
+| 128 | 233.0 replay | 147.1 replay | 180 | met (secondary) |
+| 512 | 380.2 replay / 385.4 compare | 311-314 replay / 303.4 compare | 310 | met |
+| 2048 | 1484.5 compare | 1186.9 compare | 1200 | met |
+| 8192 | 6165.4 compare | 4856.7 compare | no regression | met |
+
+The replay cells use the same attribution harness as the Phase 0 baseline, so
+the wall numbers are directly comparable. The compare cells use
+`yuuka-compare` with chunk 512 and one warmup; the F16 samples were 304.8 /
+303.4 / 302.7 ms at 512, 1182.5 / 1186.9 / 1197.6 at 2048, and 4832.6 / 4856.7
+/ 4900.8 at 8192. The 128-token cell is the single 128-row fast submission; the
+2048 and 8192 cells are the production four and sixteen 512-row chunks. The
+2048 cell is within 1% of its target, so it is recorded as met but has little
+margin.
+
+Attribution at 512 rows (`YUUKA_QWEN4_FAST_NUMERICS=1`,
+`YUUKA_QWEN4_PROFILE_ROWS=512`), event-instrumented device time; the wall is
+the timed replay and the totals are not additive with the wall:
+
+| Class | Phase 0 ms | F16 route ms |
+| --- | ---: | ---: |
+| Dense GEMM | 109.2 | 109.0 |
+| Expert gate/up (F16 + remaining int8) | 107.7 | 61.4 (50.4 + 11.0) |
+| Expert down (F16 + remaining int8) | 67.3 | 46.7 (35.0 + 11.7) |
+| Hyper-connection | 32.7 | 32.3 |
+| Gated delta-net recurrence | 22.1 | 22.4 |
+| Activation quantize | 10.0 | 9.5 |
+| MoE reduce | 7.7 | 7.9 |
+| QSA | 7.0 | 7.1 |
+| Wall | 380.2 | 311-314 replay, 303.4 compare |
+
+The routed-expert total falls from 175.0 to 108.1 ms, which is below the
+120 ms gate. The 128-row expert total is 65.7 ms (gate/up 31.3, down 22.0,
+remaining int8 12.3), below the 70 ms gate, and its wall is 147.1 ms, below
+the 180 ms secondary target.
+
+Per-dtype prefill at 512 rows:
+
+| Matrix | Phase 0 ms/layer | F16 route ms/layer | Gate ms/layer |
+| --- | ---: | ---: | ---: |
+| Q4_K gate/up | 2.90 | 1.57 | 1.2 (not met) |
+| Q5_K gate/up | 4.20 | 1.82 | 2.0 (met) |
+| Q5_K down | 1.68 | 1.21 | 1.5 (met) |
+| Q6_K down | 1.95 | 1.15 | 1.3 (met) |
+| IQ4_XS gate/up (int8) | 1.40 | 1.40 | unchanged |
+
+The Q4_K gate/up per-layer gate (1.2 ms) is not met at 1.57 ms, while the
+aggregate expert gate is met. The synthetic layer-8 sweep with the captured
+routing measures 1.34 ms gate/up and 0.98 ms down for Q4_K/Q5_K after the LDS
+block cache, against 1.88/1.13 for the same kernel without it; the real layers
+with 100-138 active experts measure 1.5-1.8 ms.
+
+Accuracy: the fast-route 0.999 prefill-logit cosine criterion is still not met.
+The F16 route records 0.9858-0.9964 cosine at the 128-row cells and
+0.9884-0.9951 at the 512-row cells, with a common top-10, identical 64-token
+greedy continuations, and 0.0000% teacher-forced PPL drift at 73 tokens. The
+int8 arm on the same cells (`YUUKA_QWEN4_DISABLE_MOE_F16=1`) records
+0.9863-0.9962 at 128 rows and 0.9863-0.9949 at 512 rows; F16 is equal or better
+on four of the five 512-row cells (up to +0.0060) and equal within noise at 128,
+so the expert route is not what keeps the route below 0.999. The criterion is
+recorded as unmet rather than relaxed; the remaining error is in the dense,
+hyper-connection, and recurrent stages.
+
+Verification: `hip_moe_f16_correctness` covers Q4_K/Q5_K/Q6_K/Q8_0, 1/16/17/
+127/128/129 rows, empty/small/hot buckets, and deterministic reruns against an
+independent host decoder and F16 reference; the relative RMS is below 3e-4.
+`TestRealQwen4ExpGPUPrefill` passes at 79/1055/2060 tokens and chunks
+1/512/1024, and the fast numerics gate keeps its top-10, greedy, and PPL
+criteria.
 
 ### Prefill 512 rows, fast route
 
@@ -469,9 +559,11 @@ diagnosis.
 - **Fast prefill is the default** for `qwen4exp` plans of at least 128 rows;
   submissions cover up to 512 rows. Shorter chunks and every plan under
   `--prefill-exact` keep the tier-1 arithmetic. The fast route uses int8 MMQ for
-  Q8_0 dense weights, grouped expert MMQ, the tiled FP32 router for whole
-  64-row blocks, the BF16 hyper-connection up/read-mix fusion, and the 8:1
-  sparse WMMA QSA kernel beyond the selection budget.
+  Q8_0 dense weights, the F16 WMMA route for Q4_K/Q5_K/Q6_K/Q8_0 routed experts
+  (`Options.DisableMoEPrefillF16` keeps int8 for A/B), int8 MMQ for IQ4_XS
+  experts, the tiled FP32 router for whole 64-row blocks, the BF16
+  hyper-connection up/read-mix fusion, and the 8:1 sparse WMMA QSA kernel
+  beyond the selection budget.
 - **Tier-1 exact** keeps the 16-row arithmetic, the per-row FP32 router, the
   standalone Q8_0 HC inject projection, and the 512-output decode floor for its
   final row, so its last-row logits stay bitwise reproducible.
@@ -594,6 +686,26 @@ diagnosis.
   tokens, depth 3 above) plus an accepted/drafted gate keeps the better fixed
   cell at 128, 512, and 2048. The all-logits verify plan is cached per row count
   so a depth change does not rebuild it.
+
+- **F16 WMMA routed-expert prefill route.** Selected. It supersedes the int8
+  MMQ route for Q4_K/Q5_K/Q6_K/Q8_0 experts on gfx1151 chunks of at least 128
+  rows. The 512-row expert total falls from 175.0 to 108.1 ms and the matched
+  wall from 380.2 to 303.4 ms; the 2048 prompt falls from 1484.5 to 1186.9 ms.
+  The Q4_K gate/up per-layer diagnostic (1.57 ms) still misses its 1.2 ms
+  target, and the fast-route 0.999 cosine criterion remains unmet, so both are
+  recorded rather than relaxed. The first on-the-fly version measured 1.88 ms
+  per Q4_K gate/up layer at the captured layer-8 routing because the strided
+  8-byte row loads reached about 70 GB/s; caching a 256-value, 128-channel
+  weight block in LDS with coalesced 16-byte loads and double-buffering the
+  activation tile took the same cell to 1.34 ms. Q6_K/Q8_0 keep direct row
+  reads because their block strides are not 16-byte aligned.
+- **Q6_K-to-Q8_0 prefill re-encode.** Not implemented in this phase. The F16
+  down kernel decodes Q6_K directly at about 0.97 ms per layer on the captured
+  routing, inside the 1.3 ms gate, so the explicit load-time conversion and its
+  ~2.3 GiB prefill copy were not needed to meet the Phase 1 gates. The direct
+  decode keeps the original Q6_K weights for both prefill and decode; a later
+  phase can add the conversion as an opt-in if the Q6_K path becomes a
+  bottleneck.
 
 ## Known limits
 
