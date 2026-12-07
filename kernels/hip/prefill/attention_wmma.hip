@@ -62,8 +62,12 @@ __device__ __forceinline__ void stage_q8_kv_values(
 }
 
 // stage_kv_tile gathers a tile of K and V through the block table and
-// writes it as FP16. It moves four contiguous values per step and zeroes
-// key slots outside the causal bound.
+// writes it as FP16. Each thread stages one key's vectors, so the block-table
+// division that resolves the paged row runs once per thread instead of once
+// per vector, which is the bulk of the staging instruction count. The pass
+// moves four contiguous values per step and zeroes key slots outside the
+// causal bound. KeyOnly stages the two-tile K prefix the split path's range
+// probe reads.
 template <uint32_t DType, int HD, bool KeyOnly = false>
 __device__ __forceinline__ void stage_kv_tile(
     __half * kh, __half * vh, const void * k_pool, const void * v_pool,
@@ -71,51 +75,57 @@ __device__ __forceinline__ void stage_kv_tile(
     int valid) {
     constexpr int kVec = 4;
     constexpr int kVecs = HD / kVec;
-    const int tid = threadIdx.x;
     constexpr int keys = KeyOnly ? 2 * kWmmaKTile : kWmmaKTile;
-    for (int idx = tid; idx < keys * kVecs; idx += kWmmaThreads) {
-        const int kk = idx / kVecs;
-        const int d = (idx % kVecs) * kVec;
-        __half * kdst = kh + kk * HD + d;
-        if (kk >= valid) {
-            *reinterpret_cast<uint2 *>(kdst) = make_uint2(0u, 0u);
+    constexpr int kThreadsPerKey = kWmmaThreads / keys;
+    static_assert(kVecs % kThreadsPerKey == 0, "head width is too narrow");
+    constexpr int kStep = kThreadsPerKey * kVec;
+    const int kk = threadIdx.x / kThreadsPerKey;
+    const int lane = threadIdx.x % kThreadsPerKey;
+    if (kk >= valid) {
+        for (int d = lane * kVec; d < HD; d += kStep) {
+            *reinterpret_cast<uint2 *>(kh + kk * HD + d) = make_uint2(0u, 0u);
             if constexpr (!KeyOnly) {
                 *reinterpret_cast<uint2 *>(vh + kk * HD + d) = make_uint2(0u, 0u);
             }
-            continue;
         }
-        const int64_t row = wmma_paged_row(block_table, block_size, k0 + kk);
-        const int64_t col = static_cast<int64_t>(kvh) * HD + d;
-        if constexpr (DType == YUUKA_DTYPE_F16) {
-            const __half * ksrc =
-                static_cast<const __half *>(k_pool) + row * kv_dim + col;
-            *reinterpret_cast<uint2 *>(kdst) =
-                *reinterpret_cast<const uint2 *>(ksrc);
+        return;
+    }
+    const int64_t row = wmma_paged_row(block_table, block_size, k0 + kk);
+    const int64_t base = row * kv_dim + static_cast<int64_t>(kvh) * HD;
+    if constexpr (DType == YUUKA_DTYPE_F16) {
+        const __half * ksrc = static_cast<const __half *>(k_pool) + base;
+        const __half * vsrc = static_cast<const __half *>(v_pool) + base;
+        for (int d = lane * kVec; d < HD; d += kStep) {
+            *reinterpret_cast<uint2 *>(kh + kk * HD + d) =
+                *reinterpret_cast<const uint2 *>(ksrc + d);
             if constexpr (!KeyOnly) {
-                const __half * vsrc =
-                    static_cast<const __half *>(v_pool) + row * kv_dim + col;
                 *reinterpret_cast<uint2 *>(vh + kk * HD + d) =
-                    *reinterpret_cast<const uint2 *>(vsrc);
+                    *reinterpret_cast<const uint2 *>(vsrc + d);
             }
-        } else if constexpr (DType == YUUKA_DTYPE_Q8_0) {
-            const int64_t offset = row * kv_row_bytes(DType, kv_dim) + (col / 32) * 34;
+        }
+    } else if constexpr (DType == YUUKA_DTYPE_Q8_0) {
+        const int64_t row_bytes = kv_row_bytes(DType, kv_dim);
+        for (int d = lane * kVec; d < HD; d += kStep) {
+            const int64_t col = static_cast<int64_t>(kvh) * HD + d;
+            const int64_t offset = row * row_bytes + (col / 32) * 34;
             const int digit = static_cast<int>(col % 32);
-            stage_q8_kv_values(kdst, static_cast<const uint8_t *>(k_pool) + offset, digit);
+            stage_q8_kv_values(kh + kk * HD + d,
+                               static_cast<const uint8_t *>(k_pool) + offset, digit);
             if constexpr (!KeyOnly) {
                 stage_q8_kv_values(vh + kk * HD + d,
                                    static_cast<const uint8_t *>(v_pool) + offset, digit);
             }
-        } else {
-            const float * ksrc =
-                static_cast<const float *>(k_pool) + row * kv_dim + col;
-            const float4 k4 = *reinterpret_cast<const float4 *>(ksrc);
-            __half2 * kout = reinterpret_cast<__half2 *>(kdst);
+        }
+    } else {
+        const float * ksrc = static_cast<const float *>(k_pool) + base;
+        const float * vsrc = static_cast<const float *>(v_pool) + base;
+        for (int d = lane * kVec; d < HD; d += kStep) {
+            const float4 k4 = *reinterpret_cast<const float4 *>(ksrc + d);
+            __half2 * kout = reinterpret_cast<__half2 *>(kh + kk * HD + d);
             kout[0] = __floats2half2_rn(k4.x, k4.y);
             kout[1] = __floats2half2_rn(k4.z, k4.w);
             if constexpr (!KeyOnly) {
-                const float * vsrc =
-                    static_cast<const float *>(v_pool) + row * kv_dim + col;
-                const float4 v4 = *reinterpret_cast<const float4 *>(vsrc);
+                const float4 v4 = *reinterpret_cast<const float4 *>(vsrc + d);
                 __half2 * vout = reinterpret_cast<__half2 *>(vh + kk * HD + d);
                 vout[0] = __floats2half2_rn(v4.x, v4.y);
                 vout[1] = __floats2half2_rn(v4.z, v4.w);

@@ -325,6 +325,16 @@ query vector gates the output through a sigmoid. The ABI also carries a dense
 variant without the gate; no supported model selects it. The rocBLAS `F16` route
 is opt-in and serves only as a comparison point.
 
+The FP16 MMA tile gathers K and V through the block table with one thread per
+key vector run: the thread that stages a key resolves its paged row once and
+reuses it for every vector of that key, so the page-table division leaves the
+per-vector path. The staged values, LDS layout, and causal zero fill are
+unchanged, so the tile arithmetic is unchanged (the isolated F16 output is
+bit-identical to the per-vector form). In the
+Qwen4 prefill the QSA attention at the 2048-row chunk with no prefix fell from
+51.7 to 44.1 ms; with a 2048-token prefix, where the staged pool reads set the
+rate, the class was unchanged.
+
 ### 5.4 Decode attention and KV index
 
 The split-key decode kernel serves a KV head group of 1, 2, 4, or 8 query heads

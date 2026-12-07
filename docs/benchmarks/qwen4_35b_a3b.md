@@ -1049,6 +1049,50 @@ five-run 512 median of medians was 279.0 vs 279.2 ms and the 2048 cells were
 is compute-bound; the multi-stream plan, the ABI 26 side markers, and the split
 norm were reverted.
 
+#### Dense prefill attention staging (2026-12-07)
+
+The plan's remaining dense-QSA lever was a dedicated 8-head tile. The dense
+paged WMMA kernel serves four query heads per workgroup and 16 query rows, so an
+8:1 QSA group uses two workgroups per row tile and stages the same K/V twice.
+An 8-head by 16-row tile cannot fit: the resident transposed Q tile alone is
+8 x 16 x 256 x 2 = 64 KiB against the 64 KiB per-workgroup LDS limit, and K, V,
+and the probability tile need another 20 KiB. An 8-head by 8-row tile fits but
+covers 64 query-head pairs, exactly the current tile's coverage, so the staged
+bytes per pair do not change. At the 2048-row chunk the dense QSA attention
+costs 51.7 ms, of which about 1.0 ms is WMMA, 1.6 ms is operand reads from LDS,
+0.75 ms is K/V staging, and 0.15 ms is softmax; the staging loop was the
+reachable lever.
+
+`stage_kv_tile` now assigns a fixed run of threads to one key and resolves that
+key's paged row once instead of running the block-table division per staged
+vector. The staged values, LDS layout, and causal zero fill are unchanged, and
+the isolated F16 output is bit-identical to the previous form. The isolated
+kernel is unchanged at either end of the range (2048 rows at prefix 0: 4.14 ms
+both; at a 6144-token prefix: 22.5 ms both), but the model-context class falls
+from 51.87/51.60 to 44.37/43.93 ms at the 2048-row chunk, where each QSA layer
+reads the pool after the projection kernels. With a 2048-token prefix the class
+is unchanged (128.6/135.3 before, 128.6/129.0 after).
+
+`yuuka-compare`, F16 KV, chunk 2048, 3 warmups and 5 repetitions, two
+alternating sessions with three arms each:
+
+| Arm | 2048-row medians (ms) |
+| --- | --- |
+| Before | 992.4, 990.1, 992.4, 980.3, 986.8, 991.4 |
+| After | 981.1, 981.1, 982.4, 976.1, 972.5, 976.2 |
+
+The pooled medians are 990.8 and 978.7 ms, so the 2048 cell moves 986.7 to about
+979 ms and stays about 29 ms above the 950 ms gate. The 128, 512, 4096, and
+8192 cells were re-measured and their alternating arms overlapped the machine's
+run spread; only prefix-0 chunks take the measured class gain, so the longer
+cells do not have a resolved delta. Top-1 was identical at every cell.
+
+Rejected while measuring: 16-byte staging loads (4.63 vs 4.44 ms in the
+isolated kernel), resolving the tile rows in shared memory behind a barrier
+(4.61), splitting the QK product over two accumulators (4.78), dropping the
+end-of-tile barrier (4.42, unchanged), and 32-key tiles that reuse one Q
+fragment across two key panels (256 VGPRs plus 276 bytes of scratch, 9.43 ms).
+
 ### Prefill 512 rows, fast route
 
 `YUUKA_QWEN4_FAST_NUMERICS=1 YUUKA_QWEN4_PROFILE_PREFIX=0
