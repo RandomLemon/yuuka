@@ -171,10 +171,14 @@ at 64–1024 rows. The 10240- and 12288-output Q6_K cells use channel
 swizzling. Partial row tiles are masked.
 
 The `qwen4exp` prefill planner submits at most `qwen4FastPrefillRowCap` rows
-per chunk, which is 512 on gfx1151, and takes the fast route described below
+per chunk, which is 2048 on gfx1151, and takes the fast route described below
 for every plan with at least `qwen4FastPrefillMinRows` rows (128). Plans below
 that floor keep the 16-row arithmetic of tier 1, so a short final chunk is
-exact. Two tiers sit above the 16-row streaming matvec family:
+exact. The cap was raised from 512 after the 1024-row chunk measured below
+twice the 512-row wall and the 2048-row chunk below four times it; the working
+set regressions that blocked the raise and their fixes are recorded in
+[docs/benchmarks/qwen4_35b_a3b.md](benchmarks/qwen4_35b_a3b.md). Two tiers sit
+above the 16-row streaming matvec family:
 
 - **Tier 1** (`Options.PrefillFastNumerics` off, or a plan below the row floor)
   keeps the arithmetic of the 16-row submission. Dense projections take the
@@ -207,7 +211,7 @@ weight tile in the same 16 KiB + 16 KiB shared-memory layout as the direct int8
 tile, so one weight stage serves twice the rows. The planner selects it per
 measured shape; the 512-row screening and the exact cell table are in
 [docs/benchmarks/qwen4_35b_a3b.md](benchmarks/qwen4_35b_a3b.md). The
-2048 -> 4096/8192 projections keep int8 MMQ at the full 512-row chunk, the
+2048 -> 4096/8192 projections keep int8 MMQ at 256 rows and above, the
 512-wide outputs keep int8 MMQ at every row count, and the 8192 -> 256
 hyper-connection down keeps the 32-token int8 tile. `MoEPrefillF16` is
 unrelated: it is the grouped routed-expert route.
@@ -216,6 +220,20 @@ The paired Q8_0 beta/alpha projection replaces the two 32-output WMMA
 projections of one GDN layer with one launch that writes both rank-32 rows from
 a shared activation tile. It is selected on gfx1151 at 128 rows or more when
 both recurrent weights are Q8_0 and the hidden width is 128-aligned.
+
+The FP32 MoE router takes the 64-row by 64-channel tiled GEMM for every fast
+submission of at least 64 rows; its final partial 64-row block pads the input
+rows with zeros instead of falling back to the row-blocked GEMV. The tile keeps
+one ascending-K FP32 accumulator per output, so it is bitwise equal to the
+scalar router on the same rows. The qwen4 planner uses it up to the largest
+submission (4096 rows).
+
+Above 512 rows the fused Q8_0 hyper-connection mix submits the pending residual
+update (attention or MoE output) and the norm/quant, down, and up/read-mix that
+consume it as adjacent 512-row blocks. The block keeps the updated residual in
+the shared cache between producer and consumer; the arithmetic and row order are
+unchanged, so it is bitwise equal to one launch over the whole chunk. Tiling
+only the consumer without the producer was measured slower and is not used.
 
 The default, the row cap, and both tiers are measured in
 [docs/benchmarks/qwen4_35b_a3b.md](benchmarks/qwen4_35b_a3b.md). The Q8_0 dense
@@ -605,6 +623,16 @@ query fragments to FP16 once and keeps them in registers across key tiles.
 Masked key and query lanes supply zero operands. The F32 and Q8_0 paths
 on gfx1151 stage XOR-swizzled queries and keys in LDS. Other supported
 targets use the staged rocWMMA path.
+
+On gfx1151 the F16 8:1 sparse path was measured with two consecutive query
+rows packed into one 16-row WMMA tile over the union of their selected blocks.
+`BenchmarkRealQwen4QSAUnion` measures the union at 0.643 of the combined
+selections at the 8192-token prefix (0.432 for four rows), so the packed tile
+needs about 36 percent fewer key tiles, but it measured 39.7 ms against 33.6 ms
+for the single-row tile at that prefix: the larger accumulator and shared-memory
+footprint and the per-pair KV-head loop outweighed the key reduction. The
+single-row tile stays, and the union probe remains the measurement hook for a
+future schedule.
 A chunk whose last row is the first to evict keeps the scalar route, and so
 does any shape outside those two groups. The scalar QSA kernel tiles keys but
 not query rows, so every row re-reads its selected window: before the

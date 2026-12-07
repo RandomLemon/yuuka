@@ -171,6 +171,18 @@ digits and block scales bit for bit at 64, 128, 512, and 73 rows, and the fused
 Q8_0 up/read-mix must match the split WMMA projection plus read-mix at 128, 130,
 512, and 128 rows of the 2560-wide checkpoint.
 
+The Phase 5 chunk policy adds these gates.
+`hip_gemm_correctness` runs the FP32 router tile against the scalar kernel at
+512, 1024, and 2048 rows and at partial 65, 1000, 1055, and 2047-row
+submissions; every leading row must be byte-equal and every top-8 set identical.
+`TestRealQwen4ExpGPUPrefill` runs the tier-1 real-model chunks through 2048 rows
+on the 2060-token prompt and keeps the greedy tokens identical to the 256-row
+reference. `TestRealQwen4ExpGPUPrefillFastNumerics` keeps the fast-route
+cosine/top-10/greedy/PPL gate at the raised row cap.
+`BenchmarkRealQwen4QSAUnion` reports both the two-row and four-row selection
+union ratios at the configured prefix; the two-row sparse tile it screened was
+measured slower and is not selected.
+
 ### 3.5 Serving tests
 
 Serving tests are split by layer:

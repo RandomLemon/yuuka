@@ -76,7 +76,11 @@ decoded on the fly) for the measured dense projection classes, the paired
 Q8_0 beta/alpha projection, and the Q8_0 hyper-connection fusions
 (`HC_NORM_QUANT_Q8` for norm/inject/Q8_1 and `HC_UP_READ_MIX_Q8` for the
 Q8_0/Q6_K up projection plus read-mix); these are gfx1151-only selections with
-explicit opt-outs.
+explicit opt-outs. Fast prefill submissions cover up to 2048 rows; above 512
+rows the Q8_0 hyper-connection residual update and the mix that consumes it run
+as adjacent 512-row blocks, and the FP32 router tile serves partial 64-row
+blocks. The packed two-row sparse QSA tile was measured slower than the
+single-row tile and is not selected.
 
 Not yet implemented: model architectures other than `qwen35` and `qwen35moe`,
 NPU execution (the probe is diagnostic), quantization presets outside the

@@ -26,6 +26,11 @@ Latest matched results:
   path is still faster.
 - The fast-route 0.999 prefill-logit cosine criterion is not met; the top-10,
   greedy continuations, and teacher-forced perplexity criteria are met.
+- The matched tables below are the 2026-12-06 run at chunk 512. Phase 5 raises
+  the fast prefill cap to 2048 rows; at that chunk the 2048-token prefill is
+  1002.7 ms and the 8192-token prefill 4229.5 ms (the
+  [Phase 5 section](#phase-5-chunk-policy-and-long-context-qsa-2026-12-07) has
+  the current cells and their gates).
 
 Latest matched results against `../strix-llama.cpp` `1bbb0aa` (a different,
 qwen4-optimized reference; see the added section), re-measured on the tree at
@@ -791,6 +796,84 @@ Deferred rather than dropped:
   at 512 rows against 0.744, so it is not selected; its state passes are not
   fewer, only batched, and the triangular preparation dominates.
 
+### Phase 5 chunk policy and long-context QSA (2026-12-07)
+
+The fast prefill row cap rises from 512 to 2048. The gate was the chunk wall:
+the 1024-row chunk had to stay below twice the 512-row wall and the 2048-row
+chunk below four times it, with the hyper-connection and gated delta-net classes
+scaling. The cap was raised only after those cells were measured on the final
+kernels.
+
+`yuuka-compare`, chunk 2048 for the 2048- and 4096-token prompts, three warmups
+and five repetitions, one process on the GPU, median of the five samples; the
+2048 cell was repeated three times:
+
+| Prompt | Phase 4 | Phase 5 | Gate | Result |
+| ---: | ---: | ---: | ---: | --- |
+| 128 | 129.4 compare | 127.8 compare | - | unchanged |
+| 512 | 276.3-284.4 compare | 277.3 compare | - | unchanged |
+| 1055 | 679.4 (cap 1024) | 533.4 (one chunk) | - | improved |
+| 2048 | 1067.4 (1052.1-1084.9) | 1002.1-1023.6; 1002.7 median | 950 | 53 ms short |
+| 4096 | not recorded | 2057.7 | - | - |
+| 8192 | 4506-4606 (Phase 3) / 4374 replay | 4229.5 (4185.6-4247.2) | 5200 | met |
+
+The 1055 cell previously ran one 1024-row chunk plus a 31-row tier-1 tail; the
+one 1055-row chunk now uses the fast route and the router tile's partial block,
+so that tail no longer falls back to the row-blocked GEMV. The 512 and 8192
+cells keep the same token stream and top-1 tokens as the previous routes.
+
+One-chunk attribution at the 2048-row cell (`YUUKA_QWEN4_FAST_NUMERICS=1`,
+`YUUKA_QWEN4_PROFILE_ROWS=2048`, event-instrumented; the wall is the timed
+replay):
+
+| Class | 1024 rows | 2048 rows |
+| --- | ---: | ---: |
+| Dense GEMM + router | 162.0 | 333.9 |
+| Expert gate/up (F16 + int8) | 77.2 + 18.0 | 126.4 + 32.6 |
+| Expert down (F16 + int8) | 50.9 + 21.0 | 82.0 + 40.2 |
+| Hyper-connection (norm/quant, down, up/mix, write) | 64.5 + 34.6 | 123.9 + 65.1 |
+| Gated delta-net | 48.1 | 107.8 |
+| QSA attention and select | 17.2 + 1.7 | 51.1 + 0.6 |
+| MoE reduce | 15.8 | 32.8 |
+| Profile wall | 508.6 | 996.3 |
+
+The 1024 wall is 1.78x the 512 wall (286.0) and the 2048 profile wall is 3.48x,
+so both chunk gates pass. The phase needed two fixes before the cap could move:
+
+- **Router partial blocks.** `gemm_f32_router_tile_kernel` now serves every fast
+  submission of at least 64 rows, with the final partial 64-row block padded
+  with zeros, instead of keeping the row-blocked GEMV for chunks that are not a
+  multiple of 64. The tile keeps the scalar kernel's ascending-K FP32
+  accumulator and is byte-equal on the same rows (the native test covers 512,
+  1024, 2048, 65, 1000, 1055, and 2047 rows). The 1024-row router bin falls
+  from 146.0 to 14.2 ms, which was the largest single cell blocking the raise.
+- **Hyper-connection producer/consumer blocks.** Above 512 rows the fused Q8_0
+  mix submits the pending residual update and the norm/quant, down, and
+  up/read-mix that consume it as adjacent 512-row blocks. The residual block
+  stays in the shared cache between producer and consumer. At 2048 rows the
+  norm/quant bin falls from 53.7 to 22.5 ms and the replay wall from 1059 to
+  996 ms at bit-identical arithmetic. Tiling only the consumer without the
+  producer measured 40.4 ms at 1024 rows and 69.3 ms at 2048 (against 11.7 and
+  22.5), because the producer's whole-chunk stream leaves the consumer's block
+  cold; that variant was reverted.
+
+Long-context QSA. `BenchmarkRealQwen4QSAUnion` now reports both the two-row and
+four-row selection unions: at the 8192-token prefix the two-row union is 0.643
+of the combined selections and the four-row union is 0.432 (0.438 and 0.219 at
+2048). A packed two-row sparse tile was implemented with the union scanned on
+device and keys masked after the QK product. It reduced the key tiles by about
+36 percent, but measured 39.7 ms per chunk with one block per KV head and
+41.4 ms with one block per pair looping the KV heads, against 33.6-36.2 ms for
+the single-row tile at the same prefix; the larger accumulator/shared-memory
+footprint and the serial KV-head loop outweighed the reduction. The pair was
+reverted. The single-row sparse 8:1 tile stays, so the QSA share is not reduced:
+at the 7680 prefix it is 36.2 ms attention plus 3.0 ms select out of a 308 ms
+chunk.
+
+The 2048-row target is 53 ms short. The remaining levers are the deferred Phase
+2 F16 MoE down output/reduce and a dense 8-head QSA tile; neither is implemented
+here. The 8192 target is met by the larger chunk alone: 4229.5 against 5200.
+
 ### Prefill 512 rows, fast route
 
 `YUUKA_QWEN4_FAST_NUMERICS=1 YUUKA_QWEN4_PROFILE_PREFIX=0
@@ -849,18 +932,20 @@ diagnosis.
 ## Current route
 
 - **Fast prefill is the default** for `qwen4exp` plans of at least 128 rows;
-  submissions cover up to 512 rows. Shorter chunks and every plan under
+  submissions cover up to 2048 rows. Shorter chunks and every plan under
   `--prefill-exact` keep the tier-1 arithmetic. The fast route uses the wide
   F16 WMMA dense GEMM for the measured Q8_0/BF16 projection classes
   (`Options.DisablePrefillDenseF16` keeps the previous dense routes for A/B),
   the paired Q8_0 beta/alpha projection, int8 MMQ for the remaining Q8_0 dense
   weights, the F16 WMMA route for Q4_K/Q5_K/Q6_K/Q8_0 routed experts
   (`Options.DisableMoEPrefillF16` keeps int8 for A/B), int8 MMQ for IQ4_XS
-  experts, the tiled FP32 router for whole 64-row blocks, the BF16
-  hyper-connection up/read-mix fusion for BF16 checkpoints, the Q8_0
-  norm/inject/Q8_1 fusion and Q8_0/Q6_K up/read-mix fusion for the Q8_0
-  checkpoint (`Options.DisablePrefillHCQ8` keeps the split route for A/B), and
-  the 8:1 sparse WMMA QSA kernel beyond the selection budget.
+  experts, the tiled FP32 router for every 64-row-and-larger submission
+  including a partial final block, the BF16 hyper-connection up/read-mix fusion
+  for BF16 checkpoints, the Q8_0 norm/inject/Q8_1 fusion and Q8_0/Q6_K
+  up/read-mix fusion for the Q8_0 checkpoint (`Options.DisablePrefillHCQ8`
+  keeps the split route for A/B), the adjacent update/mix hyper-connection
+  blocks above 512 rows, and the 8:1 sparse WMMA QSA kernel beyond the
+  selection budget.
 - **Tier-1 exact** keeps the 16-row arithmetic, the per-row FP32 router, the
   standalone Q8_0 HC inject projection, and the 512-output decode floor for its
   final row, so its last-row logits stay bitwise reproducible.
@@ -872,8 +957,9 @@ diagnosis.
   32-output recurrent projections stay per-row; the 256-output Q8_0 HC down
   projection takes streaming.
 - **QSA decode** uses the scalar selected-block kernel with a 16-key LDS tile
-  and sixteen split-key partials. Prefill uses the sparse WMMA kernel for the
-  8:1 head group once the selection truncates.
+  and sixteen split-key partials. Prefill uses the single-row sparse WMMA
+  kernel for the 8:1 head group once the selection truncates; the packed
+  two-row tile was measured slower and is not selected.
 - **Hyper-connection inject** is fused into the norm on the fast prefill route
   only; decode keeps the standalone projection.
 - **Direct Q8_0 token tile** stays at 64 except the measured `8192 → 256` HC
@@ -1034,6 +1120,37 @@ diagnosis.
   overlap, and the F16 MoE reduce are not in this change. The measured gaps
   against the Phase 2 acceptance are 12 ms at 512 rows (291.8 vs 280) and 90 ms
   at 2048 (1140.4 vs 1050); they are recorded rather than relaxed.
+- **Fast prefill row cap 2048.** Selected after the chunk gates. The 1024-row
+  wall is 1.78x the 512 wall, the 2048-row wall is 3.48x, and the router/HC
+  fixes below removed the two class regressions that blocked the raise. The
+  2048-token prompt falls from 1067.4 to 1002.7 ms at chunk 2048 (53 ms above
+  the 950 target) and 8192 falls from 4374 to 4229.5 ms (below the 5200 target).
+  The 512 prompt and its one-chunk route are unchanged, and the top-1 token
+  matches at every measured prompt.
+- **Partial 64-row router block.** Selected. The FP32 router tile now pads the
+  final partial 64-row block instead of falling back to the row-blocked GEMV.
+  It is byte-equal to the scalar kernel at 512/1024/2048 and 65/1000/1055/2047
+  rows. The 1024-row router cell falls from 146.0 to 14.2 ms; the 1055-token
+  prompt falls from 679.4 ms (two 512 chunks and a tier-1 tail) to 533.4 ms
+  (one fast chunk).
+- **Adjacent hyper-connection update/mix blocks.** Selected above 512 rows. The
+  pending residual update and the norm/quant/down/up-read-mix that consumes it
+  run as one 512-row block, bit-identical to the single launch. At 2048 rows the
+  norm/quant bin falls from 53.7 to 22.5 ms and the replay wall from 1059 to
+  996. Tiling only the consumer raised the same bin to 69.3 ms because the
+  producer's whole-chunk stream left the block cold; reverted.
+- **Packed two-row sparse QSA tile.** Rejected. The union scan and masking were
+  exact against the single-row route, and the measured two-row union is 0.643
+  of the combined selections at the 8192-token prefix (0.438 at 2048), a 36%
+  key-tile reduction. It nevertheless measured 39.7 ms per chunk with one block
+  per KV head and 41.4 ms with one block per pair looping the KV heads, against
+  33.6-36.2 ms for the single-row tile, because the larger accumulator and
+  shared-memory footprint and the serial KV-head loop outweighed the reduction.
+  The one-row sparse 8:1 tile stays; the union2/union4 probe remains in
+  `BenchmarkRealQwen4QSAUnion`.
+- **Four-query packed QSA tile.** Not implemented after the two-row result. A
+  four-row tile needs two WMMA M panels, and 2 x 0.432 no longer offsets the
+  second panel even before the occupancy cost the two-row tile measured.
 
 ## Known limits
 
@@ -1052,13 +1169,25 @@ diagnosis.
 - The Phase 2 wall targets are not met: 291.8 against 280 ms at 512 rows and
   1140.4 against 1050 ms at 2048. After the Phase 3 hyper-connection fusion the
   measured 512 wall is 275-277 ms (within the 280 ms Phase 2 gate) and the 2048
-  wall is 1078-1111 ms. The remaining Phase 2 work (router tiled GEMM,
-  shared-expert int8 pair, QSA norm/RoPE/KV-write fusion, GDN
+  wall is 1078-1111 ms at chunk 512. The remaining Phase 2 work (router tiled
+  GEMM, shared-expert int8 pair, QSA norm/RoPE/KV-write fusion, GDN
   convolution/side-stream overlap, and the F16 MoE reduce) is listed in
   Decisions and rejected routes; the measured alternatives that were tried are
   recorded as rejected. The Phase 3 hyper-connection path gate is also unmet:
   about 42 ms against 40 ms, split between the int8 down, the write-combine, and
   the up/mix epilogue.
+- The Phase 5 2048-token target is not met: 1002.7 ms against 950 at chunk 2048,
+  53 ms short (the best of three runs was 983.1 ms and the other medians were
+  1002.1 and 1023.6, so clocks and thermal state move the cell by about 4%).
+  The 8192 target is met at 4229.5 ms against 5200. The row cap is a maximum:
+  the `yuuka-server` and `yuuka` default prefill chunk stays 512 unless
+  `-prefill-chunk` is raised, so a default run keeps the 4x512 chunking and the
+  ~1.06 s 2048 cell.
+- The Phase 5 QSA share is not reduced. The single-row sparse 8:1 tile is
+  36.2 ms attention plus 3.0 ms select at the 7680 prefix (about 12% of the
+  chunk); the packed two-row tile was exact but measured 39.7-41.4 ms and was
+  reverted. The remaining dense-window QSA at the 2048 cell (51.1 ms in the
+  one-chunk attribution) and the F16 MoE reduce are the identified levers.
 - The decode CPU-oracle gate needs `YUUKA_TEST_LLAMA_ROOT`. The gates in this
   record used the main `../llama.cpp` tree. `../strix-llama.cpp` `1bbb0aa` now
   loads this checkpoint and is measured in the strix section; the older strix

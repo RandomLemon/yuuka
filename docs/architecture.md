@@ -231,7 +231,7 @@ benchmark. The engine's text path still drafts with n-gram lookup rather than
 MTP; the `mmproj` vision projector remains outside the runtime.
 
 One `qwen4exp` prefill submission covers at most `qwen4FastPrefillRowCap`
-rows, which is 512 on gfx1151. Any plan with at least
+rows, which is 2048 on gfx1151. Any plan with at least
 `qwen4FastPrefillMinRows` rows (128) takes the fast route, the quantized
 multi-row routes that the diverse-criteria gate accepts; shorter plans,
 including a short final chunk, keep the arithmetic of the 16-row submission,
