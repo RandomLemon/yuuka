@@ -718,8 +718,9 @@ the expected launch gaps:
 The recurrence carries 61% of the class. It moves 1.6 GFLOP per layer (three
 state-sized products per row) in 0.449 ms, which is 3.6 TFLOP/s; the 512-row
 fold is serial in the row dimension and holds the state of a column in registers.
-The convolution and the normalization both run at 190-300 GB/s effective, which
-is the measured device range for streaming kernels of this size.
+The convolution streams its 33.6 MB at 229 GB/s effective and the gated RMSNorm
+its 25.2 MB at 300 GB/s, so both are at the rate this device sustains for
+kernels this small.
 
 Activation quantization at the same chunk:
 
