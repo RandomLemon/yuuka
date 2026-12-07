@@ -473,6 +473,16 @@ diagnosis.
   moves the non-fused gate/up large bucket from J=32 to J=64; Q4_K gate/up
   measured 69.76 vs 69.73 ms and the expert total did not move. The descriptor
   schedule keeps J=32 for gate/up and J=64 for down.
+- **Predecoded Q4_K packed expert gate/up.** Not promoted. A bench-only
+  prototype repacked each 128-channel x 128-value Q4_K tile into the exact LDS
+  byte layout (16 KiB digits plus 4 KiB scale/min planes) and ran the existing
+  int8 WMMA grouped gate/up with a byte-copy staging path. On a synthetic
+  24-active-expert 512-row cell it measured 1.83 ms against 1.66 ms for the
+  GGUF decode path, and the packed output did not reproduce the GGUF output
+  bitwise. The buffer would be 640 MiB per layer of gate/up, 15.4 GiB over the
+  24 Q4_K layers. The 2.2x bytes and the open layout mismatch make this a no-go
+  without a dedicated correctness and schedule study; the GGUF descriptor route
+  stays.
 - **Hyper-connection inject fused into the decode norm.** Rejected: it moved
   the fourth greedy token at prompt 1055, so decode keeps the standalone
   projection.
