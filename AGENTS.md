@@ -53,7 +53,11 @@ The repository contains an end-to-end single-node implementation:
   `SelectMoEPrefillPath` (`Options.ForceMoEQ8` keeps the `dp4a` route for A/B),
   and the F16 form is the measured `qwen4exp` gfx1151 default
   (`Options.DisableMoEPrefillF16` keeps int8 for A/B); MoE decode runs the
-  selected-expert kernels.
+  selected-expert kernels. The F16 expert route keeps each wave's sixteen output
+  rows' packed codes in registers and stages only the activation tile in LDS
+  (`Options.MoEF16ReferenceRoute` keeps the LDS weight-block form for A/B and
+  for the native bit-exactness comparison); the two forms are bit-identical on
+  every bucket shape the native tile-invariance test covers.
 - rocWMMA/rocBLAS prefill GEMM, an int8 MMQ prefill GEMM for K-quant weights, a
   streaming prefill LM head over a row block of up to 16 rows, causal GQA Flash
   Attention, and chunked prefill.

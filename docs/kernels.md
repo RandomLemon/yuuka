@@ -589,14 +589,52 @@ accumulators and evaluate `silu(gate) * up`, which is rounded to F16 once and
 written in compact assignment order. The down kernel consumes those F16 rows
 and writes FP32 in `(row, slot)` order for the existing reduce-add. Weights are
 decoded to F16 with one FP32 scale/min application per 32-value group (Q6_K and
-Q8_0 per 16 or 32 values) and the lane-half exchange is a `shfl_xor(16)` over
-the four packed half2 words. On gfx1151 the Q4_K and Q5_K kernels cache one
-256-value, 128-channel weight block (18 or 22 KiB) in LDS and read it with fully
-coalesced 16-byte loads; Q6_K and Q8_0 keep the direct strided row reads. The
-activation tile is a double-buffered 128-row LDS span so the next stage's
-gather and weight-block load overlap the current stage's WMMA. The ABI
-opcodes are `MOE_GATE_UP_F16` and `MOE_DOWN_F16`, and the plan requires the
-compact `MOE_ROUTE` offsets.
+Q8_0 per 16 or 32 values) and the two half-waves exchange their decoded words
+with `shfl_xor(16)`. The ABI opcodes are `MOE_GATE_UP_F16` and
+`MOE_DOWN_F16`, and the plan requires the compact `MOE_ROUTE` offsets.
+
+#### Phase 7 route: packed codes in registers, single-buffered activations
+
+The measured default keeps each wave's sixteen output rows' **packed** codes in
+registers and stages only the activation tile in LDS. Per K32 block a lane loads
+the sixteen packed bytes of one row, decodes one K16 half, and exchanges eight
+dwords with its partner lane, so every weight is decoded exactly once per wave
+and the eight-dword exchange is the only cross-lane traffic of the weight path.
+The stage is 64 K (two K32 blocks, four K16 slices) and the activation tile is a
+single-buffered 128-row by 64-K LDS span with two barriers per stage, which
+keeps the LDS footprint at 18,688 B (gate/up) and 24,832 B (down) against the
+37,120-47,360 B of the LDS weight-block form. The measured per-kernel figures
+are in `docs/benchmarks/qwen4_35b_a3b.md`.
+
+The operand contract this route depends on was measured on gfx1151, not assumed:
+
+- the A operand of row `r` is read from **one** lane only - lane `r` for even
+  `r` and lane `r + 16` for odd `r` - with element `k` at operand index `k` for
+  even rows and `(k + 8) % 16` for odd ones;
+- the B operand of row `n` is read from lane `n` for even `k` and from lane
+  `16 + n` for odd `k`, so each lane supplies exactly eight of its row's
+  sixteen values and the upper half-wave's operand is the same eight dwords
+  rotated by four;
+- the two operand roles are **not** interchangeable: the same product with the
+  weights as the A operand instead of the B operand differs in the last FP32
+  unit on 94 of 256 outputs, so the route keeps activations as A and weights as
+  B and cannot adopt a weights-as-A tile.
+
+The route is bit-identical to the previous LDS weight-block form on every bucket
+shape the native tile-invariance test covers, because it keeps the same
+per-value decode arithmetic, the same ascending-K chain of K16 WMMAs, and the
+same epilogue. Two flags expose the alternatives:
+
+- `YUUKA_OP_FLAG_MOE_F16_REFERENCE` runs the LDS weight-block reference route.
+  It is the bit-exactness oracle of `hip_moe_f16_tile_invariance` and the A/B arm
+  of the Phase 7 measurement; no production session sets it.
+- `YUUKA_OP_FLAG_MOE_OUT_F16` writes the down rows as F16, which is the
+  round-to-nearest image of the FP32 rows. It exists for the fused reduce of the
+  next phase; the model path keeps FP32, because a separate F16 reduce is
+  measured neutral and would move the fast-route cosine.
+
+Both flags are validated in `yuuka_hip.h` and rejected by the native plan
+validator when they are combined with anything else.
 
 ### 5.9 Per-layer embedding and sparse attention
 

@@ -279,8 +279,13 @@ Event -> Go completion -> sampling/streaming
 - ABI 24 adds the wide F16 dense GEMM path `YUUKA_GEMM_PATH_F16_128` to the
   existing `GEMM` opcode. It takes Q8_0, BF16, or F16 weights with FP32
   activations at 128 or more rows.
+- ABI 27 adds the two flags of the Phase 7 register-resident routed-expert
+  route on the existing `MOE_GATE_UP_F16` / `MOE_DOWN_F16` opcodes:
+  `YUUKA_OP_FLAG_MOE_F16_REFERENCE` selects the LDS weight-block reference
+  route and `YUUKA_OP_FLAG_MOE_OUT_F16` writes the down rows as F16. No opcode
+  was added.
 - ABI 25 adds the Qwen4 Q8_0 `HC_NORM_QUANT_Q8` and `HC_UP_READ_MIX_Q8` prefill
-  hyper-connection ops. ABI 25 is the current version; the chunk-policy and QSA
+  hyper-connection ops. The chunk-policy and QSA
   work above it is plan-level selection and reuses existing opcodes.
 
 ABI 17 lets a prefill HC norm write a packed BF16 copy alongside its FP32

@@ -533,6 +533,111 @@ independent host decoder and F16 reference; the relative RMS is below 3e-4.
 1/512/1024, and the fast numerics gate keeps its top-10, greedy, and PPL
 criteria.
 
+### Phase 7 routed-expert register route (2026-12-07)
+
+The routed-expert F16 route now keeps each wave's sixteen output rows' packed
+codes in registers and stages only the activation tile in LDS
+(`kernels/hip/moe/moe_f16.hip`). The previous LDS weight-block form stays
+reachable as `YUUKA_OP_FLAG_MOE_F16_REFERENCE` and is the A/B arm below.
+
+**Measured operand contract (gfx1151).** A probe kernel that fills one operand
+with `lane * 16 + element` and the other with an identity selector shows:
+
+- the A operand of row `r` is read from one lane only - lane `r` for even `r`,
+  lane `r + 16` for odd `r` - at element `k` for even rows and `(k + 8) % 16`
+  for odd ones;
+- the B operand of row `n` is read from lane `n` for even `k` and from lane
+  `16 + n` for odd `k`;
+- swapping the roles is **not** bit-safe: the same four-slice product with the
+  weights as A differs in the last FP32 unit on 94 of 256 outputs, so the route
+  keeps activations as A and weights as B.
+
+The B contract is what makes the single-decode form work: a lane decodes the
+K16 half of its row that its half-wave owns and exchanges eight dwords with
+`__shfl_xor(x, 16)`, which the backend lowers to `v_permlanex16_b32` in
+isolation and to `ds_bpermute_b32` inside this kernel. The upper half-wave's
+operand is the same eight dwords rotated by four, which is a register rename.
+
+**Per-kernel resources** (`hipFuncGetAttributes`, `-O3`, gfx1151):
+
+| Kernel | VGPR | LDS | Scratch |
+| --- | ---: | ---: | ---: |
+| gate/up Q4_K register route | 192 | 18,688 | 0 |
+| gate/up Q5_K register route | 192 | 18,688 | 44 |
+| down Q4_K register route | 192 | 24,832 | 0 |
+| down Q5_K register route | 192 | 24,832 | 60 |
+| gate/up Q4_K reference route | 169 | 37,120 | 0 |
+| gate/up Q5_K reference route | 169 | 41,216 | 0 |
+| down Q4_K reference route | 172 | 43,264 | 0 |
+| down Q5_K reference route | 168 | 47,360 | 0 |
+
+**Model-context A/B**, `BenchmarkRealQwen4GPUAttribution`, prefix 0,
+`YUUKA_QWEN4_FAST_NUMERICS=1`, interleaved register/reference/register/
+reference, one process on the GPU, same checkpoint
+(`Qwen4-35B-A3B-UD-Q4_K_M`), F16 KV, chunk 2048 for the 2048-row cell and chunk
+512 for the 512-row cell:
+
+| Rows | Class | Reference ms | Register route ms | Delta |
+| ---: | --- | ---: | ---: | ---: |
+| 2048 | `moe_gate_up_f16` | 125.35 / 125.46 | 107.96 / 108.61 | -13.5% |
+| 2048 | `moe_down_f16` | 80.10 / 80.99 | 71.06 / 71.31 | -11.6% |
+| 2048 | wall | 980.4 / 982.8 | 948.9 / 954.6 | -3.0% |
+| 512 | `moe_gate_up_f16` | 51.76 / 51.17 | 42.19 / 41.95 | -18.4% |
+| 512 | `moe_down_f16` | 35.58 / 35.23 | 28.53 / 28.49 | -19.6% |
+| 512 | wall | 289.6 / 288.1 | 277.3 / 273.0 | -4.7% |
+
+The F16 expert classes are 179.1 ms at 2048 rows and 70.5 ms at 512 rows against
+the reference route's 205.5 ms and 86.4 ms. The plan's Phase 1 targets (175 ms
+at 2048 rows, 60 ms at 512 rows) are not met; the class moves 13-20% and the
+remaining gap is in the expert weight read, which is still far from the 241 GB/s
+DRAM ceiling.
+
+The isolated `yuuka_moe_sweep --route f16 --diverse-skew --compact` cell agrees
+(gate/up 3.41-3.42 ms against 3.91-3.97 ms, down 2.35-2.38 ms against
+2.70-2.83 ms), but the acceptance gates are the model-context rows above.
+
+**Bit-exactness.** `hip_moe_f16_tile_invariance` compares the two routes on
+identical inputs and requires byte-identical F16 SwiGLU rows and FP32 down rows
+at bucket sizes of 1, 7, 9, 16, 17, 33, 48, 95, 96, 127, 128, 129, and 512
+assignments, with empty buckets, one hot bucket, one assignment per expert, and
+the qwen4exp 2048-to-512 shape at 128 and 129 assignments, for every dtype pair.
+That test is the bit-exactness evidence, because the model-context
+`TestRealQwen4ExpGPUPrefillFastNumerics` gate is not reproducible to the last
+digit on this host: two runs of the *same* route differ by up to 0.0035 cosine
+(1337-token prompt at 128 rows, 0.991330 vs 0.994782), which is the same order as
+the difference between the two routes (up to 0.0068, 1337-token prompt at 512
+rows, 0.993642 register vs 0.986868 reference). Both routes stay inside the
+recorded 0.989-0.997 band on most cells, keep top-10 at 10/10 on every cell, and
+keep the teacher-forced PPL drift at 0.0000%. The 0.999 criterion stays recorded
+as unmet, not relaxed.
+
+**Rejected inside this phase** (all measured on the sweep cell, 2048 rows,
+Q4_K gate/up and Q5_K down):
+
+- *Staging the packed codes in LDS* (the previous form's coalesced block load)
+  with 64-K stages and double-buffered activations: gate/up 5.18 ms against
+  3.41 ms. The 53-64 KiB LDS footprint and the extra weight-block barriers cost
+  more than the coalesced loads save.
+- *Skipping the activation LDS read on the lanes the A operand is not read
+  from*: 3.95 -> 4.13 ms on the reference route. The select forces a
+  materialized zero operand and breaks the load scheduling.
+- *A 64-K stage with the previous double-buffered activation tile*: the
+  reference route at `kStepK = 64` measures 6.82 ms against 3.95 ms at 32,
+  because `op[2][4]` doubles the weight operand registers.
+- *A per-stage register prefetch of the weight codes*: it needs two stages of
+  codes live, which pushed the kernel to 192 VGPRs with 140-196 B of scratch
+  and measured 4.21 ms against 3.41 ms without it. The activation tile is
+  staged directly from global with two barriers per stage instead.
+- *A dynamic `int8` index into the hoisted Q6_K scale bytes*: the compiler
+  allocated 20,480 B of extra LDS for the Q6_K gate/up kernel (39,168 B total).
+  Reading the scale byte from the packed row removed it.
+
+The plan's task 5 (F16 down output) is implemented and verified by the native
+test, but the model path keeps FP32: the plan records that a separate F16 reduce
+is measured neutral and that the output only pays once the reduce is fused, and
+flipping it now would move the fast-route cosine that Phase 1 is required to
+leave untouched.
+
 ### Phase 2 wide F16 dense route and paired beta/alpha (2026-12-07)
 
 The fast route adds two prefill-only gfx1151 selections:
@@ -1312,11 +1417,13 @@ diagnosis.
   phase can add the conversion as an opt-in if the Q6_K path becomes a
   bottleneck. The planned `MoEQ6KToQ8` option is therefore not implemented and
   has no CLI or server flag to promote.
-- **No ABI bump after 25.** Selected. Phases 4-6 add plan-level selection and
-  documentation only; the routed-expert, wide dense, and hyper-connection
-  opcodes are already in ABI 23-25. The C ABI smoke test keeps
-  `YUUKA_HIP_ABI_VERSION` at 25, and the version stays a compatibility contract
-  rather than a release counter.
+- **No ABI bump after 25, until Phase 7.** Selected for Phases 4-6: they add
+  plan-level selection and documentation only. Phase 7 adds two op flags on the
+  existing `MOE_GATE_UP_F16` / `MOE_DOWN_F16` opcodes
+  (`YUUKA_OP_FLAG_MOE_F16_REFERENCE`, `YUUKA_OP_FLAG_MOE_OUT_F16`) and bumps
+  `YUUKA_HIP_ABI_VERSION` to 27 (26 was used by a reverted experiment); no
+  opcode was added. The version stays a
+  compatibility contract rather than a release counter.
 - **Wide F16 WMMA dense route.** Selected per measured shape. The 128-channel by
   128-token tile halves the weight stages of the 64-token int8 direct tile and
   skips the Q8_1 activation pass for the cells it serves. The activation tile is

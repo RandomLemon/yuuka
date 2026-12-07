@@ -180,6 +180,19 @@ selection and the forced-route rejection rules. The qwen4 route A/B uses
 `YUUKA_QWEN4_EXPERT_ROUTE=auto|mmq|q8|f32|f16` for a forced route and
 `YUUKA_QWEN4_DISABLE_MOE_F16=1` to keep int8 on Auto dispatch.
 
+The Phase 7 register-resident expert route is covered by the native
+`hip_moe_f16_tile_invariance` test, which runs the production route and the
+`YUUKA_OP_FLAG_MOE_F16_REFERENCE` LDS weight-block route on identical packed
+weights, activation tiles, and compact buckets and requires byte-identical F16
+SwiGLU rows and FP32 down rows. It covers bucket sizes of 1, 7, 9, 16, 17, 33,
+48, 95, 96, 127, 128, 129, and 512 assignments, empty buckets, a single hot
+bucket, one assignment per expert, and the qwen4exp 2048-to-512 shape at 128 and
+129 assignments, for every dtype pair the route decodes. The same test checks
+that the `YUUKA_OP_FLAG_MOE_OUT_F16` down output is exactly the
+round-to-nearest-even image of the FP32 rows the same route writes without it.
+`YUUKA_QWEN4_MOE_F16_REFERENCE=1` selects the reference route in the model
+attribution benchmark.
+
 The Phase 5 chunk policy adds these gates.
 `hip_gemm_correctness` runs the FP32 router tile against the scalar kernel at
 512, 1024, and 2048 rows and at partial 65, 1000, 1055, and 2047-row
