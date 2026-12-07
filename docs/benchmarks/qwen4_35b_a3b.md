@@ -21,8 +21,8 @@ acceptance cells. Correctness gates are recorded below.
 
 Latest matched results:
 
-- **Prefill**: 0.91x the reference time at 128 prompt tokens, 0.71x at 512,
-  and 0.65x-0.66x from 2048 through 8192 (yuuka / llama.cpp time).
+- **Prefill**: 0.91x the reference time at 128 prompt tokens, 0.72x at 512,
+  and 0.64x-0.65x from 2048 through 8192 (yuuka / llama.cpp time).
 - **Decode**: 1.043x at a 128-token context, 1.037x at 512, 0.988x at 2048,
   1.006x at 4096, and 1.024x at 8192 (yuuka / llama.cpp tokens per second).
 - The remaining decode loss is the 2048-token cell, where the QSA selection
@@ -33,8 +33,10 @@ Latest matched results:
 - The matched tables below are the 2026-12-07 run. The yuuka 128/512 cells use
   chunk 512 and the 2048/4096/8192 cells use chunk 2048; the reference uses
   `n_batch = n_ubatch = 512`. The
-  [Phase 6 section](#phase-6-release-record-2026-12-07) has the final
-  acceptance cells and their gates.
+  [Phase 6 section](#phase-6-release-record-2026-12-07) has the release-tree
+  acceptance cells, and the
+  [post-release re-screen](#post-release-2048-dense-re-screen-2026-12-07) has
+  the current 2048-8192 cells.
 
 Latest matched results against `../strix-llama.cpp` `1bbb0aa` (a different,
 qwen4-optimized reference; see the added section), re-measured on the tree at
@@ -42,8 +44,8 @@ qwen4-optimized reference; see the added section), re-measured on the tree at
 
 - **Prefill**: 1.63x the strix time at 128 prompt tokens, 1.60x at 512, 1.66x
   at 2048, 1.29x at 4096, and 1.16x at 8192 (yuuka / strix) on the `95b2b26`
-  tree. With the Phase 6 final yuuka cells the ratios are 0.90, 1.16, 1.13,
-  0.90, and 0.82; the strix cells were not re-run and the chunk differs, so
+  tree. With the post-release yuuka cells the ratios are 0.90, 1.16, 1.12,
+  0.89, and 0.81; the strix cells were not re-run and the chunk differs, so
   that comparison is directional.
 - **Decode**: 0.86x at a 128-token context, 0.85x at 512, and 0.90x from 2048
   through 8192.
@@ -114,16 +116,17 @@ means yuuka is faster. The yuuka 128/512 cells use chunk 512 and the
 | Prompt | yuuka ms | yuuka tok/s | llama.cpp ms | llama.cpp tok/s | yuuka / llama.cpp |
 | ---: | ---: | ---: | ---: | ---: | ---: |
 | 128 | 127.3 | 1005.2 | 139.3 | 919.1 | **0.91x** |
-| 512 | 276.1 | 1854.4 | 386.5 | 1324.6 | **0.71x** |
-| 2048 | 1002.4 | 2043.2 | 1551.5 | 1320.0 | **0.65x** |
-| 4096 | 2066.7 | 1981.9 | 3127.6 | 1309.7 | **0.66x** |
-| 8192 | 4211.9 | 1945.0 | 6461.9 | 1267.8 | **0.65x** |
+| 512 | 277.8 | 1843.1 | 386.5 | 1324.6 | **0.72x** |
+| 2048 | 986.7 | 2075.6 | 1551.5 | 1320.0 | **0.64x** |
+| 4096 | 2033.7 | 2014.0 | 3127.6 | 1309.7 | **0.65x** |
+| 8192 | 4150.0 | 1974.0 | 6461.9 | 1267.8 | **0.64x** |
 
 The 128-token cell is one 128-row fast submission and remains weight-read
 bound: a single request reads the dense and expert weights once without another
-request to amortize them. yuuka is 1.09x faster at 128 tokens, 1.40x at 512,
-1.55x at 2048, 1.51x at 4096, and 1.53x at 8192. All cells return the same
-top-1 token as the reference.
+request to amortize them. yuuka is 1.09x faster at 128 tokens, 1.39x at 512,
+1.57x at 2048, 1.54x at 4096, and 1.56x at 8192. All cells return the same
+top-1 token as the reference. The 2048-8192 cells include the post-release dense
+re-screen; the Phase 6 section records the release-tree cells before it.
 
 ### Decode
 
@@ -939,7 +942,8 @@ The fresh matched table in
 same tree and protocol: yuuka is 1.09x faster at 128 tokens, 1.40x at 512, and
 1.51x-1.55x from 2048 through 8192. The reference cells are 0-2% from the
 2026-12-06 run, so the fresh comparison is used without reusing the old yuuka
-cells.
+cells. The post-release dense re-screen below lowers the 2048-8192 cells to
+986.7, 2033.7, and 4150.0 ms; this table remains the release-tree record.
 
 Final attribution at 512 rows (`YUUKA_QWEN4_FAST_NUMERICS=1`,
 `YUUKA_QWEN4_PROFILE_ROWS=512`), event-instrumented; the wall is the timed
@@ -987,6 +991,63 @@ cells are 0.9896-0.9973 at 128 rows and 0.9931-0.9956 at 512 rows; the
 top-10 10/10 and identical greedy continuations, and the teacher-forced PPL
 drift is 0.0000%. The 0.999 cosine criterion still fails, so the gate exits
 nonzero exactly as recorded since Phase 1.
+
+### Post-release 2048 dense re-screen (2026-12-07)
+
+The Phase 2 wide-F16 shape table was screened at 512 rows. The Phase 5 row cap
+raised the common submission to 2048, so the 4096 -> 2048 output projections
+were re-screened at 1024 and 2048 rows. The direct int8 tile wins there: at
+2048 rows `ssm_out` falls from 62.6 to 41.0 ms and `attn_output` from 17.0 to
+11.9 ms, while the F16 route's skipped Q8_1 pass adds 8.9 ms back. The net
+profile wall is 1005.7 -> 1000.4 ms and the compare wall is 1002.4 -> 986.7 ms.
+The 512-row cells keep the F16 route and are unchanged.
+
+| Cell at 2048 rows | F16 wide | int8 direct |
+| --- | ---: | ---: |
+| `ssm_out` 4096 -> 2048 | 62.6 | 41.0 |
+| `attn_output` 4096 -> 2048 | 17.0 | 11.9 |
+| Q8_1 quantization at the same chunk | skipped | 8.9 |
+
+`yuuka-compare`, chunk 2048, 3 warmups and 5 repetitions, median:
+
+| Prompt | Before | After | Change |
+| ---: | ---: | ---: | --- |
+| 1055 | 533.4 | 537.7 | +4.3 (within spread) |
+| 2048 | 1002.4 | 986.7 | -15.7 |
+| 4096 | 2066.7 | 2033.7 | -33.0 |
+| 8192 | 4211.9 | 4150.0 | -61.9 |
+
+The 512 and 128 cells are unchanged; their selected routes do not change. The
+1055 cell moved by 0.8%, inside the run-to-run spread. The 4096 cell uses a
+rerun because the first post-change run had a thermal tail.
+
+Accuracy: the fast-numerics gate with the new shape table records 0.9892-0.9967
+at 128 rows and 0.9912-0.9963 at 512 rows, top-10 10/10, identical greedy
+continuations, and 0.0000% PPL drift; the 0.999 criterion remains unmet.
+
+Rejected: a 64x128 F32 router tile for submissions of 1024 rows or more. It was
+byte-equal to the scalar router but measured 77.1 ms against 25.2 ms for the 39
+router cells at 2048 rows (profile wall 1000.4 -> 1033.9), so the 64x64 tile
+stays. Also rejected: forcing the 8:1 sparse QSA tile over the full 2048-key
+dense window. It measured 66.7 ms against 51.7 ms for the dense WMMA path
+(profile wall 1009.7 vs 1000.4); the dense route stays, and a dedicated dense
+8-head tile remains the lever. A BF16 routed-expert down output for the fused
+reduce was also rejected: it saved about 4 ms in the down kernel at 2048 rows
+but left the reduce class unchanged, and the interleaved 2048 wall was
+980.8/982.4 vs 981.2 ms while the 512 arm stayed inside the spread. The FP32
+output stays. A shared F16 activation cast for the wide dense route was also
+measured and not kept: it saved about 1.1 ms in the existing F16 dense cells at
+512 rows, but the added cast ops offset it and the profile wall moved 286.8 ->
+285.4 ms, inside the run spread. Forcing the F16 route for the
+2048 -> 4096/8192 cells with the shared cast also stayed within noise, so the
+new GEMM path and its ABI 26 surface were reverted. A GDN side stream was also
+implemented and measured: the gate projection ran on a plan-owned second stream
+while qkv, beta/alpha, and the raw recurrence ran on the caller stream, with a
+split batched gated RMSNorm after the join. Top-1 was identical, but the
+five-run 512 median of medians was 279.0 vs 279.2 ms and the 2048 cells were
+985-989 vs 982-988 ms. The gate did not reduce the wall because the main stream
+is compute-bound; the multi-stream plan, the ABI 26 side markers, and the split
+norm were reverted.
 
 ### Prefill 512 rows, fast route
 
@@ -1218,12 +1279,14 @@ diagnosis.
   converted from FP32 to F16 in shared memory per CTA instead of materializing a
   shared F16 activation copy; the screening times include that conversion, and
   the route still beats the cast-plus-rocBLAS BF16 path. It is the fast-route
-  default for the 4096 -> 2048 cells, the 256 -> 8192 hyper-connection up, and
-  the 2048-wide BF16 indexer/PLE classes; the 2048 -> 4096/8192 cells, the
-  512-wide outputs, and the 8192 -> 256 hyper-connection down keep int8 MMQ.
-  The dense class at 512 rows falls from 109.0 to 97.7 ms and the interleaved
-  512 wall from 301.8 to 291.8 ms. `Options.DisablePrefillDenseF16` keeps the
-  previous routes for A/B.
+  default for the 256 -> 8192 hyper-connection up and the 2048-wide BF16
+  indexer/PLE classes. The 4096 -> 2048 output projections take it at 256-512
+  rows; the post-release re-screen selects int8 MMQ at 1024 rows and above,
+  where the 64-token tile is faster (62.6 -> 41.0 ms for ssm_out at 2048 rows).
+  The 2048 -> 4096/8192 cells, the 512-wide outputs, and the 8192 -> 256
+  hyper-connection down keep int8 MMQ. The dense class at 512 rows falls from
+  109.0 to 97.7 ms and the interleaved 512 wall from 301.8 to 291.8 ms.
+  `Options.DisablePrefillDenseF16` keeps the previous routes for A/B.
 - **Paired Q8_0 beta/alpha projection.** Selected. The existing paired kernel
   writes both rank-32 GDN rows from one activation tile; the cell falls from
   7.96 to 3.01 ms at 512 rows.
@@ -1275,9 +1338,10 @@ diagnosis.
 ## Known limits
 
 - The plan's final targets are met at 128 tokens (127.3 vs 150 ms) and 8192
-  (4211.9 vs 5200 ms), and missed at 512 (276.1 vs 255, 21 ms short) and 2048
-  (1002.4 vs 950, 52 ms short). The fast-route logit cosine remains
-  0.9896-0.9973 against the 0.999 target; the top-10, greedy, and PPL gates
+  (4150.0 vs 5200 ms), and missed at 512 (277.8 vs 255, 22.8 ms short) and
+  2048 (986.7 vs 950, 36.7 ms short). The post-release dense re-screen reduced
+  the 2048 gap from 52 to 36.7 ms. The fast-route logit cosine remains
+  0.9892-0.9967 against the 0.999 target; the top-10, greedy, and PPL gates
   pass. Both misses and the cosine target are recorded rather than relaxed.
 - The pure-Go CPU reference diverges from the GPU above 17 tokens: relative
   logit RMS is 5.6e-6 at 3 tokens, 1.6e-5 at 17, and 3.3e-2 at 33, independent

@@ -210,12 +210,13 @@ or F16 weights decoded to F16 in shared memory, 128 output channels by 128
 tokens per CTA, and FP32 output. It stages the activation tile and the decoded
 weight tile in the same 16 KiB + 16 KiB shared-memory layout as the direct int8
 tile, so one weight stage serves twice the rows. The planner selects it per
-measured shape; the 512-row screening and the exact cell table are in
-[docs/benchmarks/qwen4_35b_a3b.md](benchmarks/qwen4_35b_a3b.md). The
-2048 -> 4096/8192 projections keep int8 MMQ at 256 rows and above, the
-512-wide outputs keep int8 MMQ at every row count, and the 8192 -> 256
-hyper-connection down keeps the 32-token int8 tile. `MoEPrefillF16` is
-unrelated: it is the grouped routed-expert route.
+measured shape; the 512-row screening, the 2048-row re-screen, and the exact
+cell table are in [docs/benchmarks/qwen4_35b_a3b.md](benchmarks/qwen4_35b_a3b.md).
+The 2048 -> 4096/8192 projections keep int8 MMQ at 256 rows and above, the
+512-wide outputs keep int8 MMQ at every row count, the 4096 -> 2048 output
+projections take the F16 route at 256-512 rows and int8 MMQ at 1024 rows and
+above, and the 8192 -> 256 hyper-connection down keeps the 32-token int8 tile.
+`MoEPrefillF16` is unrelated: it is the grouped routed-expert route.
 
 The paired Q8_0 beta/alpha projection replaces the two 32-output WMMA
 projections of one GDN layer with one launch that writes both rank-32 rows from

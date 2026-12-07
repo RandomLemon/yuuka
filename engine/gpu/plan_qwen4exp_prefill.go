@@ -94,10 +94,12 @@ func (m *Qwen4Model) selectQwen4PrefillPath(dtype tensor.DType, rows, nIn, nOut 
 
 // qwen4DenseF16ShapeEligible is the measured shape table of the wide F16 dense
 // route: it wins when one 128-token CTA stage amortizes the weight decode over
-// twice the rows, and it loses on narrow outputs (few CTAs) and on the
-// 2048->4096/8192 projections at the full 512-row chunk. The table is the
-// 2026-12-07 screening recorded in docs/benchmarks/qwen4_35b_a3b.md; other
-// shapes keep the int8 MMQ or rocBLAS route.
+// twice the rows, and it loses on narrow outputs (few CTAs), on the
+// 2048->4096/8192 projections at the full 512-row chunk, and on the
+// 4096->2048 output projections at 1024 rows and above, where the direct int8
+// tile amortizes better. The table is the 2026-12-07 screening recorded in
+// docs/benchmarks/qwen4_35b_a3b.md; other shapes keep the int8 MMQ or rocBLAS
+// route.
 func qwen4DenseF16ShapeEligible(dtype tensor.DType, rows, nIn, nOut int64) bool {
 	if rows < 128 || nIn%64 != 0 || nOut%128 != 0 || nOut <= 256 {
 		return false
@@ -111,8 +113,11 @@ func qwen4DenseF16ShapeEligible(dtype tensor.DType, rows, nIn, nOut int64) bool 
 		case nIn == 256 && nOut >= 4096:
 			// The hyper-connection up projection (256 -> 8192).
 			return true
-		case nIn == 4096 && nOut >= 2048 && rows >= 256:
-			// The SSM output and attention output projections (4096 -> 2048).
+		case nIn == 4096 && nOut >= 2048 && rows >= 256 && rows <= 512:
+			// The SSM output and attention output projections (4096 -> 2048)
+			// at short chunks. At 1024 rows and above the 64-token int8 direct
+			// tile is faster: 41.8 vs 62.6 ms for ssm_out and 11.9 vs 17.0 ms
+			// for attn_output at 2048 rows (2026-12-07 A/B).
 			return true
 		case nIn == 2048 && nOut >= 4096 && rows < 256:
 			// The GDN/attention query projections (2048 -> 4096/8192) at
