@@ -1,6 +1,7 @@
 #include "../common.cuh"
 #include "../kv.cuh"
 #include "../quant.cuh"
+#include "../embedding/embedding_row.cuh"
 #include "../yuuka_kernels.h"
 
 #include <algorithm>
@@ -114,9 +115,7 @@ __global__ void embedding_batch_f32_kernel(float * out, const uint8_t * weights,
     const int32_t token = tokens[row];
     const uint8_t * src = weights + static_cast<uint64_t>(token) * row_bytes;
     float * dst = out + static_cast<int64_t>(row) * cols;
-    for (int64_t i = threadIdx.x; i < cols; i += blockDim.x) {
-        dst[i] = packed_value(dtype, src, i);
-    }
+    yuuka_embedding::copy_row_dispatch(dst, src, cols, dtype);
 }
 
 constexpr int kQPerBlock = 16;

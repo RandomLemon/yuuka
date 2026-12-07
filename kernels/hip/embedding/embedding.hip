@@ -2,6 +2,7 @@
 #include "../quant.cuh"
 #include "yuuka_hip.h"
 #include "../yuuka_kernels.h"
+#include "embedding_row.cuh"
 
 namespace {
 
@@ -10,9 +11,7 @@ constexpr int kThreads = 256;
 __global__ void embedding_f32_kernel(float * out, const uint8_t * weights, int32_t token,
                                      uint64_t row_bytes, int64_t cols, uint32_t dtype) {
     const uint8_t * row = weights + static_cast<uint64_t>(token) * row_bytes;
-    for (int64_t i = threadIdx.x; i < cols; i += blockDim.x) {
-        out[i] = packed_value(dtype, row, i);
-    }
+    yuuka_embedding::copy_row_dispatch(out, row, cols, dtype);
 }
 
 __global__ void embedding_dynamic_f32_kernel(float * out, const uint8_t * weights,
@@ -21,9 +20,7 @@ __global__ void embedding_dynamic_f32_kernel(float * out, const uint8_t * weight
                                              uint32_t dtype) {
     const int32_t token = dynamic[0];
     const uint8_t * row = weights + static_cast<uint64_t>(token) * row_bytes;
-    for (int64_t i = threadIdx.x; i < cols; i += blockDim.x) {
-        out[i] = packed_value(dtype, row, i);
-    }
+    yuuka_embedding::copy_row_dispatch(out, row, cols, dtype);
 }
 
 } // namespace
