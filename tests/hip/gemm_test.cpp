@@ -136,18 +136,18 @@ bool run_case(yuuka_device * device, yuuka_stream * stream, yuuka_event * event,
     return ok;
 }
 
-// run_router_case compares the measured 2048x256x512 router tile with the
-// scalar kernel on the identical first 512 rows of a 513-row call. Only a
-// 512-row call selects the tiled path, and 513 rows stays scalar, so the two
-// launches differ only in the kernel. The full matrix must match byte for byte,
-// which also preserves every top-k decision, and the weight columns include
-// exact and one-ulp ties.
+// run_router_case compares the measured 2048x256 router tile with the scalar
+// kernel. The tile serves every whole 64-row block up to 4096 rows, so the
+// scalar call uses 4097 rows; its leading rows read the same x and w values.
+// The compared matrix must match byte for byte, which also preserves every
+// top-k decision, and the weight columns include exact and one-ulp ties.
 bool run_router_case(yuuka_device * device, yuuka_stream * stream,
-                     yuuka_event * event) {
-    constexpr int64_t n_in = 2048, n_out = 256, rows = 512;
+                     yuuka_event * event, int64_t rows) {
+    constexpr int64_t n_in = 2048, n_out = 256;
+    constexpr int64_t control_rows = 4097;
     std::mt19937 rng(9876);
     std::uniform_real_distribution<float> dist(-0.5f, 0.5f);
-    std::vector<float> x(size_t(n_in * rows));
+    std::vector<float> x(size_t(n_in * control_rows));
     std::vector<float> w(size_t(n_in * n_out));
     for (float & value : x) value = dist(rng);
     for (float & value : w) value = dist(rng);
@@ -162,40 +162,28 @@ bool run_router_case(yuuka_device * device, yuuka_stream * stream,
             w[size_t(column * n_in + i)] = std::nextafter(w[size_t(i)], INFINITY);
         }
     }
-    // The control call uses 513 rows, so it takes the scalar launcher. Its
-    // first 512 rows read the same x and w values.
-    std::vector<float> x_control(size_t(n_in * (rows + 1)));
-    std::copy(x.begin(), x.end(), x_control.begin());
-    for (size_t i = size_t(n_in * rows); i < x_control.size(); ++i) {
-        x_control[i] = dist(rng);
-    }
     yuuka_buffer * wbuf = nullptr;
     yuuka_buffer * xbuf = nullptr;
-    yuuka_buffer * xcbuf = nullptr;
     yuuka_buffer * obuf = nullptr;
     yuuka_buffer * ocbuf = nullptr;
     bool ok = check(yuuka_buffer_alloc(device, w.size() * 4, &wbuf), "alloc router w") &&
               check(yuuka_buffer_alloc(device, x.size() * 4, &xbuf), "alloc router x") &&
-              check(yuuka_buffer_alloc(device, x_control.size() * 4, &xcbuf),
-                    "alloc router control x") &&
               check(yuuka_buffer_alloc(device, size_t(n_out * rows) * 4, &obuf),
                     "alloc router out") &&
-              check(yuuka_buffer_alloc(device, size_t(n_out * (rows + 1)) * 4, &ocbuf),
+              check(yuuka_buffer_alloc(device, size_t(n_out * control_rows) * 4, &ocbuf),
                     "alloc router control out") &&
               check(yuuka_memcpy_h2d(wbuf, w.data(), w.size() * 4), "h2d router w") &&
-              check(yuuka_memcpy_h2d(xbuf, x.data(), x.size() * 4), "h2d router x") &&
-              check(yuuka_memcpy_h2d(xcbuf, x_control.data(), x_control.size() * 4),
-                    "h2d router control x");
+              check(yuuka_memcpy_h2d(xbuf, x.data(), x.size() * 4), "h2d router x");
     if (ok) {
         ok = check(yuuka_gemm(stream, obuf, xbuf, wbuf, n_in, n_out, rows,
                               YUUKA_DTYPE_F32, event), "router tiled gemm") &&
              check(yuuka_event_wait(event), "router tiled wait") &&
-             check(yuuka_gemm(stream, ocbuf, xcbuf, wbuf, n_in, n_out, rows + 1,
+             check(yuuka_gemm(stream, ocbuf, xbuf, wbuf, n_in, n_out, control_rows,
                               YUUKA_DTYPE_F32, event), "router scalar gemm") &&
              check(yuuka_event_wait(event), "router scalar wait");
     }
     std::vector<float> got(size_t(n_out * rows));
-    std::vector<float> control(size_t(n_out * (rows + 1)));
+    std::vector<float> control(size_t(n_out * control_rows));
     ok = ok && check(yuuka_memcpy_d2h(got.data(), obuf, got.size() * 4), "d2h router") &&
          check(yuuka_memcpy_d2h(control.data(), ocbuf, control.size() * 4),
                "d2h router control");
@@ -244,10 +232,10 @@ bool run_router_case(yuuka_device * device, yuuka_stream * stream,
             }
         }
     }
-    std::printf("router F32 2048->256 M=512 tile vs scalar: %s\n", ok ? "ok" : "FAILED");
+    std::printf("router F32 2048->256 M=%lld tile vs scalar: %s\n",
+                static_cast<long long>(rows), ok ? "ok" : "FAILED");
     yuuka_buffer_free(ocbuf);
     yuuka_buffer_free(obuf);
-    yuuka_buffer_free(xcbuf);
     yuuka_buffer_free(xbuf);
     yuuka_buffer_free(wbuf);
     return ok;
@@ -401,7 +389,13 @@ int main() {
     bool ok = run_case(device, stream, event, YUUKA_DTYPE_F32, "F32", 37, 19, 7, rng) &&
               run_case(device, stream, event, YUUKA_DTYPE_F16, "F16", 37, 19, 7, rng) &&
               run_case(device, stream, event, YUUKA_DTYPE_F32, "F32 batch1", 512, 17, 1, rng) &&
-              run_router_case(device, stream, event) &&
+              run_router_case(device, stream, event, 512) &&
+              run_router_case(device, stream, event, 1024) &&
+              run_router_case(device, stream, event, 2048) &&
+              run_router_case(device, stream, event, 65) &&
+              run_router_case(device, stream, event, 1000) &&
+              run_router_case(device, stream, event, 1055) &&
+              run_router_case(device, stream, event, 2047) &&
               run_bf16_case(device, stream, event, 2560, 512, 512, Bf16Route::Direct) &&
               run_bf16_case(device, stream, event, 2560, 512, 128, Bf16Route::Direct, true) &&
               run_bf16_case(device, stream, event, 2560, 512, 79, Bf16Route::Direct) &&

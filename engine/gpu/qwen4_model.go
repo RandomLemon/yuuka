@@ -56,11 +56,14 @@ const (
 // 128 rows is in docs/benchmarks/qwen4_35b_a3b.md.
 const qwen4PrefillRowCap = 128
 
-// The fast prefill route submits up to 512 rows and is the production route
+// The fast prefill route submits up to 2048 rows and is the production route
 // for plan rows of at least qwen4FastPrefillMinRows. Shorter plans keep the
-// tier-1 arithmetic of the 16-row submission.
+// tier-1 arithmetic of the 16-row submission. The measured 1024-row chunk is
+// below twice the 512-row wall and the 2048-row chunk is below four times it;
+// the chunk sizes and their class attribution are recorded in
+// docs/benchmarks/qwen4_35b_a3b.md.
 const (
-	qwen4FastPrefillRowCap  = 512
+	qwen4FastPrefillRowCap  = 2048
 	qwen4FastPrefillMinRows = 128
 )
 

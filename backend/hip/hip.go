@@ -1252,6 +1252,13 @@ func (p *Plan) AddSiluMulQuantQ8_1At(gate *Buffer, gateOff uint64, up *Buffer, u
 // 256 for K-quants and IQ4_XS, or by 128 for Q8_0 and IQ4_NL. Q8_0 has no
 // generic tile: the bridge rejects the shapes the direct layout does not serve.
 func (p *Plan) AddGemmMmqAt(w *Buffer, wOff uint64, qs, ds *Buffer, out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType) error {
+	return p.AddGemmMmqOffAt(w, wOff, qs, 0, ds, 0, out, outOff, nIn, nOut, batch, dtype)
+}
+
+// AddGemmMmqOffAt is AddGemmMmqAt with explicit Q8_1 activation byte offsets.
+// It exists for row-tiled callers that keep one staging buffer for the whole
+// chunk and submit each working-set-sized block independently.
+func (p *Plan) AddGemmMmqOffAt(w *Buffer, wOff uint64, qs *Buffer, qsOff uint64, ds *Buffer, dsOff uint64, out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType) error {
 	if nIn <= 0 || nOut <= 0 || batch <= 0 {
 		return errors.New("hip: GEMM dimensions must be positive")
 	}
@@ -1277,13 +1284,13 @@ func (p *Plan) AddGemmMmqAt(w *Buffer, wOff uint64, qs, ds *Buffer, out *Buffer,
 		return fmt.Errorf("hip: int8 GEMM weight buffer holds %d bytes, want %d",
 			w.bytes-wOff, int64(rowBytes)*nOut)
 	}
-	if batch*nIn > int64(qs.bytes) {
-		return fmt.Errorf("hip: int8 GEMM activation buffer holds %d bytes, want %d",
-			qs.bytes, batch*nIn)
+	if qsOff > qs.bytes || batch*nIn > int64(qs.bytes-qsOff) {
+		return fmt.Errorf("hip: int8 GEMM activation buffer holds %d bytes, want %d at offset %d",
+			qs.bytes, batch*nIn, qsOff)
 	}
-	if batch*(nIn/32)*8 > int64(ds.bytes) {
-		return fmt.Errorf("hip: int8 GEMM scale buffer holds %d bytes, want %d",
-			ds.bytes, batch*(nIn/32)*8)
+	if dsOff > ds.bytes || batch*(nIn/32)*8 > int64(ds.bytes-dsOff) {
+		return fmt.Errorf("hip: int8 GEMM scale buffer holds %d bytes, want %d at offset %d",
+			ds.bytes, batch*(nIn/32)*8, dsOff)
 	}
 	if outOff > out.bytes || batch*nOut*4 > int64(out.bytes-outOff) {
 		return fmt.Errorf("hip: int8 GEMM output buffer holds %d bytes, want %d",
@@ -1291,7 +1298,9 @@ func (p *Plan) AddGemmMmqAt(w *Buffer, wOff uint64, qs, ds *Buffer, out *Buffer,
 	}
 	op := C.yuuka_op{code: C.YUUKA_OP_GEMM}
 	op.off[0] = C.uint64_t(wOff)
+	op.off[1] = C.uint64_t(qsOff)
 	op.off[2] = C.uint64_t(outOff)
+	op.off[3] = C.uint64_t(dsOff)
 	op.buf[0] = w.ptr
 	op.buf[1] = qs.ptr
 	op.buf[2] = out.ptr
@@ -3130,19 +3139,22 @@ func (p *Plan) AddHCNormScalesAt(src, weight, bf16, scales, injectW, injectOut *
 // activation quantization. It computes one RMS scale per (row,stream), writes
 // the int8 Q8_1 digits and float2 block scales of the normalized row, records
 // the scales for the reconstructed up/mix, and writes the four injection gates.
-// residual is [rows,streams,hidden] FP32, normWeight is [streams,hidden] FP32,
-// injectW is [streams,streams*hidden] Q8_0, injectOut is [rows,streams] FP32,
-// scales is [rows,streams] FP32, qs is [rows,streams*hidden] int8, and ds is
+// offsets holds the byte offsets of the seven buffers in the listed order; a
+// row-tiled caller advances the per-row spans so a residual update and its
+// consuming norm can run as one working-set-sized block. residual is
+// [rows,streams,hidden] FP32, normWeight is [streams,hidden] FP32, injectW is
+// [streams,streams*hidden] Q8_0, injectOut is [rows,streams] FP32, scales is
+// [rows,streams] FP32, qs is [rows,streams*hidden] int8, and ds is
 // [rows,streams*hidden/32] float2.
 func (p *Plan) AddHCNormQuantQ8At(residual, normWeight, injectW, injectOut, scales, qs, ds *Buffer,
-	hidden, streams, rows int64, eps float32) error {
+	offsets [7]uint64, hidden, streams, rows int64, eps float32) error {
 	if hidden <= 0 || streams != 4 || rows <= 0 {
 		return errors.New("hip: invalid hyper-connection norm/quant dimensions")
 	}
 	op := C.yuuka_op{code: C.YUUKA_OP_HC_NORM_QUANT_Q8}
 	op.n[0], op.n[1], op.n[2] = C.uint64_t(hidden), C.uint64_t(streams), C.uint64_t(rows)
 	op.f[0] = C.float(eps)
-	return p.addWithBuffers(op, make([]uint64, 7), residual, normWeight, injectW, injectOut,
+	return p.addWithBuffers(op, offsets[:], residual, normWeight, injectW, injectOut,
 		scales, qs, ds)
 }
 
@@ -3224,12 +3236,14 @@ func (p *Plan) AddHCUpReadMixAt(weight, x, norm, dst, scratch *Buffer, offsets [
 // AddHCUpReadMixQ8At appends the prefill-only fused Q8_0/Q6_K up projection and
 // read-mix. It reconstructs each stream lane from the residual, the
 // per-(row,stream) norm scales, and the stream norm weights, so no FP32
-// normalized matrix is materialized. out is [rows,hidden], x is the low-rank
-// input [rows,rank], weight is [streams*hidden,rank], residual is
-// [rows,streams,hidden], scales is [rows,streams], and normWeight is
-// [streams,hidden]. dtype is the packed weight dtype and must be Q8_0 or Q6_K.
+// normalized matrix is materialized. offsets holds the byte offsets of the six
+// buffers in the listed order; a row-tiled caller advances the per-row spans.
+// out is [rows,hidden], x is the low-rank input [rows,rank], weight is
+// [streams*hidden,rank], residual is [rows,streams,hidden], scales is
+// [rows,streams], and normWeight is [streams,hidden]. dtype is the packed
+// weight dtype and must be Q8_0 or Q6_K.
 func (p *Plan) AddHCUpReadMixQ8At(out, x, weight, residual, scales, normWeight *Buffer,
-	rank, hidden, streams, rows int64, dtype tensor.DType) error {
+	offsets [6]uint64, rank, hidden, streams, rows int64, dtype tensor.DType) error {
 	if rank <= 0 || hidden <= 0 || streams != 4 || rows <= 0 {
 		return errors.New("hip: invalid hyper-connection Q8 up/mix dimensions")
 	}
@@ -3242,7 +3256,7 @@ func (p *Plan) AddHCUpReadMixQ8At(out, x, weight, residual, scales, normWeight *
 	op.n[0], op.n[1] = C.uint64_t(rank), C.uint64_t(hidden)
 	op.n[2], op.n[3] = C.uint64_t(streams), C.uint64_t(rows)
 	op.u[0] = C.uint32_t(dtype)
-	return p.addWithBuffers(op, make([]uint64, 6), out, x, weight, residual, scales, normWeight)
+	return p.addWithBuffers(op, offsets[:], out, x, weight, residual, scales, normWeight)
 }
 
 // AddHCScaleSiLUAt scales a span and applies SiLU in place.

@@ -418,7 +418,7 @@ func TestRealQwen4ExpGPUPrefill(t *testing.T) {
 	}
 	hcNormBF16 := os.Getenv("YUUKA_TEST_QWEN4_HC_NORM_BF16") == "1"
 	openStart := time.Now()
-	reader, _, r, reused, release := acquireSharedQwen4Runtime(t, path, 2080, 512, hcNormBF16, 1024)
+	reader, _, r, reused, release := acquireSharedQwen4Runtime(t, path, 2080, 512, hcNormBF16, 2048)
 	defer release()
 	t.Logf("HIP model open (reused=%t) completed in %v", reused, time.Since(openStart).Round(time.Millisecond))
 	tok, err := tokenizer.NewFromGGUF(reader)
@@ -486,6 +486,8 @@ func TestRealQwen4ExpGPUPrefill(t *testing.T) {
 	_, small := run(long, 256, true)
 	_, large = run(long, 512, true)
 	same("first sparse eviction", large, small)
+	_, largest := run(long, 2048, true)
+	same("2048-row prefill", largest, small)
 	cropped, _ := run(short, 128, true)
 	uncropped, _ := run(short, 128, false)
 	t.Logf("final-layer crop logit max delta %.8g", qwen4Compare(t, cropped, uncropped, 1e-4))

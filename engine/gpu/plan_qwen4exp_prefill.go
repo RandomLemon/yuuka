@@ -28,8 +28,8 @@ func (m *Qwen4Model) fastPrefill(rows int64) bool {
 }
 
 // qwen4MoEPrefillTile returns the routed-expert assignment tile for one
-// qwen4exp chunk. The fast route submits at most 512 rows, so every full chunk
-// uses the 64-assignment tile; a shorter tail steps down.
+// qwen4exp chunk. The fast route submits at most 2048 rows, so every full
+// chunk uses the 64-assignment tile; a shorter tail steps down.
 func qwen4MoEPrefillTile(rows int64) int64 {
 	switch {
 	case rows >= 512:
@@ -298,15 +298,28 @@ func (m *Qwen4Model) buildPrefillPlan(s *Qwen4Session, rows int, mode prefillOut
 	var cropped bool
 	normReady := false
 	var activeInject *hip.Buffer
+	var pending *qwen4HCUpdate
 	lastRes := uint64(n-1) * uint64(m.width.hc) * 4
 	for i, ratio := range c.CompressRatios {
 		prefix := fmt.Sprintf("blk.%d.", i)
-		if s.pleConv[i] != nil {
-			if err := m.addQwen4PLE(p, s.pleConv[i], a, prefix, n); err != nil {
-				return nil, fmt.Errorf("gpu: %sPLE: %w", prefix, err)
+		if pending != nil {
+			if s.pleConv[i] != nil {
+				return nil, fmt.Errorf("gpu: deferred %s residual update crosses a PLE stage", prefix)
 			}
+			// A deferred MoE residual update is consumed by this layer's
+			// attention mix in the same cache-resident block. Layers with a
+			// PLE stage never receive a pending update.
+			activeInject, err = m.addQwen4PrefillHCMixAfterUpdate(p, prefix+"hc_attn_", n, *pending,
+				normReady, nil, !normReady)
+			pending = nil
+		} else {
+			if s.pleConv[i] != nil {
+				if err := m.addQwen4PLE(p, s.pleConv[i], a, prefix, n); err != nil {
+					return nil, fmt.Errorf("gpu: %sPLE: %w", prefix, err)
+				}
+			}
+			activeInject, err = m.addPrefillHCMix(p, prefix+"hc_attn_", n, normReady, activeInject, !normReady)
 		}
-		activeInject, err = m.addPrefillHCMix(p, prefix+"hc_attn_", n, normReady, activeInject, !normReady)
 		if err != nil {
 			return nil, err
 		}
@@ -326,7 +339,7 @@ func (m *Qwen4Model) buildPrefillPlan(s *Qwen4Session, rows int, mode prefillOut
 			// so only the last row runs it. That row's attention still consumes
 			// the batched queries and selected blocks of the whole chunk.
 			p.MarkTail()
-			if _, err := m.addQwen4PrefillFFN(p, i, prefix, 1, uint64(n-1), "", activeInject, mode); err != nil {
+			if _, _, err := m.addQwen4PrefillFFN(p, i, prefix, 1, uint64(n-1), "", activeInject, mode, false); err != nil {
 				return nil, err
 			}
 			continue
@@ -338,7 +351,9 @@ func (m *Qwen4Model) buildPrefillPlan(s *Qwen4Session, rows int, mode prefillOut
 				nextNorm = next
 			}
 		}
-		activeInject, err = m.addQwen4PrefillFFN(p, i, prefix, n, 0, nextNorm, activeInject, mode)
+		nextPLE := i+1 < len(c.CompressRatios) && s.pleConv[i+1] != nil
+		deferUpdate := i+1 < len(c.CompressRatios) && !nextPLE && nextNorm == ""
+		activeInject, pending, err = m.addQwen4PrefillFFN(p, i, prefix, n, 0, nextNorm, activeInject, mode, deferUpdate)
 		if err != nil {
 			return nil, err
 		}
@@ -346,6 +361,13 @@ func (m *Qwen4Model) buildPrefillPlan(s *Qwen4Session, rows int, mode prefillOut
 			return p, nil
 		}
 		normReady = nextNorm != ""
+	}
+	if pending != nil {
+		pf := &m.prefill
+		if err := p.AddHCWriteCombineAt(pf.residual, pf.subOut, pending.inject, pending.residualOff,
+			pending.subOff, pending.injectOff, c.HiddenSize, c.HCCount, n); err != nil {
+			return nil, err
+		}
 	}
 
 	if !cropped {
@@ -432,37 +454,117 @@ func (m *Qwen4Model) usePrefillHCFusionQ8(prefix string, rows int64) bool {
 // matrix and the up-projection gates are never materialized.
 func (m *Qwen4Model) addQwen4HCMixQ8(p *hip.Plan, a *qwen4Activations, prefix string, rows int64,
 	residualOff uint64, inject bool) error {
-	pf, c := &m.prefill, m.config
 	if !inject {
 		return fmt.Errorf("gpu: %s fused Q8 hyper-connection mix needs the injection gates", prefix)
 	}
 	if residualOff != 0 {
 		return fmt.Errorf("gpu: %s fused Q8 hyper-connection mix needs a zero residual offset", prefix)
 	}
+	// The unpaired mix keeps one launch for the whole chunk. The paired updater
+	// drives addQwen4HCMixQ8Rows per block.
+	return m.addQwen4HCMixQ8Rows(p, a, prefix, 0, rows)
+}
+
+// addQwen4HCMixQ8Rows is addQwen4HCMixQ8 for rows rows starting at row0. It
+// exists so a pending residual update and the norm/quant that consumes it can
+// be submitted as one cache-resident block.
+func (m *Qwen4Model) addQwen4HCMixQ8Rows(p *hip.Plan, a *qwen4Activations, prefix string,
+	row0, rows int64) error {
+	pf, c := &m.prefill, m.config
 	width := m.width.hc
 	down := m.weights[prefix+"down.weight"]
 	injectW := m.weights[prefix+"inject.weight"]
 	normW := m.weights[prefix+"norm.weight"].buf
+	up := m.weights[prefix+"up.weight"]
+	residualBytes := uint64(row0) * uint64(width) * 4
+	streamBytes := uint64(row0) * uint64(c.HCCount) * 4
+	q8Bytes := uint64(row0) * uint64(width)
+	dsBytes := uint64(row0) * uint64(width/32) * 8
+	lowBytes := uint64(row0) * uint64(c.HCLowRank) * 4
+	subBytes := uint64(row0) * uint64(c.HiddenSize) * 4
 	// The fused norm/quant writes the Q8_1 activation for the int8 down, the
 	// per-stream scales for the up/mix, and the injection gates in one kernel,
 	// so the FP32 normalized matrix is never materialized.
 	if err := p.AddHCNormQuantQ8At(a.residual, normW, injectW.buf, a.hcInject, pf.hcNormScales,
-		pf.xQ8, pf.xDS, c.HiddenSize, c.HCCount, rows, float32(c.RMSNormEps)); err != nil {
+		pf.xQ8, pf.xDS, [7]uint64{residualBytes, 0, 0, streamBytes, streamBytes, q8Bytes, dsBytes},
+		c.HiddenSize, c.HCCount, rows, float32(c.RMSNormEps)); err != nil {
 		return fmt.Errorf("gpu: %sQ8 norm/quant: %w", prefix, err)
 	}
-	if err := p.AddGemmMmqAt(down.buf, 0, pf.xQ8, pf.xDS, a.hcLowRank, 0, width, c.HCLowRank,
-		rows, down.dtype); err != nil {
+	if err := p.AddGemmMmqOffAt(down.buf, 0, pf.xQ8, q8Bytes, pf.xDS, dsBytes,
+		a.hcLowRank, lowBytes, width, c.HCLowRank, rows, down.dtype); err != nil {
 		return fmt.Errorf("gpu: %sQ8 down: %w", prefix, err)
 	}
-	if err := p.AddHCScaleSiLUAt(a.hcLowRank, 0, rows*c.HCLowRank, 1/float32(c.HCCount)); err != nil {
+	if err := p.AddHCScaleSiLUAt(a.hcLowRank, lowBytes, rows*c.HCLowRank, 1/float32(c.HCCount)); err != nil {
 		return err
 	}
-	up := m.weights[prefix+"up.weight"]
 	if err := p.AddHCUpReadMixQ8At(a.subIn, a.hcLowRank, up.buf, a.residual, pf.hcNormScales,
-		normW, c.HCLowRank, c.HiddenSize, c.HCCount, rows, up.dtype); err != nil {
+		normW, [6]uint64{subBytes, lowBytes, 0, residualBytes, streamBytes, 0},
+		c.HCLowRank, c.HiddenSize, c.HCCount, rows, up.dtype); err != nil {
 		return fmt.Errorf("gpu: %sQ8 up/mix: %w", prefix, err)
 	}
 	return nil
+}
+
+// qwen4HCMixTileMaxRows bounds one cache-resident hyper-connection block. The
+// fused norm/quant and up/read-mix streams stop scaling with rows once the
+// chunk residual no longer fits the shared MALL: at 2048 rows the norm/quant
+// bin costs 9.8x its 512-row launch for 4x the rows. Submitting a pending
+// residual update and the mix that consumes it as adjacent 512-row blocks keeps
+// the residual block hot between producer and consumer. Every block stays at
+// or above 128 rows, the floor of the fused Q8 kernels.
+const qwen4HCMixTileMaxRows = 512
+
+func qwen4HCMixTile(rows int64) (block int64, count int) {
+	if rows <= qwen4HCMixTileMaxRows {
+		return rows, 1
+	}
+	count = int((rows + qwen4HCMixTileMaxRows - 1) / qwen4HCMixTileMaxRows)
+	return (rows + int64(count) - 1) / int64(count), count
+}
+
+// qwen4HCUpdate is a sublayer residual update waiting for the mix that consumes
+// it. The offsets are byte offsets into the prefill residual, sublayer output,
+// and injection buffers.
+type qwen4HCUpdate struct {
+	inject                         *hip.Buffer
+	residualOff, subOff, injectOff uint64
+}
+
+// addQwen4PrefillHCMixAfterUpdate submits a pending residual update and the
+// hyper-connection mix that reads the updated residual. Above the block bound
+// the two operations run as adjacent 512-row blocks so the producer's residual
+// block is still cache-resident for the norm, down, and up/mix that consume it;
+// below the bound both keep their historical single launch.
+func (m *Qwen4Model) addQwen4PrefillHCMixAfterUpdate(p *hip.Plan, prefix string, rows int64,
+	update qwen4HCUpdate, normReady bool, readyInject *hip.Buffer, recon bool) (*hip.Buffer, error) {
+	pf, c := &m.prefill, m.config
+	if rows <= qwen4HCMixTileMaxRows || normReady || update.inject == nil ||
+		!m.usePrefillHCFusionQ8(prefix, rows) {
+		if err := p.AddHCWriteCombineAt(pf.residual, pf.subOut, update.inject,
+			update.residualOff, update.subOff, update.injectOff, c.HiddenSize, c.HCCount, rows); err != nil {
+			return nil, err
+		}
+		return m.addPrefillHCMix(p, prefix, rows, normReady, readyInject, recon)
+	}
+	blockRows, blocks := qwen4HCMixTile(rows)
+	for i := range blocks {
+		row := int64(i) * blockRows
+		n := min(blockRows, rows-row)
+		if n <= 0 {
+			break
+		}
+		if err := p.AddHCWriteCombineAt(pf.residual, pf.subOut, update.inject,
+			update.residualOff+uint64(row)*uint64(m.width.hc)*4,
+			update.subOff+uint64(row)*uint64(c.HiddenSize)*4,
+			update.injectOff+uint64(row)*uint64(c.HCCount)*4,
+			c.HiddenSize, c.HCCount, n); err != nil {
+			return nil, err
+		}
+		if err := m.addQwen4HCMixQ8Rows(p, &pf.qwen4Activations, prefix, row, n); err != nil {
+			return nil, err
+		}
+	}
+	return pf.hcInject, nil
 }
 
 // reconPrefillHCNorm reports whether the sublayer norm can stay un-materialized:
@@ -626,7 +728,8 @@ func (m *Qwen4Model) addPrefillHCWriteNorm(p *hip.Plan, prefix string, rows int6
 }
 
 func (m *Qwen4Model) addQwen4PrefillFFN(p *hip.Plan, layer int, prefix string, rows int64,
-	row uint64, nextNorm string, activeInject *hip.Buffer, mode prefillOutput) (*hip.Buffer, error) {
+	row uint64, nextNorm string, activeInject *hip.Buffer, mode prefillOutput,
+	deferUpdate bool) (*hip.Buffer, *qwen4HCUpdate, error) {
 	pf, c := &m.prefill, m.config
 	off, inj := row*uint64(m.width.hc)*4, row*uint64(c.HCCount)*4
 	// The mixer writes its output for the whole row block; a single-row FFN
@@ -637,39 +740,46 @@ func (m *Qwen4Model) addQwen4PrefillFFN(p *hip.Plan, layer int, prefix string, r
 	if m.usePrefillHCFusion(ffnPrefix, rows) {
 		next, err := m.addPrefillHCWriteNorm(p, ffnPrefix, rows, activeInject, true)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if activeInject, err = m.addPrefillHCMix(p, ffnPrefix, rows, true, next, true); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-	} else {
+	} else if rows == 1 {
 		if err := p.AddHCWriteCombineAt(pf.residual, pf.subOut, activeInject, off, mixer, inj,
 			c.HiddenSize, c.HCCount, rows); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		if rows == 1 {
-			a.hcInject = m.act.hcInject
-			a.subIn = m.act.subIn
-		}
+		a.hcInject = m.act.hcInject
+		a.subIn = m.act.subIn
 		if err := m.addQwen4HCMix(p, &a, ffnPrefix, rows, off, true, m.fastPrefill(rows)); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		if rows == 1 {
-			activeInject = m.act.hcInject
-		} else {
-			activeInject = pf.hcInject
+		activeInject = m.act.hcInject
+	} else {
+		var err error
+		update := qwen4HCUpdate{inject: activeInject, residualOff: off, subOff: mixer, injectOff: inj}
+		if activeInject, err = m.addQwen4PrefillHCMixAfterUpdate(p, ffnPrefix, rows, update,
+			false, nil, m.fastPrefill(rows)); err != nil {
+			return nil, nil, err
 		}
 	}
 	if err := m.addQwen4PrefillMoE(p, &a, layer, prefix, rows, mode); err != nil {
-		return nil, fmt.Errorf("gpu: %sMoE: %w", prefix, err)
+		return nil, nil, fmt.Errorf("gpu: %sMoE: %w", prefix, err)
 	}
 	if m.moeDiag.isDumpLayer(layer) {
-		return activeInject, nil
+		return activeInject, nil, nil
 	}
 	if nextNorm != "" {
-		return m.addPrefillHCWriteNorm(p, nextNorm, rows, activeInject, false)
+		next, err := m.addPrefillHCWriteNorm(p, nextNorm, rows, activeInject, false)
+		return next, nil, err
 	}
-	return activeInject, p.AddHCWriteCombineAt(pf.residual, pf.subOut, activeInject, off, 0, 0,
+	// The caller consumes the MoE residual update together with the next
+	// layer's attention mix so both touch one cache-resident block.
+	if deferUpdate && rows > qwen4HCMixTileMaxRows && m.usePrefillHCFusionQ8(ffnPrefix, rows) {
+		return activeInject, &qwen4HCUpdate{inject: activeInject, residualOff: off}, nil
+	}
+	return activeInject, nil, p.AddHCWriteCombineAt(pf.residual, pf.subOut, activeInject, off, 0, 0,
 		c.HiddenSize, c.HCCount, rows)
 }
 
@@ -877,9 +987,10 @@ func (m *Qwen4Model) addQwen4PrefillMoE(p *hip.Plan, a *qwen4Activations, layer 
 	var err error
 	// An FP16-staged GEMM tile can flip near-tie expert selections, but the
 	// measured router kernel is FP32 and keeps one ascending-K accumulator
-	// per output. Whole 64-row blocks take it; other row counts keep the
-	// row-blocked FP32 GEMV.
-	if m.fastPrefill(rows) && rows >= 64 && rows%64 == 0 && rows <= 512 {
+	// per output. Submissions of at least 64 rows take the tiled kernel; its
+	// final partial 64-row block pads with zeros, so a chunk does not need a
+	// multiple of 64 rows. Shorter tails keep the row-blocked FP32 GEMV.
+	if m.fastPrefill(rows) && rows >= 64 && rows <= int64(maxPrefillChunk) {
 		if err := p.AddGemmPathAt(router.buf, 0, pf.subIn, 0, pf.moeLogits, 0,
 			h, e, rows, router.dtype, hip.GemmAuto); err != nil {
 			return err

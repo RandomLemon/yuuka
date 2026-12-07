@@ -27,7 +27,7 @@ __global__ void gemm_f32_kernel(float * out, const float * x, const float * w,
     out[row * n_out + col] = sum;
 }
 
-// gemm_f32_router_tile_kernel is the measured 2048x256x512 MoE router cell.
+// gemm_f32_router_tile_kernel is the measured 2048x256 MoE router cell.
 // One block covers 64 tokens by 64 output channels with a 16x16 thread grid;
 // each thread accumulates a 4x4 output tile. Both operands are staged in LDS
 // 32 K values at a time, and every output keeps the scalar kernel's single
@@ -37,9 +37,13 @@ constexpr int kRouterRows = 64;
 constexpr int kRouterCols = 64;
 constexpr int kRouterStep = 32;
 constexpr int kRouterStride = kRouterStep + 1;
+// The router tile serves one prefill submission, including a final partial
+// 64-row block; the largest submission is the planner's maxPrefillChunk of
+// 4096 rows.
+constexpr int kRouterMaxRows = 4096;
 
 __global__ void gemm_f32_router_tile_kernel(float * out, const float * x,
-                                            const float * w) {
+                                            const float * w, int batch) {
     __shared__ float xs[kRouterRows * kRouterStride];
     __shared__ float ws[kRouterCols * kRouterStride];
     const int tx = threadIdx.x;
@@ -54,9 +58,16 @@ __global__ void gemm_f32_router_tile_kernel(float * out, const float * x,
             const int index = tid * 4 + part * 1024;
             const int row = index / kRouterStep;
             const int kk = index % kRouterStep;
-            *reinterpret_cast<float4 *>(xs + row * kRouterStride + kk) =
-                *reinterpret_cast<const float4 *>(
-                    x + int64_t(row0 + row) * 2048 + k0 + kk);
+            // A partial final block zeroes the padded rows so their outputs
+            // stay finite and are not stored.
+            if (row0 + row < batch) {
+                *reinterpret_cast<float4 *>(xs + row * kRouterStride + kk) =
+                    *reinterpret_cast<const float4 *>(
+                        x + int64_t(row0 + row) * 2048 + k0 + kk);
+            } else {
+                *reinterpret_cast<float4 *>(xs + row * kRouterStride + kk) =
+                    make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+            }
             *reinterpret_cast<float4 *>(ws + row * kRouterStride + kk) =
                 *reinterpret_cast<const float4 *>(
                     w + int64_t(col0 + row) * 2048 + k0 + kk);
@@ -86,6 +97,7 @@ __global__ void gemm_f32_router_tile_kernel(float * out, const float * x,
     }
     #pragma unroll
     for (int i = 0; i < 4; ++i) {
+        if (row0 + ty + 16 * i >= batch) continue;
         #pragma unroll
         for (int j = 0; j < 4; ++j) {
             out[int64_t(row0 + ty + 16 * i) * 256 + col0 + tx + 16 * j] =
@@ -319,17 +331,17 @@ namespace yuuka {
 void launch_gemm_f32(float * out, const float * x, const float * w,
                      uint64_t n_in, uint64_t n_out, uint64_t batch,
                      hipStream_t stream) {
-    // The router projection is the only measured cell. Every whole 64-row
-    // block up to 512 rows takes the tiled kernel, which keeps one ascending-K
-    // FP32 accumulator per output; compact and unmeasured shapes keep the
-    // scalar contract.
-    if (n_in == 2048 && n_out == 256 && batch > 0 && batch <= 512 &&
-        batch % kRouterRows == 0 &&
+    // The router projection is the only measured cell. Every submission up to
+    // the prefill row cap takes the tiled kernel, including a partial 64-row
+    // block; it keeps one ascending-K FP32 accumulator per output. Compact and
+    // unmeasured shapes keep the scalar contract.
+    if (n_in == 2048 && n_out == 256 && batch > 0 && batch <= kRouterMaxRows &&
         reinterpret_cast<uintptr_t>(x) % alignof(float4) == 0 &&
         reinterpret_cast<uintptr_t>(w) % alignof(float4) == 0) {
-        const dim3 grid(4, static_cast<unsigned>(batch / kRouterRows));
+        const dim3 grid(4, static_cast<unsigned>((batch + kRouterRows - 1) / kRouterRows));
         const dim3 block(16, 16);
-        gemm_f32_router_tile_kernel<<<grid, block, 0, stream>>>(out, x, w);
+        gemm_f32_router_tile_kernel<<<grid, block, 0, stream>>>(
+            out, x, w, static_cast<int>(batch));
         return;
     }
     const dim3 grid(static_cast<unsigned>((n_out + kThreads - 1) / kThreads),
