@@ -244,6 +244,11 @@ type Options struct {
 	// F16 route is the measured default for Q4_K/Q5_K/Q6_K/Q8_0 experts on
 	// gfx1151 at 128 rows or more.
 	DisableMoEPrefillF16 bool
+	// MoEF16ReferenceRoute keeps the LDS weight-block F16 expert kernels on
+	// plans where the register-resident route would otherwise run. It exists
+	// for the Phase 1 A/B measurement and the bit-exactness comparison of the
+	// two routes; production sessions leave it false.
+	MoEF16ReferenceRoute bool
 	// MTPAdaptiveDepth lets the qwen4exp MTP loop choose the draft length from
 	// observed acceptance instead of always using the full maxDraft. It grows
 	// only after fully accepted chains and backs off to the accepted count on a

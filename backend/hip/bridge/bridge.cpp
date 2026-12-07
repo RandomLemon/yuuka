@@ -2944,7 +2944,7 @@ yuuka_status validate_moe_gate_up_f16_plan_op(const yuuka_op & op) {
     // block boundaries, so the K-quant weight buffer must be 16-byte aligned.
     const uint64_t weight_alignment =
         dtype == YUUKA_DTYPE_Q4_K || dtype == YUUKA_DTYPE_Q5_K ? 16 : 2;
-    if ((op.flags & ~YUUKA_OP_FLAG_TAIL) != 0) {
+    if ((op.flags & ~(YUUKA_OP_FLAG_TAIL | YUUKA_OP_FLAG_MOE_F16_REFERENCE)) != 0) {
         return fail(YUUKA_ERR_UNSUPPORTED, "unsupported F16 MoE gate/up flags %u", op.flags);
     }
     return validate_plan_spans(op, {{norm_bytes, 2}, {weight_bytes, weight_alignment},
@@ -2997,12 +2997,19 @@ yuuka_status validate_moe_down_f16_plan_op(const yuuka_op & op) {
     }
     const uint64_t weight_alignment =
         dtype == YUUKA_DTYPE_Q4_K || dtype == YUUKA_DTYPE_Q5_K ? 16 : 2;
-    if ((op.flags & ~YUUKA_OP_FLAG_TAIL) != 0) {
+    if ((op.flags & ~(YUUKA_OP_FLAG_TAIL | YUUKA_OP_FLAG_MOE_F16_REFERENCE |
+                      YUUKA_OP_FLAG_MOE_OUT_F16)) != 0) {
         return fail(YUUKA_ERR_UNSUPPORTED, "unsupported F16 MoE down flags %u", op.flags);
     }
+    // The F16 down output stores eight halfs per vector, so its span is half
+    // the FP32 span and needs the same 16-byte alignment.
+    const bool out_f16 = (op.flags & YUUKA_OP_FLAG_MOE_OUT_F16) != 0;
+    if (out_f16) {
+        out_bytes = out_elems * 2;
+    }
     return validate_plan_spans(op, {{act_bytes, 16}, {weight_bytes, weight_alignment},
-        {count_bytes, 4}, {assign_bytes, 4}, {assign_bytes, 4}, {out_bytes, 4},
-        {count_bytes, 4}});
+        {count_bytes, 4}, {assign_bytes, 4}, {assign_bytes, 4},
+        {out_bytes, out_f16 ? 16u : 4u}, {count_bytes, 4}});
 }
 
 // validate_moe_down_q8_plan_op checks the grouped down projection over the Q8_1
@@ -4376,7 +4383,7 @@ yuuka_status execute_op(yuuka_op const & op, int32_t token, uint32_t position,
                 op_ptr<const void>(op, 2), op_ptr<const int32_t>(op, 3),
                 op_ptr<const int32_t>(op, 4), op_ptr<uint16_t>(op, 5), rows,
                 experts, used, hidden, ffn, hidden_row_bytes, op.u[0],
-                op_ptr<const int32_t>(op, 6), stream);
+                op_ptr<const int32_t>(op, 6), stream, op.flags);
             if (status != YUUKA_OK) {
                 return fail(static_cast<yuuka_status>(status), "F16 MoE gate/up launch");
             }
@@ -4402,7 +4409,7 @@ yuuka_status execute_op(yuuka_op const & op, int32_t token, uint32_t position,
                 op_ptr<const int32_t>(op, 2), op_ptr<const int32_t>(op, 3),
                 op_ptr<const int32_t>(op, 4), op_ptr<void>(op, 5), rows,
                 experts, used, hidden, ffn, ffn_row_bytes, op.u[0],
-                op_ptr<const int32_t>(op, 6), stream);
+                op_ptr<const int32_t>(op, 6), stream, op.flags);
             if (status != YUUKA_OK) {
                 return fail(static_cast<yuuka_status>(status), "F16 MoE down launch");
             }

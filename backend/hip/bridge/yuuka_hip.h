@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define YUUKA_HIP_ABI_VERSION 25
+#define YUUKA_HIP_ABI_VERSION 27
 
 /* Output activation for gated RMSNorm and recurrent operators. */
 #define YUUKA_GATE_SILU 0u
@@ -219,6 +219,13 @@ typedef enum yuuka_op_code {
 #define YUUKA_OP_FLAG_MOE_SELECTED_FP32 0x800u
 // HC_NORM / HC_WRITE_NORM fused injection reads Q8_0 weights instead of BF16.
 #define YUUKA_OP_FLAG_HC_INJECT_Q8 0x1000u
+/* MOE_GATE_UP_F16 / MOE_DOWN_F16 run the LDS weight-block reference route
+ * instead of the register-resident production route. Bit-exactness oracle and
+ * A/B measurement only; no production session sets it. */
+#define YUUKA_OP_FLAG_MOE_F16_REFERENCE 0x2000u
+/* MOE_DOWN_F16 writes its [rows*used, hidden] output as F16 instead of FP32.
+ * The F16 rows are the round-to-nearest image of the FP32 rows. */
+#define YUUKA_OP_FLAG_MOE_OUT_F16 0x4000u
 
 /* Pre-built MoE work-tile descriptor and deterministic 16-byte-aligned table
  * layout produced by MOE_ROUTE (when buf[8] is non-null) and consumed by
@@ -804,11 +811,15 @@ YUUKA_API yuuka_status yuuka_gemv_batch(yuuka_stream * stream, yuuka_buffer * ou
  *                    buf2 up_exps, buf3 counts, buf4 assign_rows,
  *                    buf5 out uint16[rows*used,ffn] (compact assignment order),
  *                    buf6 offsets; n={hidden,ffn,rows,experts,used};
- *                    u[0]=dtype.
+ *                    u[0]=dtype; flags may include
+ *                    YUUKA_OP_FLAG_MOE_F16_REFERENCE.
  *   MOE_DOWN_F16: buf0 act uint16[rows*used,ffn], buf1 down_exps,
  *                 buf2 counts, buf3 assign_rows, buf4 assign_slots,
- *                 buf5 out float[rows*used,hidden], buf6 offsets;
- *                 n={ffn,hidden,rows,experts,used}; u[0]=dtype.
+ *                 buf5 out float[rows*used,hidden] (or uint16 when
+ *                 YUUKA_OP_FLAG_MOE_OUT_F16 is set), buf6 offsets;
+ *                 n={ffn,hidden,rows,experts,used}; u[0]=dtype; flags may
+ *                 include YUUKA_OP_FLAG_MOE_F16_REFERENCE and
+ *                 YUUKA_OP_FLAG_MOE_OUT_F16.
  *
  * Per-layer embedding operations support graph replay at any row count:
  *   PLE_DEQUANT: buf0 packed [rows,cols], buf1 F32 [rows,cols].

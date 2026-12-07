@@ -259,6 +259,7 @@ int main(int argc, char ** argv) {
     bool compact = false;
     bool fused = false;
     bool diverse_skew = false;
+    bool f16_reference = false;
     const char * counts_path = nullptr;
     int tile_j = 16;
     int experts = 128, used = 8, hidden = 2048, ffn = 768;
@@ -289,6 +290,8 @@ int main(int argc, char ** argv) {
             fused = true;
         } else if (flag == "--diverse-skew") {
             diverse_skew = true;
+        } else if (flag == "--f16-reference") {
+            f16_reference = true;
         } else if (flag == "--counts" && arg + 1 < argc) {
             counts_path = argv[++arg];
         } else if (flag == "--rows" && arg + 1 < argc) {
@@ -310,7 +313,7 @@ int main(int argc, char ** argv) {
             }
         } else {
             std::fprintf(stderr,
-                         "usage: %s [--route fp32|q8|mmq|f16] [--dtype q4_k|q5_k|q6_k|"
+                         "usage: %s [--route fp32|q8|mmq|f16] [--f16-reference] [--dtype q4_k|q5_k|q6_k|"
                          "iq2xxs|iq2s|iq3s|iq3xxs|iq4xs|iq4nl|q2_0] [--down-dtype DTYPE] "
                          "[--compact] [--fused] [--typed] [--diverse-skew] [--counts PATH] "
                          "[--tile-j 16|32|64|128] "
@@ -501,6 +504,7 @@ int main(int argc, char ** argv) {
 
             op = yuuka_op{};
             op.code = YUUKA_OP_MOE_GATE_UP_F16;
+            op.flags = f16_reference ? YUUKA_OP_FLAG_MOE_F16_REFERENCE : 0u;
             op.buf[0] = norm_f16;
             op.buf[1] = gate_buf;
             op.buf[2] = up_buf;
@@ -518,6 +522,7 @@ int main(int argc, char ** argv) {
 
             op = yuuka_op{};
             op.code = YUUKA_OP_MOE_DOWN_F16;
+            op.flags = f16_reference ? YUUKA_OP_FLAG_MOE_F16_REFERENCE : 0u;
             op.buf[0] = act_f16;
             op.buf[1] = down_buf;
             op.buf[2] = counts;

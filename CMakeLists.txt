@@ -255,6 +255,13 @@ if(YUUKA_ENABLE_HIP)
         add_test(NAME hip_moe_f16_correctness COMMAND yuuka_hip_moe_f16_test)
         set_tests_properties(hip_moe_f16_correctness PROPERTIES SKIP_RETURN_CODE 77)
 
+        add_executable(yuuka_hip_moe_f16_tile_invariance_test
+            tests/hip/moe_f16_tile_invariance_test.cpp)
+        target_link_libraries(yuuka_hip_moe_f16_tile_invariance_test PRIVATE yuuka_hip)
+        add_test(NAME hip_moe_f16_tile_invariance
+            COMMAND yuuka_hip_moe_f16_tile_invariance_test)
+        set_tests_properties(hip_moe_f16_tile_invariance PROPERTIES SKIP_RETURN_CODE 77)
+
         add_executable(yuuka_hip_iq_moe_mmq_test tests/hip/iq_moe_mmq_test.cpp)
         target_link_libraries(yuuka_hip_iq_moe_mmq_test PRIVATE yuuka_hip)
         add_test(NAME hip_iq_moe_mmq_correctness COMMAND yuuka_hip_iq_moe_mmq_test)

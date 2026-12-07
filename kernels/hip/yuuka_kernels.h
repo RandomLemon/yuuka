@@ -596,19 +596,27 @@ int launch_moe_down_mmq(const int8_t * act_qs, const float2 * act_ds,
  * down kernel consumes those rows and writes FP32 to the (row, slot) order the
  * existing reduce-add expects. Both walk one expert's compact bucket in
  * 128-assignment tiles and decode the packed K-quant or Q8_0 weights to F16
- * once per K64 stage. They return YUUKA_OK or an explicit error. */
+ * once per K64 stage. They return YUUKA_OK or an explicit error.
+ *
+ * flags selects the route and the down output dtype:
+ *   YUUKA_OP_FLAG_MOE_F16_REFERENCE  run the LDS weight-block reference route
+ *                                    (bit-exactness oracle and A/B arm);
+ *   YUUKA_OP_FLAG_MOE_OUT_F16        write the down rows as F16 instead of
+ *                                    FP32. Any other flag bit is rejected. */
 int launch_moe_gate_up_f16(const uint16_t * norm, const void * gate_exps,
                            const void * up_exps, const int32_t * counts,
                            const int32_t * assign_rows, uint16_t * out,
                            int rows, int experts, int used, int hidden, int ffn,
                            uint64_t hidden_row_bytes, uint32_t dtype,
-                           const int32_t * offsets, hipStream_t stream);
+                           const int32_t * offsets, hipStream_t stream,
+                           uint32_t flags = 0);
 int launch_moe_down_f16(const uint16_t * act, const void * down_exps,
                         const int32_t * counts, const int32_t * assign_rows,
                         const int32_t * assign_slots, void * out, int rows,
                         int experts, int used, int hidden, int ffn,
                         uint64_t ffn_row_bytes, uint32_t dtype,
-                        const int32_t * offsets, hipStream_t stream);
+                        const int32_t * offsets, hipStream_t stream,
+                        uint32_t flags = 0);
 
 /* Selected-expert MoE kernels. The decode path reads the routing ids and
  * launches one grid over the rows*used selected slots, so an expert row is only

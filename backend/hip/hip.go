@@ -47,7 +47,7 @@ type Device struct {
 }
 
 // RequiredABI is the shared-library ABI this package was compiled against.
-const RequiredABI = 25
+const RequiredABI = 27
 
 // Open opens a HIP device by index after checking the library ABI version.
 func Open(index int) (*Device, error) {
@@ -2226,6 +2226,14 @@ const (
 	MoEFlagCompactAct uint32 = C.YUUKA_OP_FLAG_MOE_COMPACT_ACT
 	// MoEFlagOutBF16 stores MoE down output and reduce input in BF16.
 	MoEFlagOutBF16 uint32 = C.YUUKA_OP_FLAG_MOE_OUT_BF16
+	// MoEF16FlagReference runs the LDS weight-block F16 expert kernels instead
+	// of the register-resident route. It is the bit-exactness oracle of the
+	// native tile-invariance test and the A/B arm of the Phase 7 measurement;
+	// no production session sets it.
+	MoEF16FlagReference uint32 = C.YUUKA_OP_FLAG_MOE_F16_REFERENCE
+	// MoEF16FlagOutF16 stores the F16 expert down output as F16 instead of FP32.
+	// The rows are the round-to-nearest image of the FP32 rows.
+	MoEF16FlagOutF16 uint32 = C.YUUKA_OP_FLAG_MOE_OUT_F16
 )
 
 // AddMoEGateUpMMQCompactTilesFlags consumes compact assignments and pre-built
@@ -2323,8 +2331,9 @@ func (p *Plan) addMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignR
 // activation tile with the F16 WMMA route. normF16 holds the F16 copy of
 // [rows, hidden]; counts and assignments come from AddMoERoute with compact
 // offsets, and out is the F16 SwiGLU tile [rows*used, ffn] in compact
-// assignment order. Both expert matrices must share dtype.
-func (p *Plan) AddMoEGateUpF16(normF16, gateExps, upExps, counts, assignRows, out, offsets *Buffer, hidden, ffn, rows, experts, used int64, dtype tensor.DType) error {
+// assignment order. Both expert matrices must share dtype. flags may contain
+// MoEF16FlagReference; any other bit is rejected by the native validator.
+func (p *Plan) AddMoEGateUpF16(normF16, gateExps, upExps, counts, assignRows, out, offsets *Buffer, hidden, ffn, rows, experts, used int64, dtype tensor.DType, flags uint32) error {
 	if hidden <= 0 || ffn <= 0 || rows <= 0 || experts <= 0 || used <= 0 || used > experts {
 		return errors.New("hip: invalid F16 MoE gate/up dimensions")
 	}
@@ -2358,14 +2367,16 @@ func (p *Plan) AddMoEGateUpF16(normF16, gateExps, upExps, counts, assignRows, ou
 	op.n[3] = C.uint64_t(experts)
 	op.n[4] = C.uint64_t(used)
 	op.u[0] = C.uint32_t(dtype)
+	op.flags = C.uint32_t(flags)
 	return p.add(op)
 }
 
 // AddMoEDownF16 appends the grouped expert down projections over the F16
 // SwiGLU tile with the F16 WMMA route. act holds the compact [rows*used, ffn]
 // F16 rows; out is [rows*used, hidden] FP32 in (row, slot) order for the
-// existing reduce-add.
-func (p *Plan) AddMoEDownF16(act, downExps, counts, assignRows, assignSlots, out, offsets *Buffer, ffn, hidden, rows, experts, used int64, dtype tensor.DType) error {
+// existing reduce-add. flags may contain MoEF16FlagReference and
+// MoEF16FlagOutF16, which makes out an F16 buffer of the same shape.
+func (p *Plan) AddMoEDownF16(act, downExps, counts, assignRows, assignSlots, out, offsets *Buffer, ffn, hidden, rows, experts, used int64, dtype tensor.DType, flags uint32) error {
 	if ffn <= 0 || hidden <= 0 || rows <= 0 || experts <= 0 || used <= 0 || used > experts {
 		return errors.New("hip: invalid F16 MoE down dimensions")
 	}
@@ -2382,7 +2393,11 @@ func (p *Plan) AddMoEDownF16(act, downExps, counts, assignRows, assignSlots, out
 	if want := rows * used * ffn * 2; int64(act.bytes) < want {
 		return fmt.Errorf("hip: F16 SwiGLU tile holds %d bytes, want %d", act.bytes, want)
 	}
-	if want := rows * used * hidden * 4; int64(out.bytes) < want {
+	outBytes := int64(4)
+	if flags&MoEF16FlagOutF16 != 0 {
+		outBytes = 2
+	}
+	if want := rows * used * hidden * outBytes; int64(out.bytes) < want {
 		return fmt.Errorf("hip: F16 expert output holds %d bytes, want %d", out.bytes, want)
 	}
 	op := C.yuuka_op{code: C.YUUKA_OP_MOE_DOWN_F16}
@@ -2399,6 +2414,7 @@ func (p *Plan) AddMoEDownF16(act, downExps, counts, assignRows, assignSlots, out
 	op.n[3] = C.uint64_t(experts)
 	op.n[4] = C.uint64_t(used)
 	op.u[0] = C.uint32_t(dtype)
+	op.flags = C.uint32_t(flags)
 	return p.add(op)
 }
 

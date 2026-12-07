@@ -1106,12 +1106,18 @@ func (m *Qwen4Model) addQwen4PrefillMoE(p *hip.Plan, a *qwen4Activations, layer 
 		if pf.moeF16 == nil || pf.xF16 == nil || offsets == nil {
 			return fmt.Errorf("gpu: %s F16 expert route is missing its staging buffers", prefix)
 		}
+		// Options.MoEF16ReferenceRoute keeps the LDS weight-block kernels for the
+		// Phase 1 A/B measurement; production sessions leave it false.
+		var expertFlags uint32
+		if m.opts.MoEF16ReferenceRoute {
+			expertFlags = hip.MoEF16FlagReference
+		}
 		if err := errors.Join(
 			p.AddCastF16At(pf.subIn, 0, pf.xF16, 0, rows*h),
 			p.AddMoEGateUpF16(pf.xF16, gate.buf, up.buf, counts, rr, pf.moeF16,
-				offsets, h, f, rows, e, u, gate.dtype),
+				offsets, h, f, rows, e, u, gate.dtype, expertFlags),
 			p.AddMoEDownF16(pf.moeF16, down.buf, counts, rr, ss, pf.moeOut,
-				offsets, f, h, rows, e, u, down.dtype),
+				offsets, f, h, rows, e, u, down.dtype, expertFlags),
 		); err != nil {
 			return err
 		}
