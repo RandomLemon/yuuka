@@ -386,6 +386,14 @@ the current fast route, `YUUKA_QWEN4_HC_DETAIL=1` reports `hc_read_mix` 15.5,
 `hc_up` 11.7 ms. The elementwise bins are close to the measured device memory
 rate; they are traffic bound, not instruction bound.
 
+The routed-expert diagnostic (`YUUKA_QWEN4_MOE_DIAG=1`) splits the same cell by
+expert dtype and layer: gate/up Q4_K 69.7 ms over 24 layers (2.91 ms/layer),
+Q5_K 29.4 ms over 7 layers (4.20 ms/layer), and IQ4_XS 11.3 ms over 8 layers
+(1.42 ms/layer); down is Q5_K 53.7 ms over 32 layers (1.68 ms/layer) and Q6_K
+13.5 ms over 7 layers (1.93 ms/layer). Active experts range from 58 to 139 of
+256 and the largest assignment bucket from 236 to 511. Q4_K gate/up is the
+largest single expert cost.
+
 ### Decode
 
 One token after the stated prompt; same event profile:
@@ -461,6 +469,10 @@ diagnosis.
   against `hc_up` 11.7 plus `hc_read_mix` 15.5 ms. Holding four stream gates in
   one block multiplies the accumulator and costs occupancy; the split kernels
   stay.
+- **J=64 large bucket for gate/up.** Neutral. `YUUKA_MOE_DESC_LARGE_J64=2`
+  moves the non-fused gate/up large bucket from J=32 to J=64; Q4_K gate/up
+  measured 69.76 vs 69.73 ms and the expert total did not move. The descriptor
+  schedule keeps J=32 for gate/up and J=64 for down.
 - **Hyper-connection inject fused into the decode norm.** Rejected: it moved
   the fourth greedy token at prompt 1055, so decode keeps the standalone
   projection.
