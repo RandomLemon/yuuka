@@ -453,6 +453,29 @@ stream order. Its native kernel leaves the gate scratch untouched.
 Unsupported shapes or offsets use the existing split operations or the
 portable packed-BF16 projection and read-mix.
 
+ABI 25 adds the Qwen4 Q8_0 prefill hyper-connection pair. `HC_NORM_QUANT_Q8`
+fuses the sublayer norm, the four-channel injection, and the Q8_1 activation
+quantization for the int8 down projection. One workgroup owns one token row:
+the first pass reproduces the split norm's FP32 RMS reduction per stream, and
+the second pass reproduces the standalone Q8_1 quantize's 32-value block
+arithmetic (eight lanes per block) while folding the four injection dots. Its
+digits and block scales are bit-equal to that split norm plus quantize, so the
+int8 down output is unchanged; the FP32 normalized matrix is never
+materialized, and the kernel records the per-(row,stream) scales for the up/mix.
+`HC_UP_READ_MIX_Q8` runs the Q8_0/Q6_K up projection and the read-mix in one
+kernel and reconstructs each stream lane as `(residual * scale) * norm_weight`.
+Each CTA owns 32 hidden channels for all four streams of 128 tokens, so the
+streams of a channel occupy four adjacent columns of one 16-wide WMMA fragment
+and the decoded weight tile serves the whole row block exactly like the wide
+dense tile. Two half-wave shuffles reduce the four stream lanes and only the
+first lane writes the averaged row. This supersedes the earlier rejected
+`HC_UP_MIX_Q8` prototype, which kept four separate accumulator sets and extra
+stage buffers; the current kernel keeps one accumulator set and one decoded
+weight tile. The plan selects the pair on gfx1151 for the Qwen4 fast prefill at
+128 rows or more when the down and injection are Q8_0 and the up is Q8_0 or
+Q6_K; `Options.DisablePrefillHCQ8` and `--prefill-exact` keep the split route,
+and other dtypes or shapes fall back to the split projection and read-mix.
+
 ### 5.8 Routed and shared experts
 
 The grouped MoE router can write compact assignment arrays. Three stream-ordered
@@ -604,7 +627,7 @@ dispatch benefits.
 | Prefill FFN, MMQ | SwiGLU plus Q8_1 quantization of the product |
 | Qwen4 routed experts, MMQ | Grouped gate/up, SwiGLU, and Q8_1 output for eligible 16- and 32-assignment tiles |
 | Qwen4 routed experts, F16 | Grouped gate/up pair and the F16 SwiGLU product for the F16 down kernel |
-| Qwen4 hyper-connections | Residual update plus norm, BF16 conversion, and the next sublayer's four-channel injection; BF16 up projection plus read-mix |
+| Qwen4 hyper-connections | Residual update plus norm, BF16 conversion, and the next sublayer's four-channel injection; BF16 up projection plus read-mix; Q8_0 norm/inject/Q8_1 quantize and Q8_0/Q6_K up projection plus read-mix on the fast prefill |
 | Prefill Q8_1 reuse | One activation quantization per projection group; the shared-expert pair reuses the routed experts' tile |
 | Prefill norms and RoPE | Row/head batching of RMSNorm, head RMSNorm, and RoPE over a chunk |
 | Prefill KV | Batched KV writes for a chunk |

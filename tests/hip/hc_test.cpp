@@ -348,6 +348,158 @@ std::vector<uint8_t> q8_weights(size_t rows, size_t width) {
     return packed;
 }
 
+void check_up_mix_q8(yuuka_test::Fixture & f, int rows, int hidden, int rank) {
+    using yuuka_test::check;
+    using yuuka_test::compare;
+    constexpr int streams = 4;
+    const int cols = streams * hidden;
+    const size_t size = size_t(rows) * cols;
+
+    std::vector<float> input(size_t(rows) * rank);
+    for (size_t i = 0; i < input.size(); ++i) {
+        input[i] = float(int(i % 71) - 35) * 0.013f;
+    }
+    const auto packed_weights = q8_weights(size_t(cols), size_t(rank));
+    std::vector<float> residual(size), scales(size_t(rows) * streams);
+    std::vector<float> norm_weights(size_t(streams) * hidden);
+    for (size_t i = 0; i < residual.size(); ++i) {
+        residual[i] = float(int(i % 53) - 26) * 0.017f;
+    }
+    for (size_t i = 0; i < scales.size(); ++i) {
+        scales[i] = 0.25f + (i % 7) * 0.031f;
+    }
+    for (size_t i = 0; i < norm_weights.size(); ++i) {
+        norm_weights[i] = 0.7f + (i % 29) * 0.11f;
+    }
+
+    auto * x = f.upload(input);
+    auto * w = f.upload(packed_weights);
+    auto * residual_buf = f.upload(residual);
+    auto * scales_buf = f.upload(scales);
+    auto * norm_buf = f.upload(norm_weights);
+    auto * gate = f.alloc(size * sizeof(float));
+    auto * expected = f.alloc(size_t(rows) * hidden * sizeof(float));
+    auto * actual = f.alloc(size_t(rows) * hidden * sizeof(float));
+
+    // The split reference runs the trusted Q8_0 WMMA projection and the
+    // standalone read-mix over the reconstructed norm on the device.
+    check(yuuka_gemm_wmma(f.stream, gate, x, w, rank, cols, rows, YUUKA_DTYPE_Q8_0,
+                          f.event), "reference HC up/mix Q8 projection");
+    check(yuuka_event_wait(f.event), "wait for reference HC up/mix Q8 projection");
+    std::vector<float> normalized(size);
+    for (int row = 0; row < rows; ++row) {
+        for (int s = 0; s < streams; ++s) {
+            for (int c = 0; c < hidden; ++c) {
+                const size_t index = size_t(row * streams + s) * hidden + c;
+                normalized[index] = (residual[index] * scales[row * streams + s]) *
+                                    norm_weights[size_t(s) * hidden + c];
+            }
+        }
+    }
+    auto * normalized_buf = f.upload(normalized);
+    auto * split = f.plan();
+    yuuka_op mix{};
+    mix.code = YUUKA_OP_HC_READ_MIX;
+    mix.buf[0] = normalized_buf; mix.buf[1] = gate; mix.buf[2] = expected;
+    mix.n[0] = hidden; mix.n[1] = streams; mix.n[2] = rows;
+    check(yuuka_plan_add(split, &mix), "add HC up/mix Q8 split read-mix");
+    f.execute(split);
+
+    auto * fused = f.plan();
+    yuuka_op op{};
+    op.code = YUUKA_OP_HC_UP_READ_MIX_Q8;
+    op.buf[0] = actual; op.buf[1] = x; op.buf[2] = w;
+    op.buf[3] = residual_buf; op.buf[4] = scales_buf; op.buf[5] = norm_buf;
+    op.n[0] = rank; op.n[1] = hidden; op.n[2] = streams; op.n[3] = rows;
+    op.u[0] = YUUKA_DTYPE_Q8_0;
+    check(yuuka_plan_add(fused, &op), "add fused HC up/mix Q8");
+    // Unsupported shapes must fail plan validation rather than silently run.
+    auto bad = op;
+    bad.n[2] = 2;
+    if (yuuka_plan_add(fused, &bad) != YUUKA_ERR_INVALID_ARGUMENT) {
+        throw std::runtime_error("HC up/mix Q8 accepted a non-four-stream shape");
+    }
+    f.execute(fused);
+
+    const auto got = f.download<float>(actual, size_t(rows) * hidden);
+    const auto want = f.download<float>(expected, size_t(rows) * hidden);
+    float peak = 1.0f;
+    for (float value : want) peak = std::fmax(peak, std::fabs(value));
+    compare("HC up/mix Q8", got, want, 5e-3f * peak);
+}
+
+void check_norm_quant_q8(yuuka_test::Fixture & f, int rows, int hidden) {
+    using yuuka_test::check;
+    constexpr int streams = 4;
+    const int width = streams * hidden;
+    const size_t size = size_t(rows) * width;
+    std::vector<float> residual(size), normw(size_t(streams) * hidden);
+    for (size_t i = 0; i < residual.size(); ++i) residual[i] = float(int(i % 67) - 33) * 0.019f;
+    for (size_t i = 0; i < normw.size(); ++i) normw[i] = 0.7f + (i % 31) * 0.09f;
+    const auto inject_q8 = q8_weights(4, size_t(width));
+
+    auto * residual_buf = f.upload(residual);
+    auto * normw_buf = f.upload(normw);
+    auto * inject_w_buf = f.upload(inject_q8);
+    auto * norm_buf = f.alloc(size * sizeof(float));
+    auto * split_inject = f.alloc(size_t(rows) * streams * sizeof(float));
+    auto * split_qs = f.alloc(size);
+    const size_t ds_bytes = size_t(rows) * (width / 32) * 8;
+    auto * split_ds = f.alloc(ds_bytes);
+    auto * actual_inject = f.alloc(size_t(rows) * streams * sizeof(float));
+    auto * actual_scales = f.alloc(size_t(rows) * streams * sizeof(float));
+    auto * actual_qs = f.alloc(size);
+    auto * actual_ds = f.alloc(ds_bytes);
+
+    // Split reference: the FP32 fused-inject norm then the standalone Q8_1
+    // quantize. The fused op must reproduce the same normalized values.
+    auto * split = f.plan();
+    yuuka_op norm{};
+    norm.code = YUUKA_OP_HC_NORM;
+    norm.buf[0] = residual_buf; norm.buf[1] = normw_buf; norm.buf[2] = norm_buf;
+    norm.buf[4] = inject_w_buf; norm.buf[5] = split_inject;
+    norm.flags = YUUKA_OP_FLAG_HC_INJECT_Q8;
+    norm.n[0] = hidden; norm.n[1] = streams; norm.n[2] = rows; norm.f[0] = 1e-6f;
+    check(yuuka_plan_add(split, &norm), "add split HC norm for norm/quant Q8");
+    yuuka_op quant{};
+    quant.code = YUUKA_OP_QUANT_Q8_1;
+    quant.buf[0] = norm_buf; quant.buf[1] = split_qs; quant.buf[2] = split_ds;
+    quant.n[0] = width; quant.n[1] = rows;
+    check(yuuka_plan_add(split, &quant), "add split Q8_1 quantize for norm/quant Q8");
+    f.execute(split);
+
+    auto * fused = f.plan();
+    yuuka_op op{};
+    op.code = YUUKA_OP_HC_NORM_QUANT_Q8;
+    op.buf[0] = residual_buf; op.buf[1] = normw_buf; op.buf[2] = inject_w_buf;
+    op.buf[3] = actual_inject; op.buf[4] = actual_scales; op.buf[5] = actual_qs;
+    op.buf[6] = actual_ds;
+    op.n[0] = hidden; op.n[1] = streams; op.n[2] = rows; op.f[0] = 1e-6f;
+    check(yuuka_plan_add(fused, &op), "add fused HC norm/quant Q8");
+    auto bad = op;
+    bad.n[1] = 2;
+    if (yuuka_plan_add(fused, &bad) != YUUKA_ERR_INVALID_ARGUMENT) {
+        throw std::runtime_error("HC norm/quant Q8 accepted a non-four-stream shape");
+    }
+    f.execute(fused);
+
+    const auto got_qs = f.download<uint8_t>(actual_qs, size);
+    const auto want_qs = f.download<uint8_t>(split_qs, size);
+    if (got_qs != want_qs) {
+        throw std::runtime_error("HC norm/quant Q8 digits differ from the split quantize");
+    }
+    const auto got_ds = f.download<uint8_t>(actual_ds, ds_bytes);
+    const auto want_ds = f.download<uint8_t>(split_ds, ds_bytes);
+    if (got_ds != want_ds) {
+        throw std::runtime_error("HC norm/quant Q8 block scales differ from the split quantize");
+    }
+    const auto got_inject = f.download<float>(actual_inject, size_t(rows) * streams);
+    const auto want_inject = f.download<float>(split_inject, size_t(rows) * streams);
+    float peak = 1.0f;
+    for (float value : want_inject) peak = std::fmax(peak, std::fabs(value));
+    yuuka_test::compare("HC norm/quant Q8 injection", got_inject, want_inject, 2e-3f * peak);
+}
+
 void check_fused_norm_inject(yuuka_test::Fixture & f, int rows, int hidden,
                              bool inject_q8 = false) {
     using yuuka_test::check;
@@ -630,6 +782,14 @@ int main() {
     check_fused_write_norm_inject(fixture, 73, 2560, true);
     check_write_norm(fixture, 73, 2048, 0);
     check_up_mix(fixture, 73, 2048, 256, 0);
+    for (int rows : {128, 130, 512}) {
+        check_up_mix_q8(fixture, rows, 2048, 256);
+    }
+    check_up_mix_q8(fixture, 128, 2560, 320);
+    for (int rows : {64, 128, 512}) {
+        check_norm_quant_q8(fixture, rows, 2048);
+    }
+    check_norm_quant_q8(fixture, 73, 2560);
     } catch (const std::exception & error) {
         std::fprintf(stderr, "%s\n", error.what());
         return 1;

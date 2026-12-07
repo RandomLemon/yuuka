@@ -402,6 +402,69 @@ func (m *Qwen4Model) usePrefillHCFusion(prefix string, rows int64) bool {
 		m.weights[prefix+"up.weight"].dtype == tensor.BF16
 }
 
+// usePrefillHCFusionQ8 reports whether the Qwen4 fast prefill may run the Q8_0
+// hyper-connection pair: the fused norm/inject/Q8_1 kernel for the int8 down,
+// and the fused up projection plus read-mix that reconstructs each stream lane
+// from the residual and the per-(row,stream) scales. The route is gfx1151-only
+// and applies at 128 rows or more; tier-1 plans and DisablePrefillHCQ8 keep the
+// split norm, quantize, up projection, and read-mix.
+func (m *Qwen4Model) usePrefillHCFusionQ8(prefix string, rows int64) bool {
+	c := m.config
+	if m.opts.DisablePrefillHCQ8 || m.device == nil || !m.fastPrefill(rows) {
+		return false
+	}
+	arch, _, _ := strings.Cut(m.DeviceArchitecture(), ":")
+	if arch != "gfx1151" || c.HCCount != 4 || c.HiddenSize%32 != 0 || c.HCLowRank%64 != 0 {
+		return false
+	}
+	down, up := m.weights[prefix+"down.weight"], m.weights[prefix+"up.weight"]
+	inject := m.weights[prefix+"inject.weight"]
+	if down.dtype != tensor.Q8_0 || inject.dtype != tensor.Q8_0 {
+		return false
+	}
+	return up.dtype == tensor.Q8_0 || up.dtype == tensor.Q6_K
+}
+
+// addQwen4HCMixQ8 runs the prefill hyper-connection mix with the fused Q8_0
+// pair. The norm/inject/Q8_1 kernel feeds the int8 down and records one scale
+// per (row,stream); the fused up/read-mix rebuilds each stream lane from the
+// residual, that scale, and the stream norm weights, so the FP32 normalized
+// matrix and the up-projection gates are never materialized.
+func (m *Qwen4Model) addQwen4HCMixQ8(p *hip.Plan, a *qwen4Activations, prefix string, rows int64,
+	residualOff uint64, inject bool) error {
+	pf, c := &m.prefill, m.config
+	if !inject {
+		return fmt.Errorf("gpu: %s fused Q8 hyper-connection mix needs the injection gates", prefix)
+	}
+	if residualOff != 0 {
+		return fmt.Errorf("gpu: %s fused Q8 hyper-connection mix needs a zero residual offset", prefix)
+	}
+	width := m.width.hc
+	down := m.weights[prefix+"down.weight"]
+	injectW := m.weights[prefix+"inject.weight"]
+	normW := m.weights[prefix+"norm.weight"].buf
+	// The fused norm/quant writes the Q8_1 activation for the int8 down, the
+	// per-stream scales for the up/mix, and the injection gates in one kernel,
+	// so the FP32 normalized matrix is never materialized.
+	if err := p.AddHCNormQuantQ8At(a.residual, normW, injectW.buf, a.hcInject, pf.hcNormScales,
+		pf.xQ8, pf.xDS, c.HiddenSize, c.HCCount, rows, float32(c.RMSNormEps)); err != nil {
+		return fmt.Errorf("gpu: %sQ8 norm/quant: %w", prefix, err)
+	}
+	if err := p.AddGemmMmqAt(down.buf, 0, pf.xQ8, pf.xDS, a.hcLowRank, 0, width, c.HCLowRank,
+		rows, down.dtype); err != nil {
+		return fmt.Errorf("gpu: %sQ8 down: %w", prefix, err)
+	}
+	if err := p.AddHCScaleSiLUAt(a.hcLowRank, 0, rows*c.HCLowRank, 1/float32(c.HCCount)); err != nil {
+		return err
+	}
+	up := m.weights[prefix+"up.weight"]
+	if err := p.AddHCUpReadMixQ8At(a.subIn, a.hcLowRank, up.buf, a.residual, pf.hcNormScales,
+		normW, c.HCLowRank, c.HiddenSize, c.HCCount, rows, up.dtype); err != nil {
+		return fmt.Errorf("gpu: %sQ8 up/mix: %w", prefix, err)
+	}
+	return nil
+}
+
 // reconPrefillHCNorm reports whether the sublayer norm can stay un-materialized:
 // the producer writes one FP32 scale per (row,stream) and the mix consumer
 // reconstructs each lane's normalized value from the residual, that scale and

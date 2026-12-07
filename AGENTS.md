@@ -72,9 +72,11 @@ IQ2_XXS/IQ2_S/IQ3_S codebooks, which only the MoE kernels and
 decodes Q4_K/Q5_K/Q6_K/Q8_0 experts on the fly, so no materialized F16 expert
 copy is required. The `qwen4exp` fast prefill route also takes the wide F16
 WMMA dense GEMM (128 output channels by 128 tokens, Q8_0/BF16/F16 weights
-decoded on the fly) for the measured dense projection classes and the paired
-Q8_0 beta/alpha projection; both are gfx1151-only selections with explicit
-opt-outs.
+decoded on the fly) for the measured dense projection classes, the paired
+Q8_0 beta/alpha projection, and the Q8_0 hyper-connection fusions
+(`HC_NORM_QUANT_Q8` for norm/inject/Q8_1 and `HC_UP_READ_MIX_Q8` for the
+Q8_0/Q6_K up projection plus read-mix); these are gfx1151-only selections with
+explicit opt-outs.
 
 Not yet implemented: model architectures other than `qwen35` and `qwen35moe`,
 NPU execution (the probe is diagnostic), quantization presets outside the

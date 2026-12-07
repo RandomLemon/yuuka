@@ -960,6 +960,138 @@ void launch_wmma_swiglu_selected(float * out, const float * x,
 
 } // namespace
 
+namespace {
+
+#if defined(YUUKA_DIRECT_FP16_WMMA)
+constexpr int kHcMixTileM = 128;   // tokens per CTA
+constexpr int kHcMixStepK = 64;
+constexpr int kHcMixStreams = 4;
+
+// stage_hc_mix_weights stages the up-projection tile so that the four stream
+// values of one hidden channel occupy four adjacent tile columns. Column
+// c = channel * 4 + stream maps to the packed weight row
+// stream * hidden + channel; the column order inside a 16-wide WMMA fragment
+// then places the four stream lanes of a channel next to each other, which the
+// read-mix epilogue folds with two half-wave shuffles.
+#if defined(__gfx1151__)
+constexpr int kHcMixTileN = 128;   // 32 hidden channels x 4 streams
+template <uint32_t DType>
+__device__ __forceinline__ void stage_hc_mix_weights(
+    uint4 * tile, const uint8_t * w, int64_t channel0, int64_t k0, int64_t hidden,
+    uint64_t row_bytes) {
+    constexpr int kSpanSize = DType == YUUKA_DTYPE_Q6_K ? 16 : 32;
+    constexpr int kSpans = kHcMixStepK / kSpanSize;
+    constexpr int kHalfVectors = kSpanSize / 8;
+    for (int idx = threadIdx.x; idx < kHcMixTileN * kSpans; idx += kThreads) {
+        const int column = idx / kSpans;
+        const int slot = idx % kSpans;
+        const int64_t k = k0 + kSpanSize * slot;
+        const int stream = column & 3;
+        const int channel = column >> 2;
+        const uint8_t * row = w + (stream * hidden + channel0 + channel) * row_bytes;
+        alignas(16) __half values[kSpanSize];
+        if constexpr (DType == YUUKA_DTYPE_Q6_K) {
+            decode_q6k_span<kSpanSize>(row + (k / 256) * 210, static_cast<int>(k % 256),
+                                       values);
+        } else {
+            decode_span<DType, kSpanSize>(row, k, kSpanSize, values);
+        }
+        #pragma unroll
+        for (int block = 0; block < kHalfVectors; ++block) {
+            uint4 packed;
+            __builtin_memcpy(&packed, values + 8 * block, sizeof(packed));
+            tile[direct_half8_offset<kHcMixTileN>(column,
+                                                  slot * kHalfVectors + block)] = packed;
+        }
+    }
+}
+#endif
+
+// hc_up_read_mix_q8_kernel computes the hyper-connection up projection
+// (rank -> streams * hidden) and folds the read-mix in the epilogue. Each CTA
+// owns 32 hidden channels for all four streams of 128 tokens, so one decoded
+// weight tile serves the whole row block exactly like the wide dense tile. The
+// normalized value of each stream lane is reconstructed from the residual, the
+// per-(row,stream) scale, and the stream norm weight. The four stream lanes of
+// a channel are adjacent inside a WMMA fragment, so two half-wave shuffles
+// reduce them and only the first stream lane writes the averaged row.
+template <uint32_t DType>
+__global__ void hc_up_read_mix_q8_kernel(float * out, const float * x, const uint8_t * w,
+                                         const float * residual, const float * scales,
+                                         const float * norm_w, int64_t rank,
+                                         int64_t hidden, int64_t rows,
+                                         uint64_t row_bytes) {
+#if defined(__gfx1151__)
+    constexpr int kChannelWaves = kHcMixTileN / 16;          // 8
+    constexpr int kTokenFrags = kHcMixTileM / 16;            // 8
+    const int wave = threadIdx.x / 32;
+    const int lane = threadIdx.x % 32;
+    const int n_wave = (wave % kChannelWaves) * 16;
+    const int64_t m0 = static_cast<int64_t>(blockIdx.y) * kHcMixTileM;
+    const int64_t channel0 = static_cast<int64_t>(blockIdx.x) * 32;
+
+    __shared__ uint4 weights[kHcMixTileN * kHcMixStepK / 8];
+    __shared__ uint4 inputs[kHcMixTileM * kHcMixStepK / 8];
+    DirectAccum accum[kTokenFrags]{};
+    for (int64_t k = 0; k < rank; k += kHcMixStepK) {
+        stage_direct_fp16_inputs<kHcMixTileM, kHcMixStepK>(inputs, x, m0, k, rows, rank);
+        stage_hc_mix_weights<DType>(weights, w, channel0, k, hidden, row_bytes);
+        __syncthreads();
+        #pragma unroll
+        for (int k16 = 0; k16 < kHcMixStepK / 16; ++k16) {
+            const auto b = direct_operand<kHcMixTileN>(
+                weights, n_wave + (lane & 15), k16, lane >> 4);
+            #pragma unroll
+            for (int t = 0; t < kTokenFrags; ++t) {
+                const auto a = direct_operand<kHcMixTileM>(
+                    inputs, t * 16 + (lane & 15), k16, lane >> 4);
+                accum[t] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b, accum[t]);
+            }
+        }
+        __syncthreads();
+    }
+
+    const int stream = lane & 3;
+    const int channel = n_wave / 4 + ((lane & 15) >> 2);
+    const int64_t gn = channel0 + channel;
+    #pragma unroll
+    for (int t = 0; t < kTokenFrags; ++t) {
+        #pragma unroll
+        for (int e = 0; e < 8; ++e) {
+            const int64_t row = m0 + t * 16 + 2 * e + (lane >> 4);
+            float value = 0.0f;
+            if (row < rows) {
+                const int64_t index = (row * kHcMixStreams + stream) * hidden + gn;
+                const float na = residual[index] * scales[row * kHcMixStreams + stream] *
+                                 norm_w[stream * hidden + gn];
+                value = na * gate_activation(accum[t][e], YUUKA_GATE_SIGMOID);
+            }
+            // Reduce the four stream contributions of this channel. All lanes
+            // enter the shuffles so a partial row never diverges them.
+            value += __shfl_xor(value, 1);
+            value += __shfl_xor(value, 2);
+            if (row < rows && stream == 0) {
+                out[row * hidden + gn] = 0.25f * value;
+            }
+        }
+    }
+#else
+    (void)out;
+    (void)x;
+    (void)w;
+    (void)residual;
+    (void)scales;
+    (void)norm_w;
+    (void)rank;
+    (void)hidden;
+    (void)rows;
+    (void)row_bytes;
+#endif
+}
+#endif
+
+} // namespace
+
 namespace yuuka {
 
 // The paired narrow kernel feeds WMMA directly from registers. The upper
@@ -1229,6 +1361,62 @@ void launch_gemm_wmma_swiglu_f32out(float * out, const float * x,
         default:
             break;
     }
+}
+
+hipError_t launch_hc_up_read_mix_q8(float * out, const float * x, const void * w,
+    const float * residual, const float * scales, const float * norm_w,
+    uint64_t rank, uint64_t hidden, uint64_t streams, uint64_t rows,
+    uint32_t dtype, hipStream_t stream) {
+#if defined(YUUKA_DIRECT_FP16_WMMA)
+    if (streams != kHcMixStreams || rank == 0 || rank % kHcMixStepK != 0 ||
+        hidden == 0 || hidden % 32 != 0 || rows < kHcMixTileM ||
+        rows > 65535ull * kHcMixTileM || out == nullptr || x == nullptr || w == nullptr ||
+        residual == nullptr || scales == nullptr || norm_w == nullptr) {
+        return hipErrorInvalidValue;
+    }
+    const uint64_t row_bytes = yuuka_packed_row_bytes(dtype, rank);
+    if (row_bytes == 0) {
+        return hipErrorNotSupported;
+    }
+    const auto addresses = reinterpret_cast<uintptr_t>(x) | reinterpret_cast<uintptr_t>(w) |
+                           reinterpret_cast<uintptr_t>(out) | reinterpret_cast<uintptr_t>(residual);
+    if (addresses % alignof(uint4) != 0) {
+        return hipErrorInvalidValue;
+    }
+    const auto * weights = static_cast<const uint8_t *>(w);
+    const dim3 grid(static_cast<unsigned>(hidden / 32),
+                    static_cast<unsigned>((rows + kHcMixTileM - 1) / kHcMixTileM));
+    switch (dtype) {
+        case YUUKA_DTYPE_Q8_0:
+            hc_up_read_mix_q8_kernel<YUUKA_DTYPE_Q8_0><<<grid, kThreads, 0, stream>>>(
+                out, x, weights, residual, scales, norm_w,
+                static_cast<int64_t>(rank), static_cast<int64_t>(hidden),
+                static_cast<int64_t>(rows), row_bytes);
+            return hipGetLastError();
+        case YUUKA_DTYPE_Q6_K:
+            hc_up_read_mix_q8_kernel<YUUKA_DTYPE_Q6_K><<<grid, kThreads, 0, stream>>>(
+                out, x, weights, residual, scales, norm_w,
+                static_cast<int64_t>(rank), static_cast<int64_t>(hidden),
+                static_cast<int64_t>(rows), row_bytes);
+            return hipGetLastError();
+        default:
+            return hipErrorNotSupported;
+    }
+#else
+    (void)out;
+    (void)x;
+    (void)w;
+    (void)residual;
+    (void)scales;
+    (void)norm_w;
+    (void)rank;
+    (void)hidden;
+    (void)streams;
+    (void)rows;
+    (void)dtype;
+    (void)stream;
+    return hipErrorNotSupported;
+#endif
 }
 
 } // namespace yuuka

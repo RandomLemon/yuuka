@@ -1756,6 +1756,51 @@ yuuka_status validate_hc_plan_op(const yuuka_op & op) {
     const uint64_t hidden = op.n[0];
     const uint64_t streams = op.n[1];
     const uint64_t rows = op.n[2];
+    if (op.code == YUUKA_OP_HC_UP_READ_MIX_Q8) {
+        const uint64_t rank = op.n[0], width = op.n[1];
+        const uint64_t mixes = op.n[2], batch = op.n[3];
+        uint64_t row_bytes = 0, weights = 0, input_bytes = 0, residual = 0;
+        uint64_t out_bytes = 0, scale_bytes = 0, norm_bytes = 0;
+        if (mixes != 4 || rank == 0 || width == 0 || batch == 0 ||
+            (op.u[0] != YUUKA_DTYPE_Q8_0 && op.u[0] != YUUKA_DTYPE_Q6_K) ||
+            !checked_row_bytes(rank, op.u[0], &row_bytes) ||
+            __builtin_mul_overflow(mixes, width, &weights) ||
+            __builtin_mul_overflow(weights, row_bytes, &weights) ||
+            __builtin_mul_overflow(batch, rank, &input_bytes) ||
+            __builtin_mul_overflow(input_bytes, uint64_t(4), &input_bytes) ||
+            __builtin_mul_overflow(batch, weights / row_bytes, &residual) ||
+            __builtin_mul_overflow(residual, uint64_t(4), &residual) ||
+            __builtin_mul_overflow(batch, width, &out_bytes) ||
+            __builtin_mul_overflow(out_bytes, uint64_t(4), &out_bytes) ||
+            __builtin_mul_overflow(batch, uint64_t(4), &scale_bytes) ||
+            __builtin_mul_overflow(scale_bytes, uint64_t(4), &scale_bytes) ||
+            __builtin_mul_overflow(width, uint64_t(4), &norm_bytes) ||
+            __builtin_mul_overflow(norm_bytes, uint64_t(4), &norm_bytes)) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid hyper-connection up/mix Q8 dimensions");
+        }
+        // buf0 out, buf1 input, buf2 weights, buf3 residual, buf4 scales, buf5 norm.
+        return validate_plan_spans(op, {{out_bytes, 16, true}, {input_bytes, 16},
+            {weights, 16}, {residual, 16}, {scale_bytes, 4}, {norm_bytes, 4}});
+    }
+    if (op.code == YUUKA_OP_HC_NORM_QUANT_Q8) {
+        uint64_t row_el = 0, stream_el = 0, groups = 0, elements = 0;
+        if (hidden == 0 || streams != 4 || rows == 0 || hidden % 4 != 0 ||
+            __builtin_mul_overflow(rows, hidden, &row_el) ||
+            __builtin_mul_overflow(streams, hidden, &stream_el) ||
+            __builtin_mul_overflow(rows, streams, &groups) ||
+            __builtin_mul_overflow(groups, hidden, &elements) ||
+            stream_el % 128 != 0 || elements > UINT64_MAX / 4) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid HC norm/quant Q8 dimensions");
+        }
+        const uint64_t residual_bytes = elements * 4;
+        const uint64_t norm_bytes = stream_el * 4;
+        const uint64_t inject_w_bytes = (stream_el / 32) * 4 * 34;
+        const uint64_t group_bytes = groups * 4;
+        const uint64_t ds_bytes = (elements / 32) * 8;
+        return validate_plan_spans(op, {{residual_bytes, 16}, {norm_bytes, 16},
+            {inject_w_bytes, 16}, {group_bytes, 4, true}, {group_bytes, 4, true},
+            {elements, 4, true}, {ds_bytes, 8, true}});
+    }
     if (op.code == YUUKA_OP_HC_UP_READ_MIX) {
         const uint64_t rank = op.n[0], width = op.n[1];
         const uint64_t mixes = op.n[2], batch = op.n[3];
@@ -3764,9 +3809,26 @@ yuuka_status execute_op(yuuka_op const & op, int32_t token, uint32_t position,
             if (error != hipSuccess) return fail(YUUKA_ERR_DEVICE, "HC up/mix: %s", hip_error(error));
             break;
         }
+        case YUUKA_OP_HC_UP_READ_MIX_Q8: {
+            const auto error = yuuka::launch_hc_up_read_mix_q8(
+                op_ptr<float>(op, 0), op_ptr<const float>(op, 1), op_ptr<const void>(op, 2),
+                op_ptr<const float>(op, 3), op_ptr<const float>(op, 4),
+                op_ptr<const float>(op, 5), op.n[0], op.n[1], op.n[2], op.n[3],
+                op.u[0], stream);
+            if (error != hipSuccess) return fail(YUUKA_ERR_DEVICE, "HC up/mix Q8: %s", hip_error(error));
+            break;
+        }
         case YUUKA_OP_HC_SCALE_SILU:
             yuuka::launch_hc_scale_silu(op_ptr<float>(op, 0), op.n[0], op.f[0], stream);
             break;
+        case YUUKA_OP_HC_NORM_QUANT_Q8: {
+            const auto error = yuuka::launch_hc_norm_quant_q8(
+                op_ptr<float>(op, 3), op_ptr<float>(op, 4), op_ptr<void>(op, 5),
+                op_ptr<void>(op, 6), op_ptr<const float>(op, 0), op_ptr<const float>(op, 1),
+                op_ptr<const void>(op, 2), op.n[0], op.n[1], op.n[2], op.f[0], stream);
+            if (error != hipSuccess) return fail(YUUKA_ERR_DEVICE, "HC norm/quant Q8: %s", hip_error(error));
+            break;
+        }
         case YUUKA_OP_HC_READ_MIX:
             yuuka::launch_hc_read_mix(op_ptr<float>(op, 2), op_ptr<const float>(op, 0),
                                       op_ptr<const float>(op, 1),
@@ -5530,7 +5592,7 @@ YUUKA_API yuuka_status yuuka_plan_add(yuuka_plan * plan, const yuuka_op * op) {
         if (plan == nullptr || op == nullptr) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT, "plan or op is null");
         }
-        if (op->code < YUUKA_OP_GEMV || op->code > YUUKA_OP_MOE_DOWN_F16) {
+        if (op->code < YUUKA_OP_GEMV || op->code > YUUKA_OP_HC_NORM_QUANT_Q8) {
             return fail(YUUKA_ERR_UNSUPPORTED, "unknown op code %u", op->code);
         }
         const bool packed_input = (op->flags & YUUKA_OP_FLAG_HC_PACKED_INPUT) != 0;
@@ -5707,6 +5769,8 @@ YUUKA_API yuuka_status yuuka_plan_add(yuuka_plan * plan, const yuuka_op * op) {
             case YUUKA_OP_HC_WRITE_COMBINE:
             case YUUKA_OP_HC_WRITE_NORM:
             case YUUKA_OP_HC_UP_READ_MIX:
+            case YUUKA_OP_HC_UP_READ_MIX_Q8:
+            case YUUKA_OP_HC_NORM_QUANT_Q8:
                 status = validate_hc_plan_op(*op);
                 break;
             case YUUKA_OP_GATED_RMSNORM:

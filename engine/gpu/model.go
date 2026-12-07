@@ -215,6 +215,12 @@ type Options struct {
 	// the Q8_0 and BF16 projection cells listed in its shape table on gfx1151
 	// at 128 rows or more.
 	DisablePrefillDenseF16 bool
+	// DisablePrefillHCQ8 keeps the split hyper-connection up projection and
+	// read-mix on plans where the fused Q8_0 up/read-mix kernel would otherwise
+	// be selected. It exists so the two routes can be compared on identical
+	// plan inputs; the fused route is the measured default on gfx1151 at 128
+	// rows or more.
+	DisablePrefillHCQ8 bool
 	// ForceMoEF32Grouped keeps the qwen4exp routed experts on the FP32 grouped
 	// route at every row count, including the row counts where
 	// SelectMoEPrefillPath selects a quantized route. It exists so the

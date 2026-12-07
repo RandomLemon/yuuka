@@ -284,11 +284,32 @@ hipError_t launch_hc_write_norm(float * residual, const float * sub_out, const f
     uint64_t rows, float eps, hipStream_t stream,
     const uint16_t * inject_w = nullptr, float * inject_out = nullptr,
     float * scales = nullptr, bool inject_q8 = false);
+/* launch_hc_norm_quant_q8 fuses the Q8_0 down projection's activation
+ * preparation. For each row it computes one RMS scale per stream, writes the
+ * Q8_1 digits and block scales of the normalized row for the int8 GEMM, records
+ * the scales for the reconstructed up/mix, and folds the four Q8_0 injection
+ * dots over the same normalized values. It matches the split norm + quantize +
+ * inject arithmetic. The inject weights are Q8_0 rows of width streams*hidden. */
+hipError_t launch_hc_norm_quant_q8(float * inject_out, float * scales, void * qs, void * ds,
+    const float * residual, const float * norm_w, const void * inject_w,
+    uint64_t hidden, uint64_t streams, uint64_t rows, float eps, hipStream_t stream);
 hipError_t launch_hc_up_read_mix(float * out, const uint16_t * x, const uint16_t * w,
     const void * normed, float * scratch, uint64_t rank, uint64_t hidden,
     uint64_t streams, uint64_t rows, hipStream_t stream, bool norm_bf16 = false,
     const float * residual = nullptr, const float * scales = nullptr,
     const float * norm_w = nullptr);
+/* launch_hc_up_read_mix_q8 runs the Q8_0/Q6_K up projection and the read-mix in
+ * one kernel for the prefill route. It takes a reconstructed norm: the kernel
+ * rebuilds each stream lane from residual * scales[row*streams+stream] *
+ * norm_w[stream*hidden+column], so no FP32 normalized matrix is materialized.
+ * The weight layout is [streams*hidden, rank] with stream-major rows. It needs
+ * streams == 4, rank divisible by 64, hidden divisible by 32, and at least 128
+ * rows. Unsupported shapes return hipErrorNotSupported or hipErrorInvalidValue
+ * so the caller keeps the split projection and read-mix. */
+hipError_t launch_hc_up_read_mix_q8(float * out, const float * x, const void * w,
+    const float * residual, const float * scales, const float * norm_w,
+    uint64_t rank, uint64_t hidden, uint64_t streams, uint64_t rows,
+    uint32_t dtype, hipStream_t stream);
 void launch_hc_scale_silu(float * x, uint64_t elements, float scale, hipStream_t stream);
 void launch_hc_read_mix(float * out, const float * normed, const float * gate,
                          uint64_t hidden, uint64_t streams, uint64_t rows, hipStream_t stream);

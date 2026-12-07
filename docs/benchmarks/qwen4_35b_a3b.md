@@ -615,6 +615,73 @@ reference is 2e-7 to 6e-6. `TestGemmF16WideRoute` exercises the Go plan path and
 its rejections, and `TestQwen4DenseF16ShapeEligible` pins the shape table.
 Native CTest is 25/25.
 
+### Phase 3 Q8_0 hyper-connection fusion (2026-12-07)
+
+The Qwen4 checkpoint stores the hyper-connection tensors as Q8_0, so the BF16
+`usePrefillHCFusion` route never selected and each sublayer ran the split norm,
+injection, down, scale-SiLU, up, and read-mix. Two gfx1151 prefill kernels now
+fuse that chain, `HC_NORM_QUANT_Q8` and `HC_UP_READ_MIX_Q8` (ABI 25), selected
+for the fast prefill at 128 rows or more when the down and injection are Q8_0
+and the up is Q8_0 or Q6_K. `Options.DisablePrefillHCQ8`,
+`-disable-hc-q8`, and `YUUKA_QWEN4_DISABLE_HC_Q8=1` keep the split route for A/B.
+
+The down fusion reproduces the split norm's FP32 RMS reduction per stream and
+the standalone Q8_1 quantize's 32-value block arithmetic exactly, so the int8
+down digits and block scales are bit-equal to the split path; it also writes the
+injection gates and the per-stream scales and never materializes the FP32
+normalized matrix. The up fusion runs the Q8_0/Q6_K up projection and the
+read-mix in one wide WMMA tile that owns 32 hidden channels for all four streams
+of 128 tokens; the streams of a channel occupy adjacent columns of one 16-wide
+fragment, so two half-wave shuffles reduce them and one decoded weight tile
+serves the row block. This replaces the older `HC_UP_MIX_Q8` prototype, which
+measured 66.8 ms because it kept four accumulator sets.
+
+Attribution at 512 rows, fast route, `YUUKA_QWEN4_HC_DETAIL=1`:
+
+| Operator | Phase 2 split | Phase 3 fused |
+| --- | ---: | ---: |
+| HC norm + quantize + injection | 7.92 norm + ~2 quantize | 5.61 `hc_norm_quant_q8` |
+| HC down (int8 MMQ) | 10.68 | 10.68 |
+| HC up + read-mix | 11.49 up + 15.35 read-mix | 17.15 `hc_up_read_mix_q8` |
+| HC write-combine | 7.62 | 7.61 |
+| HC scale-SiLU | 0.52 | 0.49 |
+| HC elementwise total (`hc` class) | 32.45 | 14.43 |
+| HC path (elementwise + up + down) | 53.6 | 42.3 |
+
+The elementwise gate (32.7 -> <= 25) is met at 14.4 ms. The HC path gate
+(55 -> <= 40) is ~2.3 ms short; the remaining cost is the int8 down (10.68), the
+write-combine (7.61), and the up/mix's reconstruction and sigmoid epilogue
+(17.15 against 11.49 + 15.35 split). The event-sum device total falls from
+294.3 to 282.2 ms and the timed wall from 299.2 to 287.4 ms on the replay
+harness.
+
+Matched wall, `yuuka-compare` with chunk 512, 3 warmups and 5 repetitions,
+interleaved on/off/off/on/on/off on one process (medians; the second `off` run
+in each pair drifted upward with thermal state, so the two closest arms are
+quoted):
+
+| Prompt | Split HC (`-disable-hc-q8`) | Fused HC | Change |
+| ---: | ---: | ---: | ---: |
+| 512 | 291.0-291.4 | 275.4-277.2 | ~15 ms |
+| 2048 | 113.5-114.4 | 107.8-110.9 | ~6 ms |
+| 8192 | 4671-4734 | 4506-4606 | ~150 ms |
+
+Accuracy: the fast-route gate keeps top-10 10/10, identical 64-token greedy
+continuations, and 0.0000% teacher-forced PPL drift at 73 tokens; the cosine
+cells are 0.9897-0.9964, so the 0.999 criterion remains unmet exactly as
+recorded for Phases 1 and 2. `TestRealQwen4ExpGPUPrefill` keeps the same greedy
+tokens at every chunk from 1 to 1024 with a 3.3e-6 final-layer crop delta.
+Verification: native `hip_hc_correctness` checks that the fused norm/quantize
+digits and block scales are bit-equal to the split norm plus quantize at 64,
+128, 512, and 73 rows and that the fused up/read-mix matches the split WMMA
+projection plus read-mix at 128, 130, 512, and 128 rows of the 2560-wide
+checkpoint; Go, `-tags hip`, and `-race` suites pass; CTest is 25/25.
+
+Deferred: the write-combine plus norm fusion measured slower in the earlier
+BF16 experiment and stays split; the up/mix epilogue still reads the residual
+with a stream-strided pattern, and the int8 down keeps its 32-token tile. These
+are recorded rather than relaxed, and the HC path gate remains unmet.
+
 ### Prefill 512 rows, fast route
 
 `YUUKA_QWEN4_FAST_NUMERICS=1 YUUKA_QWEN4_PROFILE_PREFIX=0
@@ -681,8 +748,10 @@ diagnosis.
   weights, the F16 WMMA route for Q4_K/Q5_K/Q6_K/Q8_0 routed experts
   (`Options.DisableMoEPrefillF16` keeps int8 for A/B), int8 MMQ for IQ4_XS
   experts, the tiled FP32 router for whole 64-row blocks, the BF16
-  hyper-connection up/read-mix fusion, and the 8:1 sparse WMMA QSA kernel
-  beyond the selection budget.
+  hyper-connection up/read-mix fusion for BF16 checkpoints, the Q8_0
+  norm/inject/Q8_1 fusion and Q8_0/Q6_K up/read-mix fusion for the Q8_0
+  checkpoint (`Options.DisablePrefillHCQ8` keeps the split route for A/B), and
+  the 8:1 sparse WMMA QSA kernel beyond the selection budget.
 - **Tier-1 exact** keeps the 16-row arithmetic, the per-row FP32 router, the
   standalone Q8_0 HC inject projection, and the 512-output decode floor for its
   final row, so its last-row logits stay bitwise reproducible.
@@ -722,14 +791,17 @@ diagnosis.
   `hc_norm` 7.7 ms on the same 512-row cell, with or without the fused
   four-channel injection. The separate kernels keep their latency hiding, so
   the plan retains both operators.
-- **Fused Q8_0 hyper-connection up projection and mix.** Rejected. A new
-  `HC_UP_MIX_Q8` kernel computes 64 hidden channels x 64 tokens x four streams
-  per block and keeps the gates in registers. It is bitwise equal to the split
-  path on native product tests (64/73/512 rows) and leaves the fast-route
-  logits, greedy tokens and PPL unchanged, but it measures 66.8 ms at 512 rows
-  against `hc_up` 11.7 plus `hc_read_mix` 15.5 ms. Holding four stream gates in
-  one block multiplies the accumulator and costs occupancy; the split kernels
-  stay.
+- **Fused Q8_0 hyper-connection up projection and mix, four-accumulator form.**
+  Rejected, then superseded. The first `HC_UP_MIX_Q8` kernel computed 64 hidden
+  channels x 64 tokens x four streams per block and kept four accumulator sets
+  in registers. It was bitwise equal to the split path on native product tests
+  but measured 66.8 ms at 512 rows against `hc_up` 11.7 plus `hc_read_mix`
+  15.5 ms, because holding four stream gates in one block multiplied the
+  accumulator and cost occupancy. The shipped Phase 3 `HC_UP_READ_MIX_Q8` uses
+  one accumulator set: 32 hidden channels for all four streams of 128 tokens per
+  wide WMMA tile, with the four stream columns of a channel adjacent inside one
+  fragment and a two-shuffle reduction. It measures 17.15 ms at 512 rows and is
+  the current default.
 - **J=64 large bucket for gate/up.** Neutral. `YUUKA_MOE_DESC_LARGE_J64=2`
   moves the non-fused gate/up large bucket from J=32 to J=64; Q4_K gate/up
   measured 69.76 vs 69.73 ms and the expert total did not move. The descriptor
@@ -869,11 +941,15 @@ diagnosis.
 - The fast route does not meet the 0.999 prefill-logit cosine criterion; the
   top-10 and greedy criteria pass.
 - The Phase 2 wall targets are not met: 291.8 against 280 ms at 512 rows and
-  1140.4 against 1050 ms at 2048. The remaining Phase 2 work (router tiled
-  GEMM, shared-expert int8 pair, QSA norm/RoPE/KV-write fusion, GDN
+  1140.4 against 1050 ms at 2048. After the Phase 3 hyper-connection fusion the
+  measured 512 wall is 275-277 ms (within the 280 ms Phase 2 gate) and the 2048
+  wall is 1078-1111 ms. The remaining Phase 2 work (router tiled GEMM,
+  shared-expert int8 pair, QSA norm/RoPE/KV-write fusion, GDN
   convolution/side-stream overlap, and the F16 MoE reduce) is listed in
   Decisions and rejected routes; the measured alternatives that were tried are
-  recorded as rejected.
+  recorded as rejected. The Phase 3 hyper-connection path gate is also unmet:
+  about 42 ms against 40 ms, split between the int8 down, the write-combine, and
+  the up/mix epilogue.
 - The decode CPU-oracle gate needs `YUUKA_TEST_LLAMA_ROOT`. The gates in this
   record used the main `../llama.cpp` tree. `../strix-llama.cpp` `1bbb0aa` now
   loads this checkpoint and is measured in the strix section; the older strix

@@ -601,6 +601,7 @@ func BenchmarkRealQwen4GPUAttribution(b *testing.B) {
 	opts.PrefillExpertRoute = qwen4ExpertRouteEnv(b)
 	opts.DisableMoEPrefillF16 = os.Getenv("YUUKA_QWEN4_DISABLE_MOE_F16") == "1"
 	opts.DisablePrefillDenseF16 = os.Getenv("YUUKA_QWEN4_DISABLE_DENSE_F16") == "1"
+	opts.DisablePrefillHCQ8 = os.Getenv("YUUKA_QWEN4_DISABLE_HC_Q8") == "1"
 	opts.DisableMoETiles = os.Getenv("YUUKA_QWEN4_NO_MOE_TILES") == "1"
 	fmt.Printf("expert_route %s\n", opts.PrefillExpertRoute)
 	switch value := os.Getenv("YUUKA_QWEN4_PACKED_HC_DOWN"); value {
@@ -673,7 +674,7 @@ func BenchmarkRealQwen4GPUAttribution(b *testing.B) {
 		for i, op := range ops {
 			name := hip.OpName(op.Code)
 			switch {
-			case strings.HasPrefix(name, "hc_") && name != "hc_up_read_mix":
+			case strings.HasPrefix(name, "hc_") && !strings.HasPrefix(name, "hc_up_read_mix"):
 				if !hcDetail {
 					name = "hc"
 				}

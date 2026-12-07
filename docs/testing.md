@@ -164,7 +164,12 @@ consistency, final-layer cropping, and the first sparse eviction. The wide F16
 dense route is covered by the native `hip_gemm_f16_correctness` test and the Go
 `TestGemmF16WideRoute` plan test; `TestQwen4DenseF16ShapeEligible` pins its
 measured selection table, and `TestRealQwen4ExpGPUPrefillFastNumerics` remains
-the cosine/top-10/greedy/PPL gate for the fast route.
+the cosine/top-10/greedy/PPL gate for the fast route. The native
+`hip_hc_correctness` suite covers the Phase 3 Q8_0 hyper-connection fusions: the
+fused norm/inject/Q8_1 quantize must reproduce the split norm plus quantize's
+digits and block scales bit for bit at 64, 128, 512, and 73 rows, and the fused
+Q8_0 up/read-mix must match the split WMMA projection plus read-mix at 128, 130,
+512, and 128 rows of the 2560-wide checkpoint.
 
 ### 3.5 Serving tests
 
@@ -293,12 +298,14 @@ or background load without labeling the difference.
 The HIP comparison driver uses the automatic packed HC down selection for
 `qwen4exp` by default. Pass `-no-packed-hc-down` for the original-layout control
 or `-packed-hc-down` to require the packed route. Pass `-disable-dense-f16` to
-keep the int8/rocBLAS dense routes and `-no-pair-fusion` to keep the separate
-beta/alpha projections, so the qwen4exp Phase 2 routes can be compared on the
-same binary. The driver records model open time and resident packed bytes on
-stderr. For the GPU attribution
+keep the int8/rocBLAS dense routes, `-disable-hc-q8` to keep the split
+hyper-connection up projection and read-mix, and `-no-pair-fusion` to keep the
+separate beta/alpha projections, so the qwen4exp Phase 2 and Phase 3 routes can
+be compared on the same binary. The driver records model open time and resident
+packed bytes on stderr. For the GPU attribution
 benchmark, set `YUUKA_QWEN4_PACKED_HC_DOWN` to `0` for the control or `1` to
-require the packed route.
+require the packed route, and `YUUKA_QWEN4_DISABLE_HC_Q8=1` to keep the split
+hyper-connection route.
 
 #### Persistent `-serve` mode and AB/BA round interleaving
 

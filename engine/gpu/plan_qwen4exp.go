@@ -115,6 +115,9 @@ func (m *Qwen4Model) buildDecodePlan(s *Qwen4Session, trace bool) (_ *hip.Plan, 
 
 func (m *Qwen4Model) addQwen4HCMix(p *hip.Plan, a *qwen4Activations, prefix string, rows int64, residualOff uint64, inject bool, fuseInject bool) error {
 	c, width := m.config, m.width.hc
+	if m.usePrefillHCFusionQ8(prefix, rows) {
+		return m.addQwen4HCMixQ8(p, a, prefix, rows, residualOff, inject)
+	}
 	injectWeight := m.weights[prefix+"inject.weight"]
 	fuseInject = fuseInject && inject &&
 		(injectWeight.dtype == tensor.BF16 || injectWeight.dtype == tensor.Q8_0)

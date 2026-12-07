@@ -1,6 +1,7 @@
 #include "../common.cuh"
 
 #include <type_traits>
+#include "../quant.cuh"
 #include "../yuuka_kernels.h"
 
 namespace {
@@ -305,6 +306,140 @@ __global__ void norm_vec4_row(float4 * dst, uint2 * bf16, const float4 * src,
     }
 }
 
+// hc_norm_quant_q8_kernel fuses the Q8_0 prefill down projection's activation
+// preparation: it computes one RMS scale per (row,stream), writes the Q8_1
+// digits and block scales of the normalized row for the int8 GEMM, and
+// accumulates the four injection gates over the same normalized values. It
+// reproduces norm_vec4_row's scale reduction and quantize_q8_1_kernel's block
+// arithmetic exactly, so the int8 down output and the injection match the split
+// norm, quantize, and injection sequence. One CTA owns one row; the first pass
+// reduces the stream scales, the second pass quantizes 128-value chunks (eight
+// lanes per 32-value block) and folds the inject dot products.
+__global__ void hc_norm_quant_q8(float * inject_out, float * scales, int8_t * qs,
+                                 float2 * ds, const float * residual, const float * norm_w,
+                                 const uint8_t * inject_w, uint64_t hidden,
+                                 uint64_t streams, float eps) {
+    const uint64_t row = blockIdx.x;
+    const uint64_t width = hidden * streams;
+    const float * src = residual + row * width;
+    __shared__ float4 scratch[kStreamsPerRow][kNormThreads];
+    __shared__ float scale[kStreamsPerRow];
+    __shared__ float warp_inject[kThreads / kWave][4];
+    const unsigned s = threadIdx.x / kNormThreads;
+    const unsigned tid = threadIdx.x % kNormThreads;
+    const uint64_t w4 = hidden / 4;
+    float4 sq{};
+    for (uint64_t c = tid; c < w4; c += kNormThreads) {
+        const float4 v = reinterpret_cast<const float4 *>(src + s * hidden)[c];
+        sq.x = fmaf(v.x, v.x, sq.x);
+        sq.y = fmaf(v.y, v.y, sq.y);
+        sq.z = fmaf(v.z, v.z, sq.z);
+        sq.w = fmaf(v.w, v.w, sq.w);
+    }
+    scratch[s][tid] = sq;
+    __syncthreads();
+    if (tid < kWave) {
+        const float4 hi = scratch[s][tid + kWave];
+        sq.x += hi.x;
+        sq.y += hi.y;
+        sq.z += hi.z;
+        sq.w += hi.w;
+        #pragma unroll
+        for (int stride = kWave / 2; stride > 0; stride >>= 1) {
+            sq.x += __shfl_down(sq.x, stride);
+            sq.y += __shfl_down(sq.y, stride);
+            sq.z += __shfl_down(sq.z, stride);
+            sq.w += __shfl_down(sq.w, stride);
+        }
+        if (tid == 0) {
+            const float sum = (sq.x + sq.z) + (sq.y + sq.w);
+            scale[s] = rsqrtf(__fadd_rn(sum / float(hidden), eps));
+        }
+    }
+    __syncthreads();
+    const float norm_scale = scale[s];
+    if (tid == 0) {
+        scales[row * streams + s] = norm_scale;
+    }
+
+    const int warp = threadIdx.x / kWave;
+    const int lane = threadIdx.x % kWave;
+    const uint64_t warps_per_row = width / 128;
+    const uint64_t inject_row_bytes = (width / 32) * 34;
+    float inject[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    for (uint64_t chunk = static_cast<uint64_t>(warp); chunk < warps_per_row;
+         chunk += kThreads / kWave) {
+        const uint64_t col0 = chunk * 128 + lane * 4;
+        const unsigned st = static_cast<unsigned>(col0 / hidden);
+        const uint64_t c0 = col0 % hidden;
+        const float chunk_scale = scale[st];
+        const float * normed = src + st * hidden + c0;
+        const float * weight = norm_w + st * hidden + c0;
+        const float4 v = *reinterpret_cast<const float4 *>(normed);
+        const float4 w = *reinterpret_cast<const float4 *>(weight);
+        const float4 value = make_float4(v.x * chunk_scale * w.x, v.y * chunk_scale * w.y,
+                                         v.z * chunk_scale * w.z, v.w * chunk_scale * w.w);
+        const uint64_t block = col0 / 32;
+        const uint64_t within = col0 % 32;
+        #pragma unroll
+        for (int out = 0; out < 4; ++out) {
+            const uint8_t * isrc = inject_w + static_cast<uint64_t>(out) * inject_row_bytes +
+                                   block * 34;
+            const float iscale = load_f16_device(isrc);
+            uint32_t packed = 0;
+            __builtin_memcpy(&packed, isrc + 2 + within, 4);
+            const int8_t * digit = reinterpret_cast<const int8_t *>(&packed);
+            inject[out] = fmaf(value.x, iscale * float(digit[0]), inject[out]);
+            inject[out] = fmaf(value.y, iscale * float(digit[1]), inject[out]);
+            inject[out] = fmaf(value.z, iscale * float(digit[2]), inject[out]);
+            inject[out] = fmaf(value.w, iscale * float(digit[3]), inject[out]);
+        }
+
+        float amax = fmaxf(fmaxf(fabsf(value.x), fabsf(value.y)),
+                           fmaxf(fabsf(value.z), fabsf(value.w)));
+        #pragma unroll
+        for (int offset = 1; offset < 8; offset <<= 1) {
+            amax = fmaxf(amax, __shfl_xor_sync(0xffffffffffffffffull, amax, offset));
+        }
+        const float d = amax / 127.0f;
+        const float inv = amax > 0.0f ? 127.0f / amax : 0.0f;
+        const int q0 = static_cast<int>(fmaxf(-127.0f, fminf(127.0f, rintf(value.x * inv))));
+        const int q1 = static_cast<int>(fmaxf(-127.0f, fminf(127.0f, rintf(value.y * inv))));
+        const int q2 = static_cast<int>(fmaxf(-127.0f, fminf(127.0f, rintf(value.z * inv))));
+        const int q3 = static_cast<int>(fmaxf(-127.0f, fminf(127.0f, rintf(value.w * inv))));
+        *reinterpret_cast<int32_t *>(qs + row * width + col0) = pack4_i8(q0, q1, q2, q3);
+        float sum = static_cast<float>(q0 + q1 + q2 + q3);
+        #pragma unroll
+        for (int offset = 1; offset < 8; offset <<= 1) {
+            sum += __shfl_xor_sync(0xffffffffffffffffull, sum, offset);
+        }
+        if ((lane & 7) == 0) {
+            ds[row * (width / 32) + col0 / 32] = make_float2(d, d * sum);
+        }
+    }
+
+    #pragma unroll
+    for (int out = 0; out < 4; ++out) {
+        float value = inject[out];
+        #pragma unroll
+        for (int stride = kWave / 2; stride > 0; stride >>= 1) {
+            value += __shfl_down(value, stride);
+        }
+        if (lane == 0) {
+            warp_inject[warp][out] = value;
+        }
+    }
+    __syncthreads();
+    if (threadIdx.x < 4) {
+        float total = 0.0f;
+        #pragma unroll
+        for (unsigned source = 0; source < kThreads / kWave; ++source) {
+            total += warp_inject[source][threadIdx.x];
+        }
+        inject_out[row * streams + threadIdx.x] = total;
+    }
+}
+
 __global__ void scale_silu_vec4(float4 * x, uint64_t elements, float scale) {
     for (uint64_t i = uint64_t(blockIdx.x) * blockDim.x + threadIdx.x;
          i < elements; i += uint64_t(gridDim.x) * blockDim.x) {
@@ -578,6 +713,27 @@ hipError_t launch_hc_write_norm(float * residual, const float * sub_out, const f
                                            stream, bf16, nullptr, nullptr, scales);
         if (status != hipSuccess) return status;
     }
+    return hipGetLastError();
+}
+
+hipError_t launch_hc_norm_quant_q8(float * inject_out, float * scales, void * qs, void * ds,
+                                   const float * residual, const float * norm_w,
+                                   const void * inject_w, uint64_t hidden, uint64_t streams,
+                                   uint64_t rows, float eps, hipStream_t stream) {
+    if (inject_out == nullptr || scales == nullptr || qs == nullptr || ds == nullptr ||
+        residual == nullptr || norm_w == nullptr || inject_w == nullptr ||
+        streams != kStreamsPerRow || hidden == 0 || hidden % 4 != 0 || rows == 0 ||
+        rows > UINT32_MAX || (hidden * streams) % 128 != 0 ||
+        !aligned16(residual) || !aligned16(norm_w) ||
+        reinterpret_cast<uintptr_t>(scales) % alignof(float) != 0 ||
+        reinterpret_cast<uintptr_t>(inject_out) % alignof(float) != 0 ||
+        reinterpret_cast<uintptr_t>(qs) % alignof(int32_t) != 0 ||
+        reinterpret_cast<uintptr_t>(ds) % alignof(float2) != 0) {
+        return hipErrorInvalidValue;
+    }
+    hc_norm_quant_q8<<<static_cast<unsigned>(rows), kThreads, 0, stream>>>(
+        inject_out, scales, static_cast<int8_t *>(qs), static_cast<float2 *>(ds),
+        residual, norm_w, static_cast<const uint8_t *>(inject_w), hidden, streams, eps);
     return hipGetLastError();
 }
 

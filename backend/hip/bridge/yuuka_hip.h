@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define YUUKA_HIP_ABI_VERSION 24
+#define YUUKA_HIP_ABI_VERSION 25
 
 /* Output activation for gated RMSNorm and recurrent operators. */
 #define YUUKA_GATE_SILU 0u
@@ -181,7 +181,9 @@ typedef enum yuuka_op_code {
     YUUKA_OP_MOE_DOWN_GROUPED_WS = 69,
     YUUKA_OP_ARGMAX = 70,
     YUUKA_OP_MOE_GATE_UP_F16 = 71,
-    YUUKA_OP_MOE_DOWN_F16 = 72
+    YUUKA_OP_MOE_DOWN_F16 = 72,
+    YUUKA_OP_HC_UP_READ_MIX_Q8 = 73,
+    YUUKA_OP_HC_NORM_QUANT_Q8 = 74
 } yuuka_op_code;
 
 #define YUUKA_OP_FLAG_TAIL 0x1u
@@ -350,6 +352,26 @@ static inline int yuuka_moe_tiles_compute_layout(uint64_t rows, uint64_t experts
  * from the standalone injection projection, so plans that consume it are
  * checked against that projection with an explicit tolerance.
  * Other output/input overlaps are invalid.
+ *
+ * HC_UP_READ_MIX_Q8: prefill-only fused Q8_0/Q6_K up projection and read-mix.
+ *   n={rank,hidden,streams,rows}, u[0]=weight dtype. buf0 FP32 out
+ *   [rows,hidden], buf1 FP32 low-rank input [rows,rank], buf2 packed weights
+ *   [streams*hidden,rank], buf3 FP32 residual [rows,streams,hidden], buf4 FP32
+ *   per-(row,stream) norms scales [rows,streams], buf5 FP32 stream norm weights
+ *   [streams,hidden]. The kernel reconstructs each lane's normalized value from
+ *   the residual, the scale, and the norm weight, so no FP32 normalized matrix
+ *   is required. It requires streams==4, rank divisible by 64, hidden divisible
+ *   by 32, and rows>=128; otherwise the kernel fails and the caller keeps the
+ *   split up projection and HC_READ_MIX.
+ *
+ * HC_NORM_QUANT_Q8: prefill-only fused norm + inject + Q8_1 quantize for the
+ *   int8 down projection. n={hidden,streams,rows}, f[0]=eps. buf0 FP32 residual
+ *   [rows,streams,hidden], buf1 FP32 norm weights [streams,hidden], buf2 Q8_0
+ *   injection weights [streams,streams*hidden], buf3 FP32 injection output
+ *   [rows,streams], buf4 FP32 per-(row,stream) scales [rows,streams], buf5 int8
+ *   Q8_1 digits [rows,streams*hidden], buf6 float2 Q8_1 block scales
+ *   [rows,streams*hidden/32]. It matches the split norm + quantize + inject
+ *   arithmetic and lets the planner drop the FP32 normalized matrix.
  */
 /* Int8 decode matvec: out[n_out] = W[n_out, n_in] * x. buf[0] holds the packed
  * weights, buf[3] the FP32 output, n[0] = n_in, n[1] = n_out, u[0] = dtype.
