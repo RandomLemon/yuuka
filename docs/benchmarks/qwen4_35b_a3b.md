@@ -874,6 +874,11 @@ The 2048-row target is 53 ms short. The remaining levers are the deferred Phase
 2 F16 MoE down output/reduce and a dense 8-head QSA tile; neither is implemented
 here. The 8192 target is met by the larger chunk alone: 4229.5 against 5200.
 
+The fast numerics gate at the raised cap keeps 10/10 top-10 and identical
+64-token greedy continuations at every cell and 0.0000% teacher-forced PPL
+drift. The cosine cells are 0.9888-0.9965, so the 0.999 criterion remains
+unmet and the test exits nonzero on it, as recorded since Phase 1.
+
 ### Prefill 512 rows, fast route
 
 `YUUKA_QWEN4_FAST_NUMERICS=1 YUUKA_QWEN4_PROFILE_PREFIX=0
