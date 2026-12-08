@@ -35,6 +35,7 @@ type config struct {
 	denseTile, denseThreads                       int
 	noPairFusion                                  bool
 	disableReduceCombine, moeOutF16, qsaSingleRow bool
+	disableSSMConv                                bool
 	graph, decodeGreedy, decodeOnce               bool
 	serve                                         bool
 }
@@ -71,6 +72,7 @@ func main() {
 	flag.BoolVar(&cfg.disableReduceCombine, "disable-reduce-combine", false, "keep the qwen4exp routed-expert reduce, residual update, and next-mixer norm/quantize as three passes")
 	flag.BoolVar(&cfg.moeOutF16, "moe-out-f16", false, "write the qwen4exp routed-expert down rows as F16 for the fused reduce")
 	flag.BoolVar(&cfg.qsaSingleRow, "qsa-single-row", false, "keep the single-row sparse QSA tile instead of the four-query packed tile")
+	flag.BoolVar(&cfg.disableSSMConv, "disable-ssm-conv", false, "keep the standalone four-tap convolution instead of fusing it into the wide F16 input projection")
 	flag.Parse()
 	if err := run(cfg); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -157,6 +159,7 @@ func run(cfg config) (runErr error) {
 		DisablePrefillReduceCombine: cfg.disableReduceCombine,
 		PrefillMoEOutF16:            cfg.moeOutF16,
 		DisableQSAPacked:            cfg.qsaSingleRow,
+		DisablePrefillSSMConv:       cfg.disableSSMConv,
 	}
 	sessionOpts := gpu.SessionOptions{Capacity: capacity, EnableGraph: cfg.graph, GraphMinSteps: 1}
 	var alloc *memory.Allocator

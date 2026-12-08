@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define YUUKA_HIP_ABI_VERSION 30
+#define YUUKA_HIP_ABI_VERSION 31
 
 /* Output activation for gated RMSNorm and recurrent operators. */
 #define YUUKA_GATE_SILU 0u
@@ -235,6 +235,21 @@ typedef enum yuuka_op_code {
  * the four-query packed tile. A/B measurement only; no production session
  * sets it. */
 #define YUUKA_OP_FLAG_QSA_SINGLE_ROW 0x10000u
+/* GEMM path F16_128 fuses the gated delta-net four-tap depthwise convolution
+ * into the epilogue. buf[3] receives the raw rows of each 32-token tile's first
+ * and last three tokens, buf[4] holds n[1]*4 FP32 taps in [channel][tap]
+ * order, and buf[2] receives the convolved rows. The convolution arithmetic is
+ * the standalone kernel's, so the fused and split routes are bit-identical.
+ * Requires F16_ACT, the 256-channel/512-thread tile, n[1]%4 == 0, and 16-byte
+ * aligned buf[2]/buf[3]/buf[4] offsets. */
+#define YUUKA_OP_FLAG_SSM_CONV 0x20000u
+/* RECURRENT_CHUNK reads buf[2] as the fused projection's output: every row is
+ * already convolved and gated except the first three of each 32-token tile,
+ * which stay raw for the boundary pass. The op skips the standalone
+ * convolution, patches those tiles from buf[2] and buf[0], then updates the
+ * carry state from the raw rows and runs the recurrence. buf[2] and buf[11]
+ * must be 16-byte aligned and u[0] must be 4. */
+#define YUUKA_OP_FLAG_SSM_CONV_APPLIED 0x40000u
 
 /* Pre-built MoE work-tile descriptor and deterministic 16-byte-aligned table
  * layout produced by MOE_ROUTE (when buf[8] is non-null) and consumed by
@@ -333,7 +348,10 @@ static inline int yuuka_moe_tiles_compute_layout(uint64_t rows, uint64_t experts
  * tile); u[3] overrides the wave layout (0 selects the measured 512-thread
  * form, 256 the 256-thread transpose form, and 512 the 512-thread form
  * explicitly). With YUUKA_OP_FLAG_F16_ACT the activation operand buf1 is the
- * F16 copy of n[2] * n[0] halves instead of FP32. */
+ * F16 copy of n[2] * n[0] halves instead of FP32. With
+ * YUUKA_OP_FLAG_SSM_CONV the epilogue fuses the four-tap depthwise
+ * convolution: buf2 is the convolved output, buf3 the raw boundary rows, and
+ * buf4 the FP32 taps; u[2] must be 0 or 256 and u[3] 0 or 512. */
 #define YUUKA_GEMM_PATH_F16_128 5u
 
 #define YUUKA_MOE_GATE_UP_MMQ_SPLIT 0u
@@ -640,7 +658,11 @@ YUUKA_API yuuka_status yuuka_gemv_batch(yuuka_stream * stream, yuuka_buffer * ou
  *                        FP32 Q[rows,groups,128], K[rows,groups,128],
  *                        decay[rows,heads], beta[rows,heads] (state=128);
  *                        n={rows,groups,heads,state,conv_dim,inner};
- *                        u[0]=conv kernel; f[0]=eps; f[1]=q scale
+ *                        u[0]=conv kernel; f[0]=eps; f[1]=q scale. With
+ *                        YUUKA_OP_FLAG_SSM_CONV_APPLIED, buf2 holds the fused
+ *                        projection's raw boundary rows and buf11 its convolved
+ *                        rows; the op patches the first three rows of each
+ *                        32-token tile instead of running the convolution.
  *   EMBEDDING_BATCH:     buf0 weight table, buf1 out, buf2 int32 tokens;
  *                        n={cols,rows,row_bytes,vocab}; u[0]=dtype
  *   CAST_F16:            buf0 FP32 src, buf1 FP16 dst; n[0]=elements

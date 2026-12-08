@@ -86,7 +86,7 @@ Commands use `$M35` and `$L` as defined in Reproduction.
 
 | Gate | Command | Result |
 | --- | --- | --- |
-| Native kernels | `ctest --test-dir build --output-on-failure` | 27/27 pass, including QSA, typed selected MoE, MMQ, F16 experts, the expert and dense tile-invariance tests, the wide F16 dense tile, LM-head, the fused reduce/combine, and plan validation |
+| Native kernels | `ctest --test-dir build --output-on-failure` | 28/28 pass, including QSA, typed selected MoE, MMQ, F16 experts, the expert and dense tile-invariance tests, the wide F16 dense tile, the fused SSM convolution, LM-head, the fused reduce/combine, and plan validation |
 | Go | `go build ./... && go vet ./... && go test ./... && go test -race ./... && go test -tags hip ./...` | pass |
 | Real decode | `YUUKA_TEST_LLAMA_ROOT=$L YUUKA_TEST_QWEN4_MODEL=$M35 go test -tags hip ./engine/gpu -run '^TestRealQwen4ExpGPUDecode$' -v` | 16/16 CPU-oracle greedy tokens; max logit abs 1.06e-4; logit relative RMS 1.20e-5; graph replay bitwise equal to direct decode; peak VmHWM 22.63 GiB |
 | Real prefill | `YUUKA_TEST_QWEN4_MODEL=$M35 go test -tags hip ./engine/gpu -run '^TestRealQwen4ExpGPUPrefill$' -v` | pass at 79/1055/2060 prompt tokens and chunks 1/17/128/256/512/1024/2048; greedy tokens identical |
@@ -95,7 +95,8 @@ Commands use `$M35` and `$L` as defined in Reproduction.
 | Typed selected MoE | `build/yuuka_hip_moe_mmq_test` | bitwise equal to the generic selected route for Q4_K, Q5_K, and Q6_K at the qwen4exp decode shape |
 | Sparse QSA 8:1 | `build/yuuka_hip_qsa_sparse_f16_test` | pass; the 16:2 group at 64 rows with a 32-block budget matches the host reference, and the four-query packed tile matches the single-row tile within 7.45e-9 on a dense window at 1/64/65 rows and within 2.93e-6 on a truncated selection |
 | Fused reduce/combine | `build/yuuka_hip_hc_test` | the fused op is byte-identical to the reduce + write-combine + norm/quant sequence at 1/7/64/129/512 rows, row offsets 0/7/512/1024, F16 expert rows, and a BF16 shared gate |
-| Fast-route numerics | `YUUKA_TEST_QWEN4_MODEL=$M35 YUUKA_TEST_QWEN4_FAST_NUMERICS=1 go test -tags hip ./engine/gpu -run '^TestRealQwen4ExpGPUPrefillFastNumerics$'` | 0.9891-0.9969 cosine; top-10 10/10, greedy equal, and PPL 0.0000% pass; the 0.999 criterion is unmet |
+| Fused SSM convolution | `build/yuuka_hip_ssm_conv_f16_test` | the fused projection plus convolved recurrent chunk is byte-identical to the split projection plus standalone convolution at 128/129/161/512 rows over two chunks, including the raw tile-boundary rows and both carry states |
+| Fast-route numerics | `YUUKA_TEST_QWEN4_MODEL=$M35 YUUKA_TEST_QWEN4_FAST_NUMERICS=1 go test -tags hip ./engine/gpu -run '^TestRealQwen4ExpGPUPrefillFastNumerics$'` | 0.9884-0.9971 cosine across the fused and split arms (repeated runs differ by ~0.002 through the atomic expert compaction); top-10 10/10, greedy equal, and PPL 0.0000% pass; the 0.999 criterion is unmet |
 
 The fast-route gate records 0.9891-0.9969 cosine on plans of 128 or more rows
 (1.000000 at 73, below the fast row floor), a common top-10 on every cell,
@@ -1110,6 +1111,96 @@ Measured and rejected while selecting the schedule:
 - *Mask resolution per four softmax lanes (`kPerLane == ratio`)*: the 16-lane
   softmax keeps the single-row butterfly and resolves each key's membership bit
   from its LDS entry instead.
+
+### Phase 7 Phase 6 fused SSM convolution (2026-12-08)
+
+The gated delta-net four-tap depthwise convolution now runs in the epilogue of
+the wide F16 input projection (`attn_qkv`, 2048 -> 8192, Q8_0). The production
+256-channel by 128-token/512-thread tile keeps its K loop and FP32
+accumulators; after the last stage it stages each 32-token window of the full
+256-channel row block through the stage LDS, convolves tokens 3..31 from the
+window, and writes the convolved rows to the projection output. The first three
+rows of every window and the chunk's last three stay raw in the second output.
+The recurrent op's applied form patches those rows from the raw span and the
+previous chunk's carry state, then updates the state from the raw rows. Every
+route calls the shared `ssm_conv4_value`, so the fused output is bit-identical
+to the split projection plus convolution. The fused kernel keeps the production
+tile's 159 VGPRs, zero scratch, and 49,152 B of LDS (one CTA per CU); the
+boundary pass uses 66 VGPRs and no LDS. `Options.DisablePrefillSSMConv`,
+`-disable-ssm-conv`, and `YUUKA_QWEN4_DISABLE_SSM_CONV=1` keep the split route;
+the fused form requires the 256-channel/512-thread tile, so the channel-tile and
+thread-layout measurement overrides also fall back to it.
+
+**Event-instrumented A/B** (fast numerics, prefix 0, one run per arm; the event
+sums are not additive with the wall):
+
+| Rows | Class | Split ms | Fused ms | Delta |
+| ---: | --- | ---: | ---: | ---: |
+| 2048 | `recurrent_chunk` | 99.63 | 85.59 | -14.04 |
+| 2048 | `dense_gemm` | 286.50 | 289.24 | +2.74 |
+| 2048 | `attn_qkv` | 68.35 | 72.81 | +4.46 |
+| 2048 | event sum | 924.01 | 910.33 | -13.67 |
+| 512 | `recurrent_chunk` | 23.31 | 20.15 | -3.16 |
+| 512 | `dense_gemm` | 84.70 | 86.73 | +2.03 |
+| 512 | `attn_qkv` | 19.89 | 21.54 | +1.65 |
+| 512 | event sum | 260.99 | 260.37 | -0.61 |
+
+The fused route removes 14.04 ms from the recurrent class at 2048 rows
+(the standalone convolution minus the boundary pass) and 3.16 ms at 512 rows.
+Most of it reappears in `attn_qkv` (+4.46 and +1.65 ms); the net event sum is
+13.67 ms lower at 2048 rows and 0.61 ms lower at 512.
+
+**Wall A/B** (`yuuka-compare`, 3 warmups and 5 repetitions, interleaved
+A/B/BA, median of medians, one process on the GPU; the sampled clock was
+2,432-2,746 MHz and the peak package power 119.8 W):
+
+| Prompt | Chunk | Fused ms | Split ms | Delta |
+| ---: | ---: | ---: | ---: | ---: |
+| 128 | 512 | 116.1 | 116.9 | -0.8 |
+| 512 | 512 | 253.4 | 255.3 | -1.9 |
+| 2048 | 2048 | 928.2 | 947.0 | -18.8 |
+| 8192 | 2048 | 3948 | 4001 | -53 |
+
+Top-1 matches at every cell (5388 at 128/512/2048 and 13477 at 8192). The short
+cells carry one or four chunks, so the per-chunk saving is below their run
+spread; the 2048 and 8192 cells reduce by about the convolution's class time.
+
+Acceptance against the plan:
+
+| Gate | Target | Measured | Result |
+| --- | ---: | ---: | --- |
+| GDN class @2048 | <= 95 ms | 85.59 ms | met |
+| GDN class @512 | <= 19 ms | 20.15 ms | missed by 1.15 ms; 13.6% below the same-tree 23.31 ms split arm |
+| Fused vs split convolution | bit-identical | byte-identical at 128/129/161/512 rows over two chunks | met |
+| Greedy tokens | identical | identical at every real-prefill gate cell | met |
+
+The 512-row target is 0.858 of the plan's recorded 22.14 ms baseline; on this
+tree the split arm measures 23.31 ms and the fused arm 0.864 of it. The
+absolute miss is the boundary pass over 3/32 of the convolution rows on that
+higher baseline, not a regression against the target ratio.
+
+Verification on this tree: `ctest` 28/28; `go build`, `go vet`, `go test`,
+`go test -race`, and `go test -tags hip` pass; real decode returns 16/16 exact
+tokens with bitwise graph replay; real prefill keeps identical greedy tokens at
+79/1055/2060 and chunks 1-2048; the fast-numerics gate keeps top-10 10/10,
+identical 64-token greedy continuations, and 0.0000% teacher-forced PPL drift.
+The fused and split fast-numerics runs span 0.9884-0.9971 and 0.9892-0.9970
+cosine, and repeated runs of either arm differ by up to about 0.002 because the
+expert compaction's slot order is atomic; cross-process cosine cells are
+therefore not comparable, and the operator-level
+`hip_ssm_conv_f16_exact` comparison is the bit-identity gate. The 0.999 cosine
+criterion stays recorded as unmet.
+
+Measured and rejected while selecting the form:
+
+- *A wave-private 32-token window on the 256-thread transpose tile.* The Phase 3
+  tile already measured 12% slower (`attn_qkv` 82.20 against 68.04 ms) and is
+  256 VGPRs with spills, so the convolution uses the production 512-thread
+  tile's shared window instead.
+- *The 19 ms 512-row class gate.* The standalone convolution is 4.4 ms at 512
+  rows (Phase 4 decomposition) and the fused class reduction is 3.16 ms, so the
+  boundary pass accounts for about 1.2 ms and the reachable class is 20.15 ms on
+  this tree. Recorded, not relaxed.
 
 ### Phase 2 wide F16 dense route and paired beta/alpha (2026-12-07)
 

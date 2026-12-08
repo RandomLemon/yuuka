@@ -205,6 +205,11 @@ if(YUUKA_ENABLE_HIP)
             COMMAND yuuka_hip_gemm_f16_tile_invariance_test)
         set_tests_properties(hip_gemm_f16_tile_invariance PROPERTIES SKIP_RETURN_CODE 77)
 
+        add_executable(yuuka_hip_ssm_conv_f16_test tests/hip/ssm_conv_f16_test.cpp)
+        target_link_libraries(yuuka_hip_ssm_conv_f16_test PRIVATE yuuka_hip)
+        add_test(NAME hip_ssm_conv_f16_exact COMMAND yuuka_hip_ssm_conv_f16_test)
+        set_tests_properties(hip_ssm_conv_f16_exact PROPERTIES SKIP_RETURN_CODE 77)
+
         add_executable(yuuka_hip_prefill_test tests/hip/prefill_test.cpp)
         target_link_libraries(yuuka_hip_prefill_test PRIVATE yuuka_hip)
         if(CMAKE_HIP_ARCHITECTURES STREQUAL "gfx1151")

@@ -225,6 +225,12 @@ type Options struct {
 	// fragments by two token waves), 512 keeps it, and 256 selects the
 	// 256-thread transpose form. Measurement only.
 	PrefillDenseThreads int
+	// DisablePrefillSSMConv keeps the standalone four-tap convolution before
+	// the gated delta-net recurrence instead of fusing it into the wide F16
+	// input projection's epilogue. It exists so the two routes can be compared
+	// on identical plan inputs; the fused route is the measured default on
+	// gfx1151 at 128 rows or more.
+	DisablePrefillSSMConv bool
 	// DisablePrefillHCQ8 keeps the split hyper-connection up projection and
 	// read-mix on plans where the fused Q8_0 up/read-mix kernel would otherwise
 	// be selected. It exists so the two routes can be compared on identical

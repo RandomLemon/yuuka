@@ -18,6 +18,18 @@ type qwen4Projection struct {
 	name  string
 	out   *hip.Buffer
 	width int64
+	// ssmConv, when non-nil, fuses the gated delta-net four-tap depthwise
+	// convolution into this projection's wide F16 epilogue. The projection
+	// then writes the convolved rows to out and the raw tile-boundary rows to
+	// ssmConv.raw.
+	ssmConv *qwen4SSMConv
+}
+
+// qwen4SSMConv carries the extra operands of the fused SSM convolution
+// projection.
+type qwen4SSMConv struct {
+	raw     *hip.Buffer // raw rows of every 32-token tile boundary [rows,width]
+	weights *hip.Buffer // FP32 taps [width,4] in [channel][tap] order
 }
 
 // fastPrefill reports whether one prefill plan of rows rows takes the fast
@@ -194,6 +206,9 @@ func (m *Qwen4Model) addQwen4ProjectionsQ8(p *hip.Plan, x *hip.Buffer, off uint6
 		w := m.weights[proj.name]
 		nOut := proj.width
 		path := m.selectQwen4PrefillPath(w.dtype, rows, nIn, nOut)
+		if proj.ssmConv != nil && path != hip.PrefillF16 {
+			return fmt.Errorf("gpu: qwen4exp prefill projection %q: the fused SSM convolution needs the wide F16 route", proj.name)
+		}
 		var err error
 		switch path {
 		case hip.PrefillStreaming:
@@ -219,8 +234,13 @@ func (m *Qwen4Model) addQwen4ProjectionsQ8(p *hip.Plan, x *hip.Buffer, off uint6
 				f16Ready = true
 				castDType = 0
 			}
-			err = p.AddGemmF16ActAt(w.buf, 0, pf.xF16, 0, proj.out, 0, nIn, nOut, rows, w.dtype,
-				m.qwen4DenseChannelTile(), m.qwen4DenseThreads())
+			if proj.ssmConv != nil {
+				err = p.AddGemmF16ActSSMConvAt(w.buf, 0, pf.xF16, 0, proj.out, 0,
+					proj.ssmConv.raw, 0, proj.ssmConv.weights, 0, nIn, nOut, rows, w.dtype)
+			} else {
+				err = p.AddGemmF16ActAt(w.buf, 0, pf.xF16, 0, proj.out, 0, nIn, nOut, rows, w.dtype,
+					m.qwen4DenseChannelTile(), m.qwen4DenseThreads())
+			}
 		case hip.PrefillBLAS:
 			if castDType != w.dtype {
 				if w.dtype == tensor.BF16 {
@@ -836,7 +856,7 @@ func (m *Qwen4Model) addPrefillHCMix(p *hip.Plan, prefix string, rows int64,
 	// Injection gates keep FP32 activations unless the norm kernel fused them.
 	if !injectReady {
 		if err := m.addQwen4Projections(p, pf.hcNorm, 0, width, rows, false,
-			qwen4Projection{prefix + "inject.weight", pf.hcInject, c.HCCount}); err != nil {
+			qwen4Projection{name: prefix + "inject.weight", out: pf.hcInject, width: c.HCCount}); err != nil {
 			return nil, err
 		}
 		inject = pf.hcInject
@@ -967,6 +987,31 @@ func (m *Qwen4Model) addQwen4PrefillFFN(p *hip.Plan, layer int, prefix string, r
 		c.HiddenSize, c.HCCount, rows)
 }
 
+// qwen4PrefillSSMConvEligible reports whether one layer's gated delta-net input
+// projection may fuse the four-tap depthwise convolution into its wide F16
+// epilogue. The fused form is the production 256-channel, 512-thread tile with
+// the F16 activation copy, so it needs the measured dense shape table's
+// PrefillF16 route, the prepared 128-state recurrence, and a four-tap kernel.
+// Options.DisablePrefillSSMConv and the channel-tile or thread-layout
+// measurement overrides keep the split projection and convolution.
+func (m *Qwen4Model) qwen4PrefillSSMConvEligible(rows int64, dtype tensor.DType, nIn, nOut int64) bool {
+	c := m.config
+	if m.opts.DisablePrefillSSMConv || !m.fastPrefill(rows) || rows < 128 {
+		return false
+	}
+	if c.SSMStateSize != 128 || c.SSMConvKernel != 4 || m.opts.LegacyDeltaNet {
+		return false
+	}
+	if nIn%64 != 0 || nOut%256 != 0 {
+		return false
+	}
+	if m.qwen4DenseChannelTile() == 128 || m.qwen4DenseThreads() == 256 {
+		return false
+	}
+	return m.qwen4DenseF16Available() &&
+		m.selectQwen4PrefillPath(dtype, rows, nIn, nOut) == hip.PrefillF16
+}
+
 func (m *Qwen4Model) addQwen4PrefillGDN(p *hip.Plan, s *Qwen4Session, layer int, prefix string, rows int64) error {
 	pf, c, w := &m.prefill, m.config, m.width
 	weight := func(name string) *hip.Buffer { return m.weights[prefix+name].buf }
@@ -978,14 +1023,24 @@ func (m *Qwen4Model) addQwen4PrefillGDN(p *hip.Plan, s *Qwen4Session, layer int,
 	pair := m.fastPrefill(rows) && !m.opts.NoPairFusion && rows >= 128 && arch == "gfx1151" &&
 		betaW.dtype == tensor.Q8_0 && alphaW.dtype == tensor.Q8_0 &&
 		c.HiddenSize%128 == 0 && c.SSMTimeStepRank%16 == 0
+	qkvProj := qwen4Projection{name: prefix + "attn_qkv.weight", out: pf.qkv, width: w.conv}
+	var fusedConv bool
+	if m.qwen4PrefillSSMConvEligible(rows, m.weights[prefix+"attn_qkv.weight"].dtype, c.HiddenSize, w.conv) {
+		// The fused epilogue writes the convolved rows to pf.conv and leaves the
+		// raw rows of every 32-token tile boundary in pf.qkv for the boundary
+		// pass and the carry state.
+		fusedConv = true
+		qkvProj.out = pf.conv
+		qkvProj.ssmConv = &qwen4SSMConv{raw: pf.qkv, weights: weight("ssm_conv1d.weight")}
+	}
 	projections := []qwen4Projection{
-		{prefix + "attn_qkv.weight", pf.qkv, w.conv},
-		{prefix + "attn_gate.weight", pf.z, c.SSMInnerSize},
+		qkvProj,
+		{name: prefix + "attn_gate.weight", out: pf.z, width: c.SSMInnerSize},
 	}
 	if !pair {
 		projections = append(projections,
-			qwen4Projection{prefix + "ssm_beta.weight", pf.beta, c.SSMTimeStepRank},
-			qwen4Projection{prefix + "ssm_alpha.weight", pf.alpha, c.SSMTimeStepRank})
+			qwen4Projection{name: prefix + "ssm_beta.weight", out: pf.beta, width: c.SSMTimeStepRank},
+			qwen4Projection{name: prefix + "ssm_alpha.weight", out: pf.alpha, width: c.SSMTimeStepRank})
 	}
 	if err := m.addQwen4Projections(p, pf.subIn, 0, c.HiddenSize, rows, false, projections...); err != nil {
 		return err
@@ -1010,11 +1065,12 @@ func (m *Qwen4Model) addQwen4PrefillGDN(p *hip.Plan, s *Qwen4Session, layer int,
 		Rows: rows, Groups: c.SSMGroupCount, Heads: c.SSMTimeStepRank, StateSize: c.SSMStateSize,
 		ConvDim: w.conv, Inner: c.SSMInnerSize, Kernel: c.SSMConvKernel,
 		Eps: float32(c.RMSNormEps), QScale: float32(1 / math.Sqrt(float64(c.SSMStateSize))),
+		ConvApplied: fusedConv,
 	}, hip.GateSigmoid); err != nil {
 		return err
 	}
 	return m.addQwen4Projections(p, pf.gdnNorm, 0, c.SSMInnerSize, rows, false,
-		qwen4Projection{prefix + "ssm_out.weight", pf.subOut, c.HiddenSize})
+		qwen4Projection{name: prefix + "ssm_out.weight", out: pf.subOut, width: c.HiddenSize})
 }
 
 func (m *Qwen4Model) addQwen4PrefillQSAKeys(p *hip.Plan, s *Qwen4Session, layer int, prefix string, ratio, rows int64) error {
@@ -1027,11 +1083,11 @@ func (m *Qwen4Model) addQwen4PrefillQSAKeys(p *hip.Plan, s *Qwen4Session, layer 
 	dim, idxDim, rot := c.HeadDim, c.IndexerHeadDim, c.RoPEDim
 	eps, base := float32(c.RMSNormEps), float32(c.RoPEFreqBase)
 	keys := []qwen4Projection{
-		{prefix + "attn_k.weight", pf.k, w.kv},
-		{prefix + "attn_v.weight", pf.v, w.kv},
-		{prefix + "indexer.k_proj.weight", pf.idxK, idxDim},
-		{prefix + "attn_q.weight", pf.q, 2 * w.query},
-		{prefix + "indexer.q_proj.weight", pf.idxQ, w.indexer},
+		{name: prefix + "attn_k.weight", out: pf.k, width: w.kv},
+		{name: prefix + "attn_v.weight", out: pf.v, width: w.kv},
+		{name: prefix + "indexer.k_proj.weight", out: pf.idxK, width: idxDim},
+		{name: prefix + "attn_q.weight", out: pf.q, width: 2 * w.query},
+		{name: prefix + "indexer.q_proj.weight", out: pf.idxQ, width: w.indexer},
 	}
 	return errors.Join(
 		m.addQwen4Projections(p, pf.subIn, 0, c.HiddenSize, rows, false, keys...),
@@ -1086,7 +1142,7 @@ func (m *Qwen4Model) addQwen4PrefillQSAQueries(p *hip.Plan, s *Qwen4Session, lay
 			SingleRow: m.opts.DisableQSAPacked,
 		}),
 		m.addQwen4Projections(p, pf.attn, 0, w.query, rows, false,
-			qwen4Projection{prefix + "attn_output.weight", pf.subOut, c.HiddenSize}),
+			qwen4Projection{name: prefix + "attn_output.weight", out: pf.subOut, width: c.HiddenSize}),
 		copySelection(),
 	)
 }
@@ -1281,8 +1337,8 @@ func (m *Qwen4Model) addQwen4PrefillMoE(p *hip.Plan, a *qwen4Activations, layer 
 			subInQ8Ready = m.qwen4SharedQuantizesSubIn(rows, h, shared, shGate.dtype, shUp.dtype)
 			err = errors.Join(
 				m.addQwen4Projections(p, pf.subIn, 0, h, rows, false,
-					qwen4Projection{prefix + "ffn_gate_shexp.weight", pf.sharedGate, shared},
-					qwen4Projection{prefix + "ffn_up_shexp.weight", pf.sharedUp, shared}),
+					qwen4Projection{name: prefix + "ffn_gate_shexp.weight", out: pf.sharedGate, width: shared},
+					qwen4Projection{name: prefix + "ffn_up_shexp.weight", out: pf.sharedUp, width: shared}),
 				p.AddSiluMul(pf.sharedGate, pf.sharedUp, pf.sharedGate, rows*shared),
 			)
 		}
@@ -1290,7 +1346,7 @@ func (m *Qwen4Model) addQwen4PrefillMoE(p *hip.Plan, a *qwen4Activations, layer 
 			return false, err
 		}
 		if err := m.addQwen4ProjectionsQ8(p, pf.sharedGate, 0, shared, rows, pf.sharedQ8, pf.sharedDS, false,
-			qwen4Projection{prefix + "ffn_down_shexp.weight", pf.sharedOut, h}); err != nil {
+			qwen4Projection{name: prefix + "ffn_down_shexp.weight", out: pf.sharedOut, width: h}); err != nil {
 			return false, err
 		}
 	}
@@ -1467,14 +1523,14 @@ func (m *Qwen4Model) addQwen4VerifyMoESelected(p *hip.Plan, a *qwen4Activations,
 	shared := c.SharedFFNSize
 	if err := errors.Join(
 		m.addQwen4Projections(p, pf.subIn, 0, h, rows, false,
-			qwen4Projection{prefix + "ffn_gate_shexp.weight", pf.sharedGate, shared},
-			qwen4Projection{prefix + "ffn_up_shexp.weight", pf.sharedUp, shared}),
+			qwen4Projection{name: prefix + "ffn_gate_shexp.weight", out: pf.sharedGate, width: shared},
+			qwen4Projection{name: prefix + "ffn_up_shexp.weight", out: pf.sharedUp, width: shared}),
 		p.AddSiluMul(pf.sharedGate, pf.sharedUp, pf.sharedGate, rows*shared),
 	); err != nil {
 		return err
 	}
 	if err := m.addQwen4Projections(p, pf.sharedGate, 0, shared, rows, false,
-		qwen4Projection{prefix + "ffn_down_shexp.weight", pf.sharedOut, h}); err != nil {
+		qwen4Projection{name: prefix + "ffn_down_shexp.weight", out: pf.sharedOut, width: h}); err != nil {
 		return err
 	}
 	gateVec := m.weights[prefix+"ffn_gate_inp_shexp.weight"]

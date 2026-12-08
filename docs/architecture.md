@@ -297,6 +297,11 @@ Event -> Go completion -> sampling/streaming
 - ABI 30 adds `YUUKA_OP_FLAG_QSA_SINGLE_ROW` to `QSA_ATTENTION`: the 8:1 group
   keeps the single-row sparse WMMA tile instead of the four-query packed tile.
   No opcode was added.
+- ABI 31 adds the fused SSM convolution. `YUUKA_OP_FLAG_SSM_CONV` lets the wide
+  F16 dense GEMM epilogue apply the four-tap depthwise convolution and write the
+  raw tile-boundary rows and the FP32 taps through the extra buffer slots;
+  `YUUKA_OP_FLAG_SSM_CONV_APPLIED` lets `RECURRENT_CHUNK` patch that projection's
+  boundary rows and skip the standalone convolution. No opcode was added.
 - ABI 25 adds the Qwen4 Q8_0 `HC_NORM_QUANT_Q8` and `HC_UP_READ_MIX_Q8` prefill
   hyper-connection ops. The chunk-policy and QSA
   work above it is plan-level selection and reuses existing opcodes.

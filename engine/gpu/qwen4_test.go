@@ -945,9 +945,136 @@ func TestQwen4DenseF16ShapeEligible(t *testing.T) {
 	}
 }
 
-// TestQwen4FastPrefillRows pins the row floor of the fast route: below it the
-// planner keeps the tier-1 arithmetic even when the option is on, and the Q8_0
-// int8 route is therefore unreachable there.
+// TestQwen4PrefillSSMConvEligible pins the admission of the fused four-tap
+// convolution: the production 256-channel/512-thread wide F16 tile, the
+// prepared 128-state recurrence, a four-tap kernel, and the measured dense
+// shape table's PrefillF16 route. The measurement overrides and the explicit
+// opt-out keep the split projection and convolution.
+func TestQwen4PrefillSSMConvEligible(t *testing.T) {
+	qwen4RequireHIP(t)
+	device, err := hip.Open(0)
+	qwen4OK(t, err)
+	t.Cleanup(func() { qwen4OK(t, device.Close()) })
+	arch := device.Info().GCNArch
+	if arch != "gfx1151" {
+		t.Skipf("fused SSM convolution is gfx1151-only, got %s", arch)
+	}
+	c := &qwen4exp.Config{SSMStateSize: 128, SSMConvKernel: 4, HiddenSize: 2048}
+	model := func(opts Options) *Qwen4Model {
+		return &Qwen4Model{device: device, config: c, opts: opts}
+	}
+	fast := model(Options{PrefillFastNumerics: true})
+	for _, test := range []struct {
+		name          string
+		m             *Qwen4Model
+		rows, in, out int64
+		dtype         tensor.DType
+		want          bool
+	}{
+		{"q8_0 qkv", fast, 512, 2048, 8192, tensor.Q8_0, true},
+		{"q8_0 qkv 2048 rows", fast, 2048, 2048, 8192, tensor.Q8_0, true},
+		{"bf16 ple key", fast, 512, 2048, 8192, tensor.BF16, true},
+		{"q8_0 gate width", fast, 512, 2048, 512, tensor.Q8_0, false},
+		{"f16 weights", fast, 512, 2048, 8192, tensor.F16, false},
+		{"below the fast row floor", fast, qwen4FastPrefillMinRows - 1, 2048, 8192, tensor.Q8_0, false},
+		{"unaligned K", fast, 512, 200, 8192, tensor.Q8_0, false},
+		{"opted out", model(Options{PrefillFastNumerics: true, DisablePrefillSSMConv: true}),
+			512, 2048, 8192, tensor.Q8_0, false},
+		{"legacy delta net", model(Options{PrefillFastNumerics: true, LegacyDeltaNet: true}),
+			512, 2048, 8192, tensor.Q8_0, false},
+		{"reference channel tile", model(Options{PrefillFastNumerics: true, PrefillDenseTile: 128}),
+			512, 2048, 8192, tensor.Q8_0, false},
+		{"transpose thread layout", model(Options{PrefillFastNumerics: true, PrefillDenseThreads: 256}),
+			512, 2048, 8192, tensor.Q8_0, false},
+		{"dense F16 disabled", model(Options{PrefillFastNumerics: true, DisablePrefillDenseF16: true}),
+			512, 2048, 8192, tensor.Q8_0, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := test.m.qwen4PrefillSSMConvEligible(test.rows, test.dtype, test.in, test.out); got != test.want {
+				t.Fatalf("qwen4PrefillSSMConvEligible = %t, want %t", got, test.want)
+			}
+		})
+	}
+	t.Run("non-four-tap kernel", func(t *testing.T) {
+		other := *c
+		other.SSMConvKernel = 3
+		m := &Qwen4Model{device: device, config: &other, opts: Options{PrefillFastNumerics: true}}
+		if m.qwen4PrefillSSMConvEligible(512, tensor.Q8_0, 2048, 8192) {
+			t.Fatal("fused SSM convolution selected for a three-tap kernel")
+		}
+	})
+	t.Run("other state size", func(t *testing.T) {
+		other := *c
+		other.SSMStateSize = 64
+		m := &Qwen4Model{device: device, config: &other, opts: Options{PrefillFastNumerics: true}}
+		if m.qwen4PrefillSSMConvEligible(512, tensor.Q8_0, 2048, 8192) {
+			t.Fatal("fused SSM convolution selected for a 64-state recurrence")
+		}
+	})
+}
+
+// TestQwen4PrefillSSMConvPlan submits the fused projection through the planner
+// and checks the recorded operation: the epilogue form is a single F16 GEMM
+// carrying the convolution flag, with the raw rows and taps in the extra
+// slots.
+func TestQwen4PrefillSSMConvPlan(t *testing.T) {
+	qwen4RequireHIP(t)
+	device, err := hip.Open(0)
+	qwen4OK(t, err)
+	t.Cleanup(func() { qwen4OK(t, device.Close()) })
+	arch := device.Info().GCNArch
+	if arch != "gfx1151" {
+		t.Skipf("fused SSM convolution is gfx1151-only, got %s", arch)
+	}
+	alloc := func(bytes uint64) *hip.Buffer {
+		buf, err := device.Alloc(bytes)
+		qwen4OK(t, err)
+		t.Cleanup(func() { qwen4OK(t, buf.Close()) })
+		return buf
+	}
+	const rows, nIn, nOut = 128, 2048, 8192
+	rowBytes, err := tensor.Q8_0.RowBytes(nIn)
+	qwen4OK(t, err)
+	m := &Qwen4Model{
+		device: device,
+		config: &qwen4exp.Config{SSMStateSize: 128, SSMConvKernel: 4, HiddenSize: 2048},
+		opts:   Options{PrefillFastNumerics: true},
+		weights: map[string]weight{
+			"w": {buf: alloc(uint64(rowBytes) * nOut), dtype: tensor.Q8_0},
+		},
+	}
+	x, x16, raw, out := alloc(uint64(rows*nIn)*4), alloc(uint64(rows*nIn)*2),
+		alloc(uint64(rows*nOut)*4), alloc(uint64(rows*nOut)*4)
+	taps := alloc(uint64(nOut) * 4 * 4)
+	m.prefill.xF16 = x16
+	plan, err := device.NewPlan()
+	qwen4OK(t, err)
+	t.Cleanup(func() { qwen4OK(t, plan.Close()) })
+	conv := &qwen4SSMConv{raw: raw, weights: taps}
+	qwen4OK(t, m.addQwen4ProjectionsQ8(plan, x, 0, nIn, rows, alloc(uint64(rows*nIn)),
+		alloc(uint64(rows*(nIn/32))*8), false,
+		qwen4Projection{name: "w", out: out, width: nOut, ssmConv: conv}))
+	ops := plan.Ops()
+	var gemms int
+	for _, op := range ops {
+		if op.Code == hip.OpGemm {
+			gemms++
+			const f16Act, ssmConv = 0x8000, 0x20000
+			if op.Flags&(f16Act|ssmConv) != f16Act|ssmConv {
+				t.Fatalf("fused GEMM flags = %#x, want F16 activation and SSM convolution", op.Flags)
+			}
+			if op.U[0] != uint32(tensor.Q8_0) || op.U[2] != 256 || op.U[3] != 512 {
+				t.Fatalf("fused GEMM selectors = %v, want Q8_0 and the 256/512 tile", op.U)
+			}
+		}
+	}
+	if gemms != 1 {
+		t.Fatalf("gemm ops = %d, want 1", gemms)
+	}
+}
+
+// TestQwen4SharedQuantizesSubIn pins whether the shared expert gate/up pair
+// feeds the default Q8_1 staging that the routed experts reuse.
 func TestQwen4SharedQuantizesSubIn(t *testing.T) {
 	fast := &Qwen4Model{opts: Options{PrefillFastNumerics: true}}
 	tier1 := &Qwen4Model{}
@@ -1002,7 +1129,7 @@ func TestQwen4ProjectionsQ8Reuse(t *testing.T) {
 		qwen4OK(t, err)
 		t.Cleanup(func() { qwen4OK(t, plan.Close()) })
 		qwen4OK(t, m.addQwen4ProjectionsQ8(plan, x, 0, nIn, rows, qs, ds, ready,
-			qwen4Projection{"w", out, nOut}))
+			qwen4Projection{name: "w", out: out, width: nOut}))
 		return plan.Ops()
 	}
 	count := func(ops []hip.OpInfo, code uint32) int {

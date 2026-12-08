@@ -760,9 +760,17 @@ yuuka_status validate_gemm_plan_op(const yuuka_op & op) {
     const bool packed_hc = path == YUUKA_GEMM_PATH_BF16_HC_PACKED;
     const bool wide_f16 = path == YUUKA_GEMM_PATH_F16_128;
     const bool wide_f16_act = wide_f16 && (op.flags & YUUKA_OP_FLAG_F16_ACT) != 0;
+    const bool ssm_conv = wide_f16 && (op.flags & YUUKA_OP_FLAG_SSM_CONV) != 0;
     const bool input_16bit = path == YUUKA_GEMM_PATH_BLAS || packed_hc;
     if ((op.flags & YUUKA_OP_FLAG_F16_ACT) != 0 && !wide_f16) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT, "F16 activation flag requires the wide F16 path");
+    }
+    if ((op.flags & YUUKA_OP_FLAG_SSM_CONV) != 0 && !wide_f16) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "SSM convolution flag requires the wide F16 path");
+    }
+    if (ssm_conv && !wide_f16_act) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "fused SSM convolution requires the F16 activation flag");
     }
     if (!check_gemv_shapes(n_in, dtype)) {
         return fail(YUUKA_ERR_UNSUPPORTED,
@@ -794,6 +802,21 @@ yuuka_status validate_gemm_plan_op(const yuuka_op & op) {
         }
         if (channel_tile == 256 && n_out % 256 != 0) {
             return fail(YUUKA_ERR_UNSUPPORTED, "the 256-channel F16 tile needs N%%256 == 0");
+        }
+        if (ssm_conv) {
+            if (n_out % 256 != 0 || n_out % 4 != 0) {
+                return fail(YUUKA_ERR_UNSUPPORTED,
+                            "the fused SSM convolution needs N%%256 and N%%4 == 0");
+            }
+            if ((channel_tile != 0 && channel_tile != 256) ||
+                (threads != 0 && threads != 512)) {
+                return fail(YUUKA_ERR_UNSUPPORTED,
+                            "the fused SSM convolution needs the 256-channel, 512-thread tile");
+            }
+            if (op.buf[3] == nullptr || op.buf[4] == nullptr) {
+                return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                            "the fused SSM convolution needs the raw-row and tap buffers");
+            }
         }
     }
     if (packed_hc && (dtype != YUUKA_DTYPE_BF16 || n_in != 10240 || n_out != 320 ||
@@ -897,6 +920,24 @@ yuuka_status validate_gemm_plan_op(const yuuka_op & op) {
             const uint64_t scale_bytes = (n_in / 32) * batch * sizeof(float2);
             return validate_plan_spans(op, {{weight_bytes, 2}, {input_bytes, 8},
                 {output_bytes, 4, true}, {scale_bytes, 8}});
+        }
+    }
+    if (ssm_conv) {
+        uint64_t tap_elements = 0;
+        if (__builtin_mul_overflow(n_out, uint64_t(4), &tap_elements)) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "fused SSM convolution taps overflow");
+        }
+        if (!aligned_op_range(op, 2, output_bytes, 16) ||
+            !aligned_op_range(op, 3, output_bytes, 16) ||
+            !aligned_op_range(op, 4, tap_elements * sizeof(float), 16)) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                        "fused SSM convolution buffer is too small or misaligned");
+        }
+        if (op.buf[2] == op.buf[3] &&
+            op.off[2] < op.off[3] + output_bytes &&
+            op.off[3] < op.off[2] + output_bytes) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                        "fused SSM convolution outputs overlap");
         }
     }
     return YUUKA_OK;
@@ -1129,6 +1170,10 @@ yuuka_status validate_recurrent_chunk_plan_op(const yuuka_op & op) {
     if (op.u[1] > YUUKA_GATE_SIGMOID) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid recurrent chunk gate mode");
     }
+    const bool conv_applied = (op.flags & YUUKA_OP_FLAG_SSM_CONV_APPLIED) != 0;
+    if ((op.flags & ~(YUUKA_OP_FLAG_TAIL | YUUKA_OP_FLAG_SSM_CONV_APPLIED)) != 0) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "unsupported recurrent chunk flags");
+    }
     const uint64_t rows = op.n[0];
     const uint64_t groups = op.n[1];
     const uint64_t heads = op.n[2];
@@ -1147,6 +1192,20 @@ yuuka_status validate_recurrent_chunk_plan_op(const yuuka_op & op) {
         if (op.buf[i] == nullptr) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT,
                         "recurrent chunk buffer %d is null", i);
+        }
+    }
+    if (conv_applied) {
+        // The fused projection leaves the boundary rows raw in buf2 and the
+        // convolved rows in buf11; the boundary pass reads the carry state and
+        // both spans as 16-byte vectors.
+        if (kernel != 4 || conv_dim % 4 != 0) {
+            return fail(YUUKA_ERR_UNSUPPORTED,
+                        "convolved recurrent chunk needs the four-tap kernel and a 4-aligned width");
+        }
+        if (op.off[0] % 16 != 0 || op.off[2] % 16 != 0 || op.off[6] % 16 != 0 ||
+            op.off[11] % 16 != 0) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                        "convolved recurrent chunk buffer offset is misaligned");
         }
     }
     uint64_t need[13] = {};
@@ -3429,9 +3488,17 @@ yuuka_status launch_gemm_dispatch(yuuka_op const & op, yuuka_stream * owner) {
         return YUUKA_OK;
     }
     if (path == YUUKA_GEMM_PATH_F16_128) {
-        if (!yuuka::launch_gemm_f16_wide(out, op_ptr<const void>(op, 1), w,
-                                         n_in, n_out, batch, dtype, op.flags,
-                                         op.u[2], op.u[3], stream)) {
+        bool launched;
+        if ((op.flags & YUUKA_OP_FLAG_SSM_CONV) != 0) {
+            launched = yuuka::launch_gemm_f16_ssm_conv(
+                out, op_ptr<float>(op, 3), op_ptr<const void>(op, 1), w,
+                op_ptr<const float>(op, 4), n_in, n_out, batch, dtype, stream);
+        } else {
+            launched = yuuka::launch_gemm_f16_wide(
+                out, op_ptr<const void>(op, 1), w, n_in, n_out, batch, dtype,
+                op.flags, op.u[2], op.u[3], stream);
+        }
+        if (!launched) {
             return fail(YUUKA_ERR_UNSUPPORTED,
                         "wide F16 GEMM requires native gfx1151 WMMA and a supported tile");
         }
@@ -3766,7 +3833,7 @@ yuuka_status execute_op(yuuka_op const & op, int32_t token, uint32_t position,
                 op_ptr<float>(op, 12), op_ptr<float>(op, 13),
                 int(op.n[0]), int(op.n[1]), int(op.n[2]), int(op.n[3]),
                 int(op.n[4]), int(op.n[5]), int(op.u[0]), op.f[0], op.f[1],
-                op.u[1], stream);
+                op.u[1], (op.flags & YUUKA_OP_FLAG_SSM_CONV_APPLIED) != 0, stream);
             break;
         }
         case YUUKA_OP_EMBEDDING_BATCH: {

@@ -86,6 +86,19 @@ bool launch_gemm_f16_wide(float * out, const void * x, const void * w,
                           uint32_t dtype, uint32_t flags, uint32_t channel_tile,
                           uint32_t threads, hipStream_t stream);
 
+/* Fused gated delta-net input projection. The wide F16 GEMM's epilogue applies
+ * the four-tap depthwise convolution to every row except the first three of
+ * each 32-token tile and the chunk's last three: conv_out receives the
+ * convolved rows and raw_out the raw rows the boundary pass and the carry
+ * state consume. conv_w holds n_out*4 FP32 taps in [channel][tap] order. The
+ * convolution uses the standalone kernel's arithmetic, so the outputs are bit
+ * identical. Needs 128-token-aligned shapes (batch >= 128, K%64 == 0,
+ * N%256 == 0) and returns false otherwise. */
+bool launch_gemm_f16_ssm_conv(float * conv_out, float * raw_out, const void * x,
+                              const void * w, const float * conv_w, uint64_t n_in,
+                              uint64_t n_out, uint64_t batch, uint32_t dtype,
+                              hipStream_t stream);
+
 /* Fused gate/up WMMA GEMM. Both weights have the same shape and dtype and the
  * kernel computes out = silu(W_gate * x) * (W_up * x) without writing the two
  * GEMM intermediates. */
@@ -678,6 +691,10 @@ void launch_gdn_chunked_f32(float * rec, float * conv, float * alpha,
 // beta are overwritten only on the triangular path selected by scratch.
 // A separate prepared span can hold normalized Q/K and activated gates for
 // the register path. State sizes other than 128 use the generic kernel.
+// conv_applied means the fused input projection already convolved every row
+// except the first three of each 32-token tile, which it left raw in qkv; the
+// launcher then patches those tiles instead of running the standalone
+// convolution. The carry state is always updated from the raw qkv rows.
 void launch_recurrent_chunk_f32(float * conv_state, float * rec_state,
                                 const float * qkv, const float * z,
                                 float * alpha, float * beta,
@@ -687,7 +704,7 @@ void launch_recurrent_chunk_f32(float * conv_state, float * rec_state,
                                 int groups, int heads, int state_size,
                                 int conv_dim, int inner, int conv_kernel,
                                 float eps, float q_scale, uint32_t mode,
-                                hipStream_t stream);
+                                bool conv_applied, hipStream_t stream);
 
 } // namespace yuuka
 

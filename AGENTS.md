@@ -100,7 +100,12 @@ shared expert, the hyper-connection residual update, and the next mixer's
 norm/Q8_1/injection into one pass (`MOE_REDUCE_HC_COMBINE_Q8`, ABI 28), which is
 bit-identical to the three ops it replaces and keeps the 512-row block
 scheduling; `Options.DisablePrefillReduceCombine` restores the three passes for
-A/B measurement.
+A/B measurement. The route also fuses the gated delta-net four-tap depthwise
+convolution into the wide F16 input projection's epilogue (ABI 31): the
+projection convolves tokens 3..31 of every 32-token tile from its stage LDS and
+leaves the boundary rows raw for the recurrent op's patch pass, whose arithmetic
+is shared with the standalone convolution, so the fused and split routes are
+bit-identical; `Options.DisablePrefillSSMConv` keeps the split route.
 
 Not yet implemented: model architectures other than `qwen35`, `qwen35moe`, and
 `qwen4exp`; NPU execution (the probe is diagnostic); quantization presets

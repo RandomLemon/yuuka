@@ -47,7 +47,7 @@ type Device struct {
 }
 
 // RequiredABI is the shared-library ABI this package was compiled against.
-const RequiredABI = 30
+const RequiredABI = 31
 
 // Open opens a HIP device by index after checking the library ABI version.
 func Open(index int) (*Device, error) {
@@ -1163,6 +1163,69 @@ func (p *Plan) AddGemmF16ActAt(w *Buffer, wOff uint64, x16 *Buffer, x16Off uint6
 	op.u[1] = C.uint32_t(GemmF16)
 	op.u[2] = C.uint32_t(channelTile)
 	op.u[3] = C.uint32_t(threads)
+	return p.add(op)
+}
+
+// AddGemmF16ActSSMConvAt appends the wide F16 WMMA GEMM with the gated
+// delta-net four-tap depthwise convolution fused into its epilogue. x16 is the
+// round-to-nearest F16 activation copy, convOut receives the convolved rows,
+// rawOut the raw rows of each 32-token tile's first and last three tokens, and
+// convWeights holds nOut*4 FP32 taps in [channel][tap] order. The epilogue
+// calls the same convolution arithmetic as the standalone kernel, so the fused
+// route is bit-identical to the split projection plus convolution. The route
+// needs the production 256-channel, 512-thread tile: nOut must be 256-aligned,
+// nIn 64-aligned, and batch at least 128 rows. The output spans and the taps
+// must start at 16-byte aligned offsets.
+func (p *Plan) AddGemmF16ActSSMConvAt(w *Buffer, wOff uint64, x16 *Buffer, x16Off uint64,
+	convOut *Buffer, convOutOff uint64, rawOut *Buffer, rawOutOff uint64,
+	convWeights *Buffer, convOff uint64, nIn, nOut, batch int64, dtype tensor.DType) error {
+	if nIn <= 0 || nOut <= 0 || batch <= 0 {
+		return errors.New("hip: GEMM dimensions must be positive")
+	}
+	switch dtype {
+	case tensor.Q8_0, tensor.BF16, tensor.F16:
+	default:
+		return fmt.Errorf("hip: wide F16 GEMM does not decode dtype %s", dtype)
+	}
+	if nIn%64 != 0 || nOut%256 != 0 || batch < 128 {
+		return fmt.Errorf("hip: fused SSM convolution needs K%%64 and N%%256 == 0 and 128 rows, got %d->%d at %d rows",
+			nIn, nOut, batch)
+	}
+	if convOutOff%16 != 0 || rawOutOff%16 != 0 || convOff%16 != 0 || x16Off%16 != 0 {
+		return errors.New("hip: fused SSM convolution spans must be 16-byte aligned")
+	}
+	if err := p.check(w, x16, convOut, rawOut, convWeights); err != nil {
+		return err
+	}
+	if x16.bytes < x16Off+uint64(batch*nIn)*2 {
+		return errors.New("hip: fused SSM convolution activation buffer is too small")
+	}
+	rowsBytes := uint64(batch*nOut) * 4
+	if convOut.bytes < convOutOff+rowsBytes || rawOut.bytes < rawOutOff+rowsBytes {
+		return errors.New("hip: fused SSM convolution output buffer is too small")
+	}
+	if convWeights.bytes < convOff+uint64(nOut)*4*4 {
+		return errors.New("hip: fused SSM convolution tap buffer is too small")
+	}
+	op := C.yuuka_op{code: C.YUUKA_OP_GEMM}
+	op.flags = C.YUUKA_OP_FLAG_F16_ACT | C.YUUKA_OP_FLAG_SSM_CONV
+	op.off[0] = C.uint64_t(wOff)
+	op.off[1] = C.uint64_t(x16Off)
+	op.off[2] = C.uint64_t(convOutOff)
+	op.off[3] = C.uint64_t(rawOutOff)
+	op.off[4] = C.uint64_t(convOff)
+	op.buf[0] = w.ptr
+	op.buf[1] = x16.ptr
+	op.buf[2] = convOut.ptr
+	op.buf[3] = rawOut.ptr
+	op.buf[4] = convWeights.ptr
+	op.n[0] = C.uint64_t(nIn)
+	op.n[1] = C.uint64_t(nOut)
+	op.n[2] = C.uint64_t(batch)
+	op.u[0] = C.uint32_t(dtype)
+	op.u[1] = C.uint32_t(GemmF16)
+	op.u[2] = C.uint32_t(256)
+	op.u[3] = C.uint32_t(512)
 	return p.add(op)
 }
 
@@ -2861,6 +2924,12 @@ type RecurrentChunkArgs struct {
 	// Prepared holds FP32 Q, K, decay and beta during a 128-state recurrence.
 	// With no scratch buffers, preparation runs inside the per-token core.
 	Prepared *Buffer
+	// ConvApplied reports that QKV holds the fused SSM projection's output:
+	// every row is already convolved except the first three of each 32-token
+	// tile, which stay raw, and Conv holds the convolved rows. The op patches
+	// those tiles and updates the carry state from the raw rows instead of
+	// running the standalone convolution. Kernel must be 4.
+	ConvApplied bool
 
 	Rows      int64
 	Groups    int64
@@ -2892,6 +2961,12 @@ func (p *Plan) AddRecurrentChunkWithGate(a RecurrentChunkArgs, mode uint32) erro
 		a.Conv == nil || a.Out == nil {
 		return errors.New("hip: recurrent chunk buffer is nil")
 	}
+	if a.ConvApplied && (a.Kernel != 4 || a.ConvDim%4 != 0) {
+		return errors.New("hip: convolved recurrent chunk needs the four-tap kernel and a 4-aligned width")
+	}
+	if a.ConvApplied && (a.QKVOff%16 != 0 || a.OutOff%16 != 0) {
+		return errors.New("hip: convolved recurrent chunk spans must be 16-byte aligned")
+	}
 	if err := p.check(a.ConvState, a.State, a.QKV, a.Z, a.Alpha, a.Beta, a.ConvWeights, a.DT, a.A, a.Norm, a.Conv, a.Out); err != nil {
 		return err
 	}
@@ -2910,6 +2985,9 @@ func (p *Plan) AddRecurrentChunkWithGate(a RecurrentChunkArgs, mode uint32) erro
 	}
 	op := C.yuuka_op{code: C.YUUKA_OP_RECURRENT_CHUNK}
 	op.u[1] = C.uint32_t(mode)
+	if a.ConvApplied {
+		op.flags |= C.YUUKA_OP_FLAG_SSM_CONV_APPLIED
+	}
 	op.buf[0] = a.ConvState.ptr
 	op.buf[1] = a.State.ptr
 	op.buf[2] = a.QKV.ptr

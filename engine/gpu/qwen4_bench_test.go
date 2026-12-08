@@ -644,6 +644,7 @@ func BenchmarkRealQwen4GPUAttribution(b *testing.B) {
 		opts.PrefillDenseThreads = n
 	}
 	opts.DisablePrefillHCQ8 = os.Getenv("YUUKA_QWEN4_DISABLE_HC_Q8") == "1"
+	opts.DisablePrefillSSMConv = os.Getenv("YUUKA_QWEN4_DISABLE_SSM_CONV") == "1"
 	opts.DisablePrefillReduceCombine = os.Getenv("YUUKA_QWEN4_DISABLE_REDUCE_COMBINE") == "1"
 	opts.PrefillMoEOutF16 = os.Getenv("YUUKA_QWEN4_MOE_OUT_F16") == "1"
 	opts.DisableMoETiles = os.Getenv("YUUKA_QWEN4_NO_MOE_TILES") == "1"

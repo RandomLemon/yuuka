@@ -904,11 +904,18 @@ __global__ void gemm_wmma_direct_kernel(
 // The transpose epilogue stages 32-channel by 128-token slabs through LDS
 // (stride 48 floats) and writes each 32-channel row as one 128-byte global
 // line; it requires a 256-channel tile with one token wave.
+//
+// Conv fuses the gated delta-net four-tap depthwise convolution into the
+// epilogue of the production 512-thread tile. The CTA stages each 32-token
+// window of the full 256-channel row tile through the same stage LDS, so a
+// wave's 32 channels over 32 tokens are CTA-local. Tokens 3..31 of a window
+// are convolved from the window; the first three and the chunk's last three
+// stay raw in raw_out for the boundary pass and the carry state.
 template <uint32_t DType, int TileN, int ChanFrags, int Threads, int StepK,
-          bool ActF16, bool Transpose, int TileM = 128>
+          bool ActF16, bool Transpose, bool Conv = false, int TileM = 128>
 __global__ __launch_bounds__(Threads) void gemm_wmma_wide_kernel(
     float * out, const void * x, const uint8_t * w, int64_t n_in, int64_t n_out,
-    int64_t rows, uint64_t row_bytes) {
+    int64_t rows, uint64_t row_bytes, const float * conv_w, float * raw_out) {
 #if defined(__gfx1151__)
     constexpr int kTileM = TileM;
     constexpr int kWaves = Threads / 32;
@@ -967,7 +974,86 @@ __global__ __launch_bounds__(Threads) void gemm_wmma_wide_kernel(
         __syncthreads();
     }
 
-    if constexpr (!Transpose) {
+    if constexpr (Conv) {
+        static_assert(ActF16, "the fused convolution reads the cached F16 activation");
+        static_assert(!Transpose, "the fused convolution stages its own window");
+        static_assert(ChanFrags == 2 && kChannelWaves * 32 == TileN,
+                      "the fused convolution owns 32 channels per wave");
+        static_assert(kTileM % kSsmConvTileTokens == 0,
+                      "the convolution window must tile the row tile");
+        constexpr int kConvWindow = kSsmConvTileTokens;
+        constexpr int kConvStride = TileN + 16;
+        static_assert(kConvWindow * kConvStride * sizeof(float) <= kStageBytes,
+                      "the convolution window reuses the stage LDS");
+        constexpr int kTokensPerWave = kTileM / kTokenWaves;
+        static_assert(kTokensPerWave % kConvWindow == 0,
+                      "a wave's token range must cover whole convolution windows");
+        constexpr int kWindows = kTileM / kConvWindow;
+        constexpr int kWindowFrags = kConvWindow / 16;
+        static_assert(kWindowFrags <= kTokenFrags, "the window must fit the wave");
+        const int token_wave = wave / kChannelWaves;
+        float * slab = reinterpret_cast<float *>(storage);
+        for (int win = 0; win < kWindows; ++win) {
+            if (token_wave == (win * kConvWindow) / kTokensPerWave) {
+                const int first_frag = ((win * kConvWindow) % kTokensPerWave) / 16;
+                #pragma unroll
+                for (int g = 0; g < kWindowFrags; ++g) {
+                    const int t = first_frag + g;
+                    #pragma unroll
+                    for (int e = 0; e < 8; ++e) {
+                        const int local = g * 16 + 2 * e + (lane >> 4);
+                        #pragma unroll
+                        for (int f = 0; f < ChanFrags; ++f) {
+                            slab[local * kConvStride + n_wave + f * 16 + (lane & 15)] =
+                                accum[t][f][e];
+                        }
+                    }
+                }
+            }
+            __syncthreads();
+            constexpr int kQuadsPerRow = TileN / 4;
+            constexpr int kQuads = kConvWindow * kQuadsPerRow;
+            for (int idx = threadIdx.x; idx < kQuads; idx += Threads) {
+                const int local = idx / kQuadsPerRow;
+                const int channel = (idx % kQuadsPerRow) * 4;
+                const int64_t gt = m0 + win * kConvWindow + local;
+                if (gt >= rows) {
+                    continue;
+                }
+                const int64_t gq = gt * n_out + n0 + channel;
+                const float4 current = *reinterpret_cast<const float4 *>(
+                    slab + local * kConvStride + channel);
+                // The boundary pass owns the first three rows of every window;
+                // the carry state needs the chunk's last three rows raw.
+                if (local < 3 || local >= kConvWindow - 3 || gt + 3 >= rows) {
+                    *reinterpret_cast<float4 *>(raw_out + gq) = current;
+                }
+                if (local >= 3) {
+                    const float4 x0 = *reinterpret_cast<const float4 *>(
+                        slab + (local - 3) * kConvStride + channel);
+                    const float4 x1 = *reinterpret_cast<const float4 *>(
+                        slab + (local - 2) * kConvStride + channel);
+                    const float4 x2 = *reinterpret_cast<const float4 *>(
+                        slab + (local - 1) * kConvStride + channel);
+                    const float4 w0 = *reinterpret_cast<const float4 *>(
+                        conv_w + (n0 + channel) * 4);
+                    const float4 w1 = *reinterpret_cast<const float4 *>(
+                        conv_w + (n0 + channel + 1) * 4);
+                    const float4 w2 = *reinterpret_cast<const float4 *>(
+                        conv_w + (n0 + channel + 2) * 4);
+                    const float4 w3 = *reinterpret_cast<const float4 *>(
+                        conv_w + (n0 + channel + 3) * 4);
+                    const float4 value{
+                        ssm_conv4_value(w0, x0.x, x1.x, x2.x, current.x),
+                        ssm_conv4_value(w1, x0.y, x1.y, x2.y, current.y),
+                        ssm_conv4_value(w2, x0.z, x1.z, x2.z, current.z),
+                        ssm_conv4_value(w3, x0.w, x1.w, x2.w, current.w)};
+                    *reinterpret_cast<float4 *>(out + gq) = value;
+                }
+            }
+            __syncthreads();
+        }
+    } else if constexpr (!Transpose) {
         const int64_t gn = n0 + n_wave + (lane & 15);
         #pragma unroll
         for (int t = 0; t < kTokenFrags; ++t) {
@@ -1041,18 +1127,23 @@ __global__ __launch_bounds__(Threads) void gemm_wmma_wide_kernel(
     (void)n_out;
     (void)rows;
     (void)row_bytes;
+    (void)conv_w;
+    (void)raw_out;
 #endif
 }
 
 template <uint32_t DType, int TileN, int ChanFrags, int Threads, int StepK,
-          bool ActF16, bool Transpose, int TileM = 128>
+          bool ActF16, bool Transpose, bool Conv = false, int TileM = 128>
 void launch_wmma_wide_tile(float * out, const void * x, const uint8_t * w,
                            int64_t n_in, int64_t n_out, int64_t rows,
-                           uint64_t row_bytes, hipStream_t stream) {
+                           uint64_t row_bytes, hipStream_t stream,
+                           const float * conv_w = nullptr, float * raw_out = nullptr) {
     const dim3 grid(static_cast<unsigned>((rows + TileM - 1) / TileM),
                     static_cast<unsigned>(n_out / TileN));
-    gemm_wmma_wide_kernel<DType, TileN, ChanFrags, Threads, StepK, ActF16, Transpose, TileM>
-        <<<grid, Threads, 0, stream>>>(out, x, w, n_in, n_out, rows, row_bytes);
+    gemm_wmma_wide_kernel<DType, TileN, ChanFrags, Threads, StepK, ActF16, Transpose, Conv,
+                          TileM>
+        <<<grid, Threads, 0, stream>>>(out, x, w, n_in, n_out, rows, row_bytes, conv_w,
+                                       raw_out);
 }
 
 // launch_wmma_wide selects the measured wide dense form. The 256-channel tile
@@ -1553,6 +1644,69 @@ bool launch_gemm_f16_wide(float * out, const void * x, const void * w,
     (void)flags;
     (void)channel_tile;
     (void)threads;
+    (void)stream;
+    return false;
+#endif
+}
+
+// launch_gemm_f16_ssm_conv is the wide F16 dense GEMM with the four-tap
+// depthwise convolution fused into the epilogue of the production 512-thread
+// 256-channel tile. conv_out receives the convolved rows and raw_out the raw
+// rows of each 32-token tile's first and last three tokens, which the boundary
+// pass and the carry state consume. The convolution arithmetic is
+// ssm_conv4_value, shared with the standalone convolution, so the fused and
+// split routes are bit-identical. It returns false for any shape the fused
+// tile does not serve; the caller must not launch then.
+bool launch_gemm_f16_ssm_conv(float * conv_out, float * raw_out, const void * x,
+                              const void * w, const float * conv_w, uint64_t n_in,
+                              uint64_t n_out, uint64_t batch, uint32_t dtype,
+                              hipStream_t stream) {
+#if defined(YUUKA_DIRECT_FP16_WMMA)
+    const uint64_t row_bytes = yuuka_packed_row_bytes(dtype, n_in);
+    if (row_bytes == 0 || conv_out == nullptr || raw_out == nullptr || conv_w == nullptr ||
+        batch < 128 || n_in == 0 || n_in % 64 != 0 || n_out == 0 || n_out % 256 != 0) {
+        return false;
+    }
+    if (reinterpret_cast<uintptr_t>(x) % 2 != 0 ||
+        reinterpret_cast<uintptr_t>(conv_out) % alignof(float4) != 0 ||
+        reinterpret_cast<uintptr_t>(raw_out) % alignof(float4) != 0 ||
+        reinterpret_cast<uintptr_t>(conv_w) % alignof(float4) != 0) {
+        return false;
+    }
+    const auto * weights = static_cast<const uint8_t *>(w);
+    const auto * input = static_cast<const void *>(x);
+    const int64_t in = static_cast<int64_t>(n_in);
+    const int64_t out = static_cast<int64_t>(n_out);
+    const int64_t rows = static_cast<int64_t>(batch);
+    switch (dtype) {
+        case YUUKA_DTYPE_Q8_0:
+            launch_wmma_wide_tile<YUUKA_DTYPE_Q8_0, 256, 2, 512, 64, true, false, true>(
+                conv_out, input, weights, in, out, rows, row_bytes, stream, conv_w,
+                raw_out);
+            return true;
+        case YUUKA_DTYPE_BF16:
+            launch_wmma_wide_tile<YUUKA_DTYPE_BF16, 256, 2, 512, 64, true, false, true>(
+                conv_out, input, weights, in, out, rows, row_bytes, stream, conv_w,
+                raw_out);
+            return true;
+        case YUUKA_DTYPE_F16:
+            launch_wmma_wide_tile<YUUKA_DTYPE_F16, 256, 2, 512, 64, true, false, true>(
+                conv_out, input, weights, in, out, rows, row_bytes, stream, conv_w,
+                raw_out);
+            return true;
+        default:
+            return false;
+    }
+#else
+    (void)conv_out;
+    (void)raw_out;
+    (void)x;
+    (void)w;
+    (void)conv_w;
+    (void)n_in;
+    (void)n_out;
+    (void)batch;
+    (void)dtype;
     (void)stream;
     return false;
 #endif

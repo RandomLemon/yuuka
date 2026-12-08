@@ -132,14 +132,14 @@ func (m *Qwen4Model) addQwen4HCMix(p *hip.Plan, a *qwen4Activations, prefix stri
 		residualOff, 0, 0, c.HiddenSize, c.HCCount, rows, float32(c.RMSNormEps)); err != nil {
 		return fmt.Errorf("gpu: %snorm: %w", prefix, err)
 	}
-	projections := []qwen4Projection{{prefix + "down.weight", a.hcLowRank, c.HCLowRank}}
+	projections := []qwen4Projection{{name: prefix + "down.weight", out: a.hcLowRank, width: c.HCLowRank}}
 	if inject && !fuseInject {
-		projections = append([]qwen4Projection{{prefix + "inject.weight", a.hcInject, c.HCCount}}, projections...)
+		projections = append([]qwen4Projection{{name: prefix + "inject.weight", out: a.hcInject, width: c.HCCount}}, projections...)
 	}
 	return errors.Join(
 		m.addQwen4Projections(p, a.hcNorm, 0, width, rows, false, projections...),
 		p.AddHCScaleSiLUAt(a.hcLowRank, 0, rows*c.HCLowRank, 1/float32(c.HCCount)),
-		m.addQwen4Projections(p, a.hcLowRank, 0, c.HCLowRank, rows, false, qwen4Projection{prefix + "up.weight", a.hcGate, width}),
+		m.addQwen4Projections(p, a.hcLowRank, 0, c.HCLowRank, rows, false, qwen4Projection{name: prefix + "up.weight", out: a.hcGate, width: width}),
 		p.AddHCReadMixAt(a.hcNorm, a.hcGate, a.subIn, 0, 0, 0, c.HiddenSize, c.HCCount, rows),
 	)
 }
@@ -152,8 +152,8 @@ func (m *Qwen4Model) addQwen4PLE(p *hip.Plan, history *hip.Buffer, a *qwen4Activ
 	return errors.Join(
 		p.AddPLEDequantAt(a.pleStaged, a.pleEmb, 0, 0, c.HiddenSize, rows, m.pleTable.DType),
 		m.addQwen4Projections(p, a.pleEmb, 0, c.HiddenSize, rows, false,
-			qwen4Projection{prefix + "ple_key.weight", a.pleKey, m.width.hc},
-			qwen4Projection{prefix + "ple_value.weight", a.pleValue, c.HiddenSize}),
+			qwen4Projection{name: prefix + "ple_key.weight", out: a.pleKey, width: m.width.hc},
+			qwen4Projection{name: prefix + "ple_value.weight", out: a.pleValue, width: c.HiddenSize}),
 		p.AddHCNormAt(a.pleKey, w("ple_norm_key.weight"), a.pleKey, 0, 0, 0, c.HiddenSize, c.HCCount, rows, eps),
 		p.AddHCNormAt(a.residual, w("ple_norm_query.weight"), a.pleQuery, 0, 0, 0, c.HiddenSize, c.HCCount, rows, eps),
 		p.AddPLEGateMulAt(a.pleKey, a.pleQuery, a.pleValue, a.pleGated, 0, 0, 0, 0, c.HiddenSize, c.HCCount, rows),

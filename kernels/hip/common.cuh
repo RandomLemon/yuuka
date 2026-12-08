@@ -10,6 +10,27 @@ __device__ __forceinline__ float gate_activation(float value, uint32_t mode) {
     return (mode == YUUKA_GATE_SIGMOID ? 1.0f : value) / (1.0f + expf(-value));
 }
 
+// kSsmConvTileTokens is the depthwise-convolution tile of the fused gated
+// delta-net input projection. The projection epilogue convolves tokens
+// 3..31 of every tile from its LDS window and leaves the first three raw for
+// the boundary pass, which reads the previous tile's last three raw rows (or
+// the previous chunk's carry state at a chunk boundary).
+constexpr int kSsmConvTileTokens = 32;
+
+// ssm_conv4_value evaluates one channel's four-tap causal convolution and its
+// sigmoid gate in the single pinned FP32 order. The batch convolution, the
+// row-pair kernel, the fused projection epilogue, and the boundary pass all
+// call it, so a token's convolution does not depend on the pass width.
+__device__ __forceinline__ float ssm_conv4_value(float4 taps, float x0, float x1,
+                                                 float x2, float x3) {
+    float sum = 0.0f;
+    sum += taps.x * x0;
+    sum += taps.y * x1;
+    sum += taps.z * x2;
+    sum += taps.w * x3;
+    return sum / (1.0f + expf(-sum));
+}
+
 __device__ __forceinline__ float load_f16_device(const void * ptr) {
     return __half2float(*reinterpret_cast<const __half *>(ptr));
 }

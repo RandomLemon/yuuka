@@ -268,7 +268,7 @@ __global__ void conv1d_chunk_k4_row_pair_f32(const float * weights, const float 
     const float * input = qkv + int64_t(row) * channels + c;
     float * output = out + int64_t(row) * channels + c;
     const float * w = weights + 4 * c;
-    const float w0 = w[0], w1 = w[1], w2 = w[2], w3 = w[3];
+    const float4 taps = *reinterpret_cast<const float4 *>(w);
     const float * history = state + 3 * c;
     // A pair starting at row 2 still needs one value from the preceding chunk.
     float h0 = row >= 3 ? input[-3 * channels] : history[row];
@@ -276,12 +276,7 @@ __global__ void conv1d_chunk_k4_row_pair_f32(const float * weights, const float 
     float h2 = row >= 1 ? input[-channels] : history[row + 2];
     const auto step = [&](int i) {
         const float x = input[i * channels];
-        float sum = 0.0f;
-        sum += w0 * h0;
-        sum += w1 * h1;
-        sum += w2 * h2;
-        sum += w3 * x;
-        output[i * channels] = sum / (1.0f + expf(-sum));
+        output[i * channels] = ssm_conv4_value(taps, h0, h1, h2, x);
         h0 = h1;
         h1 = h2;
         h2 = x;
@@ -294,6 +289,59 @@ __global__ void conv1d_chunk_k4_row_pair_f32(const float * weights, const float 
     }
 }
 #endif
+
+// ssm_conv_boundary_f32_kernel patches the first three convolutions of every
+// 32-token tile of a fused gated delta-net input projection. The projection
+// epilogue convolves tokens 3..31 of a tile from its LDS window and leaves the
+// first three (and the chunk's last three) raw; this pass reads the three raw
+// rows before the tile and the three raw rows inside it, so the previous tile
+// or the previous chunk's carry state supplies the window. A thread owns four
+// channels, and the taps come from the same ssm_conv4_value the standalone
+// convolution uses.
+__global__ void ssm_conv_boundary_f32_kernel(const float * qkv, const float * weights,
+                                             const float * history, float * out,
+                                             int rows, int channels, int stride) {
+    const int c = (blockIdx.x * blockDim.x + threadIdx.x) * 4;
+    const int t0 = blockIdx.y * kSsmConvTileTokens;
+    if (c >= channels) {
+        return;
+    }
+    float4 taps[4];
+    #pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        taps[j] = *reinterpret_cast<const float4 *>(weights + (c + j) * 4);
+    }
+    // Raw rows t0 - 3 .. t0 + 2, from the previous chunk's history, the raw
+    // projection rows, or zero past the chunk. The carry state is channel-major
+    // ([channel][slot]), so its four channels are scalar loads.
+    float4 v[6];
+    #pragma unroll
+    for (int j = 0; j < 6; ++j) {
+        const int src = t0 - 3 + j;
+        v[j] = float4{0.0f, 0.0f, 0.0f, 0.0f};
+        if (src < 0) {
+            v[j] = float4{history[static_cast<int64_t>(c) * 3 + src + 3],
+                          history[static_cast<int64_t>(c + 1) * 3 + src + 3],
+                          history[static_cast<int64_t>(c + 2) * 3 + src + 3],
+                          history[static_cast<int64_t>(c + 3) * 3 + src + 3]};
+        } else if (src < rows) {
+            v[j] = *reinterpret_cast<const float4 *>(qkv +
+                                                     static_cast<int64_t>(src) * stride + c);
+        }
+    }
+    #pragma unroll
+    for (int z = 0; z < 3; ++z) {
+        const int t = t0 + z;
+        if (t >= rows) {
+            break;
+        }
+        *reinterpret_cast<float4 *>(out + static_cast<int64_t>(t) * channels + c) = float4{
+            ssm_conv4_value(taps[0], v[z].x, v[z + 1].x, v[z + 2].x, v[z + 3].x),
+            ssm_conv4_value(taps[1], v[z].y, v[z + 1].y, v[z + 2].y, v[z + 3].y),
+            ssm_conv4_value(taps[2], v[z].z, v[z + 1].z, v[z + 2].z, v[z + 3].z),
+            ssm_conv4_value(taps[3], v[z].w, v[z + 1].w, v[z + 2].w, v[z + 3].w)};
+    }
+}
 
 // conv1d_state_f32_kernel writes the trailing raw inputs the next chunk needs.
 // Short chunks also shift surviving history within each channel.
@@ -992,31 +1040,41 @@ void launch_recurrent_chunk_f32(float * conv_state, float * rec_state,
                                 int groups, int heads, int state_size,
                                 int conv_dim, int inner, int conv_kernel,
                                 float eps, float q_scale, uint32_t mode,
-                                hipStream_t stream) {
+                                bool conv_applied, hipStream_t stream) {
     if (rows <= 0 || groups <= 0 || heads <= 0 || state_size <= 0) {
         return;
     }
+    if (conv_applied) {
+        // The fused input projection already convolved every row except the
+        // first three of each 32-token tile, which it left raw for this pass.
+        const dim3 grid(static_cast<unsigned>((conv_dim / 4 + kThreads - 1) / kThreads),
+                        static_cast<unsigned>((rows + kSsmConvTileTokens - 1) /
+                                              kSsmConvTileTokens));
+        ssm_conv_boundary_f32_kernel<<<grid, kThreads, 0, stream>>>(
+            qkv, conv_weights, conv_state, conv, rows, conv_dim, conv_dim);
+    } else {
 #if defined(YUUKA_GDN_K4_ROW_TILE)
-    static const bool row_pair_enabled = [] {
-        const char * value = std::getenv("YUUKA_GDN_ROW_PAIR");
-        return value == nullptr || std::atoi(value) != 0;
-    }();
-    // The row-pair convolution has no chunk-size dependence; the upper bound is
-    // the planner's largest prefill submission.
-    const bool use_row_pair = row_pair_enabled && prepared != nullptr && scratch == nullptr &&
-        mode == YUUKA_GATE_SIGMOID && state_size == 128 && conv_kernel == 4 &&
-        conv_dim % kThreads == 0 && rows >= 2 && rows <= 4096;
-    if (use_row_pair) {
-        const dim3 grid(conv_dim / kThreads, (rows + kGdnK4Rows - 1) / kGdnK4Rows);
-        conv1d_chunk_k4_row_pair_f32<<<grid, kThreads, 0, stream>>>(
-            conv_weights, qkv, conv_state, conv, rows, conv_dim);
-    } else
+        static const bool row_pair_enabled = [] {
+            const char * value = std::getenv("YUUKA_GDN_ROW_PAIR");
+            return value == nullptr || std::atoi(value) != 0;
+        }();
+        // The row-pair convolution has no chunk-size dependence; the upper
+        // bound is the planner's largest prefill submission.
+        const bool use_row_pair = row_pair_enabled && prepared != nullptr &&
+            scratch == nullptr && mode == YUUKA_GATE_SIGMOID && state_size == 128 &&
+            conv_kernel == 4 && conv_dim % kThreads == 0 && rows >= 2 && rows <= 4096;
+        if (use_row_pair) {
+            const dim3 grid(conv_dim / kThreads, (rows + kGdnK4Rows - 1) / kGdnK4Rows);
+            conv1d_chunk_k4_row_pair_f32<<<grid, kThreads, 0, stream>>>(
+                conv_weights, qkv, conv_state, conv, rows, conv_dim);
+        } else
 #endif
-    {
-        const int64_t conv_total = static_cast<int64_t>(rows) * conv_dim;
-        const int conv_blocks = static_cast<int>((conv_total + kThreads - 1) / kThreads);
-        conv1d_chunk_f32_kernel<<<conv_blocks, kThreads, 0, stream>>>(
-            conv_weights, qkv, conv_state, conv, conv_dim, conv_kernel, rows);
+        {
+            const int64_t conv_total = static_cast<int64_t>(rows) * conv_dim;
+            const int conv_blocks = static_cast<int>((conv_total + kThreads - 1) / kThreads);
+            conv1d_chunk_f32_kernel<<<conv_blocks, kThreads, 0, stream>>>(
+                conv_weights, qkv, conv_state, conv, conv_dim, conv_kernel, rows);
+        }
     }
     const int state_total = conv_dim * (conv_kernel - 1);
     const int state_blocks = (state_total + kThreads - 1) / kThreads;

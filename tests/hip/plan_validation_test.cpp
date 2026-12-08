@@ -150,6 +150,187 @@ bool test_split_attention_validation(yuuka_device * device, yuuka_buffer * table
 
 } // namespace
 
+// test_ssm_conv_validation pins the admission of the fused SSM convolution
+// flags: the GEMM needs the wide F16 path's F16 activation, the production
+// 256-channel/512-thread tile, a 256-aligned convolution width, and the raw-row
+// and tap slots; the recurrent op needs the four-tap kernel and 16-byte aligned
+// spans.
+bool test_ssm_conv_validation(yuuka_device * device, yuuka_plan * plan) {
+    constexpr uint64_t n_in = 256, n_out = 256, rows = 128;
+    constexpr uint64_t weight_bytes = (n_in / 32) * 34 * n_out;
+    constexpr uint64_t input_bytes = n_in * rows * 2;
+    constexpr uint64_t output_bytes = n_out * rows * 4;
+    constexpr uint64_t tap_bytes = n_out * 4 * 4;
+    yuuka_buffer * weights = nullptr;
+    yuuka_buffer * input = nullptr;
+    yuuka_buffer * out = nullptr;
+    yuuka_buffer * raw = nullptr;
+    yuuka_buffer * taps = nullptr;
+    yuuka_buffer * short_taps = nullptr;
+    bool ok = yuuka_buffer_alloc(device, weight_bytes, &weights) == YUUKA_OK &&
+              yuuka_buffer_alloc(device, input_bytes, &input) == YUUKA_OK &&
+              yuuka_buffer_alloc(device, 16 + output_bytes, &out) == YUUKA_OK &&
+              yuuka_buffer_alloc(device, output_bytes, &raw) == YUUKA_OK &&
+              yuuka_buffer_alloc(device, tap_bytes, &taps) == YUUKA_OK &&
+              yuuka_buffer_alloc(device, tap_bytes - 4, &short_taps) == YUUKA_OK;
+    if (!ok) {
+        std::fprintf(stderr, "SSM conv validation setup: %s\n", yuuka_last_error());
+        return false;
+    }
+    yuuka_op op{};
+    op.code = YUUKA_OP_GEMM;
+    op.flags = YUUKA_OP_FLAG_F16_ACT | YUUKA_OP_FLAG_SSM_CONV;
+    op.buf[0] = weights;
+    op.buf[1] = input;
+    op.buf[2] = out;
+    op.buf[3] = raw;
+    op.buf[4] = taps;
+    op.n[0] = n_in;
+    op.n[1] = n_out;
+    op.n[2] = rows;
+    op.u[0] = YUUKA_DTYPE_Q8_0;
+    op.u[1] = YUUKA_GEMM_PATH_F16_128;
+    op.u[2] = 256;
+    op.u[3] = 512;
+    const auto add = [&](const yuuka_op & desc, yuuka_status status, const char * name) {
+        ok = expect(yuuka_plan_add(plan, &desc), status, name) && ok;
+    };
+    add(op, YUUKA_OK, "SSM conv GEMM");
+    yuuka_op bad = op;
+    bad.buf[3] = nullptr;
+    add(bad, YUUKA_ERR_INVALID_ARGUMENT, "SSM conv GEMM without raw rows");
+    bad = op;
+    bad.buf[4] = nullptr;
+    add(bad, YUUKA_ERR_INVALID_ARGUMENT, "SSM conv GEMM without taps");
+    bad = op;
+    bad.buf[4] = short_taps;
+    add(bad, YUUKA_ERR_INVALID_ARGUMENT, "SSM conv GEMM with short taps");
+    bad = op;
+    bad.flags = YUUKA_OP_FLAG_SSM_CONV;
+    add(bad, YUUKA_ERR_INVALID_ARGUMENT, "SSM conv GEMM without F16 activation");
+    bad = op;
+    bad.u[2] = 128;
+    add(bad, YUUKA_ERR_UNSUPPORTED, "SSM conv GEMM with the reference channel tile");
+    bad = op;
+    bad.u[3] = 256;
+    add(bad, YUUKA_ERR_UNSUPPORTED, "SSM conv GEMM with the transpose thread layout");
+    bad = op;
+    bad.n[1] = 384;
+    add(bad, YUUKA_ERR_UNSUPPORTED, "SSM conv GEMM with a non-256-aligned width");
+    bad = op;
+    bad.off[2] = 4;
+    add(bad, YUUKA_ERR_INVALID_ARGUMENT, "SSM conv GEMM with a misaligned output");
+
+    // Recurrent chunk admission for the applied flag.
+    constexpr uint64_t groups = 1, heads = 1, state = 128, inner = state;
+    constexpr uint64_t conv_dim = 2 * groups * state + inner;
+    constexpr uint64_t chunk_rows = 128;
+    constexpr uint64_t conv_state_bytes = conv_dim * 3 * 4;
+    constexpr uint64_t rec_state_bytes = heads * state * state * 4;
+    constexpr uint64_t rows_bytes = chunk_rows * conv_dim * 4;
+    constexpr uint64_t inner_bytes = chunk_rows * inner * 4;
+    constexpr uint64_t gate_bytes = chunk_rows * heads * 4;
+    constexpr uint64_t conv_weight_bytes = conv_dim * 4 * 4;
+    constexpr uint64_t prepared_bytes =
+        chunk_rows * (conv_dim - inner + 2 * heads) * 4;
+    yuuka_buffer * conv_state = nullptr;
+    yuuka_buffer * rec_state = nullptr;
+    yuuka_buffer * qkv = nullptr;
+    yuuka_buffer * z = nullptr;
+    yuuka_buffer * alpha = nullptr;
+    yuuka_buffer * beta = nullptr;
+    yuuka_buffer * conv_weights = nullptr;
+    yuuka_buffer * dt = nullptr;
+    yuuka_buffer * av = nullptr;
+    yuuka_buffer * norm = nullptr;
+    yuuka_buffer * gdn_out = nullptr;
+    yuuka_buffer * conv = nullptr;
+    yuuka_buffer * prepared = nullptr;
+    ok = yuuka_buffer_alloc(device, conv_state_bytes, &conv_state) == YUUKA_OK &&
+         yuuka_buffer_alloc(device, rec_state_bytes, &rec_state) == YUUKA_OK &&
+         yuuka_buffer_alloc(device, 16 + rows_bytes, &qkv) == YUUKA_OK &&
+         yuuka_buffer_alloc(device, inner_bytes, &z) == YUUKA_OK &&
+         yuuka_buffer_alloc(device, gate_bytes, &alpha) == YUUKA_OK &&
+         yuuka_buffer_alloc(device, gate_bytes, &beta) == YUUKA_OK &&
+         yuuka_buffer_alloc(device, conv_weight_bytes, &conv_weights) == YUUKA_OK &&
+         yuuka_buffer_alloc(device, heads * 4, &dt) == YUUKA_OK &&
+         yuuka_buffer_alloc(device, heads * 4, &av) == YUUKA_OK &&
+         yuuka_buffer_alloc(device, state * 4, &norm) == YUUKA_OK &&
+         yuuka_buffer_alloc(device, inner_bytes, &gdn_out) == YUUKA_OK &&
+         yuuka_buffer_alloc(device, rows_bytes, &conv) == YUUKA_OK &&
+         yuuka_buffer_alloc(device, prepared_bytes, &prepared) == YUUKA_OK;
+    if (!ok) {
+        std::fprintf(stderr, "SSM conv recurrent validation setup: %s\n", yuuka_last_error());
+        yuuka_buffer_free(short_taps);
+        yuuka_buffer_free(taps);
+        yuuka_buffer_free(raw);
+        yuuka_buffer_free(out);
+        yuuka_buffer_free(input);
+        yuuka_buffer_free(weights);
+        return false;
+    }
+    yuuka_op rec{};
+    rec.code = YUUKA_OP_RECURRENT_CHUNK;
+    rec.flags = YUUKA_OP_FLAG_SSM_CONV_APPLIED;
+    rec.buf[0] = conv_state;
+    rec.buf[1] = rec_state;
+    rec.buf[2] = qkv;
+    rec.buf[3] = z;
+    rec.buf[4] = alpha;
+    rec.buf[5] = beta;
+    rec.buf[6] = conv_weights;
+    rec.buf[7] = dt;
+    rec.buf[8] = av;
+    rec.buf[9] = norm;
+    rec.buf[10] = gdn_out;
+    rec.buf[11] = conv;
+    rec.buf[13] = prepared;
+    rec.n[0] = chunk_rows;
+    rec.n[1] = groups;
+    rec.n[2] = heads;
+    rec.n[3] = state;
+    rec.n[4] = conv_dim;
+    rec.n[5] = inner;
+    rec.u[0] = 4;
+    rec.u[1] = YUUKA_GATE_SIGMOID;
+    rec.f[0] = 1e-6f;
+    rec.f[1] = 1.0f;
+    add(rec, YUUKA_OK, "convolved recurrent chunk");
+    bad = rec;
+    bad.u[0] = 2;
+    add(bad, YUUKA_ERR_UNSUPPORTED, "convolved recurrent chunk with a two-tap kernel");
+    bad = rec;
+    bad.off[2] = 4;
+    add(bad, YUUKA_ERR_INVALID_ARGUMENT, "convolved recurrent chunk with a misaligned qkv");
+    bad = rec;
+    bad.off[11] = 4;
+    add(bad, YUUKA_ERR_INVALID_ARGUMENT, "convolved recurrent chunk with a misaligned output");
+    bad = rec;
+    bad.flags |= 0x80000000u;
+    add(bad, YUUKA_ERR_INVALID_ARGUMENT, "convolved recurrent chunk with unknown flags");
+
+    yuuka_buffer_free(prepared);
+    yuuka_buffer_free(conv);
+    yuuka_buffer_free(gdn_out);
+    yuuka_buffer_free(norm);
+    yuuka_buffer_free(av);
+    yuuka_buffer_free(dt);
+    yuuka_buffer_free(conv_weights);
+    yuuka_buffer_free(beta);
+    yuuka_buffer_free(alpha);
+    yuuka_buffer_free(z);
+    yuuka_buffer_free(qkv);
+    yuuka_buffer_free(rec_state);
+    yuuka_buffer_free(conv_state);
+    yuuka_buffer_free(short_taps);
+    yuuka_buffer_free(taps);
+    yuuka_buffer_free(raw);
+    yuuka_buffer_free(out);
+    yuuka_buffer_free(input);
+    yuuka_buffer_free(weights);
+    return ok;
+}
+
 int main() {
     yuuka_device * device = nullptr;
     if (yuuka_device_open(0, &device) != YUUKA_OK) {
@@ -680,6 +861,7 @@ int main() {
     for (yuuka_dtype dtype : {YUUKA_DTYPE_F32, YUUKA_DTYPE_Q8_0}) {
         ok = test_split_attention_validation(device, roomy, dtype) && ok;
     }
+    ok = test_ssm_conv_validation(device, plan) && ok;
     yuuka_plan_destroy(plan);
     yuuka_buffer_free(roomy);
     yuuka_buffer_free(tiny);

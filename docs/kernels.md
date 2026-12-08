@@ -218,6 +218,10 @@ with a 256-thread block and 32 KiB of LDS stays available through
 256-thread form of the 256-channel tile uses an LDS transpose epilogue with a
 48-float stride (two 32-channel slabs per pass) for the same measurement; the
 direct-store form measured equal or faster, so it is the production selection.
+With `YUUKA_OP_FLAG_SSM_CONV` the same production tile stages each 32-token
+window of the full 256-channel row block through the stage LDS after the K loop
+and applies the four-tap depthwise convolution in the epilogue; the gated
+delta-net section owns that path.
 
 Q8_0 weights are decoded with the 1024 magic construction instead of per-code
 conversion: the sign-bit flip carries `q + 128` as an unsigned byte, the 1024
@@ -460,6 +464,23 @@ sigmoid output gate through the standalone, token, and chunk plan operators.
   10,240-channel cell and the qwen4 8,192-channel cell share the kernel. The
   tile preserves the FP32 tap order and the same history update kernel,
   including short chunks.
+- **Fused convolution.** A gated delta-net input projection can carry the
+  four-tap depthwise convolution in its wide F16 dense epilogue instead of the
+  separate convolution pass (ABI 31, `YUUKA_OP_FLAG_SSM_CONV`). The CTA stages
+  each 32-token window of its 256-channel by 128-token row tile through the
+  stage LDS after the K loop, so a wave's 32 channels over 32 tokens are
+  CTA-local; tokens 3..31 of a window are convolved from that window and the
+  first three (plus the chunk's last three) stay raw in the second output. The
+  recurrent op's `YUUKA_OP_FLAG_SSM_CONV_APPLIED` form patches the first three
+  convolutions of every 32-token tile from the raw rows and the previous chunk's
+  carry state, then updates the state from the raw rows. Every route calls
+  `ssm_conv4_value`, so the fused output is bit-identical to the standalone
+  convolution and the 128-token tile is unchanged; the native
+  `hip_ssm_conv_f16_exact` test compares the two arms over two chunks and
+  full/partial row tiles. The fused route is selected on gfx1151 for the fast
+  route's wide F16 shape table when the prepared 128-state, four-tap geometry
+  holds; `Options.DisablePrefillSSMConv` and the channel-tile/thread-layout
+  measurement overrides keep the split route.
 - The chunkwise WY (triangular-inverse) form of the same recurrence is
   implemented and validated, but it is not the selected path.
 - The prepared prefill recurrence keeps four row parts per column, a contiguous
@@ -472,11 +493,12 @@ sigmoid output gate through the standalone, token, and chunk plan operators.
   recurrence in a colder cache, which costs more than the pass it replaces; the
   value-segment convolution either costs four times its standalone form inside
   the serial row loop or, shared through LDS with one barrier per row, exactly
-  the write and read it saves. The convolution scratch round trip is therefore
-  not recoverable inside this decomposition. A side-stream overlap of the gate
-  projection with the convolution and recurrence needs a second plan stream and a
-  norm split first. The numbers behind these decisions, and the deferred work,
-  are in the Qwen4 model report.
+  the write and read it saves. The fused projection epilogue removes the raw
+  qkv read and the convolved-row write without touching the recurrence; the
+  decomposition's remaining scratch round trip is not recoverable inside the
+  recurrence. A side-stream overlap of the gate projection with the convolution
+  and recurrence needs a second plan stream and a norm split first. The numbers
+  behind these decisions, and the deferred work, are in the Qwen4 model report.
 
 ### 5.7 Hyper-connections
 
@@ -582,10 +604,24 @@ faster on F16 rows and the flag moves the fast-route cosine. The op requires
 four streams, `hidden % 4 == 0`, `(hidden * streams) % 128 == 0`, and a row that
 fits the 56 KiB LDS stage.
 
-ABI 28 is the current version. The changes between ABI 25 and it — the
+ABI 31 is the current version. The changes between ABI 25 and it — the
 chunk-policy raise, the router partial-block tile, the hyper-connection block
-scheduling, and the two routed-expert flags of ABI 27 — are plan-level
-selections or flags over existing opcodes.
+scheduling, the two routed-expert flags of ABI 27, and the fused-convolution
+flags below — are plan-level selections or flags over existing opcodes.
+
+ABI 31 adds the fused SSM convolution. `YUUKA_OP_FLAG_SSM_CONV` on the
+`YUUKA_GEMM_PATH_F16_128` GEMM makes the epilogue apply the four-tap depthwise
+convolution: buf2 receives the convolved rows, buf3 the raw rows of each
+32-token tile's boundary tokens, and buf4 the `n[1] * 4` FP32 taps. It requires
+the F16 activation copy, the 256-channel/512-thread tile, `n[1] % 256 == 0`,
+`n[1] % 4 == 0`, and 16-byte aligned output, raw, and tap offsets.
+`YUUKA_OP_FLAG_SSM_CONV_APPLIED` on `RECURRENT_CHUNK` marks buf2 as that
+projection's output: the op skips the standalone convolution, patches the first
+three rows of every 32-token tile from buf2 and the carry state, updates the
+state from the raw rows, and runs the recurrence. It requires `u[0] == 4`, a
+4-aligned convolution width, and 16-byte aligned buf0/buf2/buf6/buf11 offsets.
+The convolution arithmetic is the standalone kernel's `ssm_conv4_value`, so the
+fused route is bit-identical.
 
 ### 5.8 Routed and shared experts
 

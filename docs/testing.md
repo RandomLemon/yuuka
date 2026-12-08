@@ -214,6 +214,26 @@ the model attribution benchmark and in
 `TestRealQwen4ExpGPUPrefillFastNumerics`, and `YUUKA_QWEN4_MOE_OUT_F16=1`
 selects F16 expert rows for the A/B.
 
+The Phase 7 fused SSM convolution is covered by the native
+`hip_ssm_conv_f16_exact` test. The fused arm submits the wide F16 GEMM with
+`YUUKA_OP_FLAG_SSM_CONV` and `RECURRENT_CHUNK` with
+`YUUKA_OP_FLAG_SSM_CONV_APPLIED`; the reference arm submits the same GEMM
+without the flag, the standalone convolution inside `RECURRENT_CHUNK`, and the
+same recurrence. On identical packed weights, activations, taps, and initial
+carry and recurrent states it requires byte-identical convolution scratch,
+recurrence output, convolution carry state, and recurrent state over two
+consecutive chunks, at 128, 129, 161, and 512 rows. The raw rows that the
+boundary pass and the carry state read must equal the plain projection's output
+at every 32-token tile boundary and at the chunk's last three rows.
+`hip_plan_validation` rejects the fused GEMM without the F16 activation copy,
+the production 256-channel/512-thread tile, the raw-row or tap slots, a
+non-256-aligned width, a misaligned output, and the convolved recurrent chunk
+without the four-tap kernel, with misaligned spans, or with unknown flags.
+`TestQwen4PrefillSSMConvEligible` pins the planner admission and
+`TestQwen4PrefillSSMConvPlan` pins the recorded operation;
+`YUUKA_QWEN4_DISABLE_SSM_CONV=1` keeps the split route in the attribution
+benchmark and `-disable-ssm-conv` does the same in `yuuka-compare`.
+
 The Phase 5 chunk policy adds these gates.
 `hip_gemm_correctness` runs the FP32 router tile against the scalar kernel at
 512, 1024, and 2048 rows and at partial 65, 1000, 1055, and 2047-row
