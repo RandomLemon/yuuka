@@ -25,6 +25,8 @@
 
 #include "yuuka_hip.h"
 
+#include "iq_fixture.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -121,20 +123,12 @@ uint64_t block_bytes(uint32_t dtype) {
 // and tensor/quant_test.go pin against ggml.
 std::vector<uint8_t> ref_block(uint32_t dtype) {
     if (dtype == YUUKA_DTYPE_IQ2_XXS) {
-        return from_hex(
-            "2f0c070067cad0a4b8adba52aa0456f20f7b013a0c004f7332f58f6651311d43d68b23eba5d2"
-            "ece74da21c8c5623474cc08e59d71e0d6377b69c22ec15786a8338bb");
+        return from_hex(iq_reference_block("IQ2_XXS"));
     }
     if (dtype == YUUKA_DTYPE_IQ3_S) {
-        return from_hex(
-            "76051fd85942b4e46e38b10d380fbc2ca7c5c61373867fed8a59c099a3df55e617fe8e574dd8"
-            "282e7e8d3f9c002844e737e27987199ddc6f21c6d1f4a1213f94106899a002a7dd78845721b9"
-            "846cec02ee3f5e044832ff7cabb771788225979696dd19b7214cf9b6a9638b8a999f");
+        return from_hex(iq_reference_block("IQ3_S"));
     }
-    return from_hex(
-        "57099f38722503000d3a00c3f51de39e4c4a0e193e06d87f1b3f001d4f7f4900b602489e7a4b"
-        "8a3a5ea690784a9e256b50e3007be615268e7d57c371164b0f34398a00c024c1000d70b0999b"
-        "a959fb9c8ee7");
+    return from_hex(iq_reference_block("IQ2_S"));
 }
 
 // packed_row returns one expert weight row: the codebook fixture with its FP16

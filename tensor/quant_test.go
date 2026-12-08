@@ -4,6 +4,9 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"math"
+	"os"
+	"path/filepath"
+	"regexp"
 	"testing"
 )
 
@@ -234,42 +237,66 @@ func TestIQGridDigitsAreNonZero(t *testing.T) {
 	}
 }
 
+// iqReferenceBlocks reads the shared native fixture header so the Go and native
+// IQ tests decode the same reference bytes.
+func iqReferenceBlocks(t *testing.T) map[string]string {
+	t.Helper()
+	src, err := os.ReadFile(filepath.Join("..", "tests", "hip", "iq_fixture.h"))
+	if err != nil {
+		t.Fatalf("read shared IQ fixtures: %v", err)
+	}
+	entry := regexp.MustCompile(`\{"(IQ[^"]+)",([^}]*)\}`)
+	quoted := regexp.MustCompile(`"([0-9a-f]+)"`)
+	blocks := make(map[string]string)
+	for _, match := range entry.FindAllSubmatch(src, -1) {
+		var raw string
+		for _, chunk := range quoted.FindAllSubmatch(match[2], -1) {
+			raw += string(chunk[1])
+		}
+		blocks[string(match[1])] = raw
+	}
+	for _, name := range []string{"IQ2_XXS", "IQ3_S", "IQ2_S"} {
+		if blocks[name] == "" {
+			t.Fatalf("shared IQ fixtures lack %s", name)
+		}
+	}
+	return blocks
+}
+
 func TestDequantizeIQReference(t *testing.T) {
 	// Reference values were produced by ggml's dequantize_row_iq2_xxs,
 	// dequantize_row_iq3_s, and dequantize_row_iq2_s on the first block of
-	// each type from Qwen3.6-35B-A3B-UD-IQ2_XXS.gguf.
+	// each type from Qwen3.6-35B-A3B-UD-IQ2_XXS.gguf. The packed bytes live in
+	// tests/hip/iq_fixture.h for the native tests as well.
+	blocks := iqReferenceBlocks(t)
 	cases := []struct {
 		name  string
 		dtype DType
-		raw   string
 		first []float32
 		sum   float32
 	}{
 		{
 			name:  "IQ2_XXS",
 			dtype: IQ2XXS,
-			raw:   "2f0c070067cad0a4b8adba52aa0456f20f7b013a0c004f7332f58f6651311d43d68b23eba5d2ece74da21c8c5623474cc08e59d71e0d6377b69c22ec15786a8338bb",
 			first: []float32{0.005362272262573242, 0.005362272262573242, 0.028822213411331177, 0.005362272262573242, -0.005362272262573242, 0.005362272262573242, -0.005362272262573242, 0.005362272262573242},
 			sum:   -0.09559527039527893,
 		},
 		{
 			name:  "IQ3_S",
 			dtype: IQ3S,
-			raw:   "76051fd85942b4e46e38b10d380fbc2ca7c5c61373867fed8a59c099a3df55e617fe8e574dd8282e7e8d3f9c002844e737e27987199ddc6f21c6d1f4a1213f94106899a002a7dd78845721b9846cec02ee3f5e044832ff7cabb771788225979696dd19b7214cf9b6a9638b8a999f",
 			first: []float32{-0.0057495832443237305, 0.013415694236755371, 0.0019165277481079102, 0.013415694236755371, 0.0019165277481079102, -0.028747916221618652, 0.0019165277481079102, 0.00958263874053955},
 			sum:   -0.0661618709564209,
 		},
 		{
 			name:  "IQ2_S",
 			dtype: IQ2S,
-			raw:   "57099f38722503000d3a00c3f51de39e4c4a0e193e06d87f1b3f001d4f7f4900b602489e7a4b8a3a5ea690784a9e256b50e3007be615268e7d57c371164b0f34398a00c024c1000d70b0999ba959fb9c8ee7",
 			first: []float32{0.016642197966575623, 0.0030962228775024414, 0.0030962228775024414, -0.0030962228775024414, 0.0030962228775024414, 0.016642197966575623, -0.0030962228775024414, 0.0030962228775024414},
 			sum:   -0.14647985994815826,
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			raw, err := hex.DecodeString(tc.raw)
+			raw, err := hex.DecodeString(blocks[tc.name])
 			if err != nil {
 				t.Fatal(err)
 			}
