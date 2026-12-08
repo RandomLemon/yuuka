@@ -279,7 +279,8 @@ __device__ __forceinline__ void stage_direct_weights(
         dst[kPairBytes / (2 * sizeof(uint4))] =
             make_uint4(words[4], words[5], words[6], words[7]);
         scale_a[(2 * pair) * kDirectTileI + channel] = load_f16_device(block);
-        scale_a[(2 * pair + 1) * kDirectTileI + channel] = 0.0f;
+        // The odd scale slot carries no minimum and the epilogue does not read
+        // it for Q8_0, so the store is not issued.
     }
 }
 
@@ -582,9 +583,17 @@ __global__ void gemm_mmq_kernel(float * out, const int8_t * xs, const float2 * x
                 for (int e = 0; e < 8; ++e) {
                     const int row = row_base + 2 * e + (lane >> 4);
                     wd[e] = scale_a[(2 * pair) * kDirectTileI + row];
-                    wm[e] = (kHasMinimum || kScalePer16)
-                                ? scale_a[(2 * pair + 1) * kDirectTileI + row]
-                                : 0.0f;
+                }
+                // The odd scale slot carries the Q4_K/Q5_K minimum or the
+                // Q6_K second 16-value scale. Q8_0 and the IQ4 codebooks have
+                // neither, so the epilogue skips the load and the extra FMA.
+                constexpr bool kSingleScale = !kHasMinimum && !kScalePer16;
+                if constexpr (!kSingleScale) {
+                    #pragma unroll
+                    for (int e = 0; e < 8; ++e) {
+                        const int row = row_base + 2 * e + (lane >> 4);
+                        wm[e] = scale_a[(2 * pair + 1) * kDirectTileI + row];
+                    }
                 }
                 #pragma unroll
                 for (int t = 0; t < kTFrag; ++t) {
@@ -601,6 +610,13 @@ __global__ void gemm_mmq_kernel(float * out, const int8_t * xs, const float2 * x
                         for (int e = 0; e < 8; ++e) {
                             const float low = fmaf(wd[e] * dsb.x, static_cast<float>(accum[e]), sum[t][e]);
                             sum[t][e] = fmaf(wm[e] * dsb.x, static_cast<float>(high[e]), low);
+                        }
+                    } else if constexpr (kSingleScale) {
+                        accum = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(
+                            true, a1, true, b[kPairBytes / (2 * sizeof(Operand))], accum, true);
+                        #pragma unroll
+                        for (int e = 0; e < 8; ++e) {
+                            sum[t][e] = fmaf(wd[e] * dsb.x, static_cast<float>(accum[e]), sum[t][e]);
                         }
                     } else {
                         accum = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(
@@ -664,7 +680,9 @@ __global__ void gemm_mmq_kernel(float * out, const int8_t * xs, const float2 * x
                 for (int e = 0; e < 8; ++e) {
                     const int row = row_base + 2 * e + (lane >> 4);
                     wd[e] = scale_a[slot0 * kTileI + row];
-                    wm[e] = kHasMinimum ? scale_a[(slot0 + 1) * kTileI + row] : 0.0f;
+                    if constexpr (kHasMinimum) {
+                        wm[e] = scale_a[(slot0 + 1) * kTileI + row];
+                    }
                 }
                 #pragma unroll
                 for (int t = 0; t < kTFrag; ++t) {
@@ -672,8 +690,13 @@ __global__ void gemm_mmq_kernel(float * out, const int8_t * xs, const float2 * x
                         scale_b[scale_row * scale_stride + col_base + t * 16 + (lane & 15)];
                     #pragma unroll
                     for (int e = 0; e < 8; ++e) {
-                        sum[t][e] = fmaf(wd[e] * dsb.x, static_cast<float>(c[t].x[e]),
-                                         fmaf(wm[e], dsb.y, sum[t][e]));
+                        if constexpr (kHasMinimum) {
+                            sum[t][e] = fmaf(wd[e] * dsb.x, static_cast<float>(c[t].x[e]),
+                                             fmaf(wm[e], dsb.y, sum[t][e]));
+                        } else {
+                            sum[t][e] = fmaf(wd[e] * dsb.x, static_cast<float>(c[t].x[e]),
+                                             sum[t][e]);
+                        }
                     }
                 }
             }
