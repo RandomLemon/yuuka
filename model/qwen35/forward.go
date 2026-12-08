@@ -226,6 +226,15 @@ func (m *Model) forwardFullAttention(index int, layer *Layer, st *State) error {
 	return m.forwardFFN(layer, st)
 }
 
+// forwardRecurrent and forwardMoEFFN convert the model weight structs to their
+// backend/cpu forms, which requires identical field names, types, and order.
+// Keep the assertions beside the conversions so a layout change fails in this
+// file instead of at a distant call site.
+var (
+	_ = cpu.GDNWeights(Recurrent{})
+	_ = cpu.MoEWeights(MoEFFN{})
+)
+
 func (m *Model) forwardRecurrent(index int, layer *Layer, st *State) error {
 	cfg := m.Config
 	s := &st.scratch
