@@ -9,9 +9,6 @@ import (
 	"github.com/yuuka-ai/yuuka/memory"
 )
 
-const snapshotMagic = "YQ4S"
-const snapshotVersion = 1
-
 type pleState struct {
 	prev []int32
 	conv []float32
@@ -27,20 +24,6 @@ type layerState struct {
 	rec     *cpu.GDNState
 	indexer *indexerState
 	ratio   int
-}
-
-func (l layerState) snapshotSize() int {
-	var size int
-	if l.ple != nil {
-		size += 4 * (len(l.ple.prev) + len(l.ple.conv))
-	}
-	if l.rec != nil {
-		size += 4 * (len(l.rec.Conv) + len(l.rec.S))
-	}
-	if l.indexer != nil {
-		size += 4 * (1 + len(l.indexer.raw))
-	}
-	return size
 }
 
 type scratch struct {
@@ -59,14 +42,14 @@ type State struct {
 	Pos, Capacity int
 	// mtpPos counts positions consumed by the MTP draft block. It runs ahead of
 	// Pos while drafts are speculative and is rebuilt from verified rows.
-	mtpPos       int
-	config       *Config
-	pool         *KVPool
-	table        *memory.Table
-	layers       []layerState
-	work         scratch
-	mtpNextn     []float32
-	snapshotSize int
+	mtpPos   int
+	config   *Config
+	pool     *KVPool
+	table    *memory.Table
+	layers   []layerState
+	work     scratch
+	mtpNextn []float32
+	codec    *SnapshotCodec
 }
 
 // NewState allocates a private KV pool with the default F16 storage format.
@@ -126,11 +109,14 @@ func NewPagedState(c *Config, p *KVPool, table *memory.Table, capacity int) (*St
 	if c.VocabSize > math.MaxInt32+1 || c.PLE.EOSTokenID > math.MaxInt32 {
 		return nil, fmt.Errorf("qwen4exp: token IDs exceed int32")
 	}
+	codec, err := NewSnapshotCodec(c)
+	if err != nil {
+		return nil, err
+	}
 	ratios := c.allRatios()
 	s := &State{
-		Capacity: capacity, config: c, pool: p, table: table,
-		layers: make([]layerState, len(ratios)), snapshotSize: 8,
-		mtpNextn: make([]float32, c.hcWidth),
+		Capacity: capacity, config: c, pool: p, table: table, codec: codec,
+		layers: make([]layerState, len(ratios)), mtpNextn: make([]float32, c.hcWidth),
 	}
 	for _, layer := range c.PLE.Layers {
 		s.layers[layer].ple = &pleState{
@@ -146,7 +132,6 @@ func NewPagedState(c *Config, p *KVPool, table *memory.Table, capacity int) (*St
 		} else {
 			l.indexer = &indexerState{raw: make([]float32, (ratio-1)*c.IndexerHeadDim)}
 		}
-		s.snapshotSize += l.snapshotSize()
 	}
 	s.work = scratch{
 		residual: make([]float32, c.hcWidth), normalized: make([]float32, c.hcWidth),
@@ -223,34 +208,40 @@ func (s *State) SetPos(pos int) error {
 // Snapshot serializes nonpaged state in the versioned YQ4S layout. The caller
 // saves the absolute position and retains matching KV pages separately.
 func (s *State) Snapshot() []byte {
-	data := make([]byte, 0, s.snapshotSize)
-	data = append(data, snapshotMagic...)
-	data = binary.LittleEndian.AppendUint32(data, snapshotVersion)
-	put := func(values []float32) {
-		for _, value := range values {
-			data = binary.LittleEndian.AppendUint32(data, math.Float32bits(value))
-		}
-	}
-	for _, l := range s.layers {
-		if l.ple != nil {
-			for _, id := range l.ple.prev {
-				data = binary.LittleEndian.AppendUint32(data, uint32(id))
+	data := s.codec.Buffer()
+	for i, part := range s.codec.Parts() {
+		layer := &s.layers[part.Layer]
+		payload := data[s.codec.Offset(i) : s.codec.Offset(i)+part.Size]
+		switch part.Kind {
+		case SnapshotPLEHistory:
+			for j, id := range layer.ple.prev {
+				binary.LittleEndian.PutUint32(payload[4*j:], uint32(id))
 			}
-			put(l.ple.conv)
-		}
-		if l.rec != nil {
-			put(l.rec.Conv)
-			put(l.rec.S)
-		}
-		if l.indexer != nil {
-			length := l.indexer.length
-			data = binary.LittleEndian.AppendUint32(data, uint32(length))
-			used := length * int(s.config.IndexerHeadDim)
-			put(l.indexer.raw[:used])
-			data = data[:len(data)+4*(len(l.indexer.raw)-used)]
+		case SnapshotPLEConvolution:
+			putSnapshotFloats(payload, layer.ple.conv)
+		case SnapshotRecurrentConvolution:
+			putSnapshotFloats(payload, layer.rec.Conv)
+		case SnapshotRecurrentState:
+			putSnapshotFloats(payload, layer.rec.S)
+		case SnapshotIndexerTail:
+			PutIndexerTailLength(payload, layer.indexer.length)
+			used := layer.indexer.length * int(s.config.IndexerHeadDim)
+			putSnapshotFloats(payload[4:], layer.indexer.raw[:used])
 		}
 	}
 	return data
+}
+
+func putSnapshotFloats(dst []byte, values []float32) {
+	for i, value := range values {
+		binary.LittleEndian.PutUint32(dst[4*i:], math.Float32bits(value))
+	}
+}
+
+func getSnapshotFloats(dst []float32, src []byte) {
+	for i := range dst {
+		dst[i] = math.Float32frombits(binary.LittleEndian.Uint32(src[4*i:]))
+	}
 }
 
 // Restore validates the fixed-size snapshot before changing recurrent state.
@@ -269,48 +260,26 @@ func (s *State) RestoreAt(data []byte, pos int) error {
 }
 
 func (s *State) restore(data []byte, pos int) error {
-	if len(data) != s.snapshotSize || string(data[:4]) != snapshotMagic ||
-		binary.LittleEndian.Uint32(data[4:]) != snapshotVersion {
-		return fmt.Errorf("qwen4exp: invalid snapshot header or length")
+	if err := s.codec.Validate(data, pos); err != nil {
+		return fmt.Errorf("qwen4exp: %w", err)
 	}
-	offset := 8
-	for i, l := range s.layers {
-		size := l.snapshotSize()
-		if l.indexer != nil {
-			start := offset + size - (len(l.indexer.raw)+1)*4
-			length := int64(binary.LittleEndian.Uint32(data[start:]))
-			trunk := int64(i) < s.config.BlockCount
-			if length >= int64(l.ratio) || (trunk && pos >= 0 && length != int64(pos%l.ratio)) {
-				return fmt.Errorf("qwen4exp: invalid snapshot indexer tail for layer %d", i)
+	for i, part := range s.codec.Parts() {
+		layer := &s.layers[part.Layer]
+		payload := data[s.codec.Offset(i) : s.codec.Offset(i)+part.Size]
+		switch part.Kind {
+		case SnapshotPLEHistory:
+			for j := range layer.ple.prev {
+				layer.ple.prev[j] = int32(binary.LittleEndian.Uint32(payload[4*j:]))
 			}
-		}
-		offset += size
-	}
-	offset = 8
-	next := func() uint32 {
-		v := binary.LittleEndian.Uint32(data[offset:])
-		offset += 4
-		return v
-	}
-	get := func(dst []float32) {
-		for i := range dst {
-			dst[i] = math.Float32frombits(next())
-		}
-	}
-	for _, l := range s.layers {
-		if l.ple != nil {
-			for i := range l.ple.prev {
-				l.ple.prev[i] = int32(next())
-			}
-			get(l.ple.conv)
-		}
-		if l.rec != nil {
-			get(l.rec.Conv)
-			get(l.rec.S)
-		}
-		if l.indexer != nil {
-			l.indexer.length = int(next())
-			get(l.indexer.raw)
+		case SnapshotPLEConvolution:
+			getSnapshotFloats(layer.ple.conv, payload)
+		case SnapshotRecurrentConvolution:
+			getSnapshotFloats(layer.rec.Conv, payload)
+		case SnapshotRecurrentState:
+			getSnapshotFloats(layer.rec.S, payload)
+		case SnapshotIndexerTail:
+			layer.indexer.length = IndexerTailLength(payload)
+			getSnapshotFloats(layer.indexer.raw, payload[4:])
 		}
 	}
 	if pos >= 0 {

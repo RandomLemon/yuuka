@@ -6,17 +6,15 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"math"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
 	"github.com/yuuka-ai/yuuka/memory"
+	"github.com/yuuka-ai/yuuka/model/qwen4exp"
 )
 
 type qwen4StatePart struct {
-	buf   *hip.Buffer
-	prev  []int32
-	ratio int
-	mtp   bool
+	buf  *hip.Buffer
+	prev []int32
 }
 
 // Qwen4Session binds an immutable device copy of a request's page table and
@@ -36,7 +34,7 @@ type Qwen4Session struct {
 	pleStageHostAlt          []byte
 	plePrevStaged            [2][]int32
 	stateParts               []qwen4StatePart
-	stateBytes               int
+	codec                    *qwen4exp.SnapshotCodec
 	buffers                  []*hip.Buffer
 	traceBufs                []*hip.Buffer
 	qsaSelTrace              []*hip.Buffer
@@ -95,7 +93,7 @@ func (m *Qwen4Model) NewSession(table *memory.Table, position int, state []byte,
 		conv: make([]*hip.Buffer, n), recState: make([]*hip.Buffer, n),
 		idxTail: make([]*hip.Buffer, n), pleConv: make([]*hip.Buffer, n),
 		graphEnabled: opts.EnableGraph || m.opts.EnableGraph, graphMin: opts.GraphMinSteps,
-		logits: make([]float32, m.config.VocabSize), stateBytes: 8,
+		logits: make([]float32, m.config.VocabSize),
 	}
 	if s.graphMin <= 0 {
 		s.graphMin = max(1, m.opts.GraphMinSteps)
@@ -176,56 +174,44 @@ func (s *Qwen4Session) alloc(bytes uint64) (*hip.Buffer, error) {
 
 func (s *Qwen4Session) initState() error {
 	m, c := s.model, s.model.config
-	add := func(dst **hip.Buffer, dims []int64, ratio int) error {
-		bytes := uint64(4)
-		for _, dim := range dims {
-			if dim <= 0 || bytes > math.MaxUint64/uint64(dim) {
-				return fmt.Errorf("gpu: invalid qwen4exp state geometry")
-			}
-			bytes *= uint64(dim)
-		}
-		if ratio != 0 && bytes > math.MaxUint64-4 {
-			return fmt.Errorf("gpu: qwen4exp indexer state size overflows")
-		}
-		size := bytes
-		if ratio != 0 {
-			size += 4
-		}
-		if size > uint64(math.MaxInt-s.stateBytes) {
-			return fmt.Errorf("gpu: qwen4exp snapshot size overflows")
-		}
+	codec, err := qwen4exp.NewSnapshotCodec(c)
+	if err != nil {
+		return fmt.Errorf("gpu: %w", err)
+	}
+	s.codec = codec
+	add := func(dst **hip.Buffer, bytes uint64) error {
 		buf, err := s.alloc(bytes)
 		if err != nil {
 			return err
 		}
 		*dst = buf
-		s.stateParts = append(s.stateParts, qwen4StatePart{buf: buf, ratio: ratio})
-		s.stateBytes += int(size)
+		s.stateParts = append(s.stateParts, qwen4StatePart{buf: buf})
 		return nil
 	}
-	for i, ratio := range qwen4Ratios(c) {
-		if int64(i) < c.BlockCount && len(c.PLE.Layers) == 1 && c.PLE.Layers[0] == int64(i) {
-			s.plePrev = make([]int32, c.PLE.NGramSize-1)
+	for _, part := range codec.Parts() {
+		switch part.Kind {
+		case qwen4exp.SnapshotPLEHistory:
+			if s.plePrev != nil {
+				return fmt.Errorf("gpu: qwen4exp decode supports one PLE history component")
+			}
+			s.plePrev = make([]int32, part.Size/4)
 			s.pleRowIDs = make([]uint64, c.PLE.HeadCount)
 			s.pleStageHost = make([]byte, uint64(c.PLE.HeadCount)*m.pleRowBytes)
 			s.stateParts = append(s.stateParts, qwen4StatePart{prev: s.plePrev})
-			s.stateBytes += len(s.plePrev) * 4
-			if err := add(&s.pleConv[i], []int64{c.PLE.ConvKernel - 1, c.PLE.NGramSize, m.width.hc}, 0); err != nil {
+		case qwen4exp.SnapshotPLEConvolution:
+			if err := add(&s.pleConv[part.Layer], uint64(part.Size)); err != nil {
 				return err
 			}
-		}
-		if ratio != 0 {
-			if err := add(&s.idxTail[i], []int64{ratio - 1, c.IndexerHeadDim}, int(ratio)); err != nil {
+		case qwen4exp.SnapshotIndexerTail:
+			if err := add(&s.idxTail[part.Layer], uint64(part.Size-4)); err != nil {
 				return err
 			}
-			if int64(i) >= c.BlockCount {
-				s.stateParts[len(s.stateParts)-1].mtp = true
-			}
-		} else {
-			if err := add(&s.conv[i], []int64{c.SSMConvKernel - 1, m.width.conv}, 0); err != nil {
+		case qwen4exp.SnapshotRecurrentConvolution:
+			if err := add(&s.conv[part.Layer], uint64(part.Size)); err != nil {
 				return err
 			}
-			if err := add(&s.recState[i], []int64{c.SSMInnerSize, c.SSMStateSize}, 0); err != nil {
+		case qwen4exp.SnapshotRecurrentState:
+			if err := add(&s.recState[part.Layer], uint64(part.Size)); err != nil {
 				return err
 			}
 		}
@@ -690,20 +676,6 @@ func (s *Qwen4Session) release() error {
 	return err
 }
 
-const qwen4SnapshotMagic = "YQ4S"
-const qwen4SnapshotVersion = 1
-
-func (p qwen4StatePart) size() int {
-	if p.buf == nil {
-		return len(p.prev) * 4
-	}
-	size := int(p.buf.Bytes())
-	if p.ratio > 0 {
-		size += 4
-	}
-	return size
-}
-
 // Snapshot serializes non-paged state in the CPU-compatible YQ4S v1 format.
 func (s *Qwen4Session) Snapshot() ([]byte, error) {
 	s.model.stepMu.Lock()
@@ -715,30 +687,27 @@ func (s *Qwen4Session) snapshot() ([]byte, error) {
 	if s.closed || s.failed != nil {
 		return nil, fmt.Errorf("gpu: qwen4exp session has no valid snapshot state")
 	}
-	data := make([]byte, s.stateBytes)
-	copy(data, qwen4SnapshotMagic)
-	binary.LittleEndian.PutUint32(data[4:], qwen4SnapshotVersion)
-	off := 8
-	for _, p := range s.stateParts {
-		part := data[off : off+p.size()]
-		off += len(part)
-		if p.buf == nil {
-			for i, token := range p.prev {
-				binary.LittleEndian.PutUint32(part[i*4:], uint32(token))
+	data := s.codec.Buffer()
+	for i, part := range s.codec.Parts() {
+		p := s.stateParts[i]
+		payload := data[s.codec.Offset(i) : s.codec.Offset(i)+part.Size]
+		if part.Kind == qwen4exp.SnapshotPLEHistory {
+			for j, token := range p.prev {
+				binary.LittleEndian.PutUint32(payload[4*j:], uint32(token))
 			}
 			continue
 		}
-		if p.ratio > 0 {
+		if part.Kind == qwen4exp.SnapshotIndexerTail {
 			pos := s.position
-			if p.mtp {
+			if part.MTP {
 				pos = s.mtpPos
 			}
-			tail := pos % p.ratio
-			binary.LittleEndian.PutUint32(part, uint32(tail))
-			part = part[4 : 4+tail*int(s.model.config.IndexerHeadDim)*4]
+			tail := pos % part.Ratio
+			qwen4exp.PutIndexerTailLength(payload, tail)
+			payload = payload[4 : 4+tail*int(s.model.config.IndexerHeadDim)*4]
 		}
-		if len(part) != 0 {
-			if err := s.model.device.Download(part, p.buf); err != nil {
+		if len(payload) != 0 {
+			if err := s.model.device.Download(payload, p.buf); err != nil {
 				return nil, err
 			}
 		}
@@ -762,37 +731,31 @@ func (s *Qwen4Session) RestoreAt(data []byte, position int) error {
 }
 
 func (s *Qwen4Session) restore(data []byte, position int) error {
-	if s.closed || position < 0 || position > s.capacity || len(data) != s.stateBytes ||
-		string(data[:4]) != qwen4SnapshotMagic || binary.LittleEndian.Uint32(data[4:]) != qwen4SnapshotVersion {
-		return fmt.Errorf("gpu: invalid qwen4exp snapshot header, length, or position")
+	if s.closed || position < 0 || position > s.capacity {
+		return fmt.Errorf("gpu: invalid qwen4exp snapshot position %d", position)
 	}
-	off := 8
-	for _, p := range s.stateParts {
-		if p.ratio > 0 && !p.mtp && binary.LittleEndian.Uint32(data[off:]) != uint32(position%p.ratio) {
-			return fmt.Errorf("gpu: qwen4exp snapshot indexer tail does not match position %d", position)
-		}
-		off += p.size()
+	if err := s.codec.Validate(data, position); err != nil {
+		return fmt.Errorf("gpu: %w", err)
 	}
-	off = 8
-	for _, p := range s.stateParts {
-		part := data[off : off+p.size()]
-		off += len(part)
-		if p.buf != nil {
-			if p.ratio > 0 {
-				part = part[4:]
+	for i, part := range s.codec.Parts() {
+		p := s.stateParts[i]
+		payload := data[s.codec.Offset(i) : s.codec.Offset(i)+part.Size]
+		switch part.Kind {
+		case qwen4exp.SnapshotPLEHistory:
+			for j := range p.prev {
+				p.prev[j] = int32(binary.LittleEndian.Uint32(payload[4*j:]))
 			}
-			if err := s.model.device.Upload(p.buf, part); err != nil {
+		case qwen4exp.SnapshotIndexerTail:
+			if err := s.model.device.Upload(p.buf, payload[4:]); err != nil {
+				s.failed = err
+				return err
+			}
+		default:
+			if err := s.model.device.Upload(p.buf, payload); err != nil {
 				s.failed = err
 				return err
 			}
 		}
-	}
-	off = 8
-	for _, p := range s.stateParts {
-		for i := range p.prev {
-			p.prev[i] = int32(binary.LittleEndian.Uint32(data[off+4*i:]))
-		}
-		off += p.size()
 	}
 	s.position, s.mtpPos, s.failed = position, position, nil
 	return nil
