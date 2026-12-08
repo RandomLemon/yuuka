@@ -598,10 +598,6 @@ func (p *Plan) AddRMSNormAt(src *Buffer, srcOff uint64, weight *Buffer, dst *Buf
 	return p.add(op)
 }
 
-func (p *Plan) AddL2Norm(src, dst *Buffer, heads, size int64, eps, scale float32) error {
-	return p.AddL2NormAt(src, 0, dst, 0, heads, size, eps, scale)
-}
-
 func (p *Plan) AddL2NormAt(src *Buffer, srcOff uint64, dst *Buffer, dstOff uint64, heads, size int64, eps, scale float32) error {
 	if err := p.check(src, dst); err != nil {
 		return err
@@ -711,10 +707,6 @@ func (p *Plan) AddConv1D(state, weights, qkv, out *Buffer, channels, kernel int)
 	op.n[0] = C.uint64_t(channels)
 	op.n[1] = C.uint64_t(kernel)
 	return p.add(op)
-}
-
-func (p *Plan) AddGDN(state, q, k, v, alpha, beta, dt, a, out *Buffer, groups, heads, stateSize int) error {
-	return p.AddGDNAt(state, q, 0, k, 0, v, 0, alpha, beta, dt, a, out, groups, heads, stateSize)
 }
 
 func (p *Plan) AddGDNAt(state, q *Buffer, qOff uint64, k *Buffer, kOff uint64, v *Buffer, vOff uint64, alpha, beta, dt, a, out *Buffer, groups, heads, stateSize int) error {
@@ -1014,27 +1006,6 @@ func (p *Plan) AddEmbedding(weights, out *Buffer, cols, rowBytes int64, dtype te
 	op.n[0] = C.uint64_t(cols)
 	op.n[1] = C.uint64_t(rowBytes)
 	op.u[0] = C.uint32_t(dtype)
-	return p.add(op)
-}
-
-// AddKVWrite copies the current K/V vectors into caches at the dynamic
-// position supplied to Execute.
-func (p *Plan) AddKVWrite(k, v, kCache, vCache *Buffer, kvDim int64) error {
-	return p.AddKVWriteAt(k, 0, v, 0, kCache, vCache, kvDim)
-}
-
-func (p *Plan) AddKVWriteAt(k *Buffer, kOff uint64, v *Buffer, vOff uint64, kCache, vCache *Buffer, kvDim int64) error {
-	if err := p.check(k, v, kCache, vCache); err != nil {
-		return err
-	}
-	op := C.yuuka_op{code: C.YUUKA_OP_KV_WRITE}
-	op.buf[0] = k.ptr
-	op.buf[1] = v.ptr
-	op.buf[2] = kCache.ptr
-	op.buf[3] = vCache.ptr
-	op.off[0] = C.uint64_t(kOff)
-	op.off[1] = C.uint64_t(vOff)
-	op.n[0] = C.uint64_t(kvDim)
 	return p.add(op)
 }
 
@@ -1746,28 +1717,6 @@ func (p *Plan) AddRoPEBatchOffsetAt(data *Buffer, dataOff uint64, rows, heads, s
 	return p.add(op)
 }
 
-// AddKVWriteBatchAt copies rows K/V rows into the caches starting at the
-// dynamic position supplied to Execute. capacity bounds the cache.
-func (p *Plan) AddKVWriteBatchAt(k *Buffer, kOff uint64, v *Buffer, vOff uint64, kCache, vCache *Buffer, kvDim, rows, capacity int64) error {
-	if kvDim <= 0 || rows <= 0 || capacity < rows {
-		return errors.New("hip: invalid batch KV write dimensions")
-	}
-	if err := p.check(k, v, kCache, vCache); err != nil {
-		return err
-	}
-	op := C.yuuka_op{code: C.YUUKA_OP_KV_WRITE_BATCH}
-	op.buf[0] = k.ptr
-	op.buf[1] = v.ptr
-	op.buf[2] = kCache.ptr
-	op.buf[3] = vCache.ptr
-	op.off[0] = C.uint64_t(kOff)
-	op.off[1] = C.uint64_t(vOff)
-	op.n[0] = C.uint64_t(kvDim)
-	op.n[1] = C.uint64_t(rows)
-	op.u[0] = C.uint32_t(capacity)
-	return p.add(op)
-}
-
 // AddAttentionPrefillAt appends causal tiled attention for a prompt chunk.
 func (p *Plan) AddAttentionPrefillAt(q *Buffer, qOff uint64, kCache, vCache, out *Buffer, outOff uint64, kvHeads, heads, headDim, kvDim, rows, capacity int, scale float32) error {
 	if rows <= 0 || heads <= 0 || kvHeads <= 0 || headDim <= 0 || heads%kvHeads != 0 || kvDim != kvHeads*headDim || capacity < rows {
@@ -1818,22 +1767,9 @@ func checkKVDType(dtype tensor.DType, kvDim int64) error {
 	return err
 }
 
-// AddKVWritePagedAt appends one K/V row write through a block table. capacity
-// is the number of request positions and blockSize is the paged geometry. The
-// pool is F32.
-func (p *Plan) AddKVWritePagedAt(k, v, kPool, vPool, table *Buffer, kvDim, capacity int64, blockSize int) error {
-	return p.AddKVWritePagedFormatAt(k, v, kPool, vPool, table, kvDim, capacity, blockSize, tensor.F32)
-}
-
 // AddKVWritePagedFormatAt appends one K/V row write with an explicit pool dtype.
 func (p *Plan) AddKVWritePagedFormatAt(k, v, kPool, vPool, table *Buffer, kvDim, capacity int64, blockSize int, dtype tensor.DType) error {
 	return p.addKVWritePaged(k, v, kPool, vPool, table, kvDim, 1, capacity, blockSize, dtype, C.YUUKA_OP_KV_WRITE_PAGED)
-}
-
-// AddKVWriteBatchPagedAt appends rows K/V writes through a block table. The
-// pool is F32.
-func (p *Plan) AddKVWriteBatchPagedAt(k *Buffer, kOff uint64, v *Buffer, vOff uint64, kPool, vPool, table *Buffer, kvDim, rows, capacity int64, blockSize int) error {
-	return p.AddKVWriteBatchPagedFormatAt(k, kOff, v, vOff, kPool, vPool, table, kvDim, rows, capacity, blockSize, tensor.F32)
 }
 
 // AddKVWriteBatchPagedFormatAt appends rows K/V writes with an explicit pool
@@ -1889,13 +1825,6 @@ func (p *Plan) AddAttentionPagedAt(q, kPool, vPool, out, scores, table *Buffer, 
 func (p *Plan) AddAttentionPagedFormatAt(q, kPool, vPool, out, scores, table *Buffer, kvHeads, heads, headDim, kvDim, scoreStride, capacity, blockSize int, scale float32, dtype tensor.DType) error {
 	return p.addAttentionPaged(q, kPool, vPool, out, scores, table, kvHeads, heads,
 		headDim, kvDim, scoreStride, capacity, blockSize, scale, dtype, false)
-}
-
-// AddAttentionPagedDenseFormatAt is AddAttentionPagedFormatAt for models whose
-// query row is heads*head_dim with no output gate.
-func (p *Plan) AddAttentionPagedDenseFormatAt(q, kPool, vPool, out, scores, table *Buffer, kvHeads, heads, headDim, kvDim, scoreStride, capacity, blockSize int, scale float32, dtype tensor.DType) error {
-	return p.addAttentionPaged(q, kPool, vPool, out, scores, table, kvHeads, heads,
-		headDim, kvDim, scoreStride, capacity, blockSize, scale, dtype, true)
 }
 
 func (p *Plan) addAttentionPaged(q, kPool, vPool, out, scores, table *Buffer, kvHeads, heads, headDim, kvDim, scoreStride, capacity, blockSize int, scale float32, dtype tensor.DType, dense bool) error {
@@ -2374,11 +2303,6 @@ func (p *Plan) AddMoEGateUpMMQCompactTilesFlags(normQ8, normDS, gateExps, upExps
 	return p.addMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut, offsets, tiles, hidden, ffn, rows, experts, used, tileJ, dtype, C.YUUKA_MOE_GATE_UP_MMQ_SPLIT, C.uint32_t(flags))
 }
 
-// AddMoEGateUpMMQCompactTiles consumes compact assignments and pre-built work-tile descriptors.
-func (p *Plan) AddMoEGateUpMMQCompactTiles(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut, offsets, tiles *Buffer, hidden, ffn, rows, experts, used, tileJ int64, dtype tensor.DType) error {
-	return p.AddMoEGateUpMMQCompactTilesFlags(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut, offsets, tiles, hidden, ffn, rows, experts, used, tileJ, dtype, 0)
-}
-
 // AddMoEGateUpSwiGLUQ8MMQCompact appends the compact bucket projections and
 // writes SwiGLU directly to the caller's Q8_1 digit and scale buffers.
 func (p *Plan) AddMoEGateUpSwiGLUQ8MMQCompact(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, actQ8, actDS, offsets *Buffer, hidden, ffn, rows, experts, used, tileJ int64, dtype tensor.DType) error {
@@ -2395,11 +2319,6 @@ func (p *Plan) AddMoEGateUpSwiGLUQ8MMQCompactTilesFlags(normQ8, normDS, gateExps
 		return err
 	}
 	return p.addMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, actQ8, actDS, offsets, tiles, hidden, ffn, rows, experts, used, tileJ, dtype, C.YUUKA_MOE_GATE_UP_MMQ_SWIGLU_Q8, C.uint32_t(flags))
-}
-
-// AddMoEGateUpSwiGLUQ8MMQCompactTiles runs fused SwiGLU+Q8 gate/up using pre-built work-tile descriptors.
-func (p *Plan) AddMoEGateUpSwiGLUQ8MMQCompactTiles(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, actQ8, actDS, offsets, tiles *Buffer, hidden, ffn, rows, experts, used, tileJ int64, dtype tensor.DType) error {
-	return p.AddMoEGateUpSwiGLUQ8MMQCompactTilesFlags(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, actQ8, actDS, offsets, tiles, hidden, ffn, rows, experts, used, tileJ, dtype, 0)
 }
 
 func (p *Plan) addMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, out, outAux, offsets, tiles *Buffer, hidden, ffn, rows, experts, used, tileJ int64, dtype tensor.DType, mode, flags C.uint32_t) error {
@@ -2570,11 +2489,6 @@ func (p *Plan) AddMoEDownMMQCompactTilesFlags(actQ8, actDS, downExps, counts, as
 		return err
 	}
 	return p.addMoEDownMMQ(actQ8, actDS, downExps, counts, assignRows, assignSlots, out, offsets, tiles, ffn, hidden, rows, experts, used, tileJ, dtype, C.uint32_t(flags))
-}
-
-// AddMoEDownMMQCompactTiles consumes compact assignments and pre-built work-tile descriptors.
-func (p *Plan) AddMoEDownMMQCompactTiles(actQ8, actDS, downExps, counts, assignRows, assignSlots, out, offsets, tiles *Buffer, ffn, hidden, rows, experts, used, tileJ int64, dtype tensor.DType) error {
-	return p.AddMoEDownMMQCompactTilesFlags(actQ8, actDS, downExps, counts, assignRows, assignSlots, out, offsets, tiles, ffn, hidden, rows, experts, used, tileJ, dtype, 0)
 }
 
 func (p *Plan) addMoEDownMMQ(actQ8, actDS, downExps, counts, assignRows, assignSlots, out, offsets, tiles *Buffer, ffn, hidden, rows, experts, used, tileJ int64, dtype tensor.DType, flags C.uint32_t) error {
@@ -2759,14 +2673,6 @@ func (p *Plan) AddAttentionPrefillPagedAt(q *Buffer, qOff uint64, kPool, vPool, 
 	return p.AddAttentionPrefillPagedFormatAt(q, qOff, kPool, vPool, out, outOff, table, kvHeads, heads, headDim, kvDim, rows, capacity, blockSize, scale, tensor.F32)
 }
 
-// AddAttentionPrefillPagedBlasFormatAt selects the experimental FP16 KV
-// matrix-multiplication attention path. It uses the ordinary plan validator,
-// with buf[5] carrying the scratch and the BLAS flag requesting rocBLAS.
-func (p *Plan) AddAttentionPrefillPagedBlasFormatAt(q *Buffer, qOff uint64, kPool, vPool, out *Buffer, outOff uint64, table, scratch *Buffer, kvHeads, heads, headDim, kvDim, rows, capacity, blockSize int, scale float32) error {
-	return p.AddAttentionPrefillPagedBlasOffsetFormatAt(q, qOff, kPool, vPool, out, outOff, table, scratch,
-		kvHeads, heads, headDim, kvDim, rows, capacity, blockSize, scale, 0)
-}
-
 // AddAttentionPrefillPagedBlasOffsetFormatAt selects the experimental FP16 KV
 // attention path starting at the execution position plus displacement tokens.
 func (p *Plan) AddAttentionPrefillPagedBlasOffsetFormatAt(q *Buffer, qOff uint64, kPool, vPool, out *Buffer, outOff uint64, table, scratch *Buffer, kvHeads, heads, headDim, kvDim, rows, capacity, blockSize int, scale float32, displacement uint32) error {
@@ -2804,36 +2710,12 @@ func (p *Plan) AddAttentionPrefillPagedFormatAt(q *Buffer, qOff uint64, kPool, v
 		kvHeads, heads, headDim, kvDim, rows, capacity, blockSize, scale, dtype, false)
 }
 
-// AddAttentionPrefillPagedDenseFormatAt is
-// AddAttentionPrefillPagedFormatAt for models whose query row is
-// heads*head_dim with no output gate.
-func (p *Plan) AddAttentionPrefillPagedDenseFormatAt(q *Buffer, qOff uint64, kPool, vPool, out *Buffer, outOff uint64, table *Buffer, kvHeads, heads, headDim, kvDim, rows, capacity, blockSize int, scale float32, dtype tensor.DType) error {
-	return p.addAttentionPrefillPaged(q, qOff, kPool, vPool, out, outOff, table,
-		kvHeads, heads, headDim, kvDim, rows, capacity, blockSize, scale, dtype, true)
-}
-
-// AddAttentionPrefillPagedTiledFormatAt is AddAttentionPrefillPagedFormatAt
-// with the FP16 MMA kernel forced off, so a test can compare the two kernels on
-// the same plan input.
-func (p *Plan) AddAttentionPrefillPagedTiledFormatAt(q *Buffer, qOff uint64, kPool, vPool, out *Buffer, outOff uint64, table *Buffer, kvHeads, heads, headDim, kvDim, rows, capacity, blockSize int, scale float32, dtype tensor.DType) error {
-	return p.AddAttentionPrefillPagedOffsetFormatAt(q, qOff, kPool, vPool, out, outOff, table,
-		kvHeads, heads, headDim, kvDim, rows, capacity, blockSize, scale, dtype, 0, true)
-}
-
 // AddAttentionPrefillPagedOffsetFormatAt appends gated attention starting at
 // execution position plus displacement. It preserves dispatch for the parent
 // chunk of displacement+rows and can force the scalar tiled implementation.
 func (p *Plan) AddAttentionPrefillPagedOffsetFormatAt(q *Buffer, qOff uint64, kPool, vPool, out *Buffer, outOff uint64, table *Buffer, kvHeads, heads, headDim, kvDim, rows, capacity, blockSize int, scale float32, dtype tensor.DType, displacement uint32, tiled bool) error {
 	return p.addAttentionPrefillPagedFlag(q, qOff, kPool, vPool, out, outOff, table, nil,
 		kvHeads, heads, headDim, kvDim, rows, capacity, blockSize, scale, dtype, displacement, false, tiled)
-}
-
-// AddAttentionPrefillPagedSplitFormatAt appends gated F16 attention with
-// scratch for up to four FP32 key ranges. The native launcher selects the
-// split count using the position supplied to Execute.
-func (p *Plan) AddAttentionPrefillPagedSplitFormatAt(q, kPool, vPool, out, table, partial *Buffer, kvHeads, heads, headDim, kvDim, rows, capacity, blockSize int, scale float32) error {
-	return p.AddAttentionPrefillPagedSplitTypedAt(q, kPool, vPool, out, table, partial,
-		kvHeads, heads, headDim, kvDim, rows, capacity, blockSize, scale, tensor.F16)
 }
 
 // AddAttentionPrefillPagedSplitTypedAt appends gated prefill attention with
@@ -3316,29 +3198,6 @@ func (p *Plan) AddHCNormQuantQ8At(residual, normWeight, injectW, injectOut, scal
 	op.f[0] = C.float(eps)
 	return p.addWithBuffers(op, offsets[:], residual, normWeight, injectW, injectOut,
 		scales, qs, ds)
-}
-
-// AddMoEReduceHCCombineQ8At fuses the routed-expert reduce (with the gated
-// shared expert), the hyper-connection residual update, and the next mixer's
-// norm, Q8_1 quantization, and injection dots into one pass over the expert
-// rows. It replaces AddMoEReduceSharedAddMode + AddHCWriteCombineAt +
-// AddHCNormQuantQ8At for a prefill plan whose next mixer takes the fused Q8_0
-// hyper-connection route; every stage keeps the arithmetic of the op it
-// replaces. offsets holds the byte offsets of the thirteen buffers in the
-// listed order. residual is [rows,streams,hidden] FP32 in place, expertOut is
-// [rows*used,hidden] FP32 (or F16 with expertF16), weights is [rows,used],
-// sharedOut and sharedNorm are [rows,hidden], sharedGate is [hidden] in
-// sharedGateDType, inject is the [rows,streams] gate of the sublayer being
-// added, and normWeight [streams,hidden], injectW [streams,streams*hidden]
-// Q8_0, injectOut [rows,streams], scales [rows,streams], qs
-// [rows,streams*hidden] int8, and ds [rows,streams*hidden/32] float2 describe
-// the next mixer.
-func (p *Plan) AddMoEReduceHCCombineQ8At(residual, expertOut, weights, sharedOut, sharedGate, sharedNorm,
-	inject, normWeight, injectW, injectOut, scales, qs, ds *Buffer, offsets [13]uint64,
-	hidden, streams, rows, used int64, eps float32, sharedGateDType tensor.DType, expertF16 bool) error {
-	return p.AddMoEReduceHCCombineQ8Mode(residual, expertOut, weights, sharedOut, sharedGate,
-		sharedNorm, inject, normWeight, injectW, injectOut, scales, qs, ds, offsets,
-		hidden, streams, rows, used, eps, sharedGateDType, expertF16, true)
 }
 
 // AddMoEReduceHCCombineQ8Mode is AddMoEReduceHCCombineQ8At with the norm operand

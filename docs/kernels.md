@@ -71,6 +71,13 @@ expert-only types `IQ2_XXS`, `IQ2_S`, `IQ3_S`, `IQ3_XXS`, and `Q2_0`.
 The int8 WMMA expert path accepts input widths divisible by 128 for
 `IQ4_NL` and `Q2_0`, and by 256 for the other supported types.
 
+Three plan opcodes are intentionally native-only and have no Go binding:
+`YUUKA_OP_DEQUANT_F16`, the device decoder used by operator tests and benchmark
+fixtures; and the dense `YUUKA_OP_KV_WRITE` and `YUUKA_OP_KV_WRITE_BATCH`
+writes, which the native tests exercise while the Go runtime writes only paged
+caches. `tests/opbindings` fails when any other opcode loses its Go binding or
+when one of these entries is stale.
+
 `Q4_1`, `Q5_1`, `Q2_K`, `Q3_K`, `Q8_K`, `IQ1_S`, and `IQ2_XS` have no device kernel.
 
 ### 3.1 KV formats
