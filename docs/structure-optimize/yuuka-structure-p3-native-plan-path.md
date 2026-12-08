@@ -1,7 +1,8 @@
 # Phase 3 — native plan path: guards, opcode table, direct ABI entry points (S16-S18)
 
-Status: **proposed, not started.** Split from `yuuka-structure-optimization.md`
-(revision 4) on 2026-12-08.
+Status: **S16 complete; S17-S18 proposed, not started.** Split from
+`yuuka-structure-optimization.md` (revision 4) on 2026-12-08. S16 landed on
+2026-12-08 in commit `1c5ddc5`.
 Target tree: this repository at `7189871`.
 
 Read the index file first for the execution protocol (section 3), the canonical
