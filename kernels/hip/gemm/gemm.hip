@@ -1,6 +1,8 @@
 #include "../yuuka_kernels.h"
 #include "../common.cuh"
 
+#include <cstdlib>
+
 namespace {
 
 constexpr int kThreads = 256;
@@ -42,14 +44,17 @@ constexpr int kRouterStride = kRouterStep + 1;
 // 4096 rows.
 constexpr int kRouterMaxRows = 4096;
 
+template <bool RowFirst>
 __global__ void gemm_f32_router_tile_kernel(float * out, const float * x,
                                             const float * w, int batch) {
     __shared__ float xs[kRouterRows * kRouterStride];
     __shared__ float ws[kRouterCols * kRouterStride];
     const int tx = threadIdx.x;
     const int ty = threadIdx.y;
-    const int row0 = blockIdx.y * kRouterRows;
-    const int col0 = blockIdx.x * kRouterCols;
+    // RowFirst runs the row blocks of one channel block back to back so the
+    // cold 2 MiB weight matrix is reused while it is resident.
+    const int row0 = (RowFirst ? blockIdx.x : blockIdx.y) * kRouterRows;
+    const int col0 = (RowFirst ? blockIdx.y : blockIdx.x) * kRouterCols;
     const int tid = ty * 16 + tx;
     float sum[4][4] = {};
     for (int k0 = 0; k0 < 2048; k0 += kRouterStep) {
@@ -338,10 +343,25 @@ void launch_gemm_f32(float * out, const float * x, const float * w,
     if (n_in == 2048 && n_out == 256 && batch > 0 && batch <= kRouterMaxRows &&
         reinterpret_cast<uintptr_t>(x) % alignof(float4) == 0 &&
         reinterpret_cast<uintptr_t>(w) % alignof(float4) == 0) {
-        const dim3 grid(4, static_cast<unsigned>((batch + kRouterRows - 1) / kRouterRows));
+        // The grid order picks the operand kept resident. Up to the 512-row
+        // chunk the 2 MiB weight matrix is the cold operand, so the row blocks
+        // of one channel block run back to back; above it the 4-16 MiB
+        // activation is, so the channel blocks of one row block run together.
+        // YUUKA_F32_ROUTER_ROWMAJOR forces either arm for the A/B.
+        static const int order = [] {
+            const char * value = std::getenv("YUUKA_F32_ROUTER_ROWMAJOR");
+            return value == nullptr ? -1 : std::atoi(value);
+        }();
+        const bool row_first = order >= 0 ? order == 1 : batch <= 512;
+        const unsigned row_blocks = static_cast<unsigned>((batch + kRouterRows - 1) / kRouterRows);
         const dim3 block(16, 16);
-        gemm_f32_router_tile_kernel<<<grid, block, 0, stream>>>(
-            out, x, w, static_cast<int>(batch));
+        if (row_first) {
+            gemm_f32_router_tile_kernel<true><<<dim3(row_blocks, 4), block, 0, stream>>>(
+                out, x, w, static_cast<int>(batch));
+        } else {
+            gemm_f32_router_tile_kernel<false><<<dim3(4, row_blocks), block, 0, stream>>>(
+                out, x, w, static_cast<int>(batch));
+        }
         return;
     }
     const dim3 grid(static_cast<unsigned>((n_out + kThreads - 1) / kThreads),
