@@ -57,29 +57,45 @@ func NewState(c *Config, capacity int) (*State, error) {
 	return NewStateWithFormat(c, capacity, memory.DefaultKVFormat)
 }
 
-// NewStateWithFormat creates a request state with its own pool and block table
-// for the requested context capacity.
-func NewStateWithFormat(c *Config, capacity int, format memory.KVFormat) (*State, error) {
+// KVPageGeometry returns the page size and block count for capacity. Pages are
+// aligned to the least common multiple of the nonzero compression ratios so
+// every sparse layer starts a page on a ratio boundary.
+func (c *Config) KVPageGeometry(capacity int) (blockSize, blocks int, err error) {
 	if err := validateCapacity(c, capacity); err != nil {
-		return nil, err
+		return 0, 0, err
 	}
-	alignment := 1
-	for _, ratio := range c.allRatios() {
+	alignment := int64(1)
+	for _, ratio := range c.AllRatios() {
 		if ratio == 0 {
 			continue
 		}
-		r := int(ratio)
+		if ratio < 1 {
+			return 0, 0, fmt.Errorf("qwen4exp: invalid compression ratio %d", ratio)
+		}
 		gcd := alignment
-		for b := r; b != 0; {
+		for b := ratio; b != 0; {
 			gcd, b = b, gcd%b
 		}
-		if alignment/gcd > math.MaxInt/r {
-			return nil, fmt.Errorf("qwen4exp: KV page alignment overflows")
+		if alignment/gcd > math.MaxInt64/ratio {
+			return 0, 0, fmt.Errorf("qwen4exp: KV page alignment overflows")
 		}
-		alignment = alignment / gcd * r
+		alignment = alignment / gcd * ratio
+		if alignment > math.MaxInt {
+			return 0, 0, fmt.Errorf("qwen4exp: KV page alignment overflows")
+		}
 	}
-	blockSize := ((min(16, capacity)-1)/alignment + 1) * alignment
-	blocks := (capacity-1)/blockSize + 1
+	blockSize = ((min(16, capacity)-1)/int(alignment) + 1) * int(alignment)
+	blocks = (capacity-1)/blockSize + 1
+	return blockSize, blocks, nil
+}
+
+// NewStateWithFormat creates a request state with its own pool and block table
+// for the requested context capacity.
+func NewStateWithFormat(c *Config, capacity int, format memory.KVFormat) (*State, error) {
+	blockSize, blocks, err := c.KVPageGeometry(capacity)
+	if err != nil {
+		return nil, err
+	}
 	pool, err := NewKVPool(c, blocks, blockSize, format)
 	if err != nil {
 		return nil, err
@@ -113,7 +129,7 @@ func NewPagedState(c *Config, p *KVPool, table *memory.Table, capacity int) (*St
 	if err != nil {
 		return nil, err
 	}
-	ratios := c.allRatios()
+	ratios := c.AllRatios()
 	s := &State{
 		Capacity: capacity, config: c, pool: p, table: table, codec: codec,
 		layers: make([]layerState, len(ratios)), mtpNextn: make([]float32, c.hcWidth),

@@ -101,7 +101,7 @@ func (m *Model) MemorySummary() MemoryBudget {
 		PLETableBytes:          uint64(len(m.PLETable.Data)),
 		IndexerF16BytesByRatio: make(map[int64]uint64),
 	}
-	for _, ratio := range c.allRatios() {
+	for _, ratio := range c.AllRatios() {
 		if ratio > 0 {
 			budget.KVF16BytesPerToken += 4 * uint64(c.kvWidth) // Key and value, 2 bytes each.
 			budget.IndexerF16BytesByRatio[ratio] += 2 * uint64(c.IndexerHeadDim)

@@ -63,7 +63,7 @@ func NewSnapshotCodec(c *Config) (*SnapshotCodec, error) {
 	if c == nil {
 		return nil, fmt.Errorf("qwen4exp: snapshot codec needs a configuration")
 	}
-	ratios := c.allRatios()
+	ratios := c.AllRatios()
 	pleLayers := make(map[int64]bool, len(c.PLE.Layers))
 	for _, layer := range c.PLE.Layers {
 		if layer < 0 || layer >= int64(len(ratios)) {

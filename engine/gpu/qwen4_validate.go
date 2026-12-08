@@ -24,19 +24,6 @@ func (w qwen4WeightSpec) bytes() uint64 {
 	return uint64(len(w.packed)) + uint64(len(w.floats))*4
 }
 
-// qwen4Ratios returns the trunk compression ratios followed by the MTP draft
-// block's ratio when the checkpoint carries one. The extra entry sizes the KV
-// and indexer pools; the trunk plans still iterate Config.CompressRatios.
-func qwen4Ratios(c *qwen4exp.Config) []int64 {
-	if c.MTPCompressRatio == 0 {
-		return c.CompressRatios
-	}
-	out := make([]int64, len(c.CompressRatios)+1)
-	copy(out, c.CompressRatios)
-	out[len(c.CompressRatios)] = c.MTPCompressRatio
-	return out
-}
-
 func validateQwen4ModelSupport(reader *gguf.Reader, model *qwen4exp.Model, blockSize int) error {
 	_, err := qwen4Weights(reader, model, blockSize)
 	return err

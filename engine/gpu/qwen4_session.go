@@ -87,7 +87,7 @@ func (m *Qwen4Model) NewSession(table *memory.Table, position int, state []byte,
 		position < 0 || position > capacity || (position != 0 && len(state) == 0) {
 		return nil, fmt.Errorf("gpu: invalid qwen4exp session position %d or capacity %d", position, capacity)
 	}
-	n := len(qwen4Ratios(m.config))
+	n := len(m.config.AllRatios())
 	s := &Qwen4Session{
 		model: m, capacity: capacity, tableBlocks: (capacity-1)/m.blockSize + 1,
 		conv: make([]*hip.Buffer, n), recState: make([]*hip.Buffer, n),

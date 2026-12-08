@@ -46,7 +46,7 @@ func NewKVPool(c *Config, blocks, blockSize int, format memory.KVFormat) (*KVPoo
 	if blocks > math.MaxInt/blockSize/max(rowBytes, indexRowBytes) {
 		return nil, fmt.Errorf("qwen4exp: KV pool size overflows")
 	}
-	ratios := c.allRatios()
+	ratios := c.AllRatios()
 	for _, ratio := range ratios {
 		if ratio > 0 && int64(blockSize)%ratio != 0 {
 			return nil, fmt.Errorf("qwen4exp: page size %d must be divisible by compression ratio %d", blockSize, ratio)

@@ -544,7 +544,7 @@ func (m *Qwen4Model) activationSpecs() []bufferSpec {
 	}
 	var hasGDN bool
 	var maxBudget, maxBlocks int64
-	for _, ratio := range qwen4Ratios(c) {
+	for _, ratio := range c.AllRatios() {
 		if ratio == 0 {
 			hasGDN = true
 		} else {
@@ -593,7 +593,7 @@ func (m *Qwen4Model) activationSpecs() []bufferSpec {
 }
 
 func (m *Qwen4Model) poolSpecs() []bufferSpec {
-	ratios := qwen4Ratios(m.config)
+	ratios := m.config.AllRatios()
 	n := len(ratios)
 	m.poolK, m.poolV, m.poolIdx = make([]*hip.Buffer, n), make([]*hip.Buffer, n), make([]*hip.Buffer, n)
 	var out []bufferSpec
@@ -708,7 +708,7 @@ func (m *Qwen4Model) CopyBlock(dst, src int) error {
 	if dst == src {
 		return nil
 	}
-	for i, ratio := range qwen4Ratios(m.config) {
+	for i, ratio := range m.config.AllRatios() {
 		if ratio == 0 {
 			continue
 		}

@@ -56,10 +56,12 @@ type PLEConfig struct {
 	minRows uint64
 }
 
-// allRatios returns the compression ratios of the text-trunk layers followed
+// AllRatios returns the compression ratios of the text-trunk layers followed
 // by the MTP draft block's ratio when the file carries one. The draft block is
-// not a trunk layer, but it owns one sparse-attention KV track.
-func (c *Config) allRatios() []int64 {
+// not a trunk layer, but it owns one sparse-attention KV track, so this list
+// sizes the paged KV and indexer pools; the trunk plans still iterate
+// Config.CompressRatios.
+func (c *Config) AllRatios() []int64 {
 	if c.MTPCompressRatio == 0 {
 		return c.CompressRatios
 	}
@@ -163,17 +165,17 @@ func loadConfig(md map[string]gguf.Value) (*Config, error) {
 	if valueDim != c.HeadDim {
 		return nil, fmt.Errorf("%w: attention.value_length %d differs from attention.key_length %d", gguf.ErrInvalidModel, valueDim, c.HeadDim)
 	}
-	allRatios, err := gguf.ReadMetadata(md, metadataPrefix+"attention.compress_ratios", gguf.Value.AsInts)
+	AllRatios, err := gguf.ReadMetadata(md, metadataPrefix+"attention.compress_ratios", gguf.Value.AsInts)
 	if err != nil {
 		return nil, err
 	}
-	if int64(len(allRatios)) != c.TotalBlockCount {
+	if int64(len(AllRatios)) != c.TotalBlockCount {
 		return nil, fmt.Errorf("%w: %s has %d entries, want %d",
-			gguf.ErrInvalidModel, metadataPrefix+"attention.compress_ratios", len(allRatios), c.TotalBlockCount)
+			gguf.ErrInvalidModel, metadataPrefix+"attention.compress_ratios", len(AllRatios), c.TotalBlockCount)
 	}
-	c.CompressRatios = allRatios[:c.BlockCount]
+	c.CompressRatios = AllRatios[:c.BlockCount]
 	if c.NextNPredictLayers == 1 {
-		if c.MTPCompressRatio = allRatios[c.BlockCount]; c.MTPCompressRatio <= 0 || c.IndexerTopK%c.MTPCompressRatio != 0 {
+		if c.MTPCompressRatio = AllRatios[c.BlockCount]; c.MTPCompressRatio <= 0 || c.IndexerTopK%c.MTPCompressRatio != 0 {
 			return nil, fmt.Errorf("%w: %s[%d] = %d conflicts with the indexer top_k",
 				gguf.ErrInvalidModel, metadataPrefix+"attention.compress_ratios", c.BlockCount, c.MTPCompressRatio)
 		}

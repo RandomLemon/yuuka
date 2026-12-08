@@ -41,25 +41,20 @@ func qwen4KVGeometry(cfg *qwen4exp.Config, capacity int) (blockSize, blocks int,
 	if cfg == nil || capacity <= 0 || capacity > math.MaxInt32 || int64(capacity) > cfg.ContextLength {
 		return 0, 0, fmt.Errorf("gpu: invalid qwen4exp model or capacity %d", capacity)
 	}
-	alignment := int64(1)
-	for _, ratio := range qwen4Ratios(cfg) {
-		if ratio == 0 {
-			continue
-		}
-		if ratio < 2 || ratio > math.MaxInt32 {
+	// The device plans index pages and tails with int32 arithmetic, so reject
+	// ratios the shared page geometry would otherwise accept.
+	for _, ratio := range cfg.AllRatios() {
+		if ratio < 0 || (ratio != 0 && (ratio < 2 || ratio > math.MaxInt32)) {
 			return 0, 0, fmt.Errorf("gpu: invalid qwen4exp compression ratio %d", ratio)
 		}
-		a, b := alignment, ratio
-		for b != 0 {
-			a, b = b, a%b
-		}
-		alignment = alignment / a * ratio
-		if alignment > math.MaxInt32 {
-			return 0, 0, fmt.Errorf("gpu: qwen4exp page alignment exceeds the device plan range")
-		}
 	}
-	blockSize = ((min(16, capacity)-1)/int(alignment) + 1) * int(alignment)
-	blocks = (capacity-1)/blockSize + 1
+	blockSize, blocks, err = cfg.KVPageGeometry(capacity)
+	if err != nil {
+		return 0, 0, err
+	}
+	if blockSize > math.MaxInt32 {
+		return 0, 0, fmt.Errorf("gpu: qwen4exp page alignment exceeds the device plan range")
+	}
 	return blockSize, blocks, nil
 }
 
