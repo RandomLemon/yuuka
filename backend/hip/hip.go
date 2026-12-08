@@ -47,7 +47,7 @@ type Device struct {
 }
 
 // RequiredABI is the shared-library ABI this package was compiled against.
-const RequiredABI = 29
+const RequiredABI = 30
 
 // Open opens a HIP device by index after checking the library ABI version.
 func Open(index int) (*Device, error) {
@@ -3561,6 +3561,8 @@ const QSADecodeSplits = C.YUUKA_QSA_DECODE_SPLITS
 // split decode and stores QSADecodeSplits*Heads*(Dim+2) floats. Fast selects
 // the measured sparse WMMA prefill tile where the head group and position allow
 // it; the default keeps the scalar kernel that the bitwise reference uses.
+// SingleRow keeps the single-row sparse tile for the 8:1 group instead of the
+// four-query packed tile (A/B measurement only).
 type QSAAttentionArgs struct {
 	Query, KeyPool, ValuePool, Output, Table, Selected, Scratch *Buffer
 	QueryOff, KeyOff, ValueOff, OutputOff                       uint64
@@ -3569,6 +3571,7 @@ type QSAAttentionArgs struct {
 	Scale                                                       float32
 	Paging                                                      QSAPaging
 	Fast                                                        bool
+	SingleRow                                                   bool
 }
 
 // AddQSAAttention appends gated sparse paged attention over the selected
@@ -3585,6 +3588,9 @@ func (p *Plan) AddQSAAttention(a QSAAttentionArgs) error {
 	op.f[0] = C.float(a.Scale)
 	if a.Fast {
 		op.f[1] = 1
+	}
+	if a.SingleRow {
+		op.flags = C.YUUKA_OP_FLAG_QSA_SINGLE_ROW
 	}
 	buffers := []*Buffer{a.Query, a.KeyPool, a.ValuePool, a.Output, a.Table, a.Selected}
 	offsets := []uint64{a.QueryOff, a.KeyOff, a.ValueOff, a.OutputOff, a.TableOff, a.SelectedOff}

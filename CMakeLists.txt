@@ -32,7 +32,7 @@ if(YUUKA_ENABLE_HIP)
         set_source_files_properties(kernels/hip/moe/moe_mmq.hip PROPERTIES
                                     COMPILE_DEFINITIONS YUUKA_MOE_J16_SPLIT_WAVES)
         set_source_files_properties(kernels/hip/attention/qsa.hip PROPERTIES
-                                    COMPILE_DEFINITIONS YUUKA_QSA_WAVE_SCORES)
+                                    COMPILE_DEFINITIONS "YUUKA_QSA_WAVE_SCORES;YUUKA_QSA_PACKED")
         set_source_files_properties(kernels/hip/gemm/wmma_gemm.hip PROPERTIES
                                     COMPILE_DEFINITIONS YUUKA_DIRECT_FP16_WMMA)
         set_source_files_properties(kernels/hip/gemm/gemm_bf16_wmma.hip PROPERTIES
@@ -302,7 +302,8 @@ if(YUUKA_ENABLE_HIP)
                 ${CMAKE_CURRENT_SOURCE_DIR}/backend/hip/bridge
                 ${CMAKE_CURRENT_SOURCE_DIR}/kernels/hip
             )
-            target_compile_definitions(yuuka_hip_qsa_sparse_f16_test PRIVATE YUUKA_TEST_QSA_SPARSE_F16)
+            target_compile_definitions(yuuka_hip_qsa_sparse_f16_test PRIVATE
+                YUUKA_TEST_QSA_SPARSE_F16 YUUKA_QSA_WAVE_SCORES YUUKA_QSA_PACKED)
             target_compile_options(yuuka_hip_qsa_sparse_f16_test PRIVATE -Wall -Wextra -Werror)
             target_link_libraries(yuuka_hip_qsa_sparse_f16_test PRIVATE hip::device roc::rocwmma)
             add_test(NAME hip_qsa_sparse_f16_exact COMMAND yuuka_hip_qsa_sparse_f16_test)

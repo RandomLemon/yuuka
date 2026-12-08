@@ -254,6 +254,11 @@ type Options struct {
 	// F16 route is the measured default for Q4_K/Q5_K/Q6_K/Q8_0 experts on
 	// gfx1151 at 128 rows or more.
 	DisableMoEPrefillF16 bool
+	// DisableQSAPacked keeps the single-row sparse QSA tile on the 8:1 group
+	// where the four-query packed tile would otherwise run. It exists so the
+	// two schedules can be compared on identical plan inputs; the packed tile
+	// is the measured default for F16 prefill beyond the selection budget.
+	DisableQSAPacked bool
 	// MoEF16ReferenceRoute keeps the LDS weight-block F16 expert kernels on
 	// plans where the register-resident route would otherwise run. It exists
 	// for the Phase 1 A/B measurement and the bit-exactness comparison of the

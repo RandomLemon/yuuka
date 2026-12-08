@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define YUUKA_HIP_ABI_VERSION 29
+#define YUUKA_HIP_ABI_VERSION 30
 
 /* Output activation for gated RMSNorm and recurrent operators. */
 #define YUUKA_GATE_SILU 0u
@@ -231,6 +231,10 @@ typedef enum yuuka_op_code {
  * n[2] * n[0] halves instead of FP32. The cast is bit-identical to the
  * kernel's in-tile FP32 conversion, so the route does not change the result. */
 #define YUUKA_OP_FLAG_F16_ACT 0x8000u
+/* QSA_ATTENTION keeps the single-row sparse tile for the 8:1 group instead of
+ * the four-query packed tile. A/B measurement only; no production session
+ * sets it. */
+#define YUUKA_OP_FLAG_QSA_SINGLE_ROW 0x10000u
 
 /* Pre-built MoE work-tile descriptor and deterministic 16-byte-aligned table
  * layout produced by MOE_ROUTE (when buf[8] is non-null) and consumed by
@@ -883,7 +887,9 @@ YUUKA_API yuuka_status yuuka_gemv_batch(yuuka_stream * stream, yuuka_buffer * ou
  *                  blocks in ascending order as produced by QSA_SELECT. When
  *                  every visible block fits in budget, prefill may use causal
  *                  attention over the entire prefix. Optional buf6 F32
- *                  [8,heads,head_dim+2] for split decode.
+ *                  [8,heads,head_dim+2] for split decode. The flags may
+ *                  include YUUKA_OP_FLAG_QSA_SINGLE_ROW to keep the single-row
+ *                  sparse tile for the 8:1 group (A/B only).
  *                  n={kv_heads,heads,head_dim,ratio,budget,rows};
  *                  u={block_size,capacity,pool_dtype,displacement}; f[0]=scale.
  * Indexer pools support F32 and F16; main KV also supports Q8_0.

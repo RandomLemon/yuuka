@@ -223,8 +223,14 @@ on the 2060-token prompt and keeps the greedy tokens identical to the 256-row
 reference. `TestRealQwen4ExpGPUPrefillFastNumerics` keeps the fast-route
 cosine/top-10/greedy/PPL gate at the raised row cap.
 `BenchmarkRealQwen4QSAUnion` reports both the two-row and four-row selection
-union ratios at the configured prefix; the two-row sparse tile it screened was
-measured slower and is not selected.
+union ratios at the configured prefix; the four-row ratio is what the packed
+sparse QSA tile consumes. The two-row sparse tile it screened was measured
+slower and stays recorded as rejected. The native
+`hip_qsa_sparse_f16_exact` suite holds the four-query packed tile to the
+single-row tile: on a dense window at 1/64/65 query rows the two schedules
+agree bit for bit at one row and within 8e-9 at 64/65; with a truncated sparse
+selection the packed output is within 2e-6 of the single-row tile and within
+3e-6 of the host reference.
 
 ### 3.5 Serving tests
 

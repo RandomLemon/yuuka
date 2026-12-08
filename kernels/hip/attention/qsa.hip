@@ -479,13 +479,13 @@ __device__ __forceinline__ uint2 sparse_packed4(const void * pool, int64_t row,
     }
 }
 
-template <uint32_t DType>
+template <uint32_t DType, int Threads = kSparseThreads>
 __device__ __forceinline__ void stage_sparse_kv(SparseTile & tile,
                                                 const void * pool, const int64_t * physical,
                                                 int count, int64_t column, int64_t kv_dim) {
     constexpr int kVec = DType == YUUKA_DTYPE_F16 ? 8 : 4;
     constexpr int kVectors = kHeadTile / kVec;
-    for (int i = threadIdx.x; i < kSparseKeys * kVectors; i += kSparseThreads) {
+    for (int i = threadIdx.x; i < kSparseKeys * kVectors; i += Threads) {
         const int key = i / kVectors;
         const int d = (i % kVectors) * kVec;
         __half * dst = tile[key] + sparse_key_col(key, d);
@@ -520,14 +520,20 @@ __device__ __forceinline__ int sparse_value_offset(int pair, int col) {
     return pair * kHeadTile + (col ^ (pair * 4));
 }
 
+// packed_key_pair interleaves two keys' half words for the transposed V tile.
+__device__ __forceinline__ uint4 packed_key_pair(uint2 a, uint2 b) {
+    return make_uint4((a.x & 0xffffu) | (b.x << 16), (a.x >> 16) | (b.x & 0xffff0000u),
+                      (a.y & 0xffffu) | (b.y << 16), (a.y >> 16) | (b.y & 0xffff0000u));
+}
+
 // Transpose pairs of keys into words so PV reads eight LDS words per lane.
 // The same allocation holds the row-major key tile before softmax.
-template <uint32_t DType>
+template <uint32_t DType, int Threads = kSparseThreads>
 __device__ __forceinline__ void stage_sparse_values(SparseTile & tile, const void * pool,
     const int64_t * physical, int count, int64_t column, int64_t kv_dim) {
     static_assert(sizeof(SparseTile) == (kSparseKeys / 2) * kHeadTile * sizeof(uint32_t));
     auto * words = reinterpret_cast<uint32_t *>(tile);
-    for (int i = threadIdx.x; i < (kSparseKeys / 2) * (kHeadTile / 4); i += kSparseThreads) {
+    for (int i = threadIdx.x; i < (kSparseKeys / 2) * (kHeadTile / 4); i += Threads) {
         const int pair = i / (kHeadTile / 4);
         const int d = i % (kHeadTile / 4) * 4;
         const int key = 2 * pair;
@@ -535,9 +541,8 @@ __device__ __forceinline__ void stage_sparse_values(SparseTile & tile, const voi
             ? sparse_packed4<DType>(pool, physical[key], column + d, kv_dim) : uint2{};
         const uint2 b = key + 1 < count
             ? sparse_packed4<DType>(pool, physical[key + 1], column + d, kv_dim) : uint2{};
-        *reinterpret_cast<uint4 *>(words + sparse_value_offset(pair, d)) = make_uint4(
-            (a.x & 0xffffu) | (b.x << 16), (a.x >> 16) | (b.x & 0xffff0000u),
-            (a.y & 0xffffu) | (b.y << 16), (a.y >> 16) | (b.y & 0xffff0000u));
+        *reinterpret_cast<uint4 *>(words + sparse_value_offset(pair, d)) =
+            packed_key_pair(a, b);
     }
 }
 
@@ -771,6 +776,353 @@ __global__ void attention_sparse_wmma(const float * q, const void * keys, const 
             out[h * kHeadTile + d] = acc[i][e] * rescale[h] * gate_activation(gate, YUUKA_GATE_SIGMOID);
         }
     }
+}
+
+// attention_sparse_wmma_packed serves the 8:1 Qwen4 QSA group with four query
+// rows in one workgroup: the 32 (query, head) rows fill exactly two 16-row
+// WMMA panels, so no row of the score or probability tile is padding. One
+// 256-thread block covers the full GQA group of one KV head, so each staged
+// K/V tile serves every query head of that KV head once.
+//
+// The key sweep runs over the union of the four rows' selected blocks. The
+// union is built once per block from the four ascending selections with a
+// block-wide bitmap and scan; a compact entry carries the block index and a
+// four-bit membership mask. The always-visible partial block of each row is
+// appended after the selected blocks. The per-row mask and the causal bound
+// are applied inside the online softmax, so a row's key sequence stays
+// ascending and a masked key contributes exactly zero.
+//
+// Each wave keeps one panel and 64 head-dimension values: four of the eight
+// waves cover one panel's 256-wide QK product, and the same four cover its
+// 64-wide output strips of the PV product. The softmax runs four heads per
+// half-wave over the sixteen key lanes, which preserves the single-row tile's
+// four-partial sum, maximum, and probability arithmetic.
+[[maybe_unused]] constexpr int kPackedQueries = 4;
+[[maybe_unused]] constexpr int kPackedColumns = kSparseHeads8 * kPackedQueries;
+[[maybe_unused]] constexpr int kPackedThreads = 256;
+[[maybe_unused]] constexpr int kPackedThreadWaves = kPackedThreads / kWave;
+[[maybe_unused]] constexpr int kPackedKeysPerBlock = 4;
+[[maybe_unused]] constexpr int kPackedBlocksPerTile = kSparseKeys / kPackedKeysPerBlock;
+[[maybe_unused]] constexpr int kPackedBudget = 512;
+[[maybe_unused]] constexpr int kPackedListBlocks = kPackedQueries * kPackedBudget + 4;
+[[maybe_unused]] constexpr int kPackedBlocksPerPass = 65536;
+[[maybe_unused]] constexpr int kPackedPassWords = kPackedBlocksPerPass / 32;
+[[maybe_unused]] constexpr int kPackedKeySentinel = 0x3fffffff;
+
+template <uint32_t DType>
+__launch_bounds__(kPackedThreads, 1)
+__global__ void attention_sparse_wmma_packed(
+    const float * q, const void * keys, const void * values, float * out,
+    const int32_t * table, const int32_t * selected, int heads, int kv_heads,
+    int budget, float scale, QSAWindow window) {
+#if defined(__gfx1151__)
+    const auto packed_paged_row = [](const int32_t * table, int logical,
+                                     int page_width, int64_t & row) {
+        const int page = logical / page_width;
+        if (page < 0) return false;
+        row = int64_t(table[page]) * page_width + logical % page_width;
+        return true;
+    };
+    static_assert(kSparseKeys == 16, "packed tile needs a sixteen-key tile");
+    static_assert(kHeadTile == 256, "packed tile needs a 256-wide head");
+    static_assert(kPackedKeysPerBlock == 4, "packed tile assumes ratio four");
+    const int tid = threadIdx.x;
+    const int wave = tid / kWave;
+    const int lane = tid % kWave;
+    const int low_lane = lane & 15;
+    const int half_wave = lane >> 4;
+    const int sub = wave * 2 + half_wave;
+    const int row0 = int(blockIdx.y) * kPackedQueries;
+    const int kv_head = int(blockIdx.x);
+    const int64_t start64 = start_position(window);
+    const int first_visible = int(start64) + row0 + 1;
+    const int live = min(kPackedQueries, window.rows - row0);
+    const auto full_of = [&](int r) {
+        return r < live ? (first_visible + r) / window.ratio : 0;
+    };
+    const auto visible_of = [&](int r) {
+        return r < live ? first_visible + r : 0;
+    };
+
+    __shared__ __align__(16) SparseTile tile;
+    __shared__ union {
+        float partial[kPackedThreadWaves][16][kSparseKeys];
+        uint32_t words[kPackedPassWords];
+    } scratch;
+    __shared__ uint16_t word_prefix[kPackedPassWords];
+    __shared__ uint32_t union_list[kPackedListBlocks];
+    __shared__ int32_t union_count;
+    __shared__ __align__(16) __half prob[kPackedColumns][kSparseKeys];
+    __shared__ float rescale[kPackedColumns];
+    __shared__ int64_t physical[kSparseKeys];
+    __shared__ int32_t key_pos[kSparseKeys];
+    __shared__ int32_t key_block[kSparseKeys];
+    __shared__ uint8_t key_member[kSparseKeys];
+    __shared__ int wave_counts[kPackedThreadWaves];
+
+    // Build the union of the four selections, plus the always-visible partial
+    // block of each row, in ascending block order. A pass covers one 64K-block
+    // window so the bitmap stays bounded at deep context; entries stay ordered
+    // across passes because each pass covers a later window.
+    const int n_blocks = full_of(live - 1);
+    int count = 0;
+    for (int first = 0; first < n_blocks; first += kPackedBlocksPerPass) {
+        const int last = min(n_blocks, first + kPackedBlocksPerPass);
+        const int words = (last - first + 31) / 32;
+        for (int w = tid; w < words; w += kPackedThreads) scratch.words[w] = 0u;
+        __syncthreads();
+        for (int i = tid; i < live * budget; i += kPackedThreads) {
+            const int r = i / budget;
+            const int j = i - r * budget;
+            if (j >= full_of(r)) continue;
+            const int block = selected[int64_t(row0 + r) * budget + j];
+            if (block >= first && block < last) {
+                atomicOr(&scratch.words[(block - first) >> 5], 1u << (block & 31));
+            }
+        }
+        __syncthreads();
+        const int per_thread = (words + kPackedThreads - 1) / kPackedThreads;
+        const int first_word = tid * per_thread;
+        int local = 0;
+        for (int j = 0; j < per_thread; ++j) {
+            const int w = first_word + j;
+            if (w < words) local += __popc(scratch.words[w]);
+        }
+        int total = 0;
+        const int inclusive = prefix_count(local, wave_counts, total);
+        const int base = inclusive - local;
+        int run = base;
+        for (int j = 0; j < per_thread; ++j) {
+            const int w = first_word + j;
+            if (w < words) {
+                word_prefix[w] = uint16_t(run);
+                run += __popc(scratch.words[w]);
+            }
+        }
+        __syncthreads();
+        // One contiguous output range per thread keeps the emission balanced
+        // even when a dense window sets most bits of a few words.
+        const int chunk = (total + kPackedThreads - 1) / kPackedThreads;
+        const int begin = tid * chunk;
+        const int end = min(total, begin + chunk);
+        if (begin < end) {
+            int lo = 0, hi = words;
+            while (lo < hi) {
+                const int mid = (lo + hi) >> 1;
+                if (int(word_prefix[mid]) <= begin) {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            int w = lo - 1;
+            uint32_t bits = scratch.words[w];
+            int skip = begin - int(word_prefix[w]);
+            while (skip > 0) {
+                bits &= bits - 1u;
+                --skip;
+            }
+            for (int k = begin; k < end; ++k) {
+                while (bits == 0u) {
+                    ++w;
+                    bits = scratch.words[w];
+                }
+                const int bit = __builtin_ctz(bits);
+                const int block = first + w * 32 + bit;
+                unsigned members = 0;
+                for (int r = 0; r < live; ++r) {
+                    const int len = min(full_of(r), budget);
+                    const int32_t * list = selected + int64_t(row0 + r) * budget;
+                    int l = 0, h = len;
+                    while (l < h) {
+                        const int mid = (l + h) >> 1;
+                        if (list[mid] < block) {
+                            l = mid + 1;
+                        } else {
+                            h = mid;
+                        }
+                    }
+                    if (l < len && list[l] == block) members |= 1u << r;
+                }
+                union_list[count + k] = (uint32_t(block) << 4) | members;
+                bits &= bits - 1u;
+            }
+        }
+        count += total;
+        __syncthreads();
+    }
+    if (tid == 0) {
+        int tail = count;
+        // The partial block of every row in the group is always visible; the
+        // rows differ by at most three tokens, so this appends at most two
+        // blocks, and a block already selected by a later row is skipped.
+        for (int block = full_of(0); block <= full_of(live - 1); ++block) {
+            if (tail > 0 && int(union_list[tail - 1] >> 4) >= block) continue;
+            union_list[tail++] = uint32_t(block) << 4;
+        }
+        union_count = tail;
+    }
+    __syncthreads();
+
+    // Keep this wave's four query fragments for its panel in registers. All
+    // sixteen columns of a panel are live; a row past the chunk supplies zero.
+    const int panel = wave >> 2;
+    const int dim_quarter = wave & 3;
+    SparseOperand query[4]{};
+    {
+        const int column = panel * 16 + low_lane;
+        const int query_row = row0 + (column >> 3);
+        const int head = column & 7;
+        if (query_row < window.rows) {
+            const int64_t base = int64_t(query_row) * heads + kv_head * kSparseHeads8 + head;
+            const auto * q_row = reinterpret_cast<const float4 *>(q + base * 2 * kHeadTile);
+            #pragma unroll
+            for (int k = 0; k < 4; ++k) {
+                const auto * fragment = q_row + (dim_quarter * 64 + k * 16) / 4;
+                query[k] = sparse_operand(sparse_query_half(fragment + 2 * half_wave),
+                                          sparse_query_half(fragment + 2 * (half_wave ^ 1)));
+            }
+        }
+    }
+    float maximum[2] = {-INFINITY, -INFINITY};
+    float sums[2] = {0.0f, 0.0f};
+    float acc[4][8] = {};
+
+    const int64_t kv_dim = int64_t(kv_heads) * kHeadTile;
+    const int64_t kv_column = int64_t(kv_head) * kHeadTile;
+    const int visible_max = visible_of(live - 1);
+
+    for (int first = 0; first < union_count; first += kPackedBlocksPerTile) {
+        if (tid < kSparseKeys) {
+            int32_t position = kPackedKeySentinel;
+            int32_t block = kPackedKeySentinel;
+            uint8_t members = 0;
+            int64_t row = 0;
+            const int entry = first + tid / kPackedKeysPerBlock;
+            if (entry < union_count) {
+                const uint32_t packed = union_list[entry];
+                block = int32_t(packed >> 4);
+                position = block * window.ratio + tid % kPackedKeysPerBlock;
+                members = uint8_t(packed & 15u);
+                // Tokens past the last visible one belong to no row and may
+                // lie past the pool capacity; they are never staged.
+                if (position < visible_max &&
+                    !packed_paged_row(table, position, window.block_size, row)) {
+                    row = 0;
+                }
+                if (position >= visible_max) position = kPackedKeySentinel;
+            }
+            key_pos[tid] = position;
+            key_block[tid] = block;
+            key_member[tid] = members;
+            physical[tid] = row;
+        }
+        __syncthreads();
+        int tile_count = 0;
+        while (tile_count < kSparseKeys && key_pos[tile_count] < visible_max) ++tile_count;
+        stage_sparse_kv<DType, kPackedThreads>(tile, keys, physical, tile_count,
+                                               kv_column, kv_dim);
+        __syncthreads();
+
+        SparseAccum score{};
+        #pragma unroll
+        for (int k = 0; k < 4; ++k) {
+            const auto a = sparse_qk_operand(tile, low_lane,
+                                             dim_quarter * 64 + k * 16, half_wave);
+            score = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, query[k], score);
+        }
+        #pragma unroll
+        for (int e = 0; e < 8; ++e) {
+            scratch.partial[wave][low_lane][2 * e + half_wave] = score[e];
+        }
+        __syncthreads();
+
+        const int position = key_pos[low_lane];
+        const int block = key_block[low_lane];
+        const unsigned members = key_member[low_lane];
+        #pragma unroll
+        for (int pass = 0; pass < 2; ++pass) {
+            const int column = pass * 16 + sub;
+            const int query_slot = column >> 3;
+            const bool visible = position < visible_of(query_slot) &&
+                                 (block >= full_of(query_slot) ||
+                                  ((members >> query_slot) & 1u) != 0);
+            float value = -INFINITY;
+            if (visible) {
+                const int row = column & 15;
+                float total = scratch.partial[pass * 4][row][low_lane] +
+                              scratch.partial[pass * 4 + 1][row][low_lane];
+                total += scratch.partial[pass * 4 + 2][row][low_lane];
+                total += scratch.partial[pass * 4 + 3][row][low_lane];
+                value = total * scale;
+            }
+            float peak = value;
+            #pragma unroll
+            for (int offset = 8; offset > 0; offset >>= 1) {
+                peak = fmaxf(peak, __shfl_xor(peak, offset));
+            }
+            const bool any = peak > -INFINITY;
+            const float next = any ? fmaxf(maximum[pass], peak) : maximum[pass];
+            const float keep = any ? expf(maximum[pass] - next) : 1.0f;
+            const float weight = visible ? expf(value - next) : 0.0f;
+            float sum = weight;
+            #pragma unroll
+            for (int offset = 8; offset > 0; offset >>= 1) {
+                sum += __shfl_xor(sum, offset);
+            }
+            maximum[pass] = next;
+            sums[pass] = keep * sums[pass] + sum;
+            prob[column][low_lane] = __float2half(weight);
+            if (low_lane == 0) rescale[column] = keep;
+        }
+        __syncthreads();
+
+        stage_sparse_values<DType, kPackedThreads>(tile, values, physical, tile_count,
+                                                   kv_column, kv_dim);
+        __syncthreads();
+
+        const auto * packed_prob = reinterpret_cast<const uint4 *>(prob[panel * 16 + low_lane]);
+        const auto p = sparse_operand(packed_prob[half_wave], packed_prob[half_wave ^ 1]);
+        #pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const auto v = sparse_pv_operand(tile, dim_quarter * 64 + i * 16 + low_lane,
+                                             half_wave);
+            const auto product =
+                __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(p, v, SparseAccum{});
+            #pragma unroll
+            for (int e = 0; e < 8; ++e) {
+                const int row = 2 * e + half_wave;
+                acc[i][e] = acc[i][e] * rescale[panel * 16 + row] + product[e];
+            }
+        }
+        __syncthreads();
+    }
+
+    #pragma unroll
+    for (int pass = 0; pass < 2; ++pass) {
+        if (low_lane == 0) rescale[pass * 16 + sub] = 1.0f / sums[pass];
+    }
+    __syncthreads();
+    #pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        #pragma unroll
+        for (int e = 0; e < 8; ++e) {
+            const int row = 2 * e + half_wave;
+            const int column = panel * 16 + row;
+            const int query_row = row0 + (column >> 3);
+            if (query_row >= window.rows) continue;
+            const int head = kv_head * kSparseHeads8 + (column & 7);
+            const int d = dim_quarter * 64 + i * 16 + low_lane;
+            const int64_t base = int64_t(query_row) * heads + head;
+            const float gate = q[base * 2 * kHeadTile + kHeadTile + d];
+            out[base * kHeadTile + d] = acc[i][e] * rescale[column] *
+                gate_activation(gate, YUUKA_GATE_SIGMOID);
+        }
+    }
+#else
+    (void)q; (void)keys; (void)values; (void)out; (void)table; (void)selected;
+    (void)heads; (void)kv_heads; (void)budget; (void)scale; (void)window;
+#endif
 }
 
 __device__ __forceinline__ void load_f16x4(float * dst, const void * pool, int64_t offset) {
@@ -1036,11 +1388,32 @@ hipError_t launch_sparse_attention_group(
     return hipGetLastError();
 }
 
+// launch_sparse_attention_packed runs the four-query packed tile. It needs
+// the full eight-head GQA group, a 256-wide head, ratio four, and an F16
+// pool; the launcher validates those before selecting it.
+#if defined(YUUKA_QSA_PACKED)
+template <uint32_t DType>
+hipError_t launch_sparse_attention_packed(
+    const float * q, const void * keys, const void * values, float * out,
+    const int32_t * table, const int32_t * selected, int heads, int kv_heads,
+    int budget, float scale, QSAWindow window, hipStream_t stream) {
+    const unsigned groups = (window.rows + kPackedQueries - 1) / kPackedQueries;
+    const dim3 grid(kv_heads, groups);
+    attention_sparse_wmma_packed<DType><<<grid, kPackedThreads, 0, stream>>>(
+        q, keys, values, out, table, selected, heads, kv_heads, budget, scale,
+        window);
+    return hipGetLastError();
+}
+#endif
+
 hipError_t launch_qsa_attention(const float * q, const void * keys, const void * values,
                                  float * out, const int32_t * table, const int32_t * selected,
                                  float * scratch, int heads, int kv_heads, int dim, int budget,
                                  float scale, QSAWindow window, hipStream_t stream,
-                                 bool allow_sparse) {
+                                 bool allow_sparse, bool prefer_packed) {
+#if !defined(YUUKA_QSA_PACKED)
+    (void)prefer_packed;
+#endif
     if (scratch == nullptr && window.dynamic == nullptr && window.rows > 1) {
         const int64_t start = int64_t(window.position) + window.displacement;
         const int64_t end_visible = start + window.rows;
@@ -1073,6 +1446,18 @@ hipError_t launch_qsa_attention(const float * q, const void * keys, const void *
             dim == kHeadTile && sparse_group &&
             int64_t(heads) * dim * 2 <= INT32_MAX &&
             reinterpret_cast<uintptr_t>(q) % alignof(float4) == 0) {
+#if defined(YUUKA_QSA_PACKED)
+            // The packed tile keeps the four query rows' masks in one union and
+            // halves the padded matrix work, so the 8:1 group prefers it.
+            if (prefer_packed && group == kSparseHeads8 &&
+                window.dtype == YUUKA_DTYPE_F16 && budget <= kPackedBudget &&
+                pools % alignof(uint4) == 0 &&
+                int64_t(heads) * dim * 2 <= INT32_MAX) {
+                return launch_sparse_attention_packed<YUUKA_DTYPE_F16>(
+                    q, keys, values, out, table, selected, heads, kv_heads, budget,
+                    scale, window, stream);
+            }
+#endif
             if (window.dtype == YUUKA_DTYPE_F16 && pools % alignof(uint4) == 0) {
                 return launch_sparse_attention_group<YUUKA_DTYPE_F16, true>(
                     q, keys, values, out, table, selected, heads, kv_heads, budget,
@@ -1116,6 +1501,53 @@ hipError_t launch_qsa_sparse_f16_staged_for_test(
     attention_sparse_wmma<YUUKA_DTYPE_F16><<<grid, kSparseThreads, 0, stream>>>(
         q, keys, values, out, table, selected, heads, kv_heads, budget, scale, window);
     return hipGetLastError();
+}
+
+hipError_t launch_qsa_sparse_f16_direct8_for_test(
+    const float * q, const void * keys, const void * values, float * out,
+    const int32_t * table, const int32_t * selected, int heads, int kv_heads,
+    int budget, float scale, QSAWindow window, hipStream_t stream) {
+    const dim3 grid(kv_heads, window.rows);
+    attention_sparse_wmma<YUUKA_DTYPE_F16, true, kSparseHeads8>
+        <<<grid, kSparseThreads, 0, stream>>>(q, keys, values, out, table,
+                                              selected, heads, kv_heads, budget,
+                                              scale, window);
+    return hipGetLastError();
+}
+
+hipError_t qsa_packed_f16_attrs_for_test(int & registers, size_t & lds,
+                                          int & blocks) {
+    hipFuncAttributes attr{};
+    const auto * packed = reinterpret_cast<const void *>(
+        attention_sparse_wmma_packed<YUUKA_DTYPE_F16>);
+    hipError_t error = hipFuncGetAttributes(&attr, packed);
+    if (error != hipSuccess) return error;
+    registers = attr.numRegs;
+    lds = attr.sharedSizeBytes;
+    void (*fn)(const float *, const void *, const void *, float *,
+               const int32_t *, const int32_t *, int, int, int, float,
+               QSAWindow) = attention_sparse_wmma_packed<YUUKA_DTYPE_F16>;
+    error = hipOccupancyMaxActiveBlocksPerMultiprocessor(&blocks, fn,
+                                                         kPackedThreads, 0);
+    return error;
+}
+
+// launch_qsa_packed_f16_for_test runs the four-query packed tile directly so a
+// test can hold it to the single-row tile on the same inputs.
+hipError_t launch_qsa_packed_f16_for_test(
+    const float * q, const void * keys, const void * values, float * out,
+    const int32_t * table, const int32_t * selected, int heads, int kv_heads,
+    int budget, float scale, QSAWindow window, hipStream_t stream) {
+#if defined(YUUKA_QSA_PACKED)
+    return launch_sparse_attention_packed<YUUKA_DTYPE_F16>(
+        q, keys, values, out, table, selected, heads, kv_heads, budget, scale,
+        window, stream);
+#else
+    (void)q; (void)keys; (void)values; (void)out; (void)table; (void)selected;
+    (void)heads; (void)kv_heads; (void)budget; (void)scale; (void)window;
+    (void)stream;
+    return hipErrorNotSupported;
+#endif
 }
 
 // launch_qsa_scalar_for_test bypasses the prefill dispatch so a test can hold

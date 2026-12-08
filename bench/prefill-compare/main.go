@@ -25,18 +25,18 @@ import (
 )
 
 type config struct {
-	model, tokens, logits, kvType              string
-	prompt, chunk, warmups, repetitions        int
-	decode, greedySteps                        int
-	maxPrompt, maxDecode                       int
-	writeTokens, forceTiled, hcNormBF16        bool
-	packedHCDown, noPackedHCDown               bool
-	prefillExact, disableDenseF16, disableHCQ8 bool
-	denseTile, denseThreads                    int
-	noPairFusion                               bool
-	disableReduceCombine, moeOutF16            bool
-	graph, decodeGreedy, decodeOnce            bool
-	serve                                      bool
+	model, tokens, logits, kvType                 string
+	prompt, chunk, warmups, repetitions           int
+	decode, greedySteps                           int
+	maxPrompt, maxDecode                          int
+	writeTokens, forceTiled, hcNormBF16           bool
+	packedHCDown, noPackedHCDown                  bool
+	prefillExact, disableDenseF16, disableHCQ8    bool
+	denseTile, denseThreads                       int
+	noPairFusion                                  bool
+	disableReduceCombine, moeOutF16, qsaSingleRow bool
+	graph, decodeGreedy, decodeOnce               bool
+	serve                                         bool
 }
 
 func main() {
@@ -70,6 +70,7 @@ func main() {
 	flag.BoolVar(&cfg.noPairFusion, "no-pair-fusion", false, "keep the separate qwen4exp beta/alpha projections instead of the paired launch")
 	flag.BoolVar(&cfg.disableReduceCombine, "disable-reduce-combine", false, "keep the qwen4exp routed-expert reduce, residual update, and next-mixer norm/quantize as three passes")
 	flag.BoolVar(&cfg.moeOutF16, "moe-out-f16", false, "write the qwen4exp routed-expert down rows as F16 for the fused reduce")
+	flag.BoolVar(&cfg.qsaSingleRow, "qsa-single-row", false, "keep the single-row sparse QSA tile instead of the four-query packed tile")
 	flag.Parse()
 	if err := run(cfg); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -155,6 +156,7 @@ func run(cfg config) (runErr error) {
 
 		DisablePrefillReduceCombine: cfg.disableReduceCombine,
 		PrefillMoEOutF16:            cfg.moeOutF16,
+		DisableQSAPacked:            cfg.qsaSingleRow,
 	}
 	sessionOpts := gpu.SessionOptions{Capacity: capacity, EnableGraph: cfg.graph, GraphMinSteps: 1}
 	var alloc *memory.Allocator

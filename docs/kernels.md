@@ -740,15 +740,26 @@ Masked key and query lanes supply zero operands. The F32 and Q8_0 paths
 on gfx1151 stage XOR-swizzled queries and keys in LDS. Other supported
 targets use the staged rocWMMA path.
 
-On gfx1151 the F16 8:1 sparse path was measured with two consecutive query
-rows packed into one 16-row WMMA tile over the union of their selected blocks.
-`BenchmarkRealQwen4QSAUnion` measures the union at 0.643 of the combined
-selections at the 8192-token prefix (0.432 for four rows), so the packed tile
-needs about 36 percent fewer key tiles, but it measured 39.7 ms against 33.6 ms
-for the single-row tile at that prefix: the larger accumulator and shared-memory
-footprint and the per-pair KV-head loop outweighed the key reduction. The
-single-row tile stays, and the union probe remains the measurement hook for a
-future schedule.
+On gfx1151 the F16 8:1 sparse path packs four consecutive query rows into one
+workgroup: the 32 (query, head) rows fill exactly two 16-row WMMA panels, and
+one 256-thread block serves the whole eight-head group of one KV head. The key
+sweep runs over the union of the four selections, built once per block from the
+ascending block lists with a block-wide bitmap, an integer scan, and compact
+emission; each entry carries the block index and a four-bit membership mask,
+and the partial block of every row is appended after the selected blocks. A
+row's membership bit and its causal bound are applied inside the online
+softmax, so a key the row did not select contributes a zero probability and
+every row's key order stays ascending. Four of the eight waves cover one panel:
+a 64-value quarter of the 256-wide QK product and a 64-wide strip of the PV
+output. The softmax keeps the single-row tile's four-partial score sum,
+sixteen-lane maximum, and sixteen-lane probability sum. The kernel uses 198
+VGPRs and 30,152 B of LDS. The single-row tile remains the fallback for every
+shape outside the packed contract and the A/B arm
+(`Options.DisableQSAPacked`, `-qsa-single-row`). On a dense window the packed
+and single-row outputs agree bit for bit at one query row and within 8e-9 at
+64/65 rows; on the sparse union the packed tile is within 2e-6 of the
+single-row tile and within 3e-6 of the host reference. The two-row packed tile
+measured earlier was slower and stays recorded as rejected.
 A chunk whose last row is the first to evict keeps the scalar route, and so
 does any shape outside those two groups. The scalar QSA kernel tiles keys but
 not query rows, so every row re-reads its selected window: before the

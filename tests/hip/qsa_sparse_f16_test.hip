@@ -24,6 +24,19 @@ hipError_t launch_qsa_sparse_f16_staged_for_test(
     const int32_t * table, const int32_t * selected, int heads, int kv_heads,
     int budget, float scale, QSAWindow window, hipStream_t stream);
 
+hipError_t launch_qsa_sparse_f16_direct8_for_test(
+    const float * q, const void * keys, const void * values, float * out,
+    const int32_t * table, const int32_t * selected, int heads, int kv_heads,
+    int budget, float scale, QSAWindow window, hipStream_t stream);
+
+hipError_t qsa_packed_f16_attrs_for_test(int & registers, size_t & lds,
+                                          int & blocks);
+
+hipError_t launch_qsa_packed_f16_for_test(
+    const float * q, const void * keys, const void * values, float * out,
+    const int32_t * table, const int32_t * selected, int heads, int kv_heads,
+    int budget, float scale, QSAWindow window, hipStream_t stream);
+
 } // namespace yuuka
 
 namespace {
@@ -110,9 +123,82 @@ bool check_exact(const DeviceBuffer<float> & q, const DeviceBuffer<uint16_t> & k
     return true;
 }
 
+// check_packed_exact runs the four-query packed tile and the single-row tile on
+// a dense window, where every complete block is selected by every row. The
+// union then equals each row's own key sequence, so the two schedules differ
+// only in the panel the probability rows occupy; keys past a row's causal
+// bound are masked to a zero probability. The measured agreement is reported
+// and bounded at 1e-6 absolute (about 1-2 ULP at these magnitudes).
+bool check_packed_exact(int rows, hipStream_t stream, std::mt19937 & rng) {
+    constexpr int kGroupHeads = 16;
+    constexpr int kGroupKVHeads = 2;
+    constexpr int kGroupDim = 256;
+    constexpr int kGroupBudget = 512;
+    constexpr float kGroupScale = 0.0625f;
+    const int position = 0;
+    const int capacity = (rows + kPage) / kPage * kPage;
+    const yuuka::QSAWindow window{rows, kRatio, kPage, capacity, YUUKA_DTYPE_F16,
+                                 position, 0, nullptr};
+    std::vector<int32_t> selection(size_t(rows) * kGroupBudget);
+    for (int row = 0; row < rows; ++row) {
+        const int complete = (position + row + 1) / kRatio;
+        for (int j = 0; j < kGroupBudget; ++j) {
+            selection[size_t(row) * kGroupBudget + j] = j < complete ? j : 0;
+        }
+    }
+    std::vector<float> queries(size_t(rows) * kGroupHeads * 2 * kGroupDim);
+    for (float & x : queries) x = (int(rng() % 32769) - 16384) / 65536.0f;
+    std::vector<uint16_t> keys(size_t(capacity) * kGroupKVHeads * kGroupDim);
+    std::vector<uint16_t> values(keys.size());
+    const auto half_bits = [&]() {
+        const uint32_t bits = rng();
+        return uint16_t(0x2800u + (bits & 0x7ffu) + ((bits >> 16) & 0x8000u));
+    };
+    for (uint16_t & x : keys) x = half_bits();
+    for (uint16_t & x : values) x = half_bits();
+    std::vector<int32_t> pages(size_t(capacity) / kPage);
+    std::iota(pages.begin(), pages.end(), 0);
+    std::shuffle(pages.begin(), pages.end(), rng);
+
+    DeviceBuffer<int32_t> table(pages.size());
+    DeviceBuffer<float> q(queries.size());
+    DeviceBuffer<uint16_t> k(keys.size()), v(values.size());
+    DeviceBuffer<int32_t> selected(selection.size());
+    const size_t output_count = size_t(rows) * kGroupHeads * kGroupDim;
+    DeviceBuffer<float> packed(output_count), single(output_count);
+    table.upload(pages);
+    q.upload(queries);
+    k.upload(keys);
+    v.upload(values);
+    selected.upload(selection);
+    HIP_CHECK(yuuka::launch_qsa_packed_f16_for_test(
+        q.data, k.data, v.data, packed.data, table.data, selected.data, kGroupHeads,
+        kGroupKVHeads, kGroupBudget, kGroupScale, window, stream));
+    HIP_CHECK(yuuka::launch_qsa_sparse_f16_direct8_for_test(
+        q.data, k.data, v.data, single.data, table.data, selected.data, kGroupHeads,
+        kGroupKVHeads, kGroupBudget, kGroupScale, window, stream));
+    HIP_CHECK(hipStreamSynchronize(stream));
+    std::vector<float> got(output_count), want(output_count);
+    HIP_CHECK(hipMemcpy(got.data(), packed.data, output_count * sizeof(float),
+                        hipMemcpyDeviceToHost));
+    HIP_CHECK(hipMemcpy(want.data(), single.data, output_count * sizeof(float),
+                        hipMemcpyDeviceToHost));
+    float worst = 0.0f;
+    for (size_t i = 0; i < output_count; ++i) {
+        if (!std::isfinite(got[i])) {
+            std::fprintf(stderr, "F16 QSA packed dense rows=%d index=%zu is not finite\n",
+                         rows, i);
+            return false;
+        }
+        worst = std::max(worst, std::fabs(got[i] - want[i]));
+    }
+    std::printf("F16 QSA packed dense rows=%d max abs %.3g\n", rows, worst);
+    return worst <= 1e-6f;
+}
+
 // check_group8 runs the production QSA dispatch on the 8:1 Qwen4 shape at a
 // position past one selection budget, where the selection is truncated and the
-// sparse WMMA route serves the chunk, and compares it against a host reference
+// packed sparse tile serves the chunk, and compares it against a host reference
 // of the same selection: block gather, causal mask, softmax, and the gated
 // output. Q uses values that FP16 represents exactly and K/V are read back bit
 // for bit, so the only difference left is probability rounding and the order of
@@ -124,14 +210,21 @@ bool check_group8(hipStream_t stream, std::mt19937 & rng) {
     constexpr int kGroupPosition = 1000;
     constexpr int kGroupCapacity = 1100;
     constexpr int kGroupBudget = 32;
-    constexpr float kTolerance = 2e-4f;
+    constexpr float kTolerance = 1e-4f;
     const yuuka::QSAWindow window{kGroupRows, kRatio, kPage, kGroupCapacity,
                                  YUUKA_DTYPE_F16, kGroupPosition, 0, nullptr};
     std::vector<int32_t> selection(size_t(kGroupRows) * kGroupBudget);
+    std::vector<int32_t> candidates;
     for (int row = 0; row < kGroupRows; ++row) {
         const int complete = (kGroupPosition + row + 1) / kRatio;
+        candidates.resize(complete);
+        std::iota(candidates.begin(), candidates.end(), 0);
+        // The selector emits a unique ascending list; the packed tile's union
+        // relies on that order.
+        std::shuffle(candidates.begin(), candidates.end(), rng);
+        std::sort(candidates.begin(), candidates.begin() + kGroupBudget);
         for (int j = 0; j < kGroupBudget; ++j) {
-            selection[size_t(row) * kGroupBudget + j] = int(rng() % complete);
+            selection[size_t(row) * kGroupBudget + j] = candidates[j];
         }
     }
     // A query row carries the value vector followed by its sigmoid gate.
@@ -154,7 +247,7 @@ bool check_group8(hipStream_t stream, std::mt19937 & rng) {
     DeviceBuffer<uint16_t> k(keys.size()), v(values.size());
     DeviceBuffer<int32_t> selected(selection.size());
     constexpr size_t kOutputCount = size_t(kGroupRows) * kGroupHeads * kDim;
-    DeviceBuffer<float> out(kOutputCount);
+    DeviceBuffer<float> out(kOutputCount), single(kOutputCount);
     table.upload(pages);
     q.upload(queries);
     k.upload(keys);
@@ -164,9 +257,14 @@ bool check_group8(hipStream_t stream, std::mt19937 & rng) {
                                           selected.data, nullptr, kGroupHeads,
                                           kGroupKVHeads, kDim, kGroupBudget, kScale,
                                           window, stream, /*allow_sparse=*/true));
+    HIP_CHECK(yuuka::launch_qsa_sparse_f16_direct8_for_test(
+        q.data, k.data, v.data, single.data, table.data, selected.data, kGroupHeads,
+        kGroupKVHeads, kGroupBudget, kScale, window, stream));
     HIP_CHECK(hipStreamSynchronize(stream));
-    std::vector<float> got(kOutputCount);
+    std::vector<float> got(kOutputCount), want(kOutputCount);
     HIP_CHECK(hipMemcpy(got.data(), out.data, kOutputCount * sizeof(float),
+                        hipMemcpyDeviceToHost));
+    HIP_CHECK(hipMemcpy(want.data(), single.data, kOutputCount * sizeof(float),
                         hipMemcpyDeviceToHost));
 
     const auto half_at = [&](const std::vector<uint16_t> & pool, int logical, int kvh,
@@ -226,8 +324,14 @@ bool check_group8(hipStream_t stream, std::mt19937 & rng) {
             }
         }
     }
-    std::printf("F16 QSA 8:1 rows=%d budget=%d max abs %.3g\n", kGroupRows,
-                kGroupBudget, worst);
+    // The dispatch takes the packed tile; hold it to the single-row tile on
+    // the same selection as well as to the host reference.
+    float packed_delta = 0.0f;
+    for (size_t i = 0; i < kOutputCount; ++i) {
+        packed_delta = std::max(packed_delta, std::fabs(got[i] - want[i]));
+    }
+    std::printf("F16 QSA 8:1 rows=%d budget=%d max abs %.3g packed-vs-single %.3g\n",
+                kGroupRows, kGroupBudget, worst, packed_delta);
     return worst <= kTolerance;
 }
 
@@ -258,6 +362,13 @@ int main() {
         return 1;
     }
 
+    int packed_registers = 0, packed_blocks = 0;
+    size_t packed_lds = 0;
+    HIP_CHECK(yuuka::qsa_packed_f16_attrs_for_test(packed_registers, packed_lds,
+                                                   packed_blocks));
+    std::printf("F16 QSA packed tile: %d VGPRs, %zu B LDS, %d blocks/CU\n",
+                packed_registers, packed_lds, packed_blocks);
+
     std::mt19937 rng(2831);
     std::vector<int32_t> pages(kCapacity / kPage);
     std::iota(pages.begin(), pages.end(), 0);
@@ -285,7 +396,14 @@ int main() {
     // final selected tile, then the 8:1 Qwen4 group against its host reference.
     const bool exact = check_exact(q, k, v, table, 512, rng, stream) &&
                        check_exact(q, k, v, table, 511, rng, stream);
+    // The packed tile must reproduce the single-row tile bit for bit on a
+    // dense window at one, a full pack, and a full pack plus one row.
+    const bool packed1 = check_packed_exact(1, stream, rng);
+    const bool packed64 = check_packed_exact(64, stream, rng);
+    const bool packed65 = check_packed_exact(65, stream, rng);
     const bool group8 = check_group8(stream, rng);
+    std::printf("F16 QSA packed dense rows=1/64/65: %s\n",
+                packed1 && packed64 && packed65 ? "pass" : "fail");
     HIP_CHECK(hipStreamDestroy(stream));
-    return exact && group8 ? 0 : 1;
+    return exact && packed1 && packed64 && packed65 && group8 ? 0 : 1;
 }

@@ -1700,7 +1700,7 @@ yuuka_status validate_qsa_plan_op(const yuuka_op & op) {
     if (ratio == 0 || block_size == 0 || block_size % ratio != 0 ||
         capacity == 0 || capacity > INT32_MAX || rows == 0 ||
         rows > capacity || displacement > capacity - rows ||
-        (op.flags & ~YUUKA_OP_FLAG_TAIL) != 0) {
+        (op.flags & ~(YUUKA_OP_FLAG_TAIL | YUUKA_OP_FLAG_QSA_SINGLE_ROW)) != 0) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid QSA paging, row dimensions, or flags");
     }
     if (!kv_dtype_ok(dtype) || (!main_kv && dtype == YUUKA_DTYPE_Q8_0)) {
@@ -3626,12 +3626,14 @@ yuuka_status launch_qsa_op(const yuuka_op & op, uint32_t position,
             break;
         default:
             // f[1] carries the fast-tier selection; only that tier takes the
-            // sparse WMMA tile for the 8:1 group.
+            // sparse WMMA tile for the 8:1 group. The packed tile is the
+            // default there unless the caller asks for the single-row A/B arm.
             error = yuuka::launch_qsa_attention(
                 op_ptr<const float>(op, 0), op_ptr<const void>(op, 1), op_ptr<const void>(op, 2),
                 op_ptr<float>(op, 3), op_ptr<const int32_t>(op, 4), op_ptr<const int32_t>(op, 5),
                 op_ptr<float>(op, 6), int(op.n[1]), int(op.n[0]), int(op.n[2]), int(op.n[4]),
-                op.f[0], window, stream, op.f[1] != 0.0f);
+                op.f[0], window, stream, op.f[1] != 0.0f,
+                (op.flags & YUUKA_OP_FLAG_QSA_SINGLE_ROW) == 0);
             break;
     }
     return error == hipSuccess ? YUUKA_OK :

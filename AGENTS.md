@@ -90,9 +90,11 @@ rows the Q8_0 hyper-connection residual update and the mix that consumes it run
 as adjacent 512-row blocks, and the FP32 router tile serves partial 64-row
 blocks. The router's block raster order keeps the 2 MiB weight matrix resident
 for submissions up to 512 rows and the activation resident above that; the
-Q8_0/IQ4 int8 MMQ epilogue skips the absent minimum scale slot. The packed
-two-row sparse QSA tile was measured slower than the
-single-row tile and is not selected.
+Q8_0/IQ4 int8 MMQ epilogue skips the absent minimum scale slot. The 8:1 sparse
+QSA group packs four query rows over the union of their selected blocks, with
+one workgroup per KV head; the single-row tile stays the fallback and the A/B
+arm (`Options.DisableQSAPacked`, ABI 30), and the packed two-row variant remains
+recorded as rejected.
 The `qwen4exp` fast prefill route also fuses the routed-expert reduce, the gated
 shared expert, the hyper-connection residual update, and the next mixer's
 norm/Q8_1/injection into one pass (`MOE_REDUCE_HC_COMBINE_Q8`, ABI 28), which is

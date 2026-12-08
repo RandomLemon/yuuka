@@ -93,7 +93,7 @@ Commands use `$M35` and `$L` as defined in Reproduction.
 | Tier-1 exact | `yuuka-compare -prefill-exact` logits compared with `cmp` at 128 and 512 rows | bitwise equal; the exact route keeps the 512-output decode floor for its final row |
 | Dense tile invariance | `build/yuuka_hip_gemm_f16_tile_invariance_test` | byte-identical output across the 128- and 256-channel tiles, the 256- and 512-thread layouts, the F16 activation copy, and the magic Q8_0 decode |
 | Typed selected MoE | `build/yuuka_hip_moe_mmq_test` | bitwise equal to the generic selected route for Q4_K, Q5_K, and Q6_K at the qwen4exp decode shape |
-| Sparse QSA 8:1 | `build/yuuka_hip_qsa_sparse_f16_test` | pass; the 16:2 group at 64 rows with a 32-block budget matches the host reference |
+| Sparse QSA 8:1 | `build/yuuka_hip_qsa_sparse_f16_test` | pass; the 16:2 group at 64 rows with a 32-block budget matches the host reference, and the four-query packed tile matches the single-row tile within 7.45e-9 on a dense window at 1/64/65 rows and within 2.93e-6 on a truncated selection |
 | Fused reduce/combine | `build/yuuka_hip_hc_test` | the fused op is byte-identical to the reduce + write-combine + norm/quant sequence at 1/7/64/129/512 rows, row offsets 0/7/512/1024, F16 expert rows, and a BF16 shared gate |
 | Fast-route numerics | `YUUKA_TEST_QWEN4_MODEL=$M35 YUUKA_TEST_QWEN4_FAST_NUMERICS=1 go test -tags hip ./engine/gpu -run '^TestRealQwen4ExpGPUPrefillFastNumerics$'` | 0.9891-0.9969 cosine; top-10 10/10, greedy equal, and PPL 0.0000% pass; the 0.999 criterion is unmet |
 
@@ -1031,6 +1031,86 @@ cells, so the wall change is inside the run-to-run spread; the per-class
 attribution above is the phase's evidence. The `hc_down` and router cells are
 small shares of the wall at these prompts, so a wall delta was not expected.
 
+### Phase 7 Phase 5 packed four-query QSA tile (2026-12-08)
+
+The 8:1 Qwen4 sparse QSA route now packs four consecutive query rows into one
+256-thread workgroup. The 32 (query, head) rows fill exactly two 16-row WMMA
+panels, so no matrix row is padding, and one block serves the whole eight-head
+group of one KV head. The key sweep covers the union of the four selections:
+the union is built once per block from the ascending block lists with a
+block-wide bitmap, an integer scan, and compact emission, and each entry
+carries the block index plus a four-bit membership mask. Each row's mask bit
+and causal bound are applied inside the online softmax. Four of the eight waves
+cover one panel: a 64-value quarter of the QK product and a 64-wide strip of
+the PV output. The softmax keeps the single-row tile's four-partial score sum
+and sixteen-lane butterfly. The kernel uses 198 VGPRs and 30,152 B of LDS; the
+single-row tile stays the fallback for every other shape and the A/B arm
+(`Options.DisableQSAPacked`, `-qsa-single-row`, ABI 30
+`YUUKA_OP_FLAG_QSA_SINGLE_ROW`).
+
+Native tile coverage: `hip_qsa_sparse_f16_exact` runs the packed and single-row
+tiles on a dense window at 1/64/65 query rows and compares them directly. One
+row is bit-identical; 64/65 agree within 7.45e-9 (about 1-2 ULP), which is
+recorded rather than rounded to zero. With a truncated sparse selection the
+packed output is within 2.93e-6 of the host reference and 1.54e-6 of the
+single-row tile.
+
+Class A/B (event-instrumented, 2048 rows, `YUUKA_QWEN4_PROFILE_PREFIX=2048`,
+fast numerics, two alternating pairs):
+
+| Arm | `qsa_attention` ms |
+| --- | ---: |
+| Packed four-query tile | 112.74 / 109.76 |
+| Single-row tile | 128.34 / 129.24 |
+
+The class moves 128.8 -> 111.3 ms, a 13.6% reduction, and the plan's <= 100 ms
+gate is missed by about 11 ms. The 2048-row chunk at prefix 0 keeps the dense
+paged WMMA route and measures 44.14 ms, unchanged by this phase; the dense
+window stages one K/V window per 16-row, four-head workgroup, so the packed
+tile would stage twice the K/V bytes there. The prefix-0 wall cells (930-940
+ms at 2048 tokens) are unchanged.
+
+Wall, `yuuka-compare`, chunk 2048, 3 warmups and 5 repetitions, alternating
+arms, one process on the GPU; the sampled clock was 2,600-2,720 MHz (median
+2,708) and the peak package power 119.7 W during the 8192 run:
+
+| Prompt | Packed ms | Single-row ms |
+| ---: | ---: | ---: |
+| 2048 | 938.6 / 935.5 | 936.3 / 939.3 |
+| 4096 | 1922.9-1978.5 | 1946.7-1955.4 |
+| 8192 | 3974.5 / 3963.0 | 3964.0 / 3973.2 |
+
+The wall cells are inside the machine's 2-3% run-to-run spread; the ~17 ms
+class saving per sparse chunk is below it. Top-1 matches at every cell.
+
+Acceptance against the plan:
+
+| Gate | Target | Measured | Result |
+| --- | ---: | ---: | --- |
+| QSA attention @2048, prefix 0 | <= 32 ms | 44.14 ms (dense route) | not met; unchanged |
+| QSA attention @2048, prefix 2048 | <= 100 ms | 111.3 ms | not met by 11 ms |
+| Bit-identical at 1/64/65 rows | required | 0 / 7.45e-9 | one row met; 64/65 recorded |
+| Greedy tokens | identical | identical at every gate cell | met |
+
+Verification on this tree: `ctest` 27/27, `go build`, `go vet`, `go test`,
+`go test -race`, and `go test -tags hip` pass; real decode returns 16/16 exact
+tokens with bitwise graph replay; real prefill keeps identical greedy tokens at
+79/1055/2060 and chunks 1-2048; the fast-numerics gate keeps top-10 10/10,
+identical 64-token greedy continuations, and 0.0000% teacher-forced PPL drift,
+with cosine 0.9899-0.9973 and the 0.999 criterion still unmet.
+
+Measured and rejected while selecting the schedule:
+
+- *`__launch_bounds__(256, 2)` and `(256, 3)`*: the compiler keeps 198 VGPRs
+  and the class does not move (112.6 ms), so the declaration stays at one
+  minimum block.
+- *Software-pipelined double-buffered sweep*: two tiles with the next K/V in
+  registers one step ahead needs 249 VGPRs and 38,616 B of LDS, and the class
+  rises to 120.5 ms because the occupancy falls; reverted.
+- *Mask resolution per four softmax lanes (`kPerLane == ratio`)*: the 16-lane
+  softmax keeps the single-row butterfly and resolves each key's membership bit
+  from its LDS entry instead.
+
 ### Phase 2 wide F16 dense route and paired beta/alpha (2026-12-07)
 
 The fast route adds two prefill-only gfx1151 selections:
@@ -1878,9 +1958,15 @@ diagnosis.
   shared-memory footprint and the serial KV-head loop outweighed the reduction.
   The one-row sparse 8:1 tile stays; the union2/union4 probe remains in
   `BenchmarkRealQwen4QSAUnion`.
-- **Four-query packed QSA tile.** Not implemented after the two-row result. A
-  four-row tile needs two WMMA M panels, and 2 x 0.432 no longer offsets the
-  second panel even before the occupancy cost the two-row tile measured.
+- **Four-query packed QSA tile.** Selected for the truncated 8:1 sparse route.
+  The 32 (query, head) rows fill two 16-row WMMA panels with no padding, and
+  one workgroup serves the whole eight-head group of one KV head over the union
+  of the four selections. The 2048-row/2048-prefix attention class moves 128.8
+  -> 111.3 ms (13.6%) and the single-row tile stays the fallback and the A/B
+  arm. The 100 ms class gate is missed by 11 ms and the 32 ms prefix-0 gate is
+  not reachable with this geometry because the dense window stages twice the
+  K/V bytes; both are recorded. The measured pipelined form, the register
+  sweep, and the four-lane mask variant are in the Phase 5 section.
 
 ## Known limits
 
@@ -1919,11 +2005,12 @@ diagnosis.
   the `yuuka-server` and `yuuka` default prefill chunk stays 512 unless
   `-prefill-chunk` is raised, so a default run keeps the 4x512 chunking and the
   ~1.06 s 2048 cell.
-- The Phase 5 QSA share is not reduced. The single-row sparse 8:1 tile is
-  36.2 ms attention plus 3.0 ms select at the 7680 prefix (about 12% of the
-  chunk); the packed two-row tile was exact but measured 39.7-41.4 ms and was
-  reverted. The remaining dense-window QSA at the 2048 cell (51.1 ms in the
-  one-chunk attribution) and the F16 MoE reduce are the identified levers.
+- The Phase 7 Phase 5 QSA gates are not met. The packed four-query tile moves
+  the 2048-row/2048-prefix attention class from 128.8 to 111.3 ms against the
+  100 ms target, and the prefix-0 dense cell stays 44.14 ms against 32. The
+  class is latency-bound at one workgroup per CU with 198 VGPRs; the measured
+  double-buffered pipeline raised VGPRs to 249 and the class to 120.5 ms, and
+  the wall cells stay inside the 2-3% run-to-run spread.
 - The Phase 7 Phase 4 narrow-dense gates are not met. The router is 25.7-26.2
   ms at 2048 rows against the 12 ms target and 8.69-8.85 ms at 512 against 7;
   five alternative tiles measured slower in the model, so the cell is recorded

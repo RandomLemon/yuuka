@@ -294,6 +294,9 @@ Event -> Go completion -> sampling/streaming
   256-channel tile and the 256- or 512-thread wave layout. The F16 copy is the
   round-to-nearest image of the FP32 activations, so the route stays
   bit-identical to the FP32-activation form.
+- ABI 30 adds `YUUKA_OP_FLAG_QSA_SINGLE_ROW` to `QSA_ATTENTION`: the 8:1 group
+  keeps the single-row sparse WMMA tile instead of the four-query packed tile.
+  No opcode was added.
 - ABI 25 adds the Qwen4 Q8_0 `HC_NORM_QUANT_Q8` and `HC_UP_READ_MIX_Q8` prefill
   hyper-connection ops. The chunk-policy and QSA
   work above it is plan-level selection and reuses existing opcodes.
