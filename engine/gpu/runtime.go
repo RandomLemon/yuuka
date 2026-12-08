@@ -36,18 +36,18 @@ func New(reader *gguf.Reader, model *qwen35.Model, capacity int) (*Runtime, erro
 
 // NewWithKVType is New with an explicit KV pool storage type.
 func NewWithKVType(reader *gguf.Reader, model *qwen35.Model, capacity int, kvType tensor.DType) (*Runtime, error) {
-	return newRuntime(reader, model, capacity, Options{KVType: kvType, KVTypeSet: true})
+	return newRuntime(reader, model, capacity, Options{KVType: kvType, KVTypeSet: true}, Qwen35Options{})
 }
 
 // NewWithOptions opens a single-request runtime with explicit execution
 // options. The runtime derives page geometry from the requested capacity.
-func NewWithOptions(reader *gguf.Reader, model *qwen35.Model, capacity int, opts Options) (*Runtime, error) {
-	return newRuntime(reader, model, capacity, opts)
+func NewWithOptions(reader *gguf.Reader, model *qwen35.Model, capacity int, opts Options, route Qwen35Options) (*Runtime, error) {
+	return newRuntime(reader, model, capacity, opts, route)
 }
 
 // newRuntime is NewWithKVType with dispatch overrides for tests and A/B
 // measurement. Pool geometry is derived from capacity.
-func newRuntime(reader *gguf.Reader, model *qwen35.Model, capacity int, opts Options) (*Runtime, error) {
+func newRuntime(reader *gguf.Reader, model *qwen35.Model, capacity int, opts Options, route Qwen35Options) (*Runtime, error) {
 	if model == nil {
 		return nil, fmt.Errorf("gpu: model is required")
 	}
@@ -64,24 +64,10 @@ func newRuntime(reader *gguf.Reader, model *qwen35.Model, capacity int, opts Opt
 		chunk = defaultPrefillChunk
 	}
 	chunk = min(chunk, capacity)
-	m, err := Open(reader, model, Options{
-		Blocks:              blocks,
-		BlockSize:           blockSize,
-		PrefillChunk:        chunk,
-		EnableGraph:         opts.EnableGraph,
-		GraphMinSteps:       opts.GraphMinSteps,
-		KVType:              opts.KVType,
-		KVTypeSet:           opts.KVTypeSet,
-		LegacyBlasAttention: opts.LegacyBlasAttention,
-		ForceTiledAttention: opts.ForceTiledAttention,
-		ForceDecodeGemv:     opts.ForceDecodeGemv,
-		Int8Matvec:          opts.Int8Matvec,
-		ForceMoEQ8:          opts.ForceMoEQ8,
-		PrequantizedInt8:    opts.PrequantizedInt8,
-		LegacyDeltaNet:      opts.LegacyDeltaNet,
-		NoResidualFusion:    opts.NoResidualFusion,
-		NoPairFusion:        opts.NoPairFusion,
-	})
+	opts.Blocks = blocks
+	opts.BlockSize = blockSize
+	opts.PrefillChunk = chunk
+	m, err := Open(reader, model, opts, route)
 	if err != nil {
 		return nil, err
 	}

@@ -110,7 +110,7 @@ type Qwen4Model struct {
 	pleTable      tensor.Matrix
 	pleRowBytes   uint64
 	pleReadAdvice *gguf.Tensor
-	opts          Options
+	opts          qwen4ModelOptions
 
 	prefill              qwen4PrefillBuffers
 	prefillBufs          []*hip.Buffer
@@ -154,13 +154,13 @@ func (d *qwen4MoEDiag) isDumpLayer(layer int) bool {
 
 // OpenQwen4 validates the loaded model and admits its device footprint before
 // allocating. The reader and model must describe the same GGUF weights.
-func OpenQwen4(reader *gguf.Reader, model *qwen4exp.Model, opts Options) (_ *Qwen4Model, err error) {
-	if opts.PrefillExpertRoute != hip.MoEPrefillRouteAuto &&
-		(opts.ForceMoEQ8 || opts.ForceMoEF32Grouped) {
+func OpenQwen4(reader *gguf.Reader, model *qwen4exp.Model, opts Options, q4 Qwen4ExpOptions) (_ *Qwen4Model, err error) {
+	if q4.PrefillExpertRoute != hip.MoEPrefillRouteAuto &&
+		(opts.ForceMoEQ8 || q4.ForceMoEF32Grouped) {
 		return nil, fmt.Errorf("gpu: PrefillExpertRoute %s cannot be combined with ForceMoEQ8 or ForceMoEF32Grouped",
-			opts.PrefillExpertRoute)
+			q4.PrefillExpertRoute)
 	}
-	if opts.PackedHCDown && opts.DisablePackedHCDown {
+	if q4.PackedHCDown && q4.DisablePackedHCDown {
 		return nil, fmt.Errorf("gpu: packed HC down cannot be both required and disabled")
 	}
 	if opts.Blocks <= 0 || opts.BlockSize <= 0 || opts.Blocks > math.MaxInt32/opts.BlockSize {
@@ -171,7 +171,7 @@ func OpenQwen4(reader *gguf.Reader, model *qwen4exp.Model, opts Options) (_ *Qwe
 		return nil, err
 	}
 	m := &Qwen4Model{
-		config: model.Config, blocks: opts.Blocks, blockSize: opts.BlockSize, opts: opts,
+		config: model.Config, blocks: opts.Blocks, blockSize: opts.BlockSize, opts: qwen4ModelOptions{Options: opts, Qwen4ExpOptions: q4},
 		pleTable: model.PLETable, weights: make(map[string]weight, len(weights)), outputName: "token_embd.weight",
 	}
 	if _, ok := reader.Tensor("output.weight"); ok {
@@ -207,7 +207,7 @@ func OpenQwen4(reader *gguf.Reader, model *qwen4exp.Model, opts Options) (_ *Qwe
 	}
 	m.width.conv = 2*m.width.key + c.SSMInnerSize
 	packableShape := m.width.hc == packedHCDownInput && c.HCLowRank == packedHCDownOutput && c.HCCount == 4
-	if opts.PackedHCDown && !packableShape {
+	if q4.PackedHCDown && !packableShape {
 		return nil, fmt.Errorf("gpu: packed HC down requires four streams and 10240 by 320 weights")
 	}
 	for _, width := range []int64{m.width.hc, 2 * m.width.query, m.width.kv, m.width.indexer, m.width.conv,
@@ -265,9 +265,9 @@ func OpenQwen4(reader *gguf.Reader, model *qwen4exp.Model, opts Options) (_ *Qwe
 		}
 	}
 	m.rowLimit = qwen4PrefillRowCap
-	if opts.PrefillRowLimit > 0 {
-		m.rowLimit = opts.PrefillRowLimit
-	} else if opts.PrefillFastNumerics {
+	if q4.PrefillRowLimit > 0 {
+		m.rowLimit = q4.PrefillRowLimit
+	} else if q4.PrefillFastNumerics {
 		m.rowLimit = qwen4FastPrefillRowCap
 	}
 	chunk := opts.PrefillChunk
@@ -297,7 +297,7 @@ func OpenQwen4(reader *gguf.Reader, model *qwen4exp.Model, opts Options) (_ *Qwe
 		}
 	}
 	info := m.device.Info()
-	packedHCDownBytes, err = selectQwen4PackedHCDown(opts, chunk, info.PackedHCDownBF16, packedHCDownBytes)
+	packedHCDownBytes, err = selectQwen4PackedHCDown(q4, chunk, info.PackedHCDownBF16, packedHCDownBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -309,7 +309,7 @@ func OpenQwen4(reader *gguf.Reader, model *qwen4exp.Model, opts Options) (_ *Qwe
 	if largestPacked > qwen4UploadChunk {
 		uploadBytes = qwen4UploadChunk
 	}
-	m.usage, err = admitQwen4Load(u, packedHCDownBytes, uploadBytes, available, info.TotalMemory, opts.PackedHCDown)
+	m.usage, err = admitQwen4Load(u, packedHCDownBytes, uploadBytes, available, info.TotalMemory, q4.PackedHCDown)
 	if err != nil {
 		return nil, err
 	}
@@ -465,7 +465,7 @@ func qwen4MemAvailable() (uint64, error) {
 	return 0, fmt.Errorf("gpu: invalid MemAvailable in /proc/meminfo")
 }
 
-func selectQwen4PackedHCDown(opts Options, chunk int, native bool, packedBytes uint64) (uint64, error) {
+func selectQwen4PackedHCDown(opts Qwen4ExpOptions, chunk int, native bool, packedBytes uint64) (uint64, error) {
 	if opts.DisablePackedHCDown {
 		return 0, nil
 	}

@@ -25,7 +25,7 @@ func TestGPUGraphReplayMatchesAndTimes(t *testing.T) {
 	reader, _, model, prompt := goldenPrompt(t)
 	const steps = 32
 	run := func(opts Options) ([]int32, float64) {
-		rt, err := newRuntime(reader, model, 64, opts)
+		rt, err := newRuntime(reader, model, 64, opts, Qwen35Options{})
 		if err != nil {
 			t.Skipf("HIP runtime unavailable: %v", err)
 		}
@@ -100,7 +100,7 @@ func TestTinyGPUGraphLaunchFallbackAndStreamCompletion(t *testing.T) {
 			}
 			run := func(t *testing.T, graph bool) *Runtime {
 				t.Helper()
-				r, err := NewWithOptions(reader, model, 32, Options{EnableGraph: graph, GraphMinSteps: 1})
+				r, err := NewWithOptions(reader, model, 32, Options{EnableGraph: graph, GraphMinSteps: 1}, Qwen35Options{})
 				if err != nil {
 					t.Fatal(err)
 				}

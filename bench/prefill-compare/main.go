@@ -147,15 +147,16 @@ func run(cfg config) (runErr error) {
 	opts := gpu.Options{
 		Blocks: (capacity + blockSize - 1) / blockSize, BlockSize: blockSize,
 		PrefillChunk: initChunk, KVType: format.DType(), KVTypeSet: true,
-		ForceTiledAttention: cfg.forceTiled, EnableGraph: cfg.graph, GraphMinSteps: 1,
+		EnableGraph: cfg.graph, GraphMinSteps: 1, NoPairFusion: cfg.noPairFusion,
+	}
+	qwen35Opts := gpu.Qwen35Options{ForceTiledAttention: cfg.forceTiled}
+	qwen4Opts := gpu.Qwen4ExpOptions{
 		HCNormBF16: cfg.hcNormBF16, PackedHCDown: cfg.packedHCDown, DisablePackedHCDown: cfg.noPackedHCDown,
-		PrefillFastNumerics:    !cfg.prefillExact,
-		DisablePrefillDenseF16: cfg.disableDenseF16,
-		PrefillDenseTile:       cfg.denseTile,
-		PrefillDenseThreads:    cfg.denseThreads,
-		DisablePrefillHCQ8:     cfg.disableHCQ8,
-		NoPairFusion:           cfg.noPairFusion,
-
+		PrefillFastNumerics:         !cfg.prefillExact,
+		DisablePrefillDenseF16:      cfg.disableDenseF16,
+		PrefillDenseTile:            cfg.denseTile,
+		PrefillDenseThreads:         cfg.denseThreads,
+		DisablePrefillHCQ8:          cfg.disableHCQ8,
 		DisablePrefillReduceCombine: cfg.disableReduceCombine,
 		PrefillMoEOutF16:            cfg.moeOutF16,
 		DisableQSAPacked:            cfg.qsaSingleRow,
@@ -177,7 +178,7 @@ func run(cfg config) (runErr error) {
 		}
 		vocab = int(model.Config.VocabSize)
 		loadStart := time.Now()
-		device, err := gpu.OpenQwen4(reader, model, opts)
+		device, err := gpu.OpenQwen4(reader, model, opts, qwen4Opts)
 		if err != nil {
 			return err
 		}
@@ -199,7 +200,7 @@ func run(cfg config) (runErr error) {
 			return err
 		}
 		vocab = model.Config.VocabSize
-		device, err := gpu.Open(reader, model, opts)
+		device, err := gpu.Open(reader, model, opts, qwen35Opts)
 		if err != nil {
 			return err
 		}

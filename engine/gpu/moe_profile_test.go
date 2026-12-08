@@ -39,7 +39,7 @@ func TestGPUProfileMoE(t *testing.T) {
 	opts := moERouteOptions(t)
 	opts.KVType = tensor.F16
 	opts.KVTypeSet = true
-	rt, err := newRuntime(reader, model, capacity, opts)
+	rt, err := newRuntime(reader, model, capacity, opts, Qwen35Options{})
 	if err != nil {
 		t.Skipf("HIP runtime unavailable: %v", err)
 	}
@@ -126,10 +126,11 @@ func TestGPUProfileMoEPrefillLong(t *testing.T) {
 	// build. Forcing the tiled attention keeps the attention arithmetic on the
 	// pre-change kernel while the rest of the candidate plan is active; the
 	// release runs leave this unset.
+	var route Qwen35Options
 	if os.Getenv("YUUKA_TEST_MOE_FORCE_TILED") != "" {
-		opts.ForceTiledAttention = true
+		route.ForceTiledAttention = true
 	}
-	rt, err := newRuntime(reader, model, capacity, opts)
+	rt, err := newRuntime(reader, model, capacity, opts, route)
 	if err != nil {
 		t.Skipf("HIP runtime unavailable: %v", err)
 	}
@@ -413,7 +414,7 @@ func TestGPUProfileMoEDecodeContexts(t *testing.T) {
 	for _, prompt := range []int{512, 2048, 8192} {
 		t.Run(fmt.Sprintf("P%d", prompt), func(t *testing.T) {
 			opts := Options{KVType: tensor.F16, KVTypeSet: true}
-			rt, err := newRuntime(reader, model, prompt+decodeSteps, opts)
+			rt, err := newRuntime(reader, model, prompt+decodeSteps, opts, Qwen35Options{})
 			if err != nil {
 				t.Fatalf("HIP runtime unavailable: %v", err)
 			}

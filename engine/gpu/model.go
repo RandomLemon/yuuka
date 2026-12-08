@@ -104,68 +104,42 @@ type prefillActivations struct {
 	moeDS            *hip.Buffer // float2 Q8_1 scales for moeQ8
 }
 
-// Options configures a shared GPU model and its KV pool.
+// Options configures the device geometry, KV pool, graph replay, and the
+// route overrides that both model paths read. Model-specific options live in
+// Qwen35Options and Qwen4ExpOptions; passing the wrong set is a compile error.
 type Options struct {
 	Blocks       int
 	BlockSize    int
 	PrefillChunk int
+
 	// EnableGraph lets the session capture the decode plan into a HIP Graph
 	// after GraphMinSteps steps and replay it; serving.md owns the contract.
 	// The CLI and server default to direct decode. Replay is measured on the
 	// reduced decode plan.
 	EnableGraph   bool
 	GraphMinSteps int
+
 	// KVType selects the full-attention KV pool storage when KVTypeSet is true.
 	// An unset selector uses DefaultKVType; tensor.F32 is the zero value, so it
 	// must set KVTypeSet to request the reference format explicitly.
 	KVType tensor.DType
+
 	// KVTypeSet distinguishes an explicit KVType from an unset selector.
 	KVTypeSet bool
-	// LegacyBlasAttention selects the rocBLAS prefill attention path for F16 KV
-	// pools. It is off by default: the FP16 MMA kernel covers the shapes this
-	// path can stage and is measured faster at every chunk length it accepts
-	// (kernels.md section 5.3). The path stays available for A/B measurement.
-	LegacyBlasAttention bool
-	// ForceTiledAttention keeps the tiled paged prefill attention kernel where
-	// the FP16 MMA kernel would be selected. It exists so a differential test
-	// can compare the two kernels on identical plan inputs.
-	ForceTiledAttention bool
+
 	// ForceDecodeGemv keeps the per-row GEMV for every decode matvec, including
 	// the output projection, where SelectDecodeGemvPath selects the streaming
 	// kernel. It exists so a differential test can compare the two families on
 	// identical plan inputs; production sessions leave it false.
 	ForceDecodeGemv bool
-	// Int8Matvec selects the int8 decode matvec instead of the FP32 streaming
-	// kernel for the K-quants and Q8_0. It is off by default because the route
-	// is measured slower end to end on gfx1151, and it exists so the two
-	// arithmetics can be compared on identical plans (no default path changes).
-	Int8Matvec bool
+
 	// ForceMoEQ8 keeps the grouped Q8_1 dp4a route for the routed-expert prefill
 	// where SelectMoEPrefillPath would take the int8 WMMA route. It exists so the
 	// two routes can be compared on identical plan inputs; production sessions
 	// leave it false, and the int8 WMMA route is the measured default for the
 	// shapes it serves (docs/kernels.md, docs/benchmarks/qwen3.6_35b_a3b.md).
 	ForceMoEQ8 bool
-	// DisableMoETiles builds the routed-expert prefill with the legacy flat
-	// schedule instead of the compact work-tile descriptors. It exists so the
-	// two schedules can be compared on identical plan inputs; production
-	// sessions leave it false, and the descriptor schedule is the measured
-	// default (docs/kernels.md section 5.8).
-	DisableMoETiles bool
-	// PrequantizedInt8 submits one Q8_1 quantization operation per activation
-	// group instead of letting each int8 matvec block quantize the row itself.
-	// It exists so the two activation sources can be measured against each other;
-	// the fused form is the selected one (docs/benchmarks/qwen3.5_4b.md).
-	PrequantizedInt8 bool
-	// NoResidualFusion keeps the decode matvec that ends a sub-layer and the
-	// separate residual ADD as two operations instead of letting the matvec add
-	// the residual in its epilogue, which is the default.
-	NoResidualFusion bool
-	// NoPairFusion keeps two projections that share an activation row as two
-	// launches instead of the fused pair that forms both dots over one traversal,
-	// which is the default. With the SwiGLU epilogue it also restores the
-	// separate SILU_MUL.
-	NoPairFusion bool
+
 	// LegacyDeltaNet builds the recurrent layer from the separate CONV1D,
 	// L2NORM, GDN, and GATED_RMSNORM operations instead of the fused
 	// CONV_L2NORM and RECURRENT_TOKEN pair, which is the selected path. It
@@ -173,27 +147,75 @@ type Options struct {
 	// inputs and so the unfused arithmetic stays reachable when a fused kernel
 	// is suspect; production sessions leave it false.
 	LegacyDeltaNet bool
+
+	// NoPairFusion keeps two projections that share an activation row as two
+	// launches instead of the fused pair that forms both dots over one traversal,
+	// which is the default. With the SwiGLU epilogue it also restores the
+	// separate SILU_MUL.
+	NoPairFusion bool
+}
+
+// Qwen35Options configures routes that only the qwen35 path reads. Passing a
+// Qwen4ExpOptions value to Open is a compile error.
+type Qwen35Options struct {
+	// LegacyBlasAttention selects the rocBLAS prefill attention path for F16 KV
+	// pools. It is off by default: the FP16 MMA kernel covers the shapes this
+	// path can stage and is measured faster at every chunk length it accepts
+	// (kernels.md section 5.3). The path stays available for A/B measurement.
+	LegacyBlasAttention bool
+
+	// ForceTiledAttention keeps the tiled paged prefill attention kernel where
+	// the FP16 MMA kernel would be selected. It exists so a differential test
+	// can compare the two kernels on identical plan inputs.
+	ForceTiledAttention bool
+
+	// Int8Matvec selects the int8 decode matvec instead of the FP32 streaming
+	// kernel for the K-quants and Q8_0. It is off by default because the route
+	// is measured slower end to end on gfx1151, and it exists so the two
+	// arithmetics can be compared on identical plans (no default path changes).
+	Int8Matvec bool
+
+	// PrequantizedInt8 submits one Q8_1 quantization operation per activation
+	// group instead of letting each int8 matvec block quantize the row itself.
+	// It exists so the two activation sources can be measured against each other;
+	// the fused form is the selected one (docs/benchmarks/qwen3.5_4b.md).
+	PrequantizedInt8 bool
+
+	// NoResidualFusion keeps the decode matvec that ends a sub-layer and the
+	// separate residual ADD as two operations instead of letting the matvec add
+	// the residual in its epilogue, which is the default.
+	NoResidualFusion bool
+}
+
+// Qwen4ExpOptions configures routes that only the qwen4exp path reads. Passing
+// a Qwen35Options value to OpenQwen4 is a compile error.
+type Qwen4ExpOptions struct {
 	// TraceQSASelection forwards SessionOptions.TraceQSASelection so a runtime
 	// can record each sparse layer's selected KV blocks for the union
 	// measurement. Production sessions leave it false.
 	TraceQSASelection bool
+
 	// HCNormBF16 skips the FP32 hyper-connection norm write when the fused
 	// injection consumes the exact registers, and makes the up/mix read the
 	// BF16 norm. It is a measurement-only toggle: the dual-corpus parity gate
 	// in the prefill optimization record has not accepted it, so production
 	// sessions keep the FP32 norm.
 	HCNormBF16 bool
+
 	// PackedHCDown requires packed BF16 HC down weights at model open and
 	// reports an error if the qwen4exp prefill route cannot be selected.
 	PackedHCDown bool
+
 	// DisablePackedHCDown keeps the original BF16 HC down weights for prefill.
 	// By default, eligible qwen4exp models select the packed route when the
 	// additional weights fit in the UMA budget.
 	DisablePackedHCDown bool
+
 	// PrefillRowLimit overrides the qwen4exp prefill row cap for one model. It
 	// is a measurement-only override: production sessions leave it zero and
 	// take the row cap constant.
 	PrefillRowLimit int
+
 	// PrefillFastNumerics selects the qwen4exp fast prefill route: the tier-2
 	// quantized multi-row routes (MMQ, FP16-staged WMMA, BF16 rocBLAS, fused
 	// shared expert, int8 routed experts) for plans of at least
@@ -203,11 +225,13 @@ type Options struct {
 	// It is the production default for the qwen4exp model; a plan below the row
 	// threshold keeps the tier-1 route either way.
 	PrefillFastNumerics bool
+
 	// DisablePrefillDenseMultiRow keeps the qwen4exp dense projections on the
 	// row-blocked streaming and batched GEMV routes at every chunk size. It
 	// exists so the weight-staged multi-row route can be compared against the
 	// blocked route on identical plan inputs.
 	DisablePrefillDenseMultiRow bool
+
 	// DisablePrefillDenseF16 keeps the int8 MMQ and rocBLAS routes for the
 	// qwen4exp dense projections on plans where the wide F16 WMMA route would
 	// otherwise be selected. It exists so the two dense routes can be compared
@@ -215,61 +239,72 @@ type Options struct {
 	// the Q8_0 and BF16 projection cells listed in its shape table on gfx1151
 	// at 128 rows or more.
 	DisablePrefillDenseF16 bool
+
 	// PrefillDenseTile overrides the wide F16 dense channel tile for A/B
 	// measurement: 0 selects the measured default (256 channels when the output
 	// width is 256-aligned, 128 otherwise), 128 keeps the reference tile, and
 	// 256 requires a 256-aligned output width. Production sessions leave it 0.
 	PrefillDenseTile int
+
 	// PrefillDenseThreads overrides the wave layout of the 256-channel wide F16
 	// dense tile: 0 selects the measured default (512 threads, two channel
 	// fragments by two token waves), 512 keeps it, and 256 selects the
 	// 256-thread transpose form. Measurement only.
 	PrefillDenseThreads int
+
 	// DisablePrefillSSMConv keeps the standalone four-tap convolution before
 	// the gated delta-net recurrence instead of fusing it into the wide F16
 	// input projection's epilogue. It exists so the two routes can be compared
 	// on identical plan inputs; the fused route is the measured default on
 	// gfx1151 at 128 rows or more.
 	DisablePrefillSSMConv bool
+
 	// DisablePrefillHCQ8 keeps the split hyper-connection up projection and
 	// read-mix on plans where the fused Q8_0 up/read-mix kernel would otherwise
 	// be selected. It exists so the two routes can be compared on identical
 	// plan inputs; the fused route is the measured default on gfx1151 at 128
 	// rows or more.
 	DisablePrefillHCQ8 bool
+
 	// ForceMoEF32Grouped keeps the qwen4exp routed experts on the FP32 grouped
 	// route at every row count, including the row counts where
 	// SelectMoEPrefillPath selects a quantized route. It exists so the
 	// quantized and grouped routes can be compared on identical plan inputs.
 	ForceMoEF32Grouped bool
+
 	// PrefillExpertRoute forces the qwen4exp routed-expert prefill route for
 	// benchmark and differential runs. Auto keeps the measured dispatch; MMQ,
 	// Q8, F32, and F16 select one explicit route, and an unsupported dtype or
 	// shape fails plan construction. It is mutually exclusive with ForceMoEQ8
 	// and ForceMoEF32Grouped.
 	PrefillExpertRoute hip.MoEPrefillRoute
+
 	// MoEVerifySelected routes the qwen4exp speculative-verify experts through
 	// the selected-expert kernels with rows greater than one instead of the
 	// grouped work-tile route. It exists so the two small-batch verify routes
 	// can be measured on identical plan inputs; the measured default is chosen
 	// in docs/benchmarks/qwen4_35b_a3b.md.
 	MoEVerifySelected bool
+
 	// DisableMoEPrefillF16 keeps the int8 WMMA route for the qwen4exp routed
 	// experts on plans where the F16 WMMA route would otherwise be selected. It
 	// exists so the two routes can be compared on identical plan inputs; the
 	// F16 route is the measured default for Q4_K/Q5_K/Q6_K/Q8_0 experts on
 	// gfx1151 at 128 rows or more.
 	DisableMoEPrefillF16 bool
+
 	// DisableQSAPacked keeps the single-row sparse QSA tile on the 8:1 group
 	// where the four-query packed tile would otherwise run. It exists so the
 	// two schedules can be compared on identical plan inputs; the packed tile
 	// is the measured default for F16 prefill beyond the selection budget.
 	DisableQSAPacked bool
+
 	// MoEF16ReferenceRoute keeps the LDS weight-block F16 expert kernels on
 	// plans where the register-resident route would otherwise run. It exists
 	// for the Phase 1 A/B measurement and the bit-exactness comparison of the
 	// two routes; production sessions leave it false.
 	MoEF16ReferenceRoute bool
+
 	// DisablePrefillReduceCombine keeps the routed-expert reduce, the
 	// hyper-connection residual update, and the next mixer's norm, Q8_1
 	// quantization, and injection as three separate passes instead of the one
@@ -277,17 +312,32 @@ type Options struct {
 	// inputs; the fused form is the measured default on gfx1151 where the fused
 	// Q8_0 hyper-connection route is selected.
 	DisablePrefillReduceCombine bool
+
 	// PrefillMoEOutF16 writes the routed-expert down rows as F16 so the fused
 	// reduce reads half the bytes. The rows are the round-to-nearest image of
 	// the FP32 rows, so the route is not bit-identical to the FP32 form; it is
 	// only reachable together with the fused reduce.
 	PrefillMoEOutF16 bool
+
 	// MTPAdaptiveDepth lets the qwen4exp MTP loop choose the draft length from
 	// observed acceptance instead of always using the full maxDraft. It grows
 	// only after fully accepted chains and backs off to the accepted count on a
 	// rejection, so predictable text uses a deeper chain while a context that
 	// rejects the extra draft falls back. maxDraft remains the upper bound.
 	MTPAdaptiveDepth bool
+
+	// DisableMoETiles builds the routed-expert prefill with the legacy flat
+	// schedule instead of the compact work-tile descriptors. It exists so the
+	// two schedules can be compared on identical plan inputs; production
+	// sessions leave it false, and the descriptor schedule is the measured
+	// default (docs/kernels.md section 5.8).
+	DisableMoETiles bool
+}
+
+// qwen4ModelOptions is the merged option pair stored on a Qwen4Model.
+type qwen4ModelOptions struct {
+	Options
+	Qwen4ExpOptions
 }
 
 const (
@@ -350,10 +400,7 @@ type Model struct {
 }
 
 // Open uploads weights and allocates the device pool shared by all sessions.
-func Open(reader *gguf.Reader, model *qwen35.Model, opts Options) (*Model, error) {
-	if opts.PackedHCDown {
-		return nil, fmt.Errorf("gpu: packed HC down requires qwen4exp")
-	}
+func Open(reader *gguf.Reader, model *qwen35.Model, opts Options, route Qwen35Options) (*Model, error) {
 	if model == nil || reader == nil {
 		return nil, fmt.Errorf("gpu: model and reader are required")
 	}
@@ -390,17 +437,17 @@ func Open(reader *gguf.Reader, model *qwen35.Model, opts Options) (*Model, error
 		_ = device.Close()
 		return nil, err
 	}
-	useBlasAttention := kvType == tensor.F16 && opts.LegacyBlasAttention
+	useBlasAttention := kvType == tensor.F16 && route.LegacyBlasAttention
 	m := &Model{
 		attentionBlasCapable: useBlasAttention,
 		attentionBlasEnabled: useBlasAttention,
-		forceTiledAttention:  opts.ForceTiledAttention,
+		forceTiledAttention:  route.ForceTiledAttention,
 		forceDecodeGemv:      opts.ForceDecodeGemv,
-		int8Matvec:           opts.Int8Matvec,
+		int8Matvec:           route.Int8Matvec,
 		forceMoEQ8:           opts.ForceMoEQ8,
-		prequantizedInt8:     opts.PrequantizedInt8,
+		prequantizedInt8:     route.PrequantizedInt8,
 		legacyDeltaNet:       opts.LegacyDeltaNet,
-		noResidualFusion:     opts.NoResidualFusion,
+		noResidualFusion:     route.NoResidualFusion,
 		noPairFusion:         opts.NoPairFusion,
 		device:               device,
 		stream:               stream,

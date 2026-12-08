@@ -66,7 +66,7 @@ func TestGPUMoEGoldenGeneration(t *testing.T) {
 	opts := moERouteOptions(t)
 	opts.KVType = tensor.F32
 	opts.KVTypeSet = true
-	rt, err := newRuntime(reader, model, capacity, opts)
+	rt, err := newRuntime(reader, model, capacity, opts, Qwen35Options{})
 	if err != nil {
 		t.Skipf("HIP runtime unavailable: %v", err)
 	}
@@ -168,7 +168,7 @@ func TestGPUMoEChunkedPrefill(t *testing.T) {
 	opts := moERouteOptions(t)
 	opts.KVType = tensor.F32
 	opts.KVTypeSet = true
-	rt, err := newRuntime(reader, model, capacity, opts)
+	rt, err := newRuntime(reader, model, capacity, opts, Qwen35Options{})
 	if err != nil {
 		t.Skipf("HIP runtime unavailable: %v", err)
 	}
@@ -255,8 +255,8 @@ func TestGPUMoEPrefillGreedyContinuity(t *testing.T) {
 	}
 	run := func(forceTiled bool) map[int]routeResult {
 		t.Helper()
-		opts := Options{KVType: tensor.F16, KVTypeSet: true, ForceTiledAttention: forceTiled}
-		rt, err := newRuntime(reader, model, length+64, opts)
+		opts := Options{KVType: tensor.F16, KVTypeSet: true}
+		rt, err := newRuntime(reader, model, length+64, opts, Qwen35Options{ForceTiledAttention: forceTiled})
 		if err != nil {
 			t.Fatalf("HIP runtime unavailable: %v", err)
 		}

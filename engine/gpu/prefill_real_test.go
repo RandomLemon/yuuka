@@ -280,7 +280,7 @@ func TestGPUChunkedPrefillLongContext(t *testing.T) {
 	opts := moERouteOptions(t)
 	opts.KVType = DefaultKVType
 	opts.KVTypeSet = true
-	rt, err := newRuntime(reader, model, capacity, opts)
+	rt, err := newRuntime(reader, model, capacity, opts, Qwen35Options{})
 	if err != nil {
 		t.Skipf("HIP runtime unavailable: %v", err)
 	}

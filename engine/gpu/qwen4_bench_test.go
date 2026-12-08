@@ -366,8 +366,8 @@ func BenchmarkRealQwen4MoECounts(b *testing.B) {
 	}
 	tokens = tokens[:maxRows]
 	r, err := NewQwen4RuntimeWithOptions(reader, model, maxRows+64, Options{
-		PrefillChunk: maxRows, PrefillRowLimit: maxRows, PrefillFastNumerics: true,
-	})
+		PrefillChunk: maxRows,
+	}, Qwen4ExpOptions{PrefillRowLimit: maxRows, PrefillFastNumerics: true})
 	require(err)
 	defer func() { require(r.Close()) }()
 
@@ -445,7 +445,7 @@ func BenchmarkRealQwen4QSAUnion(b *testing.B) {
 		require(err)
 	}
 	r, err := NewQwen4RuntimeWithOptions(reader, model, needTokens+64,
-		Options{PrefillChunk: rows, PrefillRowLimit: rows, TraceQSASelection: true})
+		Options{PrefillChunk: rows}, Qwen4ExpOptions{PrefillRowLimit: rows, TraceQSASelection: true})
 	require(err)
 	defer func() { require(r.Close()) }()
 
@@ -605,45 +605,46 @@ func BenchmarkRealQwen4GPUAttribution(b *testing.B) {
 		require(err)
 	}
 
-	opts := Options{PrefillChunk: chunk, PrefillRowLimit: chunk}
+	opts := Options{PrefillChunk: chunk}
+	q4 := Qwen4ExpOptions{PrefillRowLimit: chunk}
 	if os.Getenv("YUUKA_QWEN4_HC_NORM_BF16") == "1" {
-		opts.HCNormBF16 = true
+		q4.HCNormBF16 = true
 	}
 	// YUUKA_QWEN4_FAST_NUMERICS=1 attributes the fast prefill route. It exists
 	// for the attribution measurement; production sessions take the route from
 	// the model options, not from the environment.
-	opts.PrefillFastNumerics = os.Getenv("YUUKA_QWEN4_FAST_NUMERICS") == "1"
-	opts.PrefillExpertRoute = qwen4ExpertRouteEnv(b)
-	opts.DisableMoEPrefillF16 = os.Getenv("YUUKA_QWEN4_DISABLE_MOE_F16") == "1"
-	opts.DisableQSAPacked = os.Getenv("YUUKA_QWEN4_DISABLE_QSA_PACKED") == "1"
-	opts.MoEF16ReferenceRoute = os.Getenv("YUUKA_QWEN4_MOE_F16_REFERENCE") == "1"
-	opts.DisablePrefillDenseF16 = os.Getenv("YUUKA_QWEN4_DISABLE_DENSE_F16") == "1"
+	q4.PrefillFastNumerics = os.Getenv("YUUKA_QWEN4_FAST_NUMERICS") == "1"
+	q4.PrefillExpertRoute = qwen4ExpertRouteEnv(b)
+	q4.DisableMoEPrefillF16 = os.Getenv("YUUKA_QWEN4_DISABLE_MOE_F16") == "1"
+	q4.DisableQSAPacked = os.Getenv("YUUKA_QWEN4_DISABLE_QSA_PACKED") == "1"
+	q4.MoEF16ReferenceRoute = os.Getenv("YUUKA_QWEN4_MOE_F16_REFERENCE") == "1"
+	q4.DisablePrefillDenseF16 = os.Getenv("YUUKA_QWEN4_DISABLE_DENSE_F16") == "1"
 	if text := os.Getenv("YUUKA_QWEN4_DENSE_TILE"); text != "" {
 		n, err := strconv.Atoi(text)
 		require(err)
-		opts.PrefillDenseTile = n
+		q4.PrefillDenseTile = n
 	}
 	if text := os.Getenv("YUUKA_QWEN4_DENSE_THREADS"); text != "" {
 		n, err := strconv.Atoi(text)
 		require(err)
-		opts.PrefillDenseThreads = n
+		q4.PrefillDenseThreads = n
 	}
-	opts.DisablePrefillHCQ8 = os.Getenv("YUUKA_QWEN4_DISABLE_HC_Q8") == "1"
-	opts.DisablePrefillSSMConv = os.Getenv("YUUKA_QWEN4_DISABLE_SSM_CONV") == "1"
-	opts.DisablePrefillReduceCombine = os.Getenv("YUUKA_QWEN4_DISABLE_REDUCE_COMBINE") == "1"
-	opts.PrefillMoEOutF16 = os.Getenv("YUUKA_QWEN4_MOE_OUT_F16") == "1"
-	opts.DisableMoETiles = os.Getenv("YUUKA_QWEN4_NO_MOE_TILES") == "1"
-	fmt.Printf("expert_route %s\n", opts.PrefillExpertRoute)
+	q4.DisablePrefillHCQ8 = os.Getenv("YUUKA_QWEN4_DISABLE_HC_Q8") == "1"
+	q4.DisablePrefillSSMConv = os.Getenv("YUUKA_QWEN4_DISABLE_SSM_CONV") == "1"
+	q4.DisablePrefillReduceCombine = os.Getenv("YUUKA_QWEN4_DISABLE_REDUCE_COMBINE") == "1"
+	q4.PrefillMoEOutF16 = os.Getenv("YUUKA_QWEN4_MOE_OUT_F16") == "1"
+	q4.DisableMoETiles = os.Getenv("YUUKA_QWEN4_NO_MOE_TILES") == "1"
+	fmt.Printf("expert_route %s\n", q4.PrefillExpertRoute)
 	switch value := os.Getenv("YUUKA_QWEN4_PACKED_HC_DOWN"); value {
 	case "":
 	case "0":
-		opts.DisablePackedHCDown = true
+		q4.DisablePackedHCDown = true
 	case "1":
-		opts.PackedHCDown = true
+		q4.PackedHCDown = true
 	default:
 		b.Fatalf("invalid YUUKA_QWEN4_PACKED_HC_DOWN %q (want 0 or 1)", value)
 	}
-	r, err := NewQwen4RuntimeWithOptions(reader, model, max(needTokens, chunk)+64, opts)
+	r, err := NewQwen4RuntimeWithOptions(reader, model, max(needTokens, chunk)+64, opts, q4)
 	require(err)
 	defer func() { require(r.Close()) }()
 
@@ -1039,7 +1040,8 @@ func BenchmarkRealQwen4GPUMTP(b *testing.B) {
 	}
 	tokens = tokens[:promptLen]
 	r, err := NewQwen4RuntimeWithOptions(reader, model, promptLen+gen+64, Options{
-		PrefillChunk:      512,
+		PrefillChunk: 512,
+	}, Qwen4ExpOptions{
 		MoEVerifySelected: os.Getenv("YUUKA_QWEN4_MOE_VERIFY_SELECTED") == "1",
 		MTPAdaptiveDepth:  os.Getenv("YUUKA_QWEN4_MTP_ADAPTIVE") == "1",
 	})
@@ -1097,7 +1099,7 @@ func BenchmarkRealQwen4MoEVerifyUnion(b *testing.B) {
 		tokens, err = tok.Encode(strings.Repeat("The quick brown fox jumps over the lazy dog. ", promptLen+16))
 		require(err)
 	}
-	r, err := NewQwen4RuntimeWithOptions(reader, model, promptLen+64, Options{PrefillChunk: 512})
+	r, err := NewQwen4RuntimeWithOptions(reader, model, promptLen+64, Options{PrefillChunk: 512}, Qwen4ExpOptions{})
 	require(err)
 	defer func() { require(r.Close()) }()
 	used := int(model.Config.ExpertUsedCount)

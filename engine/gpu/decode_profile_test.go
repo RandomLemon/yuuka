@@ -87,26 +87,27 @@ func TestGPUProfileDecode(t *testing.T) {
 		t.Fatalf("YUUKA_TEST_DECODE_KV=%q is not f32, f16, or q8_0", kv)
 	}
 	route := "fp32 streaming"
+	var routeOpts Qwen35Options
 	// YUUKA_TEST_DECODE_UNFUSED=1 builds the plan without the residual epilogue
 	// and gate/up pair, which is how the same-session A/B measured the fusions.
 	if os.Getenv("YUUKA_TEST_DECODE_UNFUSED") != "" {
-		opts.NoResidualFusion = true
+		routeOpts.NoResidualFusion = true
 		opts.NoPairFusion = true
 		route += ", fusions off"
 	}
 	switch route8 := os.Getenv("YUUKA_TEST_DECODE_INT8"); route8 {
 	case "":
 	case "fused":
-		opts.Int8Matvec = true
+		routeOpts.Int8Matvec = true
 		route = "int8 fused"
 	case "prequantized":
-		opts.Int8Matvec = true
-		opts.PrequantizedInt8 = true
+		routeOpts.Int8Matvec = true
+		routeOpts.PrequantizedInt8 = true
 		route = "int8 prequantized"
 	default:
 		t.Fatalf("YUUKA_TEST_DECODE_INT8=%q is not 'fused' or 'prequantized'", route8)
 	}
-	rt, err := newRuntime(reader, model, context+64, opts)
+	rt, err := newRuntime(reader, model, context+64, opts, routeOpts)
 	if err != nil {
 		t.Skipf("HIP runtime unavailable: %v", err)
 	}

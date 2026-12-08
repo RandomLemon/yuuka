@@ -163,15 +163,14 @@ func TestQwen4ValidateAndMemoryGate(t *testing.T) {
 	if err := admitQwen4Memory(usage, 200, 100); err == nil || !strings.Contains(err.Error(), "packed_hc_down=10") {
 		t.Fatalf("admission did not report the packed HC down budget: %v", err)
 	}
-	if _, err := OpenQwen4(reader, model, Options{BlockSize: 16, Blocks: 4, PackedHCDown: true}); err == nil ||
+	if _, err := OpenQwen4(reader, model, Options{BlockSize: 16, Blocks: 4},
+		Qwen4ExpOptions{PackedHCDown: true}); err == nil ||
 		!strings.Contains(err.Error(), "10240 by 320") {
 		t.Fatalf("packed HC down did not reject the fixture shape: %v", err)
 	}
 	if _, err := OpenQwen4(reader, model, Options{
-		BlockSize: 16, Blocks: 4,
-		PrefillExpertRoute: hip.MoEPrefillRouteMMQ,
-		ForceMoEQ8:         true,
-	}); err == nil || !strings.Contains(err.Error(), "cannot be combined") {
+		BlockSize: 16, Blocks: 4, ForceMoEQ8: true,
+	}, Qwen4ExpOptions{PrefillExpertRoute: hip.MoEPrefillRouteMMQ}); err == nil || !strings.Contains(err.Error(), "cannot be combined") {
 		t.Fatalf("forced expert route did not reject the legacy A/B flag: %v", err)
 	}
 }
@@ -180,7 +179,7 @@ func TestQwen4PackedHCDownAdmission(t *testing.T) {
 	const packedBytes = 10
 	for _, tt := range []struct {
 		name       string
-		opts       Options
+		opts       Qwen4ExpOptions
 		rows       int
 		native     bool
 		weightSize uint64
@@ -191,8 +190,8 @@ func TestQwen4PackedHCDownAdmission(t *testing.T) {
 		{name: "short chunk", rows: 31, native: true, weightSize: packedBytes},
 		{name: "unsupported native capability", rows: 512, weightSize: packedBytes},
 		{name: "ineligible weights", rows: 512, native: true},
-		{name: "disabled", opts: Options{DisablePackedHCDown: true}, rows: 32, native: true, weightSize: packedBytes},
-		{name: "required native capability", opts: Options{PackedHCDown: true}, rows: 32,
+		{name: "disabled", opts: Qwen4ExpOptions{DisablePackedHCDown: true}, rows: 32, native: true, weightSize: packedBytes},
+		{name: "required native capability", opts: Qwen4ExpOptions{PackedHCDown: true}, rows: 32,
 			weightSize: packedBytes, wantErr: "native gfx1151"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -402,7 +401,7 @@ func TestQwen4FusedMTPPrefillMatchesCPU(t *testing.T) {
 	const capacity = 160
 	cpu, err := qwen4exp.NewStateWithFormat(model.Config, capacity, memory.KVF16)
 	qwen4OK(t, err)
-	gpu, err := NewQwen4RuntimeWithOptions(reader, model, capacity, Options{PrefillChunk: qwen4PrefillRowCap + 5})
+	gpu, err := NewQwen4RuntimeWithOptions(reader, model, capacity, Options{PrefillChunk: qwen4PrefillRowCap + 5}, Qwen4ExpOptions{})
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, gpu.Close()) }()
 	if got := gpu.PrefillChunk(); got != qwen4PrefillRowCap {
@@ -432,10 +431,10 @@ func TestQwen4FusedMTPPrefillMatchesCPU(t *testing.T) {
 func TestQwen4GPUGraphReplay(t *testing.T) {
 	qwen4RequireHIP(t)
 	reader, model := qwen4Fixture(t)
-	direct, err := NewQwen4RuntimeWithOptions(reader, model, 37, Options{PrefillChunk: 1})
+	direct, err := NewQwen4RuntimeWithOptions(reader, model, 37, Options{PrefillChunk: 1}, Qwen4ExpOptions{})
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, direct.Close()) }()
-	graph, err := NewQwen4RuntimeWithOptions(reader, model, 37, Options{EnableGraph: true, GraphMinSteps: 1, PrefillChunk: 1})
+	graph, err := NewQwen4RuntimeWithOptions(reader, model, 37, Options{EnableGraph: true, GraphMinSteps: 1, PrefillChunk: 1}, Qwen4ExpOptions{})
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, graph.Close()) }()
 	prompt := qwen4Tokens(19)
@@ -475,7 +474,7 @@ func TestQwen4GPUReplayFallback(t *testing.T) {
 	reader, model := qwen4Fixture(t)
 	const capacity = 32
 	tokens := qwen4Tokens(22)
-	expected, err := NewQwen4RuntimeWithOptions(reader, model, capacity, Options{PrefillChunk: 1})
+	expected, err := NewQwen4RuntimeWithOptions(reader, model, capacity, Options{PrefillChunk: 1}, Qwen4ExpOptions{})
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, expected.Close()) }()
 	want, err := expected.PrefillLogits(tokens)
@@ -488,7 +487,7 @@ func TestQwen4GPUReplayFallback(t *testing.T) {
 		{"launch", func(s *Qwen4Session) error { return s.graph.Close() }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := NewQwen4RuntimeWithOptions(reader, model, capacity, Options{EnableGraph: true, PrefillChunk: 1})
+			got, err := NewQwen4RuntimeWithOptions(reader, model, capacity, Options{EnableGraph: true, PrefillChunk: 1}, Qwen4ExpOptions{})
 			qwen4OK(t, err)
 			defer func() { qwen4OK(t, got.Close()) }()
 			_, err = got.Forward(tokens[:19])
@@ -513,7 +512,7 @@ func TestQwen4GPUSnapshotAndReset(t *testing.T) {
 	qwen4RequireHIP(t)
 	// Tied output also exercises reuse of the embedding allocation.
 	reader, model := qwen4Fixture(t, "output.weight")
-	gpu, err := NewQwen4RuntimeWithOptions(reader, model, 32, Options{PrefillChunk: 1, KVType: tensor.F32, KVTypeSet: true})
+	gpu, err := NewQwen4RuntimeWithOptions(reader, model, 32, Options{PrefillChunk: 1, KVType: tensor.F32, KVTypeSet: true}, Qwen4ExpOptions{})
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, gpu.Close()) }()
 	tokens := qwen4Tokens(13)
@@ -562,7 +561,7 @@ func TestQwen4GPUCopyBlock(t *testing.T) {
 	qwen4RequireHIP(t)
 	reader, model := qwen4Fixture(t)
 	const capacity = 32
-	gpu, err := OpenQwen4(reader, model, Options{BlockSize: 16, Blocks: 4, PrefillChunk: 1, KVType: tensor.F32, KVTypeSet: true})
+	gpu, err := OpenQwen4(reader, model, Options{BlockSize: 16, Blocks: 4, PrefillChunk: 1, KVType: tensor.F32, KVTypeSet: true}, Qwen4ExpOptions{})
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, gpu.Close()) }()
 	source, fork := memory.NewTable(gpu.Allocator()), memory.NewTable(gpu.Allocator())
@@ -627,7 +626,7 @@ func TestQwen4GPUQSAEvictionBoundary(t *testing.T) {
 	reader, model := qwen4Fixture(t)
 	cpu, err := qwen4exp.NewStateWithFormat(model.Config, 2064, memory.KVF32)
 	qwen4OK(t, err)
-	gpu, err := NewQwen4RuntimeWithOptions(reader, model, 2064, Options{PrefillChunk: 1, KVType: tensor.F32, KVTypeSet: true})
+	gpu, err := NewQwen4RuntimeWithOptions(reader, model, 2064, Options{PrefillChunk: 1, KVType: tensor.F32, KVTypeSet: true}, Qwen4ExpOptions{})
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, gpu.Close()) }()
 	tokens := qwen4Tokens(2053)
@@ -660,7 +659,7 @@ func TestQwen4GPUChunkedPrefillMatrix(t *testing.T) {
 		limit  float64
 	}{{tensor.F32, memory.KVF32, 1e-3}, {tensor.F16, memory.KVF16, 5e-3}} {
 		t.Run(tc.dtype.String(), func(t *testing.T) {
-			r, err := NewQwen4RuntimeWithOptions(reader, model, capacity, Options{PrefillChunk: 1, KVType: tc.dtype, KVTypeSet: true})
+			r, err := NewQwen4RuntimeWithOptions(reader, model, capacity, Options{PrefillChunk: 1, KVType: tc.dtype, KVTypeSet: true}, Qwen4ExpOptions{})
 			qwen4OK(t, err)
 			defer func() { qwen4OK(t, r.Close()) }()
 			if u := r.MemoryUsage(); u.PrefillBytes != 0 {
@@ -750,7 +749,7 @@ func TestQwen4GPUChunkedPrefillEvictionBoundary(t *testing.T) {
 	qwen4RequireHIP(t)
 	reader, model := qwen4Fixture(t)
 	const capacity = 2064
-	r, err := NewQwen4RuntimeWithOptions(reader, model, capacity, Options{PrefillChunk: 256, KVType: tensor.F32, KVTypeSet: true})
+	r, err := NewQwen4RuntimeWithOptions(reader, model, capacity, Options{PrefillChunk: 256, KVType: tensor.F32, KVTypeSet: true}, Qwen4ExpOptions{})
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, r.Close()) }()
 	cpu, err := qwen4exp.NewStateWithFormat(model.Config, capacity, memory.KVF32)
@@ -810,7 +809,9 @@ func TestQwen4PrefillHCMixedInject(t *testing.T) {
 		return buf
 	}
 	m := &Qwen4Model{
-		device: device, prefillBLAS: true, opts: Options{PrefillFastNumerics: true},
+		device: device, prefillBLAS: true, opts: qwen4ModelOpts(Options{}, Qwen4ExpOptions{
+			PrefillFastNumerics: true,
+		}),
 		config: &qwen4exp.Config{HiddenSize: hidden, HCCount: streams, HCLowRank: rank, RMSNormEps: 1e-6},
 		width:  qwen4Widths{hc: width},
 		weights: map[string]weight{
@@ -849,8 +850,12 @@ func TestQwen4PrefillHCMixedInject(t *testing.T) {
 
 func TestSelectQwen4PrefillPath(t *testing.T) {
 	tier1 := &Qwen4Model{}
-	tier2 := &Qwen4Model{opts: Options{PrefillFastNumerics: true}}
-	blocked := &Qwen4Model{opts: Options{DisablePrefillDenseMultiRow: true}}
+	tier2 := &Qwen4Model{opts: qwen4ModelOpts(Options{}, Qwen4ExpOptions{
+		PrefillFastNumerics: true,
+	})}
+	blocked := &Qwen4Model{opts: qwen4ModelOpts(Options{}, Qwen4ExpOptions{
+		DisablePrefillDenseMultiRow: true,
+	})}
 	cases := []struct {
 		name          string
 		dtype         tensor.DType
@@ -960,10 +965,10 @@ func TestQwen4PrefillSSMConvEligible(t *testing.T) {
 		t.Skipf("fused SSM convolution is gfx1151-only, got %s", arch)
 	}
 	c := &qwen4exp.Config{SSMStateSize: 128, SSMConvKernel: 4, HiddenSize: 2048}
-	model := func(opts Options) *Qwen4Model {
-		return &Qwen4Model{device: device, config: c, opts: opts}
+	model := func(opts Options, q4 Qwen4ExpOptions) *Qwen4Model {
+		return &Qwen4Model{device: device, config: c, opts: qwen4ModelOpts(opts, q4)}
 	}
-	fast := model(Options{PrefillFastNumerics: true})
+	fast := model(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true})
 	for _, test := range []struct {
 		name          string
 		m             *Qwen4Model
@@ -978,15 +983,15 @@ func TestQwen4PrefillSSMConvEligible(t *testing.T) {
 		{"f16 weights", fast, 512, 2048, 8192, tensor.F16, false},
 		{"below the fast row floor", fast, qwen4FastPrefillMinRows - 1, 2048, 8192, tensor.Q8_0, false},
 		{"unaligned K", fast, 512, 200, 8192, tensor.Q8_0, false},
-		{"opted out", model(Options{PrefillFastNumerics: true, DisablePrefillSSMConv: true}),
+		{"opted out", model(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true, DisablePrefillSSMConv: true}),
 			512, 2048, 8192, tensor.Q8_0, false},
-		{"legacy delta net", model(Options{PrefillFastNumerics: true, LegacyDeltaNet: true}),
+		{"legacy delta net", model(Options{LegacyDeltaNet: true}, Qwen4ExpOptions{PrefillFastNumerics: true}),
 			512, 2048, 8192, tensor.Q8_0, false},
-		{"reference channel tile", model(Options{PrefillFastNumerics: true, PrefillDenseTile: 128}),
+		{"reference channel tile", model(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true, PrefillDenseTile: 128}),
 			512, 2048, 8192, tensor.Q8_0, false},
-		{"transpose thread layout", model(Options{PrefillFastNumerics: true, PrefillDenseThreads: 256}),
+		{"transpose thread layout", model(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true, PrefillDenseThreads: 256}),
 			512, 2048, 8192, tensor.Q8_0, false},
-		{"dense F16 disabled", model(Options{PrefillFastNumerics: true, DisablePrefillDenseF16: true}),
+		{"dense F16 disabled", model(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true, DisablePrefillDenseF16: true}),
 			512, 2048, 8192, tensor.Q8_0, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -998,7 +1003,9 @@ func TestQwen4PrefillSSMConvEligible(t *testing.T) {
 	t.Run("non-four-tap kernel", func(t *testing.T) {
 		other := *c
 		other.SSMConvKernel = 3
-		m := &Qwen4Model{device: device, config: &other, opts: Options{PrefillFastNumerics: true}}
+		m := &Qwen4Model{device: device, config: &other, opts: qwen4ModelOpts(Options{}, Qwen4ExpOptions{
+			PrefillFastNumerics: true,
+		})}
 		if m.qwen4PrefillSSMConvEligible(512, tensor.Q8_0, 2048, 8192) {
 			t.Fatal("fused SSM convolution selected for a three-tap kernel")
 		}
@@ -1006,7 +1013,9 @@ func TestQwen4PrefillSSMConvEligible(t *testing.T) {
 	t.Run("other state size", func(t *testing.T) {
 		other := *c
 		other.SSMStateSize = 64
-		m := &Qwen4Model{device: device, config: &other, opts: Options{PrefillFastNumerics: true}}
+		m := &Qwen4Model{device: device, config: &other, opts: qwen4ModelOpts(Options{}, Qwen4ExpOptions{
+			PrefillFastNumerics: true,
+		})}
 		if m.qwen4PrefillSSMConvEligible(512, tensor.Q8_0, 2048, 8192) {
 			t.Fatal("fused SSM convolution selected for a 64-state recurrence")
 		}
@@ -1038,7 +1047,9 @@ func TestQwen4PrefillSSMConvPlan(t *testing.T) {
 	m := &Qwen4Model{
 		device: device,
 		config: &qwen4exp.Config{SSMStateSize: 128, SSMConvKernel: 4, HiddenSize: 2048},
-		opts:   Options{PrefillFastNumerics: true},
+		opts: qwen4ModelOpts(Options{}, Qwen4ExpOptions{
+			PrefillFastNumerics: true,
+		}),
 		weights: map[string]weight{
 			"w": {buf: alloc(uint64(rowBytes) * nOut), dtype: tensor.Q8_0},
 		},
@@ -1076,7 +1087,9 @@ func TestQwen4PrefillSSMConvPlan(t *testing.T) {
 // TestQwen4SharedQuantizesSubIn pins whether the shared expert gate/up pair
 // feeds the default Q8_1 staging that the routed experts reuse.
 func TestQwen4SharedQuantizesSubIn(t *testing.T) {
-	fast := &Qwen4Model{opts: Options{PrefillFastNumerics: true}}
+	fast := &Qwen4Model{opts: qwen4ModelOpts(Options{}, Qwen4ExpOptions{
+		PrefillFastNumerics: true,
+	})}
 	tier1 := &Qwen4Model{}
 	for _, test := range []struct {
 		name          string
@@ -1117,7 +1130,9 @@ func TestQwen4ProjectionsQ8Reuse(t *testing.T) {
 	qwen4OK(t, err)
 	m := &Qwen4Model{
 		device: device,
-		opts:   Options{PrefillFastNumerics: true},
+		opts: qwen4ModelOpts(Options{}, Qwen4ExpOptions{
+			PrefillFastNumerics: true,
+		}),
 		weights: map[string]weight{
 			"w": {buf: alloc(uint64(rowBytes) * nOut), dtype: tensor.Q8_0},
 		},
@@ -1162,8 +1177,12 @@ func TestQwen4ProjectionsQ8Reuse(t *testing.T) {
 }
 
 func TestQwen4FastPrefillRows(t *testing.T) {
-	fast := &Qwen4Model{opts: Options{PrefillFastNumerics: true}}
-	exact := &Qwen4Model{opts: Options{DisablePrefillDenseMultiRow: true}}
+	fast := &Qwen4Model{opts: qwen4ModelOpts(Options{}, Qwen4ExpOptions{
+		PrefillFastNumerics: true,
+	})}
+	exact := &Qwen4Model{opts: qwen4ModelOpts(Options{}, Qwen4ExpOptions{
+		DisablePrefillDenseMultiRow: true,
+	})}
 	for _, test := range []struct {
 		rows int64
 		want bool

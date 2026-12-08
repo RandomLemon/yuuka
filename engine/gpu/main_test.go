@@ -16,6 +16,12 @@ import (
 // encoding is deterministic for a leading token prefix.
 const moePrefillBenchmarkText = "The quick brown fox jumps over the lazy dog. "
 
+// qwen4ModelOpts merges the shared and qwen4exp-only option sets for the
+// internal Qwen4Model literals built by tests.
+func qwen4ModelOpts(opts Options, q4 Qwen4ExpOptions) qwen4ModelOptions {
+	return qwen4ModelOptions{Options: opts, Qwen4ExpOptions: q4}
+}
+
 // sharedQwen4Real is the lazily loaded real-model fixture shared by the opt-in
 // correctness and profiling tests in this package.
 var sharedQwen4Real qwen4SharedRealModel

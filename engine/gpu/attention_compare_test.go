@@ -66,20 +66,21 @@ func TestGPUAttentionPathsAgree(t *testing.T) {
 	ids = ids[:n]
 	capacity := n + 64
 	type arm struct {
-		name string
-		opts Options
+		name  string
+		opts  Options
+		route Qwen35Options
 		// mma and blas report the dispatch flag the model resolved to.
 		mma  bool
 		blas bool
 	}
 	arms := []arm{
-		{name: "tiled", opts: Options{KVType: tensor.F16, KVTypeSet: true, ForceTiledAttention: true}},
+		{name: "tiled", opts: Options{KVType: tensor.F16, KVTypeSet: true}, route: Qwen35Options{ForceTiledAttention: true}},
 		{name: "mma", opts: Options{KVType: tensor.F16, KVTypeSet: true}, mma: true},
-		{name: "blas", opts: Options{KVType: tensor.F16, KVTypeSet: true, LegacyBlasAttention: true}, blas: true},
+		{name: "blas", opts: Options{KVType: tensor.F16, KVTypeSet: true}, route: Qwen35Options{LegacyBlasAttention: true}, blas: true},
 	}
 	logits := make(map[string][]float32, len(arms))
 	for _, a := range arms {
-		rt, err := newRuntime(reader, model, capacity, a.opts)
+		rt, err := newRuntime(reader, model, capacity, a.opts, a.route)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -293,8 +294,8 @@ func TestGPUQ8AttentionPathsAgree(t *testing.T) {
 			run := func(forceTiled bool) [][]float32 {
 				t.Helper()
 				rt, err := newRuntime(reader, model, tc.length+16, Options{
-					KVType: tensor.Q8_0, KVTypeSet: true, ForceTiledAttention: forceTiled,
-				})
+					KVType: tensor.Q8_0, KVTypeSet: true,
+				}, Qwen35Options{ForceTiledAttention: forceTiled})
 				if err != nil {
 					t.Fatal(err)
 				}

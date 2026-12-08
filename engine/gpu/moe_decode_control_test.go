@@ -185,7 +185,7 @@ func recordDecodeRows(t *testing.T, reader *gguf.Reader, model *qwen35.Model, id
 	}
 	writer := bufio.NewWriterSize(file, 1<<20)
 	rt, err := newRuntime(reader, model, prompt+steps,
-		Options{KVType: tensor.F16, KVTypeSet: true})
+		Options{KVType: tensor.F16, KVTypeSet: true}, Qwen35Options{})
 	if err != nil {
 		_ = file.Close()
 		t.Fatalf("HIP runtime unavailable: %v", err)
@@ -269,7 +269,7 @@ func verifyDecodeRows(t *testing.T, reader *gguf.Reader, model *qwen35.Model, id
 	}
 
 	rt, err := newRuntime(reader, model, prompt+steps,
-		Options{KVType: tensor.F16, KVTypeSet: true})
+		Options{KVType: tensor.F16, KVTypeSet: true}, Qwen35Options{})
 	if err != nil {
 		t.Fatalf("HIP runtime unavailable: %v", err)
 	}
@@ -360,7 +360,7 @@ func TestGPUMoEGoldenDecodePrefixes(t *testing.T) {
 		8192: {13477, 37550, 33075, 888},
 	}
 	rt, err := newRuntime(reader, model, 8192+continuation,
-		Options{KVType: tensor.F16, KVTypeSet: true})
+		Options{KVType: tensor.F16, KVTypeSet: true}, Qwen35Options{})
 	if err != nil {
 		t.Fatalf("HIP runtime unavailable: %v", err)
 	}

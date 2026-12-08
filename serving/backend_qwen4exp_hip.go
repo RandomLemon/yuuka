@@ -38,14 +38,14 @@ func NewQwen4ExpGPUBackendWithKV(reader *gguf.Reader, model *qwen4exp.Model, key
 		GraphMinSteps: 1,
 		KVType:        kvType,
 		KVTypeSet:     true,
-	})
+	}, gpu.Qwen4ExpOptions{})
 }
 
 // NewQwen4ExpGPUBackendWithOptions opens a shared model with explicit HIP
 // options. key must include the KV format for prefix-cache correctness.
 func NewQwen4ExpGPUBackendWithOptions(reader *gguf.Reader, model *qwen4exp.Model, key string,
-	opts gpu.Options) (*Qwen4ExpGPUBackend, error) {
-	m, err := gpu.OpenQwen4(reader, model, opts)
+	opts gpu.Options, q4 gpu.Qwen4ExpOptions) (*Qwen4ExpGPUBackend, error) {
+	m, err := gpu.OpenQwen4(reader, model, opts, q4)
 	if err != nil {
 		return nil, err
 	}

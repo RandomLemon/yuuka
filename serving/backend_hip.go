@@ -37,7 +37,7 @@ func NewQwen35GPUBackendWithKV(reader *gguf.Reader, model *qwen35.Model, key str
 		GraphMinSteps: 1,
 		KVType:        kvType,
 		KVTypeSet:     true,
-	})
+	}, gpu.Qwen35Options{})
 	if err != nil {
 		return nil, err
 	}

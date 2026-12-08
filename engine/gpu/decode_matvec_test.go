@@ -24,12 +24,12 @@ import (
 // reassociation and nothing else.
 func TestGPUStreamingDecodeMatchesGemv(t *testing.T) {
 	reader, _, model, prompt := goldenPrompt(t)
-	streaming, err := newRuntime(reader, model, 64, Options{})
+	streaming, err := newRuntime(reader, model, 64, Options{}, Qwen35Options{})
 	if err != nil {
 		t.Skipf("HIP runtime unavailable: %v", err)
 	}
 	defer streaming.Close()
-	perRow, err := newRuntime(reader, model, 64, Options{ForceDecodeGemv: true})
+	perRow, err := newRuntime(reader, model, 64, Options{ForceDecodeGemv: true}, Qwen35Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,13 +230,13 @@ func TestGPUInt8MatvecMatchesFp32(t *testing.T) {
 	// stage requires is the identical token sequence.
 	const tolerance = 0.6
 	for _, tc := range []struct {
-		name string
-		opts Options
+		name  string
+		route Qwen35Options
 	}{
-		{name: "fused", opts: Options{Int8Matvec: true}},
-		{name: "prequantized", opts: Options{Int8Matvec: true, PrequantizedInt8: true}},
+		{name: "fused", route: Qwen35Options{Int8Matvec: true}},
+		{name: "prequantized", route: Qwen35Options{Int8Matvec: true, PrequantizedInt8: true}},
 	} {
-		int8RT, err := newRuntime(reader, model, 64, tc.opts)
+		int8RT, err := newRuntime(reader, model, 64, Options{}, tc.route)
 		if err != nil {
 			t.Fatal(err)
 		}

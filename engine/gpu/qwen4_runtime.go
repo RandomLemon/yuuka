@@ -29,12 +29,12 @@ var _ engine.SpeculativeRuntime = (*Qwen4Runtime)(nil)
 
 // NewQwen4Runtime opens a single request with the default F16 KV format.
 func NewQwen4Runtime(reader *gguf.Reader, model *qwen4exp.Model, capacity int) (*Qwen4Runtime, error) {
-	return NewQwen4RuntimeWithOptions(reader, model, capacity, Options{})
+	return NewQwen4RuntimeWithOptions(reader, model, capacity, Options{}, Qwen4ExpOptions{})
 }
 
 // NewQwen4RuntimeWithKVType opens a single request with explicit KV storage.
 func NewQwen4RuntimeWithKVType(reader *gguf.Reader, model *qwen4exp.Model, capacity int, kvType tensor.DType) (*Qwen4Runtime, error) {
-	return NewQwen4RuntimeWithOptions(reader, model, capacity, Options{KVType: kvType, KVTypeSet: true})
+	return NewQwen4RuntimeWithOptions(reader, model, capacity, Options{KVType: kvType, KVTypeSet: true}, Qwen4ExpOptions{})
 }
 
 func qwen4KVGeometry(cfg *qwen4exp.Config, capacity int) (blockSize, blocks int, err error) {
@@ -64,7 +64,7 @@ func qwen4KVGeometry(cfg *qwen4exp.Config, capacity int) (blockSize, blocks int,
 }
 
 // NewQwen4RuntimeWithOptions opens a single request with the specified HIP options.
-func NewQwen4RuntimeWithOptions(reader *gguf.Reader, model *qwen4exp.Model, capacity int, opts Options) (*Qwen4Runtime, error) {
+func NewQwen4RuntimeWithOptions(reader *gguf.Reader, model *qwen4exp.Model, capacity int, opts Options, q4 Qwen4ExpOptions) (*Qwen4Runtime, error) {
 	if model == nil {
 		return nil, fmt.Errorf("gpu: invalid qwen4exp model or capacity %d", capacity)
 	}
@@ -78,7 +78,7 @@ func NewQwen4RuntimeWithOptions(reader *gguf.Reader, model *qwen4exp.Model, capa
 	opts.PrefillChunk = min(opts.PrefillChunk, capacity)
 	opts.BlockSize = blockSize
 	opts.Blocks = blocks
-	m, err := OpenQwen4(reader, model, opts)
+	m, err := OpenQwen4(reader, model, opts, q4)
 	if err != nil {
 		return nil, err
 	}
@@ -88,7 +88,7 @@ func NewQwen4RuntimeWithOptions(reader *gguf.Reader, model *qwen4exp.Model, capa
 		return nil, errors.Join(err, m.Close())
 	}
 	s, err := m.NewSession(table, 0, nil, SessionOptions{Capacity: capacity, Trace: true,
-		TraceQSASelection: opts.TraceQSASelection})
+		TraceQSASelection: q4.TraceQSASelection})
 	if err != nil {
 		table.Release()
 		return nil, errors.Join(err, m.Close())

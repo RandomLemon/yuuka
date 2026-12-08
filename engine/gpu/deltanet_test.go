@@ -22,12 +22,12 @@ import (
 // factor cannot hide.
 func TestGPUFusedDeltaNetMatchesLegacy(t *testing.T) {
 	reader, _, model, prompt := goldenPrompt(t)
-	fused, err := newRuntime(reader, model, 64, Options{})
+	fused, err := newRuntime(reader, model, 64, Options{}, Qwen35Options{})
 	if err != nil {
 		t.Skipf("HIP runtime unavailable: %v", err)
 	}
 	defer fused.Close()
-	legacy, err := newRuntime(reader, model, 64, Options{LegacyDeltaNet: true})
+	legacy, err := newRuntime(reader, model, 64, Options{LegacyDeltaNet: true}, Qwen35Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

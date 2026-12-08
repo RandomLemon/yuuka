@@ -17,7 +17,7 @@ func TestGraphFallbackOnDynamicFailure(t *testing.T) {
 		PrefillChunk:  16,
 		EnableGraph:   true,
 		GraphMinSteps: 1,
-	})
+	}, Qwen35Options{})
 	if err != nil {
 		t.Skipf("HIP runtime unavailable: %v", err)
 	}
@@ -112,7 +112,7 @@ func TestSessionBuffersAreNotRetainedByModel(t *testing.T) {
 		PrefillChunk:  16,
 		EnableGraph:   false,
 		GraphMinSteps: 1,
-	})
+	}, Qwen35Options{})
 	if err != nil {
 		t.Skipf("HIP runtime unavailable: %v", err)
 	}

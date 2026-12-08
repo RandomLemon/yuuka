@@ -66,7 +66,7 @@ func TestRealQwen4ExpGPUPackedHCDown(t *testing.T) {
 	// The packed HC down route rides the fused hyper-connection mix, which is a
 	// tier-2 route, so the gate opts into tier 2 explicitly.
 	r, err := NewQwen4RuntimeWithOptions(reader, spec, capacity,
-		Options{PrefillChunk: 512, PrefillFastNumerics: true})
+		Options{PrefillChunk: 512}, Qwen4ExpOptions{PrefillFastNumerics: true})
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, r.Close()) }()
 	m := r.model
@@ -171,12 +171,10 @@ func (s *qwen4SharedRealModel) acquire(
 		t.Fatal(err)
 	}
 	model, err := OpenQwen4(reader, spec, Options{
-		Blocks:          blocks,
-		BlockSize:       blockSize,
-		PrefillChunk:    min(initChunk, capTokens),
-		HCNormBF16:      hcNormBF16,
-		PrefillRowLimit: rowLimit,
-	})
+		Blocks:       blocks,
+		BlockSize:    blockSize,
+		PrefillChunk: min(initChunk, capTokens),
+	}, Qwen4ExpOptions{HCNormBF16: hcNormBF16, PrefillRowLimit: rowLimit})
 	if err != nil {
 		_ = reader.Close()
 		t.Fatal(err)
@@ -661,30 +659,30 @@ func TestRealQwen4ExpGPUPrefillFastNumerics(t *testing.T) {
 	t.Logf("expert_route=%s", route)
 	run := func(fast bool, route hip.MoEPrefillRoute, chunk int, lengths []int, perplexity bool) arm {
 		t.Helper()
-		opts := Options{PrefillChunk: chunk, PrefillRowLimit: chunk, PrefillFastNumerics: fast,
-			PrefillExpertRoute: route}
+		opts := Options{PrefillChunk: chunk}
+		q4 := Qwen4ExpOptions{PrefillRowLimit: chunk, PrefillFastNumerics: fast, PrefillExpertRoute: route}
 		// Test-only A/B opt-out. FORCING the int8 route rejects the two-row
 		// plans this gate builds, so the int8 arm keeps Auto dispatch and turns
 		// the F16 route off instead.
-		opts.DisableMoEPrefillF16 = os.Getenv("YUUKA_QWEN4_DISABLE_MOE_F16") == "1"
-		opts.DisableQSAPacked = os.Getenv("YUUKA_QWEN4_DISABLE_QSA_PACKED") == "1"
-		opts.MoEF16ReferenceRoute = os.Getenv("YUUKA_QWEN4_MOE_F16_REFERENCE") == "1"
-		opts.DisablePrefillDenseF16 = os.Getenv("YUUKA_QWEN4_DISABLE_DENSE_F16") == "1"
+		q4.DisableMoEPrefillF16 = os.Getenv("YUUKA_QWEN4_DISABLE_MOE_F16") == "1"
+		q4.DisableQSAPacked = os.Getenv("YUUKA_QWEN4_DISABLE_QSA_PACKED") == "1"
+		q4.MoEF16ReferenceRoute = os.Getenv("YUUKA_QWEN4_MOE_F16_REFERENCE") == "1"
+		q4.DisablePrefillDenseF16 = os.Getenv("YUUKA_QWEN4_DISABLE_DENSE_F16") == "1"
 		if text := os.Getenv("YUUKA_QWEN4_DENSE_TILE"); text != "" {
 			n, err := strconv.Atoi(text)
 			qwen4OK(t, err)
-			opts.PrefillDenseTile = n
+			q4.PrefillDenseTile = n
 		}
 		if text := os.Getenv("YUUKA_QWEN4_DENSE_THREADS"); text != "" {
 			n, err := strconv.Atoi(text)
 			qwen4OK(t, err)
-			opts.PrefillDenseThreads = n
+			q4.PrefillDenseThreads = n
 		}
-		opts.DisablePrefillHCQ8 = os.Getenv("YUUKA_QWEN4_DISABLE_HC_Q8") == "1"
-		opts.DisablePrefillSSMConv = os.Getenv("YUUKA_QWEN4_DISABLE_SSM_CONV") == "1"
-		opts.DisablePrefillReduceCombine = os.Getenv("YUUKA_QWEN4_DISABLE_REDUCE_COMBINE") == "1"
-		opts.PrefillMoEOutF16 = os.Getenv("YUUKA_QWEN4_MOE_OUT_F16") == "1"
-		r, err := NewQwen4RuntimeWithOptions(reader, spec, capacity, opts)
+		q4.DisablePrefillHCQ8 = os.Getenv("YUUKA_QWEN4_DISABLE_HC_Q8") == "1"
+		q4.DisablePrefillSSMConv = os.Getenv("YUUKA_QWEN4_DISABLE_SSM_CONV") == "1"
+		q4.DisablePrefillReduceCombine = os.Getenv("YUUKA_QWEN4_DISABLE_REDUCE_COMBINE") == "1"
+		q4.PrefillMoEOutF16 = os.Getenv("YUUKA_QWEN4_MOE_OUT_F16") == "1"
+		r, err := NewQwen4RuntimeWithOptions(reader, spec, capacity, opts, q4)
 		qwen4OK(t, err)
 		defer func() { qwen4OK(t, r.Close()) }()
 		out := arm{logits: map[int][]float32{}, greedy: map[int][]int32{}}
@@ -841,7 +839,7 @@ func TestRealQwen4MTPMatchesGreedy(t *testing.T) {
 		t.Fatalf("token stream has %d tokens, need %d", len(tokens), promptLen)
 	}
 	tokens = tokens[:promptLen]
-	r, err := NewQwen4RuntimeWithOptions(reader, model, promptLen+gen+64, Options{PrefillChunk: 512})
+	r, err := NewQwen4RuntimeWithOptions(reader, model, promptLen+gen+64, Options{PrefillChunk: 512}, Qwen4ExpOptions{})
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, r.Close()) }()
 

@@ -20,15 +20,14 @@ func newHIPRuntime(l *loadedModel, capacity int, format qwen35.KVFormat, chunk c
 		EnableGraph: graph, GraphMinSteps: 1,
 	}
 	if l.qwen4 != nil {
-		opts.DisablePackedHCDown = noPackedHCDown
-		opts.PrefillFastNumerics = !prefillExact
-		runtime, err := gpu.NewQwen4RuntimeWithOptions(l.reader, l.qwen4, capacity, opts)
+		runtime, err := gpu.NewQwen4RuntimeWithOptions(l.reader, l.qwen4, capacity, opts,
+			gpu.Qwen4ExpOptions{DisablePackedHCDown: noPackedHCDown, PrefillFastNumerics: !prefillExact})
 		if err != nil {
 			return nil, fmt.Errorf("HIP runtime: %w", err)
 		}
 		return runtime, nil
 	}
-	runtime, err := gpu.NewWithOptions(l.reader, l.qwen, capacity, opts)
+	runtime, err := gpu.NewWithOptions(l.reader, l.qwen, capacity, opts, gpu.Qwen35Options{})
 	if err != nil {
 		return nil, fmt.Errorf("HIP runtime: %w", err)
 	}
