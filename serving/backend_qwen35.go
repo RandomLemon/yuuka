@@ -10,10 +10,9 @@ import (
 // Qwen35Backend executes Qwen3.5 requests on the CPU reference path over a
 // shared host KV pool. The scheduler serializes sequence execution.
 type Qwen35Backend struct {
+	backendBase
 	model *qwen35.Model
 	pool  *qwen35.KVPool
-	alloc *memory.Allocator
-	key   string
 }
 
 // NewQwen35Backend creates a host KV pool in DefaultKVFormat with fixed-size
@@ -37,23 +36,20 @@ func NewQwen35BackendWithFormat(model *qwen35.Model, key string, blocks, blockSi
 	if err != nil {
 		return nil, err
 	}
-	return &Qwen35Backend{model: model, pool: pool, alloc: alloc, key: key}, nil
+	return &Qwen35Backend{
+		backendBase: backendBase{
+			key:       key,
+			vocabSize: model.Config.VocabSize,
+			blockSize: alloc.BlockSize(),
+			alloc:     alloc,
+		},
+		model: model,
+		pool:  pool,
+	}, nil
 }
 
 // KVFormat returns the host pool storage format.
 func (b *Qwen35Backend) KVFormat() qwen35.KVFormat { return b.pool.Format() }
-
-// ModelKey returns the prefix-cache identity.
-func (b *Qwen35Backend) ModelKey() string { return b.key }
-
-// VocabSize returns the model vocabulary size.
-func (b *Qwen35Backend) VocabSize() int { return b.model.Config.VocabSize }
-
-// BlockSize returns the KV block size.
-func (b *Qwen35Backend) BlockSize() int { return b.alloc.BlockSize() }
-
-// Allocator returns the shared KV block allocator.
-func (b *Qwen35Backend) Allocator() *memory.Allocator { return b.alloc }
 
 // NewSession binds a block table at position and restores state.
 func (b *Qwen35Backend) NewSession(table *memory.Table, capacity, position int, state []byte) (Sequence, error) {
@@ -69,7 +65,7 @@ func (b *Qwen35Backend) NewSession(table *memory.Table, capacity, position int, 
 			return nil, err
 		}
 	}
-	return &qwen35Sequence{model: b.model, state: st}, nil
+	return &stateSequence[*qwen35.State, *qwen35.Model]{model: b.model, state: st}, nil
 }
 
 // CopyBlock copies one complete host KV block.
@@ -78,26 +74,7 @@ func (b *Qwen35Backend) CopyBlock(dst, src int) error { return b.pool.CopyBlock(
 // Close releases backend-owned resources. The shared model stays open.
 func (b *Qwen35Backend) Close() error { return nil }
 
-type qwen35Sequence struct {
-	model *qwen35.Model
-	state *qwen35.State
-}
-
-func (s *qwen35Sequence) Prefill(tokens []int32, final bool) ([]float32, error) {
-	return s.model.Prefill(tokens, s.state, final)
-}
-
-func (s *qwen35Sequence) Decode(token int32) ([]float32, error) {
-	return s.model.Step(token, s.state)
-}
-
-func (s *qwen35Sequence) Snapshot() ([]byte, error) {
-	return s.state.Snapshot(), nil
-}
-
-func (s *qwen35Sequence) Close() error { return nil }
-
 var (
 	_ Backend  = (*Qwen35Backend)(nil)
-	_ Sequence = (*qwen35Sequence)(nil)
+	_ Sequence = (*stateSequence[*qwen35.State, *qwen35.Model])(nil)
 )

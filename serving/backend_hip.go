@@ -13,8 +13,8 @@ import (
 // Qwen35GPUBackend executes requests on the HIP backend over a shared paged KV
 // pool. Sessions are stepped serially by the scheduler.
 type Qwen35GPUBackend struct {
+	backendBase
 	model *gpu.Model
-	key   string
 	graph bool
 }
 
@@ -41,20 +41,17 @@ func NewQwen35GPUBackendWithKV(reader *gguf.Reader, model *qwen35.Model, key str
 	if err != nil {
 		return nil, err
 	}
-	return &Qwen35GPUBackend{model: m, key: key, graph: graph}, nil
+	return &Qwen35GPUBackend{
+		backendBase: backendBase{
+			key:       key,
+			vocabSize: m.VocabSize(),
+			blockSize: m.BlockSize(),
+			alloc:     m.Allocator(),
+		},
+		model: m,
+		graph: graph,
+	}, nil
 }
-
-// ModelKey returns the prefix-cache identity.
-func (b *Qwen35GPUBackend) ModelKey() string { return b.key }
-
-// VocabSize returns the model vocabulary size.
-func (b *Qwen35GPUBackend) VocabSize() int { return b.model.VocabSize() }
-
-// BlockSize returns the KV block size.
-func (b *Qwen35GPUBackend) BlockSize() int { return b.model.BlockSize() }
-
-// Allocator returns the shared block allocator.
-func (b *Qwen35GPUBackend) Allocator() *memory.Allocator { return b.model.Allocator() }
 
 // NewSession binds a block table and restores recurrent state.
 func (b *Qwen35GPUBackend) NewSession(table *memory.Table, capacity, position int, state []byte) (Sequence, error) {
@@ -66,7 +63,7 @@ func (b *Qwen35GPUBackend) NewSession(table *memory.Table, capacity, position in
 	if err != nil {
 		return nil, err
 	}
-	return &gpuSequence{session: s}, nil
+	return &sessionSequence[*gpu.Session]{session: s}, nil
 }
 
 // CopyBlock copies a complete KV block across all full-attention layers.
@@ -78,23 +75,7 @@ func (b *Qwen35GPUBackend) Close() error { return b.model.Close() }
 // GPUModel exposes the shared model for diagnostics and tests.
 func (b *Qwen35GPUBackend) GPUModel() *gpu.Model { return b.model }
 
-type gpuSequence struct {
-	session *gpu.Session
-}
-
-func (s *gpuSequence) Prefill(tokens []int32, final bool) ([]float32, error) {
-	return s.session.Prefill(tokens, final)
-}
-
-func (s *gpuSequence) Decode(token int32) ([]float32, error) {
-	return s.session.Decode(token)
-}
-
-func (s *gpuSequence) Snapshot() ([]byte, error) { return s.session.Snapshot() }
-
-func (s *gpuSequence) Close() error { return s.session.Close() }
-
 var (
 	_ Backend  = (*Qwen35GPUBackend)(nil)
-	_ Sequence = (*gpuSequence)(nil)
+	_ Sequence = (*sessionSequence[*gpu.Session])(nil)
 )
