@@ -56,19 +56,25 @@ func NewSampler(cfg SamplerConfig, vocabSize int) (*Sampler, error) {
 // Greedy reports whether the sampler always selects the highest logit.
 func (s *Sampler) Greedy() bool { return s.cfg.Temperature <= 0 || s.cfg.TopK == 1 }
 
+// Argmax returns the index of the highest value. Ties select the earliest index;
+// an empty slice returns 0.
+func Argmax(values []float32) int32 {
+	best := 0
+	for i := 1; i < len(values); i++ {
+		if values[i] > values[best] {
+			best = i
+		}
+	}
+	return int32(best)
+}
+
 // Sample selects one token from logits. The input slice is not modified.
 func (s *Sampler) Sample(logits []float32) (int32, error) {
 	if len(logits) == 0 {
 		return 0, fmt.Errorf("empty logits")
 	}
 	if s.cfg.Temperature <= 0 || s.cfg.TopK == 1 {
-		best := 0
-		for i := 1; i < len(logits); i++ {
-			if logits[i] > logits[best] {
-				best = i
-			}
-		}
-		return int32(best), nil
+		return Argmax(logits), nil
 	}
 
 	s.candidates = s.candidates[:0]

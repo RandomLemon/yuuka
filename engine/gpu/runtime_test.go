@@ -170,15 +170,8 @@ func TestGPUReset(t *testing.T) {
 	}
 }
 
-func argmax(values []float32) int32 {
-	best := 0
-	for i := 1; i < len(values); i++ {
-		if values[i] > values[best] {
-			best = i
-		}
-	}
-	return int32(best)
-}
+// argmax is the shared engine helper under the name the GPU tests use.
+func argmax(values []float32) int32 { return engine.Argmax(values) }
 
 func TestGPUGoldenPrompts(t *testing.T) {
 	reader, tok, model, _ := goldenPrompt(t)

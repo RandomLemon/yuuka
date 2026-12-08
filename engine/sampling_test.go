@@ -5,6 +5,19 @@ import (
 	"testing"
 )
 
+func TestArgmax(t *testing.T) {
+	if got := Argmax([]float32{0.5, 2.0, 1.0}); got != 1 {
+		t.Fatalf("argmax = %d, want 1", got)
+	}
+	// Ties select the earliest index, which keeps decode deterministic.
+	if got := Argmax([]float32{1.0, 3.0, 3.0}); got != 1 {
+		t.Fatalf("tied argmax = %d, want 1", got)
+	}
+	if got := Argmax(nil); got != 0 {
+		t.Fatalf("empty argmax = %d, want 0", got)
+	}
+}
+
 func TestGreedySampler(t *testing.T) {
 	s, err := NewSampler(SamplerConfig{}, 3)
 	if err != nil {
@@ -70,23 +83,6 @@ func TestSamplerRejectsBadConfig(t *testing.T) {
 		if _, err := NewSampler(cfg, 10); err == nil {
 			t.Fatalf("config %+v was accepted", cfg)
 		}
-	}
-}
-
-func TestTextStreamSplitsUTF8(t *testing.T) {
-	text := "你好🙂"
-	raw := []byte(text)
-	stream := &textStream{}
-	var got string
-	for _, b := range raw {
-		got += stream.Feed(string([]byte{b}))
-	}
-	got += stream.Flush()
-	if got != text {
-		t.Fatalf("streamed %q, want %q", got, text)
-	}
-	if stream.Text() != text {
-		t.Fatalf("accumulated %q, want %q", stream.Text(), text)
 	}
 }
 

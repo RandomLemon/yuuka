@@ -11,6 +11,7 @@ import (
 	"github.com/yuuka-ai/yuuka/engine"
 	"github.com/yuuka-ai/yuuka/scheduler"
 	"github.com/yuuka-ai/yuuka/tokenizer"
+	"github.com/yuuka-ai/yuuka/tokenizer/stream"
 )
 
 // generationTask drives one request through prefill, sampling, stop handling,
@@ -25,7 +26,7 @@ type generationTask struct {
 	stops    map[int32]struct{}
 	sink     func(token int32, delta string) error
 	filter   *stopFilter
-	stream   utf8Stream
+	stream   stream.Decoder
 
 	promptOffset int
 	promptDone   bool
@@ -76,13 +77,7 @@ func newGenerationTask(
 	if started.IsZero() {
 		started = time.Now()
 	}
-	stopSet := make(map[int32]struct{}, len(stops)+1)
-	for _, token := range stops {
-		stopSet[token] = struct{}{}
-	}
-	if eos := tok.EOSToken(); eos >= 0 && !ignoreEOS {
-		stopSet[eos] = struct{}{}
-	}
+	stopSet := engine.StopSet(stops, tok.EOSToken(), ignoreEOS)
 	task := &generationTask{
 		id:            id,
 		prompt:        prompt,

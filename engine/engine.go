@@ -12,6 +12,7 @@ import (
 	"github.com/yuuka-ai/yuuka/model/qwen35"
 	"github.com/yuuka-ai/yuuka/model/qwen4exp"
 	"github.com/yuuka-ai/yuuka/tokenizer"
+	"github.com/yuuka-ai/yuuka/tokenizer/stream"
 )
 
 // ErrStop is returned by an OnToken callback to terminate generation cleanly.
@@ -32,6 +33,20 @@ type GenerateOptions struct {
 	// Speculative enables exact greedy speculative decoding. It requires a
 	// runtime implementing SpeculativeRuntime and a greedy sampler.
 	Speculative *SpeculativeOptions
+}
+
+// StopSet builds the token set that terminates generation: every explicit stop
+// token, plus the tokenizer end-of-sequence token when eos is non-negative and
+// ignoreEOS is false.
+func StopSet(stopTokens []int32, eos int32, ignoreEOS bool) map[int32]struct{} {
+	stops := make(map[int32]struct{}, len(stopTokens)+1)
+	for _, id := range stopTokens {
+		stops[id] = struct{}{}
+	}
+	if eos >= 0 && !ignoreEOS {
+		stops[eos] = struct{}{}
+	}
+	return stops
 }
 
 // GenerateResult reports emitted tokens, text, timings, and the stop reason.
@@ -240,15 +255,9 @@ func (e *Engine) Generate(ctx context.Context, prompt []int32, opts GenerateOpti
 		result.PromptTokensPS = float64(len(prompt)) / result.PrefillTime.Seconds()
 	}
 
-	stops := make(map[int32]struct{}, len(opts.StopTokens)+1)
-	for _, id := range opts.StopTokens {
-		stops[id] = struct{}{}
-	}
-	if eos := e.Tokenizer.EOSToken(); eos >= 0 && !opts.IgnoreEOS {
-		stops[eos] = struct{}{}
-	}
+	stops := StopSet(opts.StopTokens, e.Tokenizer.EOSToken(), opts.IgnoreEOS)
 
-	stream := &textStream{}
+	text := &stream.Decoder{}
 	result.Tokens = make([]int32, 0, opts.MaxTokens)
 	firstTokenAt := time.Time{}
 	result.FinishReason = "length"
@@ -269,7 +278,7 @@ func (e *Engine) Generate(ctx context.Context, prompt []int32, opts GenerateOpti
 		if err != nil {
 			return nil, err
 		}
-		delta := stream.Feed(piece)
+		delta := text.Feed(piece)
 		if firstTokenAt.IsZero() {
 			firstTokenAt = time.Now()
 			result.TimeToFirst = firstTokenAt.Sub(started)
@@ -279,7 +288,7 @@ func (e *Engine) Generate(ctx context.Context, prompt []int32, opts GenerateOpti
 			if err := opts.OnToken(token, delta); err != nil {
 				if errors.Is(err, ErrStop) {
 					result.FinishReason = "stop"
-					result.Text = stream.Text()
+					result.Text = text.Text()
 					result.OutputTokens = len(result.Tokens)
 					return result, nil
 				}
@@ -294,18 +303,18 @@ func (e *Engine) Generate(ctx context.Context, prompt []int32, opts GenerateOpti
 			return nil, fmt.Errorf("decode: %w", err)
 		}
 	}
-	if delta := stream.Flush(); delta != "" && opts.OnToken != nil {
+	if delta := text.Flush(); delta != "" && opts.OnToken != nil {
 		if err := opts.OnToken(-1, delta); err != nil {
 			if errors.Is(err, ErrStop) {
 				result.FinishReason = "stop"
-				result.Text = stream.Text()
+				result.Text = text.Text()
 				result.OutputTokens = len(result.Tokens)
 				return result, nil
 			}
 			return nil, err
 		}
 	}
-	result.Text = stream.Text()
+	result.Text = text.Text()
 	result.OutputTokens = len(result.Tokens)
 	if result.OutputTokens > 1 && !firstTokenAt.IsZero() {
 		result.DecodeTime = time.Since(firstTokenAt)

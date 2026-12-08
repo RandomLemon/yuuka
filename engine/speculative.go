@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/yuuka-ai/yuuka/tokenizer/stream"
 )
 
 // SpeculativeOptions controls exact greedy speculative decoding. Draft tokens
@@ -106,14 +108,8 @@ func (e *Engine) generateSpeculative(ctx context.Context, prompt []int32, opts G
 	result.PrefillTime = time.Since(started)
 	result.PromptTokensPS = float64(len(prompt)) / result.PrefillTime.Seconds()
 
-	stops := make(map[int32]struct{}, len(opts.StopTokens)+1)
-	for _, id := range opts.StopTokens {
-		stops[id] = struct{}{}
-	}
-	if eos := e.Tokenizer.EOSToken(); eos >= 0 && !opts.IgnoreEOS {
-		stops[eos] = struct{}{}
-	}
-	stream := &textStream{}
+	stops := StopSet(opts.StopTokens, e.Tokenizer.EOSToken(), opts.IgnoreEOS)
+	text := &stream.Decoder{}
 	result.Tokens = make([]int32, 0, opts.MaxTokens)
 	history := append([]int32(nil), prompt...)
 	firstTokenAt := time.Time{}
@@ -129,7 +125,7 @@ func (e *Engine) generateSpeculative(ctx context.Context, prompt []int32, opts G
 		if err != nil {
 			return false, err
 		}
-		delta := stream.Feed(piece)
+		delta := text.Feed(piece)
 		if firstTokenAt.IsZero() {
 			firstTokenAt = time.Now()
 			result.TimeToFirst = firstTokenAt.Sub(started)
@@ -160,7 +156,7 @@ func (e *Engine) generateSpeculative(ctx context.Context, prompt []int32, opts G
 		}
 		draft := lookupDraft(history, limit, so.MinMatch)
 		if len(draft) == 0 {
-			token := argmaxLogit(logits)
+			token := Argmax(logits)
 			stop, err := emit(token)
 			if err != nil {
 				return nil, err
@@ -183,7 +179,7 @@ func (e *Engine) generateSpeculative(ctx context.Context, prompt []int32, opts G
 			return nil, fmt.Errorf("speculative snapshot: %w", err)
 		}
 		// Verification may reuse the runtime's current logit buffer.
-		first := argmaxLogit(logits)
+		first := Argmax(logits)
 		candidates, err := rt.PrefillLogits(draft)
 		if err != nil {
 			return nil, fmt.Errorf("speculative verify: %w", err)
@@ -194,7 +190,7 @@ func (e *Engine) generateSpeculative(ctx context.Context, prompt []int32, opts G
 		for i := range draft {
 			want := first
 			if i > 0 {
-				want = argmaxLogit(candidates[i-1])
+				want = Argmax(candidates[i-1])
 			}
 			if want == draft[i] {
 				accepted++
@@ -243,7 +239,7 @@ func (e *Engine) generateSpeculative(ctx context.Context, prompt []int32, opts G
 	if stopped {
 		result.FinishReason = "stop"
 	}
-	if delta := stream.Flush(); delta != "" && opts.OnToken != nil {
+	if delta := text.Flush(); delta != "" && opts.OnToken != nil {
 		if err := opts.OnToken(-1, delta); err != nil {
 			if errors.Is(err, ErrStop) {
 				result.FinishReason = "stop"
@@ -252,7 +248,7 @@ func (e *Engine) generateSpeculative(ctx context.Context, prompt []int32, opts G
 			}
 		}
 	}
-	result.Text = stream.Text()
+	result.Text = text.Text()
 	result.OutputTokens = len(result.Tokens)
 	if result.OutputTokens > 1 && !firstTokenAt.IsZero() {
 		result.DecodeTime = time.Since(firstTokenAt)
@@ -261,14 +257,4 @@ func (e *Engine) generateSpeculative(ctx context.Context, prompt []int32, opts G
 		}
 	}
 	return result, nil
-}
-
-func argmaxLogit(logits []float32) int32 {
-	best := 0
-	for i := 1; i < len(logits); i++ {
-		if logits[i] > logits[best] {
-			best = i
-		}
-	}
-	return int32(best)
 }

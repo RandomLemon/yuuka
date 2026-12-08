@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/engine"
 )
 
 // PrefillMTP processes the prompt, builds the MTP draft KV for positions
@@ -93,7 +94,7 @@ func (s *Qwen4Session) mtpDraftLocked(max int) ([]int32, error) {
 		if err != nil {
 			return nil, err
 		}
-		tok := argmaxFloat32(logits)
+		tok := engine.Argmax(logits)
 		drafts = append(drafts, tok)
 		copy(h, nextn)
 		token = tok
@@ -110,16 +111,6 @@ func (s *Qwen4Session) MTPDraft(max int) ([]int32, error) {
 	s.model.stepMu.Lock()
 	defer s.model.stepMu.Unlock()
 	return s.mtpDraftLocked(max)
-}
-
-func argmaxFloat32(values []float32) int32 {
-	best := 0
-	for i := 1; i < len(values); i++ {
-		if values[i] > values[best] {
-			best = i
-		}
-	}
-	return int32(best)
 }
 
 // prefillLogitsNextnLocked processes tokens and returns each row's target
@@ -145,7 +136,7 @@ func (s *Qwen4Session) prefillLogitsNextnLocked(tokens []int32, profile bool) ([
 				s.failed = err
 				return nil, nil, err
 			}
-			out[i] = argmaxFloat32(s.logits)
+			out[i] = engine.Argmax(s.logits)
 			// The decode plan writes the trunk residual to act.hNextn, not the
 			// batch buffer; copy it so the rebuild can index hNextnBatch.
 			if err := m.device.CopyBuffer(m.stream, m.prefill.hNextnBatch, 0, m.act.hNextn, 0,
@@ -366,7 +357,7 @@ func (s *Qwen4Session) mtpDecodeLocked(logits []float32, n, maxDraft int) ([]int
 		s.failed = err
 		return nil, 0, 0, err
 	}
-	anchor := argmaxFloat32(logits)
+	anchor := engine.Argmax(logits)
 	adaptive := m.opts.MTPAdaptiveDepth && maxDraft > 1
 	depthCtl := newQwen4MTPDepth(maxDraft, s.position)
 	for len(out) < n {

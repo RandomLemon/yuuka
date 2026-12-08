@@ -35,13 +35,3 @@ func TestStopFilterFlushWithoutStop(t *testing.T) {
 		t.Fatalf("output %q", got.String())
 	}
 }
-
-func TestUTF8StreamKeepsRunesTogether(t *testing.T) {
-	var stream utf8Stream
-	if got := stream.Feed("\xe4\xb8"); got != "" {
-		t.Fatalf("partial rune emitted %q", got)
-	}
-	if got := stream.Feed("\xad"); got != "\u4e2d" {
-		t.Fatalf("rune = %q", got)
-	}
-}
