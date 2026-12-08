@@ -1,7 +1,10 @@
 # Phase 2 — Go restructuring with contract-level effects (S8-S15)
 
-Status: **proposed, not started.** Split from `yuuka-structure-optimization.md`
-(revision 4) on 2026-12-08.
+Status: **complete on 2026-12-08.** Split from
+`yuuka-structure-optimization.md` (revision 4) on 2026-12-08. Landed in commits
+`a485c6d` (S8), `24bca47` (S9), `ff7c435` (S10), `63d08d5` (S11), `1e40c97`
+(S12), `5aadfef` (S13), `65f20e8` (S14), and `df65c93`, `4f10254`, `5eb38d4`,
+`1403068`, `bd9de93`, `a7753d8`, `3d15db7` (S15 items 1-7).
 Target tree: this repository at `7189871`.
 
 Read the index file first for the execution protocol (section 3), the canonical
@@ -253,19 +256,19 @@ go test -race -short -tags hip ./...
 
 ## 6. Phase definition of done
 
-- [ ] S8-S15 each landed as its own commit with an English imperative subject.
-- [ ] No `Options` field is silently ignored on either model path; `newRuntime`
+- [x] S8-S15 each landed as its own commit with an English imperative subject.
+- [x] No `Options` field is silently ignored on either model path; `newRuntime`
       forwards `opts` whole; a test proves a wrong-path option fails.
-- [ ] S8's diff contains no default change, no `if` condition change and no route
+- [x] S8's diff contains no default change, no `if` condition change and no route
       change — verified against the checklist in section 2.
-- [ ] One YQ4S encoder and one decoder exist, with a CPU↔GPU round-trip test.
-- [ ] qwen35 `Close` joins errors, takes `stepMu`, and tracks open sessions.
-- [ ] The CPU reference runtime lives outside the `engine` package.
-- [ ] The model → `backend/cpu` layout coupling is a compile-time assertion (or
+- [x] One YQ4S encoder and one decoder exist, with a CPU↔GPU round-trip test.
+- [x] qwen35 `Close` joins errors, takes `stepMu`, and tracks open sessions.
+- [x] The CPU reference runtime lives outside the `engine` package.
+- [x] The model → `backend/cpu` layout coupling is a compile-time assertion (or
       the weight structs moved), proven by a deliberate reorder in a scratch
       branch.
-- [ ] `backend/hip/dispatch.go` contains no model-named shape constant, and the
+- [x] `backend/hip/dispatch.go` contains no model-named shape constant, and the
       measured shape tables show identical route selection.
-- [ ] No test was deleted, weakened, or re-pinned.
-- [ ] Each behavior-adjacent step (S8, S11, S12, S14) records its decision and
+- [x] No test was deleted, weakened, or re-pinned.
+- [x] Each behavior-adjacent step (S8, S11, S12, S14) records its decision and
       its new test in the commit body.
