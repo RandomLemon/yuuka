@@ -29,8 +29,8 @@ func RMSNormInPlace(x, weight []float32, eps float32) {
 	}
 }
 
-// L2NormHead normalizes one head and applies an additional scale.
-func L2NormHead(x []float32, eps float32, extra float32) {
+// l2NormHead normalizes one head and applies an additional scale.
+func l2NormHead(x []float32, eps float32, extra float32) {
 	var sum float64
 	for _, v := range x {
 		sum += float64(v) * float64(v)
@@ -112,8 +112,8 @@ func SiLU(x float32) float32 {
 	return x * Sigmoid(x)
 }
 
-// Softplus returns the smooth positive transform of x.
-func Softplus(x float32) float32 {
+// softplus returns the smooth positive transform of x.
+func softplus(x float32) float32 {
 	if x > 20 {
 		return x
 	}

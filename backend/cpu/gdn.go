@@ -433,7 +433,7 @@ func GDNStep(dst, normIn []float32, w GDNWeights, st *GDNState, sc *GDNScratchSt
 	}
 	for h := 0; h < cfg.SSMTimeStepRank; h++ {
 		sc.Beta[h] = Sigmoid(sc.Beta[h])
-		sc.Alpha[h] = Softplus(sc.Alpha[h]+w.DT[h]) * w.A[h]
+		sc.Alpha[h] = softplus(sc.Alpha[h]+w.DT[h]) * w.A[h]
 	}
 
 	convDim := len(sc.QKV)
@@ -462,8 +462,8 @@ func GDNStep(dst, normIn []float32, w GDNWeights, st *GDNState, sc *GDNScratchSt
 	qScale := float32(1.0 / math.Sqrt(float64(stateSize)))
 	for h := 0; h < cfg.SSMGroupCount; h++ {
 		base := h * stateSize
-		L2NormHead(qConv[base:base+stateSize], cfg.RMSNormEps, qScale)
-		L2NormHead(kConv[base:base+stateSize], cfg.RMSNormEps, 1)
+		l2NormHead(qConv[base:base+stateSize], cfg.RMSNormEps, qScale)
+		l2NormHead(kConv[base:base+stateSize], cfg.RMSNormEps, 1)
 	}
 
 	// The CPU reference keeps the per-token recurrence: it is the oracle the
