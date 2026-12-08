@@ -24,7 +24,7 @@ const (
 func ParseKVFormat(name string) (KVFormat, error) {
 	format, err := memory.ParseKVFormat(name)
 	if err != nil {
-		return 0, fmt.Errorf("qwen35: unknown KV format %q", name)
+		return 0, fmt.Errorf("qwen35: %w", err)
 	}
 	return format, nil
 }
