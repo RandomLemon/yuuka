@@ -90,48 +90,88 @@ model definitions.
 
 ## 4. Core interfaces
 
-The following types define the intended seams. They are a design shape, not a
-frozen API: names, packaging, and concrete implementations may change as long as
-the contracts in section 4.1 hold.
+The implementation has four concrete seams. They are a design shape, not a
+frozen API: names and packaging may change as long as the contracts in section
+4.1 hold. There is no generic device interface shared by every backend; device
+allocation, streams, and events are expressed by the HIP ABI below.
+
+**Generation runtime (`engine.Runtime`).** The generation loop drives one
+loaded model through this interface:
 
 ```go
-type Model interface {
-    Config() ModelConfig
-    Tokenizer() Tokenizer
-    Weights() WeightStore
-    BuildPlan(Backend) (Executable, error)
-}
-
-type TensorDesc struct {
-    Name   string
-    Shape  []int64
-    DType  DType
-    Offset uint64
-    Bytes  uint64
-}
-
-type Backend interface {
-    Name() string
-    Capabilities() Capabilities
-    Alloc(size uint64) (Buffer, error)
-    Compile(plan *ExecutionPlan) (Executable, error)
-    Synchronize() error
+type Runtime interface {
+    Reset()
+    Forward(tokens []int32) ([]float32, error)
+    Step(token int32) ([]float32, error)
+    Capacity() int
+    VocabSize() int
     Close() error
-}
-
-type Executable interface {
-    Run(batch *Batch) (Event, error)
-    Close() error
-}
-
-type Event interface {
-    Wait() error
 }
 ```
 
-`TensorDesc` is the only tensor metadata shape the planner and kernels may
-consume: a name, logical shape, dtype, and byte range inside the weight store.
-The model layer must not expose raw packed bytes upward, and device code must not
+`engine` owns this interface; the CPU reference runtime and the HIP runtime
+implement it, and `engine.SpeculativeRuntime` extends it with per-position
+logits plus snapshot/restore for exact greedy speculative decoding. The runtime
+owns model execution state; the engine owns sampling, stop handling, timings,
+and text streaming.
+
+**Serving contracts (`serving.Backend`, `serving.Sequence`).** `serving`
+defines the contracts its scheduler consumes:
+
+```go
+type Sequence interface {
+    Prefill(tokens []int32, final bool) ([]float32, error)
+    Decode(token int32) ([]float32, error)
+    Snapshot() ([]byte, error)
+    Close() error
+}
+
+type Backend interface {
+    ModelKey() string
+    VocabSize() int
+    BlockSize() int
+    Allocator() *memory.Allocator
+    NewSession(table *memory.Table, capacity, position int, state []byte) (Sequence, error)
+    CopyBlock(dst, src int) error
+    Close() error
+}
+```
+
+The interfaces are consumer-defined: `serving` owns them, the CPU and HIP
+backend adapters implement them, and the scheduler sees no device detail. A
+`Sequence` observes cancellation between calls; the manager owns block tables
+and prefix-cache references, and `Sequence.Close` releases only per-request
+execution resources.
+
+**HIP plan and operator contract.** The Go/HIP seam is the C ABI in
+`backend/hip/bridge/yuuka_hip.h`, wrapped by
+`backend/hip`. It exports opaque `yuuka_device`, `yuuka_buffer`, `yuuka_stream`,
+`yuuka_event`, `yuuka_plan`, and `yuuka_graph` handles, explicit status codes,
+and one fixed operator record:
+
+```c
+typedef struct yuuka_op {
+    uint32_t code;
+    uint32_t flags;
+    yuuka_buffer * buf[16];
+    uint64_t off[16];
+    uint64_t n[6];
+    uint32_t u[4];
+    float f[4];
+} yuuka_op;
+```
+
+The planner appends validated operations to a cached plan and submits the plan
+or a step of it; Go never sees C++ objects, and a rejected operation is not
+appended. Buffers and events are caller-owned opaque handles with explicit
+release; the Go wrapper maps each status to an error and keeps the ABI version
+check at device open.
+
+**Model and tensor contract.** The model layer exposes typed weight structs
+built from GGUF tensor descriptors;
+`tensor.DType` and `tensor.Matrix` describe the dtype, block geometry, and byte
+range. That is the only tensor metadata the planner and kernels consume. The
+model layer must not expose raw packed bytes upward, and device code must not
 inspect model metadata.
 
 ### 4.1 Interface contracts
@@ -151,8 +191,8 @@ These contracts must be explicit in every implementation:
   constructed, not implicitly per operator.
 - **Replay validity.** Graph replay must validate buffer addresses, shapes, and
   block-table parameters before reuse, or fall back to normal submission.
-- **Idempotent cleanup.** `Close` on an executable must release its resources
-  exactly once, including partially initialized plans.
+- **Idempotent cleanup.** `Close` on a runtime, session, or plan must release its
+  resources exactly once, including partially initialized plans.
 
 ### 4.2 Planning model
 
@@ -429,7 +469,7 @@ NPU toolchain availability.
 | GPU kernels in pure Go? | No. Go owns the runtime; HIP/C++ owns device computation. |
 | Depend on GGML? | No GGML inference engine. Use GGUF documentation and reference implementations only for format and result validation. |
 | rocBLAS/rocWMMA? | Initial baseline and fallback; replace hot paths with purpose-built kernels incrementally. |
-| General graph compiler? | No in the first release. A lightweight `ExecutionPlan` is sufficient. |
+| General graph compiler? | No in the first release. A lightweight, cached execution plan is sufficient. |
 | Develop CPU, GPU, and NPU simultaneously? | GPU first, CPU reference for correctness, NPU later. |
 | First model? | Qwen3.5-4B hybrid (`qwen35`), Q4_K_M GGUF. |
 | Optimization order | End-to-end loop → quantized GEMV → WMMA quantized GEMM → attention → scheduler. |
@@ -486,9 +526,9 @@ measurements or a scope change recorded in the same change.
 - **New quantization type:** add reader support, a dtype descriptor, dequant,
   GEMV and GEMM kernels, and planner entries. The model layer must not inspect
   raw packed bytes.
-- **New backend:** implement the backend, executable, and event contracts,
-  declare capabilities, and provide fallback behavior. Do not modify the
-  scheduler.
+- **New backend:** implement `engine.Runtime` and, when serving, the
+  `serving.Backend`/`serving.Sequence` contracts; bind device resources through
+  the HIP ABI or an equivalent wrapper. Do not modify the scheduler.
 - **New kernel:** add its shape validation to plan construction, its dispatch
   rule to the selectors, correctness tests, and a performance baseline. The
   planner selects it only when its preconditions hold.
