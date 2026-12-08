@@ -61,22 +61,21 @@ func LoadConfig(r *gguf.Reader) (*Config, error) {
 	}
 	cfg := &Config{Architecture: arch}
 	metaKey := func(name string) string { return arch + "." + name }
+	metadata := r.Metadata()
 	intKey := func(key string) (int, error) {
-		value, err := r.Int(key)
-		if err != nil {
-			return 0, err
-		}
-		if value <= 0 || value > 1<<31 {
-			return 0, fmt.Errorf("metadata %s has invalid value %d", key, value)
-		}
-		return int(value), nil
+		return gguf.ReadMetadata(metadata, key, func(v gguf.Value) (int, error) {
+			value, err := v.AsInt()
+			if err != nil {
+				return 0, err
+			}
+			if value <= 0 || value > 1<<31 {
+				return 0, fmt.Errorf("value %d is outside the supported range", value)
+			}
+			return int(value), nil
+		})
 	}
 	floatKey := func(key string) (float64, error) {
-		value, err := r.Float(key)
-		if err != nil {
-			return 0, err
-		}
-		return value, nil
+		return gguf.ReadMetadata(metadata, key, gguf.Value.AsFloat)
 	}
 	if cfg.BlockCount, err = intKey(metaKey("block_count")); err != nil {
 		return nil, err

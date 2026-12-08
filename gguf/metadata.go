@@ -194,3 +194,20 @@ func (v Value) AsFloats() ([]float64, error) {
 	}
 	return out, nil
 }
+
+// ReadMetadata returns the metadata value for key converted by convert. A
+// missing key or a conversion failure wraps ErrInvalidModel and names the key.
+// The generic helper keeps every loader's metadata error policy identical while
+// the conversion still decides what values are acceptable.
+func ReadMetadata[T any](md map[string]Value, key string, convert func(Value) (T, error)) (T, error) {
+	var zero T
+	v, ok := md[key]
+	if !ok {
+		return zero, fmt.Errorf("%w: missing metadata key %q", ErrInvalidModel, key)
+	}
+	value, err := convert(v)
+	if err != nil {
+		return zero, fmt.Errorf("%w: %q: %v", ErrInvalidModel, key, err)
+	}
+	return value, nil
+}

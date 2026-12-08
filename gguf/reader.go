@@ -738,54 +738,22 @@ func (r *Reader) MetadataValue(key string) (Value, bool) {
 
 // String returns string metadata or an error.
 func (r *Reader) String(key string) (string, error) {
-	v, ok := r.metadata[key]
-	if !ok {
-		return "", fmt.Errorf("%w: missing metadata key %q", ErrInvalidModel, key)
-	}
-	s, err := v.AsString()
-	if err != nil {
-		return "", fmt.Errorf("%w: %q: %v", ErrInvalidModel, key, err)
-	}
-	return s, nil
+	return ReadMetadata(r.metadata, key, Value.AsString)
 }
 
 // Uint returns unsigned integer metadata or an error.
 func (r *Reader) Uint(key string) (uint64, error) {
-	v, ok := r.metadata[key]
-	if !ok {
-		return 0, fmt.Errorf("%w: missing metadata key %q", ErrInvalidModel, key)
-	}
-	n, err := v.AsUint()
-	if err != nil {
-		return 0, fmt.Errorf("%w: %q: %v", ErrInvalidModel, key, err)
-	}
-	return n, nil
+	return ReadMetadata(r.metadata, key, Value.AsUint)
 }
 
 // Int returns signed integer metadata or an error.
 func (r *Reader) Int(key string) (int64, error) {
-	v, ok := r.metadata[key]
-	if !ok {
-		return 0, fmt.Errorf("%w: missing metadata key %q", ErrInvalidModel, key)
-	}
-	n, err := v.AsInt()
-	if err != nil {
-		return 0, fmt.Errorf("%w: %q: %v", ErrInvalidModel, key, err)
-	}
-	return n, nil
+	return ReadMetadata(r.metadata, key, Value.AsInt)
 }
 
 // Float returns float metadata or an error.
 func (r *Reader) Float(key string) (float64, error) {
-	v, ok := r.metadata[key]
-	if !ok {
-		return 0, fmt.Errorf("%w: missing metadata key %q", ErrInvalidModel, key)
-	}
-	f, err := v.AsFloat()
-	if err != nil {
-		return 0, fmt.Errorf("%w: %q: %v", ErrInvalidModel, key, err)
-	}
-	return f, nil
+	return ReadMetadata(r.metadata, key, Value.AsFloat)
 }
 
 // Tensor returns one tensor descriptor.

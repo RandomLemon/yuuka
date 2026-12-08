@@ -76,7 +76,7 @@ func LoadConfig(r *gguf.Reader) (*Config, error) {
 }
 
 func loadConfig(md map[string]gguf.Value) (*Config, error) {
-	arch, err := readMetadata(md, "general.architecture", gguf.Value.AsString)
+	arch, err := gguf.ReadMetadata(md, "general.architecture", gguf.Value.AsString)
 	if err != nil {
 		return nil, err
 	}
@@ -116,7 +116,7 @@ func loadConfig(md map[string]gguf.Value) (*Config, error) {
 		{"embedding_length_per_layer_input", &c.PLE.HeadDim, 1},
 	} {
 		key := metadataPrefix + field.key
-		n, err := readMetadata(md, key, gguf.Value.AsInt)
+		n, err := gguf.ReadMetadata(md, key, gguf.Value.AsInt)
 		if err != nil {
 			return nil, err
 		}
@@ -126,7 +126,7 @@ func loadConfig(md map[string]gguf.Value) (*Config, error) {
 		*field.dst = n
 	}
 	if key := metadataPrefix + "nextn_predict_layers"; hasMetadata(md, key) {
-		n, err := readMetadata(md, key, gguf.Value.AsInt)
+		n, err := gguf.ReadMetadata(md, key, gguf.Value.AsInt)
 		if err != nil {
 			return nil, err
 		}
@@ -147,7 +147,7 @@ func loadConfig(md map[string]gguf.Value) (*Config, error) {
 		{"rope.freq_base", &c.RoPEFreqBase},
 	} {
 		key := metadataPrefix + field.key
-		f, err := readMetadata(md, key, gguf.Value.AsFloat)
+		f, err := gguf.ReadMetadata(md, key, gguf.Value.AsFloat)
 		if err != nil {
 			return nil, err
 		}
@@ -156,14 +156,14 @@ func loadConfig(md map[string]gguf.Value) (*Config, error) {
 		}
 		*field.dst = f
 	}
-	valueDim, err := readMetadata(md, metadataPrefix+"attention.value_length", gguf.Value.AsInt)
+	valueDim, err := gguf.ReadMetadata(md, metadataPrefix+"attention.value_length", gguf.Value.AsInt)
 	if err != nil {
 		return nil, err
 	}
 	if valueDim != c.HeadDim {
 		return nil, fmt.Errorf("%w: attention.value_length %d differs from attention.key_length %d", gguf.ErrInvalidModel, valueDim, c.HeadDim)
 	}
-	allRatios, err := readMetadata(md, metadataPrefix+"attention.compress_ratios", gguf.Value.AsInts)
+	allRatios, err := gguf.ReadMetadata(md, metadataPrefix+"attention.compress_ratios", gguf.Value.AsInts)
 	if err != nil {
 		return nil, err
 	}
@@ -179,7 +179,7 @@ func loadConfig(md map[string]gguf.Value) (*Config, error) {
 		}
 	}
 	if key := metadataPrefix + "rope.dimension_sections"; hasMetadata(md, key) {
-		if c.RoPESections, err = readMetadata(md, key, gguf.Value.AsInts); err != nil {
+		if c.RoPESections, err = gguf.ReadMetadata(md, key, gguf.Value.AsInts); err != nil {
 			return nil, err
 		}
 		if len(c.RoPESections) != 4 {
@@ -187,7 +187,7 @@ func loadConfig(md map[string]gguf.Value) (*Config, error) {
 		}
 	}
 	if key := metadataPrefix + "rope.scaling.type"; hasMetadata(md, key) {
-		scaling, err := readMetadata(md, key, gguf.Value.AsString)
+		scaling, err := gguf.ReadMetadata(md, key, gguf.Value.AsString)
 		if err != nil {
 			return nil, err
 		}
@@ -197,11 +197,11 @@ func loadConfig(md map[string]gguf.Value) (*Config, error) {
 			return nil, fmt.Errorf("%w: %s %q is unsupported", gguf.ErrInvalidModel, key, scaling)
 		}
 	}
-	if c.PLE.Layers, err = readMetadata(md, metadataPrefix+"ple.layers", gguf.Value.AsInts); err != nil {
+	if c.PLE.Layers, err = gguf.ReadMetadata(md, metadataPrefix+"ple.layers", gguf.Value.AsInts); err != nil {
 		return nil, err
 	}
 	if key := metadataPrefix + "ple.image_token_id"; hasMetadata(md, key) {
-		id, err := readMetadata(md, key, gguf.Value.AsInt)
+		id, err := gguf.ReadMetadata(md, key, gguf.Value.AsInt)
 		if err != nil {
 			return nil, err
 		}
@@ -215,16 +215,16 @@ func loadConfig(md map[string]gguf.Value) (*Config, error) {
 		{"ple.head_offsets", &c.PLE.HeadOffsets},
 		{"ple.head_vocab_sizes", &c.PLE.HeadVocabSizes},
 	} {
-		if *field.dst, err = readMetadata(md, metadataPrefix+field.key, gguf.Value.AsUints); err != nil {
+		if *field.dst, err = gguf.ReadMetadata(md, metadataPrefix+field.key, gguf.Value.AsUints); err != nil {
 			return nil, err
 		}
 	}
-	if c.ExpertFFNSize, err = readMetadata(md, metadataPrefix+"expert_feed_forward_length", uniformExpertWidth); err != nil {
+	if c.ExpertFFNSize, err = gguf.ReadMetadata(md, metadataPrefix+"expert_feed_forward_length", uniformExpertWidth); err != nil {
 		return nil, err
 	}
 	c.SharedFFNSize = c.ExpertFFNSize
 	if key := metadataPrefix + "expert_shared_feed_forward_length"; hasMetadata(md, key) {
-		if c.SharedFFNSize, err = readMetadata(md, key, gguf.Value.AsInt); err != nil {
+		if c.SharedFFNSize, err = gguf.ReadMetadata(md, key, gguf.Value.AsInt); err != nil {
 			return nil, err
 		}
 		if c.SharedFFNSize <= 0 {
@@ -232,12 +232,12 @@ func loadConfig(md map[string]gguf.Value) (*Config, error) {
 		}
 	}
 	if hasMetadata(md, "tokenizer.ggml.tokens") {
-		tokens, err := readMetadata(md, "tokenizer.ggml.tokens", gguf.Value.AsStrings)
+		tokens, err := gguf.ReadMetadata(md, "tokenizer.ggml.tokens", gguf.Value.AsStrings)
 		if err != nil {
 			return nil, err
 		}
 		c.VocabSize = int64(len(tokens))
-	} else if c.VocabSize, err = readMetadata(md, metadataPrefix+"vocab_size", gguf.Value.AsInt); err != nil {
+	} else if c.VocabSize, err = gguf.ReadMetadata(md, metadataPrefix+"vocab_size", gguf.Value.AsInt); err != nil {
 		return nil, err
 	}
 	if c.VocabSize <= 0 {
@@ -252,19 +252,6 @@ func loadConfig(md map[string]gguf.Value) (*Config, error) {
 func hasMetadata(md map[string]gguf.Value, key string) bool {
 	_, ok := md[key]
 	return ok
-}
-
-func readMetadata[T any](md map[string]gguf.Value, key string, convert func(gguf.Value) (T, error)) (T, error) {
-	var zero T
-	v, ok := md[key]
-	if !ok {
-		return zero, fmt.Errorf("%w: missing metadata %s", gguf.ErrInvalidModel, key)
-	}
-	value, err := convert(v)
-	if err != nil {
-		return zero, fmt.Errorf("%w: %s: %v", gguf.ErrInvalidModel, key, err)
-	}
-	return value, nil
 }
 
 func uniformExpertWidth(v gguf.Value) (int64, error) {
