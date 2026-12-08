@@ -32,6 +32,7 @@ type config struct {
 	writeTokens, forceTiled, hcNormBF16        bool
 	packedHCDown, noPackedHCDown               bool
 	prefillExact, disableDenseF16, disableHCQ8 bool
+	denseTile, denseThreads                    int
 	noPairFusion                               bool
 	disableReduceCombine, moeOutF16            bool
 	graph, decodeGreedy, decodeOnce            bool
@@ -63,6 +64,8 @@ func main() {
 	flag.BoolVar(&cfg.noPackedHCDown, "no-packed-hc-down", false, "use the original HC down weights for qwen4exp HIP prefill")
 	flag.BoolVar(&cfg.prefillExact, "prefill-exact", false, "keep the tier-1 bitwise qwen4exp prefill route")
 	flag.BoolVar(&cfg.disableDenseF16, "disable-dense-f16", false, "keep the int8/rocBLAS qwen4exp dense routes instead of the wide F16 route")
+	flag.IntVar(&cfg.denseTile, "dense-tile", 0, "override the wide F16 dense channel tile (0, 128, or 256)")
+	flag.IntVar(&cfg.denseThreads, "dense-threads", 0, "override the wide F16 dense wave layout (0, 256, or 512)")
 	flag.BoolVar(&cfg.disableHCQ8, "disable-hc-q8", false, "keep the split hyper-connection up projection and read-mix instead of the fused Q8_0 route")
 	flag.BoolVar(&cfg.noPairFusion, "no-pair-fusion", false, "keep the separate qwen4exp beta/alpha projections instead of the paired launch")
 	flag.BoolVar(&cfg.disableReduceCombine, "disable-reduce-combine", false, "keep the qwen4exp routed-expert reduce, residual update, and next-mixer norm/quantize as three passes")
@@ -145,6 +148,8 @@ func run(cfg config) (runErr error) {
 		HCNormBF16: cfg.hcNormBF16, PackedHCDown: cfg.packedHCDown, DisablePackedHCDown: cfg.noPackedHCDown,
 		PrefillFastNumerics:    !cfg.prefillExact,
 		DisablePrefillDenseF16: cfg.disableDenseF16,
+		PrefillDenseTile:       cfg.denseTile,
+		PrefillDenseThreads:    cfg.denseThreads,
 		DisablePrefillHCQ8:     cfg.disableHCQ8,
 		NoPairFusion:           cfg.noPairFusion,
 

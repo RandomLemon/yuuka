@@ -619,6 +619,25 @@ __global__ void cast_f32_to_f16_kernel(__half * dst, const float * src, int64_t 
     }
 }
 
+// cast_f32_to_f16_vec_kernel converts eight values per thread with 16-byte
+// loads and stores. The cached activation cast of the wide dense route moves
+// rows*n_in elements per projection group, so the wide form is the measured
+// path; the scalar kernel stays for unaligned offsets and tails.
+__global__ void cast_f32_to_f16_vec_kernel(__half2 * dst, const float4 * src,
+                                           int64_t groups) {
+    for (int64_t i = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+         i < groups; i += static_cast<int64_t>(gridDim.x) * blockDim.x) {
+        const float4 lo = src[2 * i];
+        const float4 hi = src[2 * i + 1];
+        uint4 packed;
+        packed.x = __builtin_bit_cast(uint32_t, __floats2half2_rn(lo.x, lo.y));
+        packed.y = __builtin_bit_cast(uint32_t, __floats2half2_rn(lo.z, lo.w));
+        packed.z = __builtin_bit_cast(uint32_t, __floats2half2_rn(hi.x, hi.y));
+        packed.w = __builtin_bit_cast(uint32_t, __floats2half2_rn(hi.z, hi.w));
+        reinterpret_cast<uint4 *>(dst)[i] = packed;
+    }
+}
+
 __global__ void cast_f16_to_f32_kernel(float * dst, const __half * src, int64_t n) {
     for (int64_t i = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
          i < n; i += static_cast<int64_t>(gridDim.x) * blockDim.x) {
@@ -1046,6 +1065,17 @@ void launch_recurrent_chunk_f32(float * conv_state, float * rec_state,
 void launch_cast_f32_to_f16(void * dst, const float * src, uint64_t n,
                             hipStream_t stream) {
     if (n == 0) {
+        return;
+    }
+    const bool vectorized = n % 8 == 0 &&
+                            reinterpret_cast<uintptr_t>(dst) % 16 == 0 &&
+                            reinterpret_cast<uintptr_t>(src) % 16 == 0;
+    if (vectorized) {
+        const uint64_t groups = n / 8;
+        const int blocks = static_cast<int>((groups + kThreads - 1) / kThreads);
+        cast_f32_to_f16_vec_kernel<<<blocks, kThreads, 0, stream>>>(
+            static_cast<__half2 *>(dst), reinterpret_cast<const float4 *>(src),
+            static_cast<int64_t>(groups));
         return;
     }
     const int blocks = static_cast<int>((n + kThreads - 1) / kThreads);

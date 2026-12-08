@@ -161,10 +161,17 @@ residency, 16 raw-token greedy matches, and bitwise graph replay. The synthetic
 prefill matrix checks chunk boundaries, all-row logits, and workspace resizing.
 Run `TestRealQwen4ExpGPUPrefill` with the same GGUF for real-model chunk
 consistency, final-layer cropping, and the first sparse eviction. The wide F16
-dense route is covered by the native `hip_gemm_f16_correctness` test and the Go
-`TestGemmF16WideRoute` plan test; `TestQwen4DenseF16ShapeEligible` pins its
-measured selection table, and `TestRealQwen4ExpGPUPrefillFastNumerics` remains
-the cosine/top-10/greedy/PPL gate for the fast route. The native
+dense route is covered by the native `hip_gemm_f16_correctness` test for the
+128-channel reference tile and by the native `hip_gemm_f16_tile_invariance`
+test for the Phase 7 forms: the 256-channel tile at 256 and 512 threads, the
+F16 activation copy, and the magic Q8_0 decode must reproduce the pre-Phase-3
+128-channel FP32-activation kernel byte for byte. It covers Q8_0, BF16, and F16
+weights at K widths of 256, 320, 2048, and 4096, N widths of 256, 512, 2048,
+and 8192, exact and partial 128-row tiles, and a 512-row submission. The Go
+`TestGemmF16WideRoute` and `TestGemmF16ActRoute` plan tests pin the public paths
+and their rejections, `TestQwen4DenseF16ShapeEligible` pins the measured
+selection table, and `TestRealQwen4ExpGPUPrefillFastNumerics` remains the
+cosine/top-10/greedy/PPL gate for the fast route. The native
 `hip_hc_correctness` suite covers the Phase 3 Q8_0 hyper-connection fusions: the
 fused norm/inject/Q8_1 quantize must reproduce the split norm plus quantize's
 digits and block scales bit for bit at 64, 128, 512, and 73 rows, and the fused

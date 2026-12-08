@@ -215,6 +215,16 @@ type Options struct {
 	// the Q8_0 and BF16 projection cells listed in its shape table on gfx1151
 	// at 128 rows or more.
 	DisablePrefillDenseF16 bool
+	// PrefillDenseTile overrides the wide F16 dense channel tile for A/B
+	// measurement: 0 selects the measured default (256 channels when the output
+	// width is 256-aligned, 128 otherwise), 128 keeps the reference tile, and
+	// 256 requires a 256-aligned output width. Production sessions leave it 0.
+	PrefillDenseTile int
+	// PrefillDenseThreads overrides the wave layout of the 256-channel wide F16
+	// dense tile: 0 selects the measured default (512 threads, two channel
+	// fragments by two token waves), 512 keeps it, and 256 selects the
+	// 256-thread transpose form. Measurement only.
+	PrefillDenseThreads int
 	// DisablePrefillHCQ8 keeps the split hyper-connection up projection and
 	// read-mix on plans where the fused Q8_0 up/read-mix kernel would otherwise
 	// be selected. It exists so the two routes can be compared on identical

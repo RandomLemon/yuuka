@@ -73,15 +73,18 @@ void launch_gemm_wmma_f32out(float * out, const float * x, const void * w,
                              uint64_t n_in, uint64_t n_out, uint64_t batch,
                              uint32_t dtype, hipStream_t stream);
 
-/* Wide F16 WMMA prefill GEMM: 128 output channels and 128 tokens per CTA.
- * Accepts Q8_0, BF16, and F16 weights with FP32 activations and writes FP32.
- * The kernel decodes each weight tile to F16 in shared memory and converts the
- * activation tile in shared memory, so no separate activation cast or weight
- * copy is materialized. It returns false when the dtype or shape is outside the
- * 128-channel, 64-value-aligned tile; the caller must not launch then. */
-bool launch_gemm_f16_128(float * out, const float * x, const void * w,
-                         uint64_t n_in, uint64_t n_out, uint64_t batch,
-                         uint32_t dtype, hipStream_t stream);
+/* Wide F16 WMMA prefill GEMM over a 128-token row tile. Accepts Q8_0, BF16,
+ * and F16 weights and writes FP32. channel_tile selects 128 or 256 output
+ * channels per CTA (0 picks 256 when n_out is 256-aligned); threads selects the
+ * 256- or 512-thread wave layout (0 picks the measured 512-thread form). With
+ * flags & YUUKA_OP_FLAG_F16_ACT the activation operand is an F16 copy of
+ * batch * n_in halves; otherwise it is FP32 and the route keeps the measured
+ * 128-channel reference kernel. It returns false when the dtype or shape is
+ * outside the tile; the caller must not launch then. */
+bool launch_gemm_f16_wide(float * out, const void * x, const void * w,
+                          uint64_t n_in, uint64_t n_out, uint64_t batch,
+                          uint32_t dtype, uint32_t flags, uint32_t channel_tile,
+                          uint32_t threads, hipStream_t stream);
 
 /* Fused gate/up WMMA GEMM. Both weights have the same shape and dtype and the
  * kernel computes out = silu(W_gate * x) * (W_up * x) without writing the two

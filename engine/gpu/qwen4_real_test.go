@@ -687,6 +687,16 @@ func TestRealQwen4ExpGPUPrefillFastNumerics(t *testing.T) {
 		opts.DisableMoEPrefillF16 = os.Getenv("YUUKA_QWEN4_DISABLE_MOE_F16") == "1"
 		opts.MoEF16ReferenceRoute = os.Getenv("YUUKA_QWEN4_MOE_F16_REFERENCE") == "1"
 		opts.DisablePrefillDenseF16 = os.Getenv("YUUKA_QWEN4_DISABLE_DENSE_F16") == "1"
+		if text := os.Getenv("YUUKA_QWEN4_DENSE_TILE"); text != "" {
+			n, err := strconv.Atoi(text)
+			qwen4OK(t, err)
+			opts.PrefillDenseTile = n
+		}
+		if text := os.Getenv("YUUKA_QWEN4_DENSE_THREADS"); text != "" {
+			n, err := strconv.Atoi(text)
+			qwen4OK(t, err)
+			opts.PrefillDenseThreads = n
+		}
 		opts.DisablePrefillHCQ8 = os.Getenv("YUUKA_QWEN4_DISABLE_HC_Q8") == "1"
 		opts.DisablePrefillReduceCombine = os.Getenv("YUUKA_QWEN4_DISABLE_REDUCE_COMBINE") == "1"
 		opts.PrefillMoEOutF16 = os.Getenv("YUUKA_QWEN4_MOE_OUT_F16") == "1"

@@ -759,7 +759,11 @@ yuuka_status validate_gemm_plan_op(const yuuka_op & op) {
     const uint32_t path = op.u[1];
     const bool packed_hc = path == YUUKA_GEMM_PATH_BF16_HC_PACKED;
     const bool wide_f16 = path == YUUKA_GEMM_PATH_F16_128;
+    const bool wide_f16_act = wide_f16 && (op.flags & YUUKA_OP_FLAG_F16_ACT) != 0;
     const bool input_16bit = path == YUUKA_GEMM_PATH_BLAS || packed_hc;
+    if ((op.flags & YUUKA_OP_FLAG_F16_ACT) != 0 && !wide_f16) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "F16 activation flag requires the wide F16 path");
+    }
     if (!check_gemv_shapes(n_in, dtype)) {
         return fail(YUUKA_ERR_UNSUPPORTED,
                     "unsupported gemm dtype %u or input width %llu",
@@ -778,6 +782,19 @@ yuuka_status validate_gemm_plan_op(const yuuka_op & op) {
     if (wide_f16 && (n_in % 64 != 0 || n_out % 128 != 0 || batch < 128)) {
         return fail(YUUKA_ERR_UNSUPPORTED,
                     "wide F16 GEMM needs K%%64 and N%%128 == 0 and at least 128 rows");
+    }
+    if (wide_f16) {
+        const uint32_t channel_tile = op.u[2];
+        const uint32_t threads = op.u[3];
+        if (channel_tile != 0 && channel_tile != 128 && channel_tile != 256) {
+            return fail(YUUKA_ERR_UNSUPPORTED, "wide F16 GEMM channel tile must be 0, 128, or 256");
+        }
+        if (threads != 0 && threads != 256 && threads != 512) {
+            return fail(YUUKA_ERR_UNSUPPORTED, "wide F16 GEMM thread count must be 0, 256, or 512");
+        }
+        if (channel_tile == 256 && n_out % 256 != 0) {
+            return fail(YUUKA_ERR_UNSUPPORTED, "the 256-channel F16 tile needs N%%256 == 0");
+        }
     }
     if (packed_hc && (dtype != YUUKA_DTYPE_BF16 || n_in != 10240 || n_out != 320 ||
                       batch < 32 || batch > 4096)) {
@@ -835,7 +852,7 @@ yuuka_status validate_gemm_plan_op(const yuuka_op & op) {
     uint64_t input_bytes = 0;
     uint64_t output_bytes = 0;
     const uint64_t input_element_bytes =
-        input_16bit ? uint64_t(2)
+        (input_16bit || wide_f16_act) ? uint64_t(2)
         : path == YUUKA_GEMM_PATH_MMQ ? uint64_t(1)
                                      : uint64_t(sizeof(float));
     if (__builtin_mul_overflow(input_elements, input_element_bytes, &input_bytes) ||
@@ -3412,10 +3429,11 @@ yuuka_status launch_gemm_dispatch(yuuka_op const & op, yuuka_stream * owner) {
         return YUUKA_OK;
     }
     if (path == YUUKA_GEMM_PATH_F16_128) {
-        if (!yuuka::launch_gemm_f16_128(out, op_ptr<const float>(op, 1), w,
-                                        n_in, n_out, batch, dtype, stream)) {
+        if (!yuuka::launch_gemm_f16_wide(out, op_ptr<const void>(op, 1), w,
+                                         n_in, n_out, batch, dtype, op.flags,
+                                         op.u[2], op.u[3], stream)) {
             return fail(YUUKA_ERR_UNSUPPORTED,
-                        "wide F16 GEMM requires native gfx1151 WMMA");
+                        "wide F16 GEMM requires native gfx1151 WMMA and a supported tile");
         }
         const hipError_t err = hipGetLastError();
         if (err != hipSuccess) {

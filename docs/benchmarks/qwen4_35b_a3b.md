@@ -86,17 +86,18 @@ Commands use `$M35` and `$L` as defined in Reproduction.
 
 | Gate | Command | Result |
 | --- | --- | --- |
-| Native kernels | `ctest --test-dir build --output-on-failure` | 26/26 pass, including QSA, typed selected MoE, MMQ, F16 experts, the expert tile-invariance test, the wide F16 dense tile, LM-head, the fused reduce/combine, and plan validation |
+| Native kernels | `ctest --test-dir build --output-on-failure` | 27/27 pass, including QSA, typed selected MoE, MMQ, F16 experts, the expert and dense tile-invariance tests, the wide F16 dense tile, LM-head, the fused reduce/combine, and plan validation |
 | Go | `go build ./... && go vet ./... && go test ./... && go test -race ./... && go test -tags hip ./...` | pass |
 | Real decode | `YUUKA_TEST_LLAMA_ROOT=$L YUUKA_TEST_QWEN4_MODEL=$M35 go test -tags hip ./engine/gpu -run '^TestRealQwen4ExpGPUDecode$' -v` | 16/16 CPU-oracle greedy tokens; max logit abs 1.06e-4; logit relative RMS 1.20e-5; graph replay bitwise equal to direct decode; peak VmHWM 22.63 GiB |
 | Real prefill | `YUUKA_TEST_QWEN4_MODEL=$M35 go test -tags hip ./engine/gpu -run '^TestRealQwen4ExpGPUPrefill$' -v` | pass at 79/1055/2060 prompt tokens and chunks 1/17/128/256/512/1024/2048; greedy tokens identical |
 | Tier-1 exact | `yuuka-compare -prefill-exact` logits compared with `cmp` at 128 and 512 rows | bitwise equal; the exact route keeps the 512-output decode floor for its final row |
+| Dense tile invariance | `build/yuuka_hip_gemm_f16_tile_invariance_test` | byte-identical output across the 128- and 256-channel tiles, the 256- and 512-thread layouts, the F16 activation copy, and the magic Q8_0 decode |
 | Typed selected MoE | `build/yuuka_hip_moe_mmq_test` | bitwise equal to the generic selected route for Q4_K, Q5_K, and Q6_K at the qwen4exp decode shape |
 | Sparse QSA 8:1 | `build/yuuka_hip_qsa_sparse_f16_test` | pass; the 16:2 group at 64 rows with a 32-block budget matches the host reference |
 | Fused reduce/combine | `build/yuuka_hip_hc_test` | the fused op is byte-identical to the reduce + write-combine + norm/quant sequence at 1/7/64/129/512 rows, row offsets 0/7/512/1024, F16 expert rows, and a BF16 shared gate |
-| Fast-route numerics | `YUUKA_TEST_QWEN4_MODEL=$M35 YUUKA_TEST_QWEN4_FAST_NUMERICS=1 go test -tags hip ./engine/gpu -run '^TestRealQwen4ExpGPUPrefillFastNumerics$'` | 0.9896-0.9973 cosine; top-10 10/10, greedy equal, and PPL 0.0000% pass; the 0.999 criterion is unmet |
+| Fast-route numerics | `YUUKA_TEST_QWEN4_MODEL=$M35 YUUKA_TEST_QWEN4_FAST_NUMERICS=1 go test -tags hip ./engine/gpu -run '^TestRealQwen4ExpGPUPrefillFastNumerics$'` | 0.9891-0.9969 cosine; top-10 10/10, greedy equal, and PPL 0.0000% pass; the 0.999 criterion is unmet |
 
-The fast-route gate records 0.9896-0.9973 cosine on plans of 128 or more rows
+The fast-route gate records 0.9891-0.9969 cosine on plans of 128 or more rows
 (1.000000 at 73, below the fast row floor), a common top-10 on every cell,
 identical 64-token greedy continuations, and 0.0000% teacher-forced PPL drift at
 73 tokens. The 0.999 cosine criterion is not met, so the test exits nonzero; the
@@ -757,6 +758,158 @@ recorded a loss for a fused write-combine plus norm on a different operand set
 (22.1 ms against 8.5 + 7.7 ms at 512 rows), so it is left for a re-measurement
 rather than assumed.
 
+### Phase 7 Phase 3 wide dense tile (2026-12-08)
+
+The wide F16 dense route moved from the 128-channel by 128-token tile to a
+256-channel by 128-token tile with a 512-thread block: eight channel waves by
+two token waves, each wave holding two 16-channel fragments and four 16-token
+fragments, a 64-value K stage, 48 KiB of LDS, and direct fragment stores. The
+CTA grid runs row tiles first so a channel block's weight stage is reused while
+it is resident. Q8_0 weights use the 1024 magic decode, and the activation is a
+cached F16 copy produced by one `CAST_F16` per projection group. The
+128-channel by 128-token tile and its 512-thread form stay behind
+`PrefillDenseTile`/`PrefillDenseThreads` for the tile A/B and the invariance
+test; the 256-thread form of the 256-channel tile uses the LDS transpose
+epilogue. `Options.DisablePrefillDenseF16` keeps the previous int8/rocBLAS
+routes.
+
+**Tile A/B at 2048 rows** (event-instrumented, one run per arm; the event sums
+are not additive with the wall):
+
+| Projection | 128ch/256thr | 256ch/512thr | 256ch/256thr transpose |
+| --- | ---: | ---: | ---: |
+| `attn_qkv` 2048 -> 8192 | 68.96 | 68.04 | 82.20 |
+| `attn_gate` 2048 -> 4096 | 38.91 | 38.66 | 46.53 |
+| `ssm_out` 4096 -> 2048 | 39.83 | 40.65 | 46.51 |
+| `attn_q` 2048 -> 8192 | 23.11 | 22.85 | 27.35 |
+| `attn_output` 4096 -> 2048 | 12.78 | 12.65 | 14.18 |
+| Dense class | 287.75 | 286.86 | 321.37 |
+| Profile wall | 927.7 | 927.3 | 960.5 |
+
+The 256-channel tile is only about 1% ahead of the 128-channel tile in the
+model; the 256-thread transpose form is 12% slower and its 256 VGPRs spill
+(8-40 B of scratch). The grid runs row tiles first: the same one-fragment
+512-thread form measured `indexer.q_proj` 10.31 ms with channel-first order
+against 3.65 ms with row-first (`attn_qkv` 70.81 against 74.90), and the
+selected two-fragment layout with row-first order measures 3.32 and 68.04 ms.
+
+**Per-shape re-screen** (event-instrumented, ms; the previous routes are the
+int8 MMQ/direct and rocBLAS selections):
+
+| Projection | Rows | Previous | F16 tile | Selected |
+| --- | ---: | ---: | ---: | --- |
+| `attn_qkv` 2048 -> 8192 | 2048 | 74.88 | 67.96 | F16 |
+| `attn_gate` 2048 -> 4096 | 2048 | 40.31 | 38.81 | F16 |
+| `attn_q` 2048 -> 8192 | 2048 | 24.40 | 22.30 | F16 |
+| `ssm_out` 4096 -> 2048 | 2048 | 39.82 | 40.47 | F16 |
+| `attn_output` 4096 -> 2048 | 2048 | 12.15 | 12.60 | F16 |
+| `attn_qkv` 2048 -> 8192 | 512 | 21.88 | 19.70 | F16 |
+| `attn_gate` 2048 -> 4096 | 512 | 11.39 | 10.31 | F16 |
+| `ssm_out` 4096 -> 2048 | 512 | 11.40 | 9.83 | F16 |
+| `attn_q` 2048 -> 8192 | 512 | 7.53 | 6.53 | F16 |
+| `attn_output` 4096 -> 2048 | 512 | 3.87 | 3.27 | F16 |
+| `attn_qkv` 2048 -> 8192 | 128 | 6.87 | 5.19 | F16 |
+| `attn_gate` 2048 -> 4096 | 128 | 3.42 | 3.63 | F16 (paired with qkv) |
+| `ssm_out` 4096 -> 2048 | 128 | 3.89 | 6.51 | int8 |
+| `attn_output` 4096 -> 2048 | 128 | 1.33 | 2.19 | int8 |
+| `attn_q` 2048 -> 8192 | 128 | 2.29 | 1.73 | F16 |
+| `ple_key` 2048 -> 8192 BF16 | 128 | 1.27 | 0.78 | F16 |
+| `ple_value` 2048 -> 2048 BF16 | 128 | 0.23 | 0.28 | F16 |
+
+The 4096 -> 2048 output projections take the F16 route from 256 rows up even
+though the int8 tile is 1.2 ms faster at 2048 rows: the int8 route also runs
+its own Q8_1 quantize for each of those groups, and the combined pass cost is
+about 8.8 ms higher. At 128 rows the int8 tile wins both the GEMM and the
+group total, so those two cells keep it. The 2048 -> 4096/8192 query
+projections now take the F16 route at every fast-route row count, which is the
+change from the Phase 2 table. At 128 rows the `attn_gate` cell alone is 0.2 ms
+slower on the F16 tile, but its activation cast is shared with `attn_qkv` and
+the pair improves from 10.29 to 8.82 ms, so the group keeps it.
+
+**Model-context A/B** (`yuuka-compare`, 3 warmups and 5 repetitions, 3
+interleaved rounds per prompt for 128/512 and 2 rounds for the longer cells,
+median of medians; the same binary, the disabled arm adds
+`-disable-dense-f16`). Checkpoint `Qwen4-35B-A3B-UD-Q4_K_M` (sha256
+`e726deb2...` / `419b9385...`), gfx1151, HIP 7.16.26385, base commit `63eee17`
+plus this change, F16 KV, chunk 512 for the 128/512 cells and chunk 2048 for
+the 2048/4096/8192 cells; the sampled clock/power during the run was
+2,476 MHz / 107.5 W.
+
+| Prompt | Chunk | F16 tile ms | Previous routes ms | Delta |
+| ---: | ---: | ---: | ---: | ---: |
+| 128 | 512 | 118.2 | 120.7 | -2.5 |
+| 512 | 512 | 258.5 | 270.7 | -12.2 |
+| 2048 | 2048 | 937.2 | 962.9 | -25.6 |
+| 4096 | 2048 | 1978.6 | 1995.8 | -17.2 |
+| 8192 | 2048 | 4037.8 | 4083.4 | -45.7 |
+
+The per-prompt medians combine rounds with 5-10 ms same-arm spread at the
+2048 cell and more at 8192, so the 4096 delta is read against that spread.
+Attribution sums for the same arms: at 2048 rows the selected dense mix is
+286.8 ms of event time with the cast class at 20.0 ms and the Q8_1 quantize at
+3.7 ms, against 313.4 + 5.2 + 16.6 ms for the previous routes. At 512 rows the
+dense class is 86.3 against 96.0 ms and the cast 1.9 against 0.5 ms. The cast
+is a real cost: it converts every projection-group activation once, and the
+vectorized 16-byte form is used for aligned spans.
+
+**Rejected inside this phase**, all measured in the model context:
+
+- *The 256-thread 256-channel tile.* It needs 256 VGPRs and spills 8-40 B
+  (`attn_qkv` 82.20 vs 68.04 ms). The transpose epilogue form is kept as the
+  A/B arm rather than production.
+- *One channel fragment per wave at 512 threads.* `attn_qkv` 74.90-75.19 ms
+  against 68.04 for two channel fragments by two token waves.
+- *`StepK = 32` (`BK = 1`).* 24 KiB of LDS, but `attn_qkv` 76.22 ms; the extra
+  stage barriers outweigh the occupancy the smaller stage could allow.
+- *Four channel fragments per wave on the 128-channel tile.* 73.69 ms for
+  `attn_qkv` against 68.96 for one fragment: the extra weight reads cost more
+  than the removed activation reads save.
+- *A 256-token row tile with `StepK = 32`.* 101.68 ms; the larger accumulator
+  footprint does not fit the register budget.
+- *1024-thread blocks.* 102.18 ms for `attn_qkv`.
+- *A register prefetch one stage ahead.* Decoding inside the prefetch stalled
+  the wave on the global load (82.76 ms). Holding the raw bytes and decoding at
+  the next stage's commit removed the stall but still measured 72.49 ms, so the
+  serial stage and compute loop stays.
+- *A 128-channel tile with 512 threads.* 76.76 ms for `attn_qkv`.
+- *Transpose epilogue for the production layout.* The selected 512-thread form
+  has two token waves, so a 32-channel slab is not owned by one wave; the
+  128-channel and 256-thread forms that can use it measured equal or slower
+  than direct stores.
+- *Non-vectorized cast.* The wide cast is 1.9 ms at 512 rows and 20.0 ms at
+  2048 rows with the 16-byte form; the scalar form measured 3.3 ms on the
+  512-row class in the preceding run. The vectorized form is selected.
+
+**Acceptance against the plan.**
+
+| Gate | Target | Measured | Result |
+| --- | ---: | ---: | --- |
+| Dense wide @2048 | <= 165 ms (31.2 TFLOPS) | 182.1 ms (28.3 TFLOPS) | not met |
+| Dense wide @512 | <= 45 ms | 49.6 ms | not met |
+| Per-shape re-screen | every shape keeps or improves | table above; 4096 -> 2048 keeps int8 only at 128 rows | met |
+| `Options.DisablePrefillDenseF16` A/B | both arms recorded | attribution and wall tables above | met |
+| Dense tile invariance | bit-identical across tile widths | native `hip_gemm_f16_tile_invariance` passes | met |
+| Decode | no regression | 16/16 CPU-oracle tokens, graph replay bitwise equal | met |
+| Real prefill greedy tokens | identical | identical at 79/1055/2060 tokens and chunks 1/17/128/256/512/1024/2048 | met |
+| Fast numerics cosine | unchanged band (0.989-0.997) | 0.9891-0.9969; top-10 10/10, greedy equal, PPL 0.0000% | met; 0.999 still recorded unmet |
+
+Verification on this tree: `ctest` 27/27, including the new
+`hip_gemm_f16_tile_invariance`; `go build`, `go vet`, `go test`, `go test
+-race`, and `go test -tags hip` pass; the real decode and prefill gates pass
+with identical greedy tokens; the tier-1 `-prefill-exact` logits are bitwise
+equal across runs at 128 and 512 rows; `TestRealQwen4ExpGPUPrefillFastNumerics`
+keeps its top-10, greedy, and PPL criteria and exits nonzero only on the
+recorded 0.999 cosine criterion.
+
+The two throughput gates are not met: the selected mix is 10.4% above the
+plan's dense target at 2048 rows and the 512-row class is 10.2% above its
+target. The tile does lower the dense class and the wall, but the 256-channel
+form is limited by one workgroup per CU (48 KiB LDS) and the serial
+stage/compute loop; the measured gain over the 128-channel tile is about 1%,
+not the 16% the target assumed. The remaining levers are the producer-side F16
+writes (the cast costs 20 ms at 2048 rows) and a larger channel tile with a
+different accumulator layout; neither is part of this phase.
+
 ### Phase 2 wide F16 dense route and paired beta/alpha (2026-12-07)
 
 The fast route adds two prefill-only gfx1151 selections:
@@ -1377,9 +1530,12 @@ diagnosis.
 - **Fast prefill is the default** for `qwen4exp` plans of at least 128 rows;
   submissions cover up to 2048 rows. Shorter chunks and every plan under
   `--prefill-exact` keep the tier-1 arithmetic. The fast route uses the wide
-  F16 WMMA dense GEMM for the measured Q8_0/BF16 projection classes
-  (`Options.DisablePrefillDenseF16` keeps the previous dense routes for A/B),
-  the paired Q8_0 beta/alpha projection, int8 MMQ for the remaining Q8_0 dense
+  F16 WMMA dense GEMM for the measured Q8_0/BF16 projection classes (the
+  256-channel by 128-token tile with a cached F16 activation;
+  `Options.DisablePrefillDenseF16` keeps the previous dense routes for A/B and
+  `Options.PrefillDenseTile`/`PrefillDenseThreads` select the reference and A/B
+  tiles), the paired Q8_0 beta/alpha projection, int8 MMQ for the remaining
+  Q8_0 dense
   weights, the F16 WMMA route for Q4_K/Q5_K/Q6_K/Q8_0 routed experts
   (`Options.DisableMoEPrefillF16` keeps int8 for A/B), int8 MMQ for IQ4_XS
   experts, the tiled FP32 router for every 64-row-and-larger submission

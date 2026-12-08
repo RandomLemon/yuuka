@@ -47,7 +47,7 @@ type Device struct {
 }
 
 // RequiredABI is the shared-library ABI this package was compiled against.
-const RequiredABI = 28
+const RequiredABI = 29
 
 // Open opens a HIP device by index after checking the library ABI version.
 func Open(index int) (*Device, error) {
@@ -1051,9 +1051,10 @@ const (
 	// activation and scale buffers, so it is only appended with AddGemmMmqAt.
 	GemmMMQ GemmPath = 3
 	// GemmF16 is the prefill-only wide WMMA route: Q8_0, BF16, or F16 weights
-	// decoded to F16 in shared memory, FP32 activations, a 128-channel by
-	// 128-token tile, and FP32 output. It is gfx1151-only and needs at least
-	// 128 rows with K%64 and N%128 == 0.
+	// decoded to F16 in shared memory, FP32 activations, a 128- or 256-channel
+	// by 128-token tile, and FP32 output. It is gfx1151-only and needs at least
+	// 128 rows with K%64 and N%128 == 0. AddGemmF16ActAt is the fused form that
+	// reads an F16 activation copy.
 	GemmF16 GemmPath = 5
 
 	// gemmPathBLAS is the rocBLAS route. It is not part of the public path
@@ -1103,6 +1104,65 @@ func (p *Plan) AddGemmPathAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, out
 	op.n[2] = C.uint64_t(batch)
 	op.u[0] = C.uint32_t(dtype)
 	op.u[1] = C.uint32_t(path)
+	return p.add(op)
+}
+
+// AddGemmF16ActAt appends the wide F16 WMMA GEMM reading an F16 activation
+// copy. x16 holds batch*nIn halves. channelTile and threads override the
+// measured tile for A/B measurement: zero selects the production default
+// (256 channels, 512 threads), 128 keeps the 128-channel reference tile, and
+// threads 256 selects the 256-thread transpose form. The F16 activation must be
+// the round-to-nearest image of the FP32 input, which AddCastF16At produces, so
+// the route is bit-identical to GemmF16.
+func (p *Plan) AddGemmF16ActAt(w *Buffer, wOff uint64, x16 *Buffer, x16Off uint64,
+	out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType,
+	channelTile, threads uint32) error {
+	if nIn <= 0 || nOut <= 0 || batch <= 0 {
+		return errors.New("hip: GEMM dimensions must be positive")
+	}
+	switch dtype {
+	case tensor.Q8_0, tensor.BF16, tensor.F16:
+	default:
+		return fmt.Errorf("hip: wide F16 GEMM does not decode dtype %s", dtype)
+	}
+	if nIn%64 != 0 || nOut%128 != 0 || batch < 128 {
+		return fmt.Errorf("hip: wide F16 GEMM needs K%%64 and N%%128 == 0 and 128 rows, got %d->%d at %d rows",
+			nIn, nOut, batch)
+	}
+	switch channelTile {
+	case 0, 128, 256:
+	default:
+		return fmt.Errorf("hip: wide F16 GEMM channel tile must be 0, 128, or 256, got %d", channelTile)
+	}
+	switch threads {
+	case 0, 256, 512:
+	default:
+		return fmt.Errorf("hip: wide F16 GEMM thread count must be 0, 256, or 512, got %d", threads)
+	}
+	if channelTile == 256 && nOut%256 != 0 {
+		return fmt.Errorf("hip: the 256-channel F16 tile needs N%%256 == 0, got %d", nOut)
+	}
+	if err := p.check(w, x16, out); err != nil {
+		return err
+	}
+	if x16.bytes < uint64(x16Off)+uint64(batch*nIn)*2 {
+		return errors.New("hip: wide F16 GEMM activation buffer is too small")
+	}
+	op := C.yuuka_op{code: C.YUUKA_OP_GEMM}
+	op.flags = C.YUUKA_OP_FLAG_F16_ACT
+	op.off[0] = C.uint64_t(wOff)
+	op.off[1] = C.uint64_t(x16Off)
+	op.off[2] = C.uint64_t(outOff)
+	op.buf[0] = w.ptr
+	op.buf[1] = x16.ptr
+	op.buf[2] = out.ptr
+	op.n[0] = C.uint64_t(nIn)
+	op.n[1] = C.uint64_t(nOut)
+	op.n[2] = C.uint64_t(batch)
+	op.u[0] = C.uint32_t(dtype)
+	op.u[1] = C.uint32_t(GemmF16)
+	op.u[2] = C.uint32_t(channelTile)
+	op.u[3] = C.uint32_t(threads)
 	return p.add(op)
 }
 

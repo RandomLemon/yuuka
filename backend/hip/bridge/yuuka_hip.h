@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define YUUKA_HIP_ABI_VERSION 28
+#define YUUKA_HIP_ABI_VERSION 29
 
 /* Output activation for gated RMSNorm and recurrent operators. */
 #define YUUKA_GATE_SILU 0u
@@ -227,6 +227,10 @@ typedef enum yuuka_op_code {
 /* MOE_DOWN_F16 writes its [rows*used, hidden] output as F16 instead of FP32.
  * The F16 rows are the round-to-nearest image of the FP32 rows. */
 #define YUUKA_OP_FLAG_MOE_OUT_F16 0x4000u
+/* GEMM path F16_128 reads buf1 as a pre-converted F16 activation copy of
+ * n[2] * n[0] halves instead of FP32. The cast is bit-identical to the
+ * kernel's in-tile FP32 conversion, so the route does not change the result. */
+#define YUUKA_OP_FLAG_F16_ACT 0x8000u
 
 /* Pre-built MoE work-tile descriptor and deterministic 16-byte-aligned table
  * layout produced by MOE_ROUTE (when buf[8] is non-null) and consumed by
@@ -318,9 +322,14 @@ static inline int yuuka_moe_tiles_compute_layout(uint64_t rows, uint64_t experts
 #define YUUKA_GEMM_PATH_WMMA 2u
 #define YUUKA_GEMM_PATH_MMQ 3u
 #define YUUKA_GEMM_PATH_BF16_HC_PACKED 4u
-/* F16_128 is the prefill-only wide WMMA route: FP32 activations, Q8_0/BF16/F16
- * weights decoded to F16 in shared memory, 128 output channels and 128 tokens
- * per CTA, and FP32 output. It takes the same buffer slots as WMMA. */
+/* F16_128 is the prefill-only wide WMMA route: Q8_0/BF16/F16 weights decoded to
+ * F16 in shared memory, 128 or 256 output channels and 128 tokens per CTA, and
+ * FP32 output. It takes the same buffer slots as WMMA. u[2] overrides the
+ * channel tile (0 picks 256 when n_out is 256-aligned, 128 keeps the reference
+ * tile); u[3] overrides the wave layout (0 selects the measured 512-thread
+ * form, 256 the 256-thread transpose form, and 512 the 512-thread form
+ * explicitly). With YUUKA_OP_FLAG_F16_ACT the activation operand buf1 is the
+ * F16 copy of n[2] * n[0] halves instead of FP32. */
 #define YUUKA_GEMM_PATH_F16_128 5u
 
 #define YUUKA_MOE_GATE_UP_MMQ_SPLIT 0u

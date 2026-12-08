@@ -94,13 +94,13 @@ func (m *Qwen4Model) selectQwen4PrefillPath(dtype tensor.DType, rows, nIn, nOut 
 }
 
 // qwen4DenseF16ShapeEligible is the measured shape table of the wide F16 dense
-// route: it wins when one 128-token CTA stage amortizes the weight decode over
-// twice the rows, and it loses on narrow outputs (few CTAs), on the
-// 2048->4096/8192 projections at the full 512-row chunk, and on the
-// 4096->2048 output projections at 1024 rows and above, where the direct int8
-// tile amortizes better. The table is the 2026-12-07 screening recorded in
-// docs/benchmarks/qwen4_35b_a3b.md; other shapes keep the int8 MMQ or rocBLAS
-// route.
+// route. The 256-channel tile with a cached F16 activation is the measured
+// winner on the wide Q8_0 projection classes and on the BF16 PLE/indexer
+// projections; the table is re-screened at 128, 512, and 2048 rows in
+// docs/benchmarks/qwen4_35b_a3b.md. Narrow outputs keep the int8 MMQ, rocBLAS,
+// or 128-channel F16 reference route. The 4096 -> 2048 cells are selected from
+// 256 rows up on the projection group's total, because the int8 route needs its
+// own Q8_1 quantize pass even where its GEMM is slightly faster.
 func qwen4DenseF16ShapeEligible(dtype tensor.DType, rows, nIn, nOut int64) bool {
 	if rows < 128 || nIn%64 != 0 || nOut%128 != 0 || nOut <= 256 {
 		return false
@@ -114,15 +114,16 @@ func qwen4DenseF16ShapeEligible(dtype tensor.DType, rows, nIn, nOut int64) bool 
 		case nIn == 256 && nOut >= 4096:
 			// The hyper-connection up projection (256 -> 8192).
 			return true
-		case nIn == 4096 && nOut >= 2048 && rows >= 256 && rows <= 512:
-			// The SSM output and attention output projections (4096 -> 2048)
-			// at short chunks. At 1024 rows and above the 64-token int8 direct
-			// tile is faster: 41.8 vs 62.6 ms for ssm_out and 11.9 vs 17.0 ms
-			// for attn_output at 2048 rows (2026-12-07 A/B).
-			return true
-		case nIn == 2048 && nOut >= 4096 && rows < 256:
-			// The GDN/attention query projections (2048 -> 4096/8192) at
-			// short chunks.
+		case nIn == 4096 && nOut >= 2048:
+			// The SSM output and attention output projections (4096 -> 2048).
+			// At 128 rows the int8 direct tile is clearly faster (3.9 vs
+			// 6.5 ms for ssm_out). From 256 rows up the F16 tile wins on the
+			// projection group's total: the int8 route also needs its own Q8_1
+			// quantize pass, which costs more than the 1.2 ms the GEMM saves at
+			// 2048 rows (2026-12-08).
+			return rows >= 256
+		case nIn == 2048 && nOut >= 4096:
+			// The GDN and attention query projections (2048 -> 4096/8192).
 			return true
 		default:
 			return false
@@ -132,15 +133,33 @@ func qwen4DenseF16ShapeEligible(dtype tensor.DType, rows, nIn, nOut int64) bool 
 	}
 }
 
+// qwen4DenseF16Available reports whether this model may select the wide F16
+// dense route at all: gfx1151, the fast prefill route, and the explicit opt-out.
+func (m *Qwen4Model) qwen4DenseF16Available() bool {
+	if m.device == nil || m.opts.DisablePrefillDenseF16 || !m.opts.PrefillFastNumerics {
+		return false
+	}
+	arch, _, _ := strings.Cut(m.DeviceArchitecture(), ":")
+	return arch == "gfx1151"
+}
+
+// qwen4DenseChannelTile returns the wide F16 dense channel tile override. The
+// zero default lets the kernel pick 256 channels when the output width is
+// 256-aligned and the 128-channel reference tile otherwise.
+func (m *Qwen4Model) qwen4DenseChannelTile() uint32 {
+	return uint32(m.opts.PrefillDenseTile)
+}
+
+// qwen4DenseThreads returns the wide F16 dense wave-layout override.
+func (m *Qwen4Model) qwen4DenseThreads() uint32 {
+	return uint32(m.opts.PrefillDenseThreads)
+}
+
 // qwen4DenseF16Eligible reports whether a dense projection takes the wide F16
 // WMMA route. A model without an open device (the plan-selection unit tests)
 // never selects it.
 func (m *Qwen4Model) qwen4DenseF16Eligible(dtype tensor.DType, rows, nIn, nOut int64) bool {
-	if m.opts.DisablePrefillDenseF16 || !m.fastPrefill(rows) || m.device == nil {
-		return false
-	}
-	arch, _, _ := strings.Cut(m.DeviceArchitecture(), ":")
-	if arch != "gfx1151" {
+	if !m.qwen4DenseF16Available() || !m.fastPrefill(rows) {
 		return false
 	}
 	return qwen4DenseF16ShapeEligible(dtype, rows, nIn, nOut)
@@ -160,6 +179,11 @@ func (m *Qwen4Model) addQwen4ProjectionsQ8(p *hip.Plan, x *hip.Buffer, off uint6
 	qs, ds *hip.Buffer, ready bool, projections ...qwen4Projection) error {
 	pf := &m.prefill
 	var castDType tensor.DType
+	// The F16 cast is shared by every wide dense projection of this group. It
+	// stays valid until another operation overwrites the scratch buffer, which
+	// in this loop is only the rocBLAS BF16/F16 cast. Keying it on the group's
+	// (x, off, rows, nIn) is enough because the whole group reads one span.
+	f16Ready := false
 	for _, proj := range projections {
 		if rows == 1 {
 			if err := m.addDecodeMatvecAt(p, proj.name, x, off, proj.out, 0, nIn, proj.width); err != nil {
@@ -185,7 +209,18 @@ func (m *Qwen4Model) addQwen4ProjectionsQ8(p *hip.Plan, x *hip.Buffer, off uint6
 			}
 			err = p.AddGemmMmqAt(w.buf, 0, qs, ds, proj.out, 0, nIn, nOut, rows, w.dtype)
 		case hip.PrefillF16:
-			err = p.AddGemmPathAt(w.buf, 0, x, off, proj.out, 0, nIn, nOut, rows, w.dtype, hip.GemmF16)
+			if !f16Ready {
+				if pf.xF16 == nil {
+					return fmt.Errorf("gpu: qwen4exp prefill projection %q: the wide F16 route needs the F16 scratch", proj.name)
+				}
+				if err := p.AddCastF16At(x, off, pf.xF16, 0, rows*nIn); err != nil {
+					return fmt.Errorf("gpu: qwen4exp prefill cast for %q: %w", proj.name, err)
+				}
+				f16Ready = true
+				castDType = 0
+			}
+			err = p.AddGemmF16ActAt(w.buf, 0, pf.xF16, 0, proj.out, 0, nIn, nOut, rows, w.dtype,
+				m.qwen4DenseChannelTile(), m.qwen4DenseThreads())
 		case hip.PrefillBLAS:
 			if castDType != w.dtype {
 				if w.dtype == tensor.BF16 {
@@ -197,6 +232,7 @@ func (m *Qwen4Model) addQwen4ProjectionsQ8(p *hip.Plan, x *hip.Buffer, off uint6
 					return fmt.Errorf("gpu: qwen4exp prefill cast for %q: %w", proj.name, err)
 				}
 				castDType = w.dtype
+				f16Ready = false
 			}
 			if w.dtype == tensor.BF16 {
 				err = p.AddGemmBF16At(w.buf, 0, pf.xF16, pf.yF16, proj.out, 0, nIn, nOut, rows)

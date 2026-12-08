@@ -289,6 +289,11 @@ Event -> Go completion -> sampling/streaming
   mixer's norm, Q8_1 quantization, and injection into one pass over the expert
   rows. It reuses `YUUKA_OP_FLAG_MOE_OUT_F16` for F16 expert rows and carries
   the norm-operand selection in `u[1]`.
+- ABI 29 adds `YUUKA_OP_FLAG_F16_ACT` to the wide F16 dense GEMM path: buf1 is
+  a pre-converted F16 activation copy, and `u[2]`/`u[3]` select the 128- or
+  256-channel tile and the 256- or 512-thread wave layout. The F16 copy is the
+  round-to-nearest image of the FP32 activations, so the route stays
+  bit-identical to the FP32-activation form.
 - ABI 25 adds the Qwen4 Q8_0 `HC_NORM_QUANT_Q8` and `HC_UP_READ_MIX_Q8` prefill
   hyper-connection ops. The chunk-policy and QSA
   work above it is plan-level selection and reuses existing opcodes.

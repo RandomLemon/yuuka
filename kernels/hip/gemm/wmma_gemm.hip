@@ -27,6 +27,54 @@ __device__ __forceinline__ void write_q4k_word(uint32_t word, bool high_nibble,
     }
 }
 
+// q8_0_magic_halves converts four signed Q8_0 code bytes to two half2 values
+// with the 1024 magic construction. Flipping each code's sign bit carries
+// q + 128 as an unsigned byte; the 1024 magic makes that byte the mantissa of
+// a 1024 + code F16, and subtracting 1152 takes it back to the signed code.
+// The packed FMA then rounds d * q once, which is the same round-to-nearest
+// image the scalar d * float(q) conversion produces.
+#if defined(__gfx1151__)
+__device__ __forceinline__ void q8_0_magic_halves(uint32_t codes, __half2 magic,
+                                                  __half2 scale,
+                                                  __half2 &low, __half2 &high) {
+    codes ^= 0x80808080u;
+    constexpr uint32_t kHalfMagic = 0x64646464u;  // 0x64 is the F16 1024 high byte.
+    const uint32_t p0 = __builtin_amdgcn_perm(codes, kHalfMagic, 0x01050004u);
+    const uint32_t p1 = __builtin_amdgcn_perm(codes, kHalfMagic, 0x03070206u);
+    const __half2 zero = __float2half2_rn(0.0f);
+    low = __hfma2(__hadd2(__builtin_bit_cast(__half2, p0), magic), scale, zero);
+    high = __hfma2(__hadd2(__builtin_bit_cast(__half2, p1), magic), scale, zero);
+}
+
+// decode_q8_0_magic_span writes valid consecutive Q8_0 values starting at k.
+// valid is a multiple of four and the span lies inside one 32-value block, so
+// each four-code group shares the block scale. The arithmetic is the packed
+// form of decode_span<Q8_0>: the same F16 scale and the same single rounding.
+template <int Span>
+__device__ __forceinline__ void decode_q8_0_magic_span(const uint8_t * row,
+                                                       int64_t k, int valid,
+                                                       __half * out) {
+    const uint8_t * blk = row + (k / 32) * 34;
+    const int lane0 = static_cast<int>(k & 31);
+    const __half2 scale = __half2half2(*reinterpret_cast<const __half *>(blk));
+    const __half2 magic = __float2half2_rn(-1152.0f);
+    int j = 0;
+    for (; j + 4 <= valid; j += 4) {
+        const uint32_t codes = load_u32_pair(blk + 2 + lane0 + j);
+        __half2 low, high;
+        q8_0_magic_halves(codes, magic, scale, low, high);
+        *reinterpret_cast<__half2 *>(out + j) = low;
+        *reinterpret_cast<__half2 *>(out + j + 2) = high;
+    }
+    // A span shorter than four values does not occur for the packed Q8_0 rows
+    // the route serves; keep the scalar decoder as the explicit fallback.
+    for (; j < valid; ++j) {
+        const int8_t q = static_cast<int8_t>(blk[2 + lane0 + j]);
+        out[j] = __float2half(__half2float(scale.x) * static_cast<float>(q));
+    }
+}
+#endif
+
 // write_q5k_word decodes four Q5_K values from one packed ql word and the four
 // matching qh bytes. Bit sub of each qh byte carries the fifth value bit.
 __device__ __forceinline__ void write_q5k_word(uint32_t ql, uint32_t qh,
@@ -642,11 +690,11 @@ __device__ __forceinline__ DirectOperand direct_operand(const uint4 * tile,
     return __builtin_bit_cast(DirectOperand, words);
 }
 
-template <int TileM, int StepK>
+template <int TileM, int StepK, int Threads = kThreads>
 __device__ __forceinline__ void stage_direct_fp16_inputs(
     uint4 * tile, const float * x, int64_t m0, int64_t k0, int64_t rows, int64_t n_in) {
     constexpr int kSpans = StepK / 8;
-    for (int idx = threadIdx.x; idx < TileM * kSpans; idx += kThreads) {
+    for (int idx = threadIdx.x; idx < TileM * kSpans; idx += Threads) {
         const int r = idx / kSpans;
         const int k8 = idx % kSpans;
         uint4 packed{};
@@ -667,14 +715,33 @@ __device__ __forceinline__ void stage_direct_fp16_inputs(
     }
 }
 
-template <uint32_t DType, int TileN, int StepK, bool Fused>
+// stage_direct_f16_inputs stages an already converted F16 activation tile. The
+// cast pass and the in-kernel FP32 conversion both round through
+// __float2half, so the staged halves are the same bits.
+template <int TileM, int StepK, int Threads = kThreads>
+__device__ __forceinline__ void stage_direct_f16_inputs(
+    uint4 * tile, const __half * x, int64_t m0, int64_t k0, int64_t rows, int64_t n_in) {
+    constexpr int kSpans = StepK / 8;
+    for (int idx = threadIdx.x; idx < TileM * kSpans; idx += Threads) {
+        const int r = idx / kSpans;
+        const int k8 = idx % kSpans;
+        uint4 packed{};
+        if (m0 + r < rows) {
+            packed = *reinterpret_cast<const uint4 *>(x + (m0 + r) * n_in + k0 + 8 * k8);
+        }
+        tile[direct_half8_offset<TileM>(r, k8)] = packed;
+    }
+}
+
+template <uint32_t DType, int TileN, int StepK, bool Fused, int Threads = kThreads,
+          bool MagicQ8 = false>
 __device__ __forceinline__ void stage_direct_fp16_weights(
     uint4 * gate_tile, uint4 * up_tile, const uint8_t * gate, const uint8_t * up,
     int64_t n0, int64_t k0, uint64_t row_bytes) {
     constexpr int kSpanSize = DType == YUUKA_DTYPE_Q6_K ? 16 : 32;
     constexpr int kSpans = StepK / kSpanSize;
     constexpr int kGateSpans = TileN * kSpans;
-    for (int idx = threadIdx.x; idx < (Fused ? 2 : 1) * kGateSpans; idx += kThreads) {
+    for (int idx = threadIdx.x; idx < (Fused ? 2 : 1) * kGateSpans; idx += Threads) {
         const bool second = Fused && idx >= kGateSpans;
         const int span = idx % kGateSpans;
         const int col = span / kSpans;
@@ -683,7 +750,9 @@ __device__ __forceinline__ void stage_direct_fp16_weights(
         uint4 * dst = second ? up_tile : gate_tile;
         const uint8_t * row = (second ? up : gate) + (n0 + col) * row_bytes;
         alignas(16) __half values[kSpanSize];
-        if constexpr (DType == YUUKA_DTYPE_Q6_K) {
+        if constexpr (DType == YUUKA_DTYPE_Q8_0 && MagicQ8) {
+            decode_q8_0_magic_span<kSpanSize>(row, k, kSpanSize, values);
+        } else if constexpr (DType == YUUKA_DTYPE_Q6_K) {
             decode_q6k_span<kSpanSize>(row + (k / 256) * 210, static_cast<int>(k % 256), values);
         } else {
             decode_span<DType, kSpanSize>(row, k, kSpanSize, values);
@@ -824,6 +893,229 @@ __global__ void gemm_wmma_direct_kernel(
 #endif
 }
 
+// gemm_wmma_wide_kernel computes a 128-token by TileN-channel output tile with
+// a StepK-wide K stage. Each wave owns ChanFrags 16-channel fragments and
+// kTokenFrags 16-token fragments, so a decoded weight fragment is reused across
+// every token fragment the wave owns. The 256-channel form gives every wave
+// 32 channels and half the row tile; the 128-channel reference form keeps all
+// eight token fragments in one wave. Activations may already be F16 (ActF16),
+// in which case the CTA copies them instead of converting FP32.
+//
+// The transpose epilogue stages 32-channel by 128-token slabs through LDS
+// (stride 48 floats) and writes each 32-channel row as one 128-byte global
+// line; it requires a 256-channel tile with one token wave.
+template <uint32_t DType, int TileN, int ChanFrags, int Threads, int StepK,
+          bool ActF16, bool Transpose, int TileM = 128>
+__global__ __launch_bounds__(Threads) void gemm_wmma_wide_kernel(
+    float * out, const void * x, const uint8_t * w, int64_t n_in, int64_t n_out,
+    int64_t rows, uint64_t row_bytes) {
+#if defined(__gfx1151__)
+    constexpr int kTileM = TileM;
+    constexpr int kWaves = Threads / 32;
+    constexpr int kChannelWaves = TileN / (16 * ChanFrags);
+    constexpr int kTokenWaves = kWaves / kChannelWaves;
+    constexpr int kTokenFrags = kTileM / (16 * kTokenWaves);
+    static_assert(kChannelWaves * kTokenWaves == kWaves, "wave layout must cover the tile");
+    constexpr int kWeightVectors = TileN * StepK / 8;
+    constexpr int kInputVectors = kTileM * StepK / 8;
+    constexpr int kStageBytes = (kWeightVectors + kInputVectors) * 16;
+
+    const int wave = threadIdx.x / 32;
+    const int lane = threadIdx.x % 32;
+    const int m_wave = (wave / kChannelWaves) * 16 * kTokenFrags;
+    const int n_wave = (wave % kChannelWaves) * 16 * ChanFrags;
+    // Row tiles run first in launch order, so every channel block's weight
+    // stage is reused across the whole row sweep while it is still resident.
+    const int64_t m0 = static_cast<int64_t>(blockIdx.x) * kTileM;
+    const int64_t n0 = static_cast<int64_t>(blockIdx.y) * TileN;
+
+    __shared__ __align__(16) unsigned char storage[kStageBytes];
+    uint4 * weights = reinterpret_cast<uint4 *>(storage);
+    uint4 * inputs = weights + kWeightVectors;
+
+    DirectAccum accum[kTokenFrags][ChanFrags]{};
+    for (int64_t k = 0; k < n_in; k += StepK) {
+        if constexpr (ActF16) {
+            stage_direct_f16_inputs<kTileM, StepK, Threads>(
+                inputs, static_cast<const __half *>(x), m0, k, rows, n_in);
+        } else {
+            stage_direct_fp16_inputs<kTileM, StepK, Threads>(
+                inputs, static_cast<const float *>(x), m0, k, rows, n_in);
+        }
+        stage_direct_fp16_weights<DType, TileN, StepK, false, Threads, true>(
+            weights, nullptr, w, nullptr, n0, k, row_bytes);
+        __syncthreads();
+        #pragma unroll
+        for (int k16 = 0; k16 < StepK / 16; ++k16) {
+            DirectOperand b[ChanFrags];
+            #pragma unroll
+            for (int f = 0; f < ChanFrags; ++f) {
+                b[f] = direct_operand<TileN>(
+                    weights, n_wave + f * 16 + (lane & 15), k16, lane >> 4);
+            }
+            #pragma unroll
+            for (int t = 0; t < kTokenFrags; ++t) {
+                const auto a = direct_operand<kTileM>(
+                    inputs, m_wave + t * 16 + (lane & 15), k16, lane >> 4);
+                #pragma unroll
+                for (int f = 0; f < ChanFrags; ++f) {
+                    accum[t][f] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(
+                        a, b[f], accum[t][f]);
+                }
+            }
+        }
+        __syncthreads();
+    }
+
+    if constexpr (!Transpose) {
+        const int64_t gn = n0 + n_wave + (lane & 15);
+        #pragma unroll
+        for (int t = 0; t < kTokenFrags; ++t) {
+            #pragma unroll
+            for (int e = 0; e < 8; ++e) {
+                const int64_t gm = m0 + m_wave + t * 16 + 2 * e + (lane >> 4);
+                if (gm < rows) {
+                    #pragma unroll
+                    for (int f = 0; f < ChanFrags; ++f) {
+                        out[gm * n_out + gn + f * 16] = accum[t][f][e];
+                    }
+                }
+            }
+        }
+    } else {
+        static_assert(kTokenWaves == 1, "the transpose epilogue owns the whole row tile");
+        constexpr int kSlabChannels = 32;
+        constexpr int kWavesPerSlab = kSlabChannels / (16 * ChanFrags);
+        constexpr int kSlabStride = 48;
+        constexpr int kSlabFloats = kTileM * kSlabStride;
+        constexpr int kSlabsPerPass =
+            (2 * kSlabFloats * sizeof(float) <= kStageBytes) ? 2 : 1;
+        constexpr int kSlabBytes = kSlabsPerPass * kSlabFloats * sizeof(float);
+        constexpr int kSlabGroups = kChannelWaves / kWavesPerSlab;
+        constexpr int kPasses = kSlabGroups / kSlabsPerPass;
+        static_assert(kSlabGroups % kSlabsPerPass == 0, "slabs must fill whole passes");
+        static_assert(kSlabBytes <= kStageBytes, "the epilogue slabs reuse the stage LDS");
+        float * slab = reinterpret_cast<float *>(storage);
+        const int group = wave / kWavesPerSlab;
+        for (int pass = 0; pass < kPasses; ++pass) {
+            if (group / kSlabsPerPass == pass) {
+                const int local = group % kSlabsPerPass;
+                const int channel = (wave % kWavesPerSlab) * 16 * ChanFrags + (lane & 15);
+                float * dst = slab + local * kSlabFloats;
+                #pragma unroll
+                for (int t = 0; t < kTokenFrags; ++t) {
+                    #pragma unroll
+                    for (int e = 0; e < 8; ++e) {
+                        const int row = t * 16 + 2 * e + (lane >> 4);
+                        #pragma unroll
+                        for (int f = 0; f < ChanFrags; ++f) {
+                            dst[row * kSlabStride + channel + f * 16] = accum[t][f][e];
+                        }
+                    }
+                }
+            }
+            __syncthreads();
+            constexpr int kStoresPerPass = kSlabsPerPass * kTileM * (kSlabChannels / 4);
+            for (int idx = threadIdx.x; idx < kStoresPerPass; idx += Threads) {
+                const int local = idx / (kTileM * 8);
+                const int rem = idx % (kTileM * 8);
+                const int token = rem / 8;
+                const int quad = rem % 8;
+                const int64_t gm = m0 + token;
+                if (gm < rows) {
+                    const uint4 value = *reinterpret_cast<const uint4 *>(
+                        slab + local * kSlabFloats + token * kSlabStride + quad * 4);
+                    const int64_t gn = n0 + (pass * kSlabsPerPass + local) * kSlabChannels +
+                                       quad * 4;
+                    *reinterpret_cast<uint4 *>(out + gm * n_out + gn) = value;
+                }
+            }
+            __syncthreads();
+        }
+    }
+#else
+    (void)out;
+    (void)x;
+    (void)w;
+    (void)n_in;
+    (void)n_out;
+    (void)rows;
+    (void)row_bytes;
+#endif
+}
+
+template <uint32_t DType, int TileN, int ChanFrags, int Threads, int StepK,
+          bool ActF16, bool Transpose, int TileM = 128>
+void launch_wmma_wide_tile(float * out, const void * x, const uint8_t * w,
+                           int64_t n_in, int64_t n_out, int64_t rows,
+                           uint64_t row_bytes, hipStream_t stream) {
+    const dim3 grid(static_cast<unsigned>((rows + TileM - 1) / TileM),
+                    static_cast<unsigned>(n_out / TileN));
+    gemm_wmma_wide_kernel<DType, TileN, ChanFrags, Threads, StepK, ActF16, Transpose, TileM>
+        <<<grid, Threads, 0, stream>>>(out, x, w, n_in, n_out, rows, row_bytes);
+}
+
+// launch_wmma_wide selects the measured wide dense form. The 256-channel tile
+// keeps two channel fragments and two token waves per 512-thread block, so one
+// decoded weight stage serves all 128 tokens and each activation fragment feeds
+// two WMMA chains. The 128-channel reference form and its 512-thread layout
+// serve the tile-width invariance test and the A/B measurement.
+template <uint32_t DType, bool ActF16>
+bool launch_wmma_wide(float * out, const void * x, const uint8_t * w, int64_t n_in,
+                      int64_t n_out, int64_t rows, uint64_t row_bytes,
+                      uint32_t channel_tile, uint32_t threads, hipStream_t stream) {
+    if (rows < 128 || n_in <= 0 || n_in % 64 != 0 || n_out <= 0 || n_out % 128 != 0 ||
+        reinterpret_cast<uintptr_t>(w) % 2 != 0) {
+        return false;
+    }
+    constexpr size_t kInputAlign = ActF16 ? 2 : alignof(float4);
+    if (reinterpret_cast<uintptr_t>(x) % kInputAlign != 0) {
+        return false;
+    }
+    const bool wide256 = n_out % 256 == 0;
+    const bool tile256 = channel_tile == 256 || (channel_tile == 0 && wide256);
+    if (channel_tile != 0 && channel_tile != 128 && channel_tile != 256) {
+        return false;
+    }
+    if (tile256) {
+        if (!wide256) {
+            return false;
+        }
+        if constexpr (ActF16) {
+            if (threads == 0 || threads == 512) {
+                launch_wmma_wide_tile<DType, 256, 2, 512, 64, ActF16, false>(
+                    out, x, w, n_in, n_out, rows, row_bytes, stream);
+                return true;
+            }
+            if (threads == 256) {
+                // The 256-thread form keeps all eight token fragments in one
+                // wave and writes through the LDS transpose epilogue. It is the
+                // A/B arm for the 512-thread direct-store form.
+                launch_wmma_wide_tile<DType, 256, 2, 256, 64, ActF16, true>(
+                    out, x, w, n_in, n_out, rows, row_bytes, stream);
+                return true;
+            }
+        }
+        return false;
+    }
+    if constexpr (ActF16) {
+        if (threads == 512) {
+            launch_wmma_wide_tile<DType, 128, 1, 512, 64, ActF16, false>(
+                out, x, w, n_in, n_out, rows, row_bytes, stream);
+            return true;
+        }
+    }
+    if (threads != 0 && threads != 256) {
+        return false;
+    }
+    if constexpr (ActF16) {
+        launch_wmma_wide_tile<DType, 128, 1, 256, 64, ActF16, false>(
+            out, x, w, n_in, n_out, rows, row_bytes, stream);
+        return true;
+    }
+    return false;
+}
+
 template <uint32_t DType, int TileM, int TileN, int StepK, bool Fused>
 void launch_wmma_direct_tile(float * out, const float * x,
                              const uint8_t * gate, const uint8_t * up,
@@ -834,7 +1126,6 @@ void launch_wmma_direct_tile(float * out, const float * x,
     gemm_wmma_direct_kernel<DType, TileM, TileN, StepK, Fused>
         <<<grid, kThreads, 0, stream>>>(out, x, gate, up, n_in, n_out, rows, row_bytes);
 }
-
 template <uint32_t DType, bool Fused>
 bool launch_wmma_direct(float * out, const float * x, const uint8_t * gate,
                         const uint8_t * up, int64_t n_in, int64_t n_out, int64_t rows,
@@ -1192,31 +1483,62 @@ void launch_prefill_q8_0_pair(float * out0, float * out1, const float * x,
         n_in, n_out, rows);
 }
 
-bool launch_gemm_f16_128(float * out, const float * x, const void * w,
-                         uint64_t n_in, uint64_t n_out, uint64_t batch,
-                         uint32_t dtype, hipStream_t stream) {
+bool launch_gemm_f16_wide(float * out, const void * x, const void * w,
+                          uint64_t n_in, uint64_t n_out, uint64_t batch,
+                          uint32_t dtype, uint32_t flags, uint32_t channel_tile,
+                          uint32_t threads, hipStream_t stream) {
 #if defined(YUUKA_DIRECT_FP16_WMMA)
     const uint64_t row_bytes = yuuka_packed_row_bytes(dtype, n_in);
     if (row_bytes == 0) {
         return false;
     }
     const auto * weights = static_cast<const uint8_t *>(w);
+    const bool act_f16 = (flags & YUUKA_OP_FLAG_F16_ACT) != 0;
+    if (!act_f16) {
+        // The FP32-activation form keeps the original 128-channel reference
+        // kernel so the tile-invariance test has an unchanged oracle.
+        if (channel_tile > 128 || (threads != 0 && threads != 256)) {
+            return false;
+        }
+        switch (dtype) {
+            case YUUKA_DTYPE_Q8_0:
+                return launch_wmma_direct_wide<YUUKA_DTYPE_Q8_0>(
+                    out, static_cast<const float *>(x), weights,
+                    static_cast<int64_t>(n_in), static_cast<int64_t>(n_out),
+                    static_cast<int64_t>(batch), row_bytes, stream);
+            case YUUKA_DTYPE_BF16:
+                return launch_wmma_direct_wide<YUUKA_DTYPE_BF16>(
+                    out, static_cast<const float *>(x), weights,
+                    static_cast<int64_t>(n_in), static_cast<int64_t>(n_out),
+                    static_cast<int64_t>(batch), row_bytes, stream);
+            case YUUKA_DTYPE_F16:
+                return launch_wmma_direct_wide<YUUKA_DTYPE_F16>(
+                    out, static_cast<const float *>(x), weights,
+                    static_cast<int64_t>(n_in), static_cast<int64_t>(n_out),
+                    static_cast<int64_t>(batch), row_bytes, stream);
+            default:
+                return false;
+        }
+    }
+    if (reinterpret_cast<uintptr_t>(out) % alignof(uint4) != 0) {
+        return false;
+    }
     switch (dtype) {
         case YUUKA_DTYPE_Q8_0:
-            return launch_wmma_direct_wide<YUUKA_DTYPE_Q8_0>(
+            return launch_wmma_wide<YUUKA_DTYPE_Q8_0, true>(
                 out, x, weights, static_cast<int64_t>(n_in),
                 static_cast<int64_t>(n_out), static_cast<int64_t>(batch),
-                row_bytes, stream);
+                row_bytes, channel_tile, threads, stream);
         case YUUKA_DTYPE_BF16:
-            return launch_wmma_direct_wide<YUUKA_DTYPE_BF16>(
+            return launch_wmma_wide<YUUKA_DTYPE_BF16, true>(
                 out, x, weights, static_cast<int64_t>(n_in),
                 static_cast<int64_t>(n_out), static_cast<int64_t>(batch),
-                row_bytes, stream);
+                row_bytes, channel_tile, threads, stream);
         case YUUKA_DTYPE_F16:
-            return launch_wmma_direct_wide<YUUKA_DTYPE_F16>(
+            return launch_wmma_wide<YUUKA_DTYPE_F16, true>(
                 out, x, weights, static_cast<int64_t>(n_in),
                 static_cast<int64_t>(n_out), static_cast<int64_t>(batch),
-                row_bytes, stream);
+                row_bytes, channel_tile, threads, stream);
         default:
             return false;
     }
@@ -1228,6 +1550,9 @@ bool launch_gemm_f16_128(float * out, const float * x, const void * w,
     (void)n_out;
     (void)batch;
     (void)dtype;
+    (void)flags;
+    (void)channel_tile;
+    (void)threads;
     (void)stream;
     return false;
 #endif
