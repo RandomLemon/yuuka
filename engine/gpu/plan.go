@@ -887,11 +887,14 @@ func (m *Model) addPrefillFullAttention(plan *hip.Plan, s *Session, layerIndex i
 		return err
 	}
 	scale := float32(1.0 / math.Sqrt(float64(headDim)))
+	// The planner enables the grouped-head tile for the model's 8:1 query/KV
+	// layout; the backend keeps the kernel's format and width checks.
+	allowRatio8 := cfg.HeadCount == 8*cfg.KVHeadCount
 	// The rocBLAS path only runs where the FP16 MMA kernel does not cover the
 	// shape, so F16 KV never selects the slower kernel by default.
 	useBlas := m.attentionBlasEnabled && !m.forceTiledAttention &&
 		!hip.PrefillAttentionMMA(cfg.HeadCount, cfg.KVHeadCount, int(headDim),
-			int(rows), s.position, m.kvType)
+			int(rows), s.position, m.kvType, allowRatio8)
 	if useBlas {
 		if err := plan.AddAttentionPrefillPagedBlasOffsetFormatAt(p.q, 0, m.poolK[layerIndex],
 			m.poolV[layerIndex], p.attn, 0, s.tableBuf, p.attentionBlas,

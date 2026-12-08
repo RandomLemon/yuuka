@@ -337,7 +337,7 @@ func TestPrefillAttentionMMAQ8Prefix(t *testing.T) {
 		{1024, 2048, true},
 		{2048, 512, true},
 	} {
-		got := PrefillAttentionMMA(16, 4, 256, tc.rows, tc.position, tensor.Q8_0)
+		got := PrefillAttentionMMA(16, 4, 256, tc.rows, tc.position, tensor.Q8_0, false)
 		if got != tc.want {
 			t.Errorf("rows=%d position=%d: chose WMMA=%t, want %t", tc.rows, tc.position, got, tc.want)
 		}

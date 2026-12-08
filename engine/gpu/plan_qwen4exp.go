@@ -15,6 +15,11 @@ func (m *Qwen4Model) addDecodeMatvec(p *hip.Plan, name string, x, out *hip.Buffe
 	return m.addDecodeMatvecAt(p, name, x, 0, out, 0, nIn, nOut)
 }
 
+// qwen4ExactDecodeFloor pins the final decode step of the exact prefill route
+// to the pre-route 512-output floor so its last-row logits stay bitwise
+// reproducible. The fast and default routes take the measured per-dtype floor.
+const qwen4ExactDecodeFloor int64 = 512
+
 func (m *Qwen4Model) addDecodeMatvecAt(p *hip.Plan, name string, x *hip.Buffer, xOff uint64, out *hip.Buffer, outOff uint64, nIn, nOut int64) error {
 	w, ok := m.weights[name]
 	if !ok {
@@ -24,11 +29,11 @@ func (m *Qwen4Model) addDecodeMatvecAt(p *hip.Plan, name string, x *hip.Buffer, 
 	// The exact prefill route ends with a decode step for the last row, so its
 	// final logits need the pre-change 512-output floor to stay bitwise
 	// reproducible. The fast/default route takes the lower non-F32 floor.
-	selectPath := hip.SelectDecodeGemvPath
+	var minOutputs int64
 	if !m.opts.PrefillFastNumerics {
-		selectPath = hip.SelectDecodeGemvExactPath
+		minOutputs = qwen4ExactDecodeFloor
 	}
-	if !m.opts.ForceDecodeGemv && selectPath(w.dtype, nIn, nOut, false) == hip.DecodeGemvStreaming {
+	if !m.opts.ForceDecodeGemv && hip.SelectDecodeGemvPathWithFloor(w.dtype, nIn, nOut, false, minOutputs) == hip.DecodeGemvStreaming {
 		err = p.AddLMHeadAt(w.buf, 0, x, xOff, out, outOff, nIn, nOut, 1, w.dtype)
 	} else {
 		err = p.AddGemvAt(w.buf, 0, x, xOff, out, outOff, nIn, nOut, w.dtype)

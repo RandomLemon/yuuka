@@ -512,29 +512,32 @@ const decodeMinOutputs = 512
 // the shape this floor serves; the F32 router above stays at 512.
 const decodeNarrowMinOutputs = 256
 
-// selectStreamingDecode is the decode-only shape predicate. It is separate
-// from SelectLMHeadPath because the prefill tail keeps the multi-row crossover
-// (512 outputs for K-quants, 1024 for the other dtypes) while the one-row
-// decode sweep measures the streaming form ahead from 256 outputs. The F32
-// router keeps the 512 floor because expert selection is sensitive to the last
-// bits of its reduction; the 256-output Q8_0 hyper-connection down projection
-// takes the streaming route.
-func selectStreamingDecode(dtype tensor.DType, nIn, nOut int64) bool {
-	floor := int64(decodeMinOutputs)
-	if dtype != tensor.F32 {
-		floor = decodeNarrowMinOutputs
+// selectStreamingDecode is the decode-only shape predicate. minOutputs <= 0
+// keeps the measured per-dtype floor: 512 for F32 (expert selection is
+// sensitive to the last bits of its reduction) and 256 for the other dtypes.
+// A positive floor pins the crossover for a planner route that must reproduce
+// an earlier numerical floor. It is separate from SelectLMHeadPath because the
+// prefill tail keeps the multi-row crossover (512 outputs for K-quants, 1024
+// for the other dtypes) while the one-row decode sweep measures the streaming
+// form ahead from 256 outputs.
+func selectStreamingDecode(dtype tensor.DType, nIn, nOut, minOutputs int64) bool {
+	if minOutputs <= 0 {
+		minOutputs = int64(decodeNarrowMinOutputs)
+		if dtype == tensor.F32 {
+			minOutputs = decodeMinOutputs
+		}
 	}
-	return nIn > 0 && nOut >= floor &&
+	return nIn > 0 && nOut >= minOutputs &&
 		nIn%streamWidthAlignment(dtype) == 0 && dtype.HIPSupported()
 }
 
-// SelectDecodeGemvExactPath is the pre-change one-row route used by the exact
-// qwen4exp prefill route for its final decode step. It keeps the 512-output
-// floor for every dtype so the exact route stays bitwise reproducible; the
-// default decode route uses the lower non-F32 floor.
-func SelectDecodeGemvExactPath(dtype tensor.DType, nIn, nOut int64, int8Matvec bool) DecodeGemvPath {
-	if nIn <= 0 || nOut < decodeMinOutputs ||
-		nIn%streamWidthAlignment(dtype) != 0 || !dtype.HIPSupported() {
+// SelectDecodeGemvPathWithFloor returns the decode matvec choice with an
+// explicit output-width floor. A positive minOutputs keeps a planner route
+// that must reproduce an earlier numerical floor on its original crossover;
+// zero keeps the measured per-dtype floor. The int8 route is selected only
+// above the floor, as in SelectDecodeGemvPath.
+func SelectDecodeGemvPathWithFloor(dtype tensor.DType, nIn, nOut int64, int8Matvec bool, minOutputs int64) DecodeGemvPath {
+	if !selectStreamingDecode(dtype, nIn, nOut, minOutputs) {
 		return DecodeGemvPerRow
 	}
 	if int8Matvec && IsInt8DecodeDType(dtype) {
@@ -563,22 +566,18 @@ func SelectDecodeGemvExactPath(dtype tensor.DType, nIn, nOut int64, int8Matvec b
 // device: at 32 outputs it runs one block and measures 3.7 GB/s against 9.5.
 // Merging those launches is a launch-count change that is not implemented.
 func SelectDecodeGemvPath(dtype tensor.DType, nIn, nOut int64, int8Matvec bool) DecodeGemvPath {
-	if !selectStreamingDecode(dtype, nIn, nOut) {
-		return DecodeGemvPerRow
-	}
-	if int8Matvec && IsInt8DecodeDType(dtype) {
-		return DecodeGemvInt8
-	}
-	return DecodeGemvStreaming
+	return SelectDecodeGemvPathWithFloor(dtype, nIn, nOut, int8Matvec, 0)
 }
 
 // PrefillAttentionMMA reports whether the FP16 MMA paged prefill attention
 // kernel is selected for a shape. It mirrors the C++ rule in
 // kernels/hip/prefill/attention_wmma.hip: the kernel serves the four query
-// heads that share a KV head, reads F32, F16 or Q8_0 KV at head widths
-// 64, 128 or 256. The short-prefix policy keeps Q8_0 tiled until position
-// 512, or 2048 for a 1024-row parent. Other formats use the shared crossover.
-func PrefillAttentionMMA(heads, kvHeads, headDim, rows, position int, dtype tensor.DType) bool {
+// heads that share a KV head, or the grouped-head geometry on an F16 pool at
+// width 256 when the planner allows it, and reads F32, F16 or Q8_0 KV at head
+// widths 64, 128 or 256. The short-prefix policy keeps Q8_0 tiled until
+// position 512, or 2048 for a 1024-row parent. Other formats use the shared
+// crossover.
+func PrefillAttentionMMA(heads, kvHeads, headDim, rows, position int, dtype tensor.DType, allowRatio8 bool) bool {
 	if kvHeads <= 0 || headDim <= 0 || rows <= 0 {
 		return false
 	}
@@ -586,10 +585,10 @@ func PrefillAttentionMMA(heads, kvHeads, headDim, rows, position int, dtype tens
 		return false
 	}
 	ratio4 := heads == 4*kvHeads
-	// The 8:1 GQA geometry is supported only with F16 KV and width 256, the
-	// shape qwen35moe uses; its two workgroups per KV head are wired in the
-	// native grouped-head kernel.
-	ratio8 := dtype == tensor.F16 && headDim == 256 && heads == 8*kvHeads
+	// The 8:1 GQA geometry is supported only with F16 KV and width 256; its
+	// two workgroups per KV head are wired in the native grouped-head kernel.
+	// The planner enables it for the model layouts that use this route.
+	ratio8 := allowRatio8 && dtype == tensor.F16 && headDim == 256 && heads == 8*kvHeads
 	if !ratio4 && !ratio8 {
 		return false
 	}

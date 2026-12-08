@@ -278,8 +278,8 @@ func TestSelectDecodeGemvPath(t *testing.T) {
 				got, c.want)
 		}
 	}
-	// The exact prefill route keeps the old 512-output floor for every dtype so
-	// its final decode step stays bitwise reproducible.
+	// The qwen4exp exact prefill route pins a 512-output floor for every dtype
+	// so its final decode step stays bitwise reproducible.
 	exactCases := []struct {
 		dtype     tensor.DType
 		nIn, nOut int64
@@ -292,7 +292,7 @@ func TestSelectDecodeGemvPath(t *testing.T) {
 		{tensor.F32, 2048, 512, DecodeGemvStreaming},
 	}
 	for _, c := range exactCases {
-		got := SelectDecodeGemvExactPath(c.dtype, c.nIn, c.nOut, false)
+		got := SelectDecodeGemvPathWithFloor(c.dtype, c.nIn, c.nOut, false, 512)
 		if got != c.want {
 			t.Errorf("exact %v nIn=%d nOut=%d: got %v want %v", c.dtype, c.nIn, c.nOut,
 				got, c.want)
