@@ -71,11 +71,6 @@ const (
 // It is the production row cap unless Options.PrefillRowLimit overrides it.
 func (m *Qwen4Model) prefillRowLimit() int { return m.rowLimit }
 
-type qwen4BufferSpec struct {
-	target **hip.Buffer
-	bytes  uint64
-}
-
 type qwen4Widths struct {
 	hc, query, kv, indexer, conv, key int64
 }
@@ -526,11 +521,11 @@ func admitQwen4Memory(u Qwen4MemoryUsage, available, deviceTotal uint64) error {
 	return nil
 }
 
-func (m *Qwen4Model) activationSpecs() []qwen4BufferSpec {
+func (m *Qwen4Model) activationSpecs() []bufferSpec {
 	a, c, w := &m.act, m.config, m.width
-	var out []qwen4BufferSpec
+	var out []bufferSpec
 	floats := func(dst **hip.Buffer, count int64) {
-		out = append(out, qwen4BufferSpec{dst, uint64(count) * 4})
+		out = append(out, bufferSpec{dst, uint64(count) * 4})
 	}
 	for _, dst := range []**hip.Buffer{&a.residual, &a.hcNorm, &a.hcGate} {
 		floats(dst, w.hc)
@@ -540,7 +535,7 @@ func (m *Qwen4Model) activationSpecs() []qwen4BufferSpec {
 	floats(&a.subIn, c.HiddenSize)
 	floats(&a.subOut, c.HiddenSize)
 	if len(c.PLE.Layers) != 0 {
-		out = append(out, qwen4BufferSpec{&a.pleStaged, uint64(c.PLE.HeadCount) * m.pleRowBytes})
+		out = append(out, bufferSpec{&a.pleStaged, uint64(c.PLE.HeadCount) * m.pleRowBytes})
 		floats(&a.pleEmb, c.HiddenSize)
 		floats(&a.pleValue, c.HiddenSize)
 		for _, dst := range []**hip.Buffer{&a.pleKey, &a.pleQuery, &a.pleGated, &a.pleNormConv} {
@@ -597,24 +592,24 @@ func (m *Qwen4Model) activationSpecs() []qwen4BufferSpec {
 	return out
 }
 
-func (m *Qwen4Model) poolSpecs() []qwen4BufferSpec {
+func (m *Qwen4Model) poolSpecs() []bufferSpec {
 	ratios := qwen4Ratios(m.config)
 	n := len(ratios)
 	m.poolK, m.poolV, m.poolIdx = make([]*hip.Buffer, n), make([]*hip.Buffer, n), make([]*hip.Buffer, n)
-	var out []qwen4BufferSpec
+	var out []bufferSpec
 	rows := uint64(m.blocks * m.blockSize)
 	for i, ratio := range ratios {
 		if ratio > 0 {
 			out = append(out,
-				qwen4BufferSpec{&m.poolK[i], rows * m.kvRow},
-				qwen4BufferSpec{&m.poolV[i], rows * m.kvRow},
-				qwen4BufferSpec{&m.poolIdx[i], rows / uint64(ratio) * m.idxRow})
+				bufferSpec{&m.poolK[i], rows * m.kvRow},
+				bufferSpec{&m.poolV[i], rows * m.kvRow},
+				bufferSpec{&m.poolIdx[i], rows / uint64(ratio) * m.idxRow})
 		}
 	}
 	return out
 }
 
-func (m *Qwen4Model) allocSpec(spec qwen4BufferSpec, zero bool) error {
+func (m *Qwen4Model) allocSpec(spec bufferSpec, zero bool) error {
 	buf, err := m.device.Alloc(spec.bytes)
 	if err != nil {
 		return err

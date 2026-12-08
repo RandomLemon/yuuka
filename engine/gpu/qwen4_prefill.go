@@ -75,15 +75,15 @@ func qwen4QSAPrefillStripRows(rows, capacity, tableCapacity, ratio, topK int64, 
 	return min(limit, qwen4QSAFallbackStrip)
 }
 
-func (m *Qwen4Model) prefillSpecs(rows int) []qwen4BufferSpec {
+func (m *Qwen4Model) prefillSpecs(rows int) []bufferSpec {
 	if rows <= 1 {
 		return nil
 	}
 	p, c, w := &m.prefill, m.config, m.width
 	r := int64(rows)
-	var specs []qwen4BufferSpec
+	var specs []bufferSpec
 	add := func(dst **hip.Buffer, bytes uint64) {
-		specs = append(specs, qwen4BufferSpec{dst, bytes})
+		specs = append(specs, bufferSpec{dst, bytes})
 	}
 	floats := func(width int64, buffers ...**hip.Buffer) {
 		for _, dst := range buffers {
@@ -182,7 +182,7 @@ func (m *Qwen4Model) prefillLogitBytes(rows int) uint64 {
 	return uint64(maxSpecDraft*m.config.VocabSize) * 4
 }
 
-func (m *Qwen4Model) allocatePrefill(rows int, specs []qwen4BufferSpec) (err error) {
+func (m *Qwen4Model) allocatePrefill(rows int, specs []bufferSpec) (err error) {
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, m.releasePrefill(false))

@@ -763,10 +763,7 @@ func (m *Model) configurePrefill(rows int) error {
 		maxOutWidth = cfg.ExpertCount
 	}
 	rowElems := func(width int) uint64 { return uint64(rows) * uint64(width) * 4 }
-	entries := []struct {
-		dst   **hip.Buffer
-		bytes uint64
-	}{
+	entries := []bufferSpec{
 		{&p.x, rowElems(cfg.HiddenSize)},
 		{&p.norm, rowElems(cfg.HiddenSize)},
 		{&p.q, rowElems(cfg.HeadCount * cfg.HeadDim * 2)},
@@ -793,60 +790,24 @@ func (m *Model) configurePrefill(rows int) error {
 		expertWidth := uint64(cfg.ExpertFFNSize)
 		hiddenWidth := uint64(cfg.HiddenSize)
 		entries = append(entries,
-			struct {
-				dst   **hip.Buffer
-				bytes uint64
-			}{&p.moeLogits, uint64(rows) * experts * 4},
-			struct {
-				dst   **hip.Buffer
-				bytes uint64
-			}{&p.moeIDs, rowSlots * 4},
-			struct {
-				dst   **hip.Buffer
-				bytes uint64
-			}{&p.moeWeights, rowSlots * 4},
-			struct {
-				dst   **hip.Buffer
-				bytes uint64
-			}{&p.moeCounts, experts * 4},
-			struct {
-				dst   **hip.Buffer
-				bytes uint64
-			}{&p.moeAssignRows, experts * rowSlots * 4},
-			struct {
-				dst   **hip.Buffer
-				bytes uint64
-			}{&p.moeAssignSlots, experts * rowSlots * 4},
-			struct {
-				dst   **hip.Buffer
-				bytes uint64
-			}{&p.moeAssignWeights, experts * rowSlots * 4},
-			struct {
-				dst   **hip.Buffer
-				bytes uint64
-			}{&p.moeGate, rowSlots * expertWidth * 4},
-			struct {
-				dst   **hip.Buffer
-				bytes uint64
-			}{&p.moeUp, rowSlots * expertWidth * 4},
-			struct {
-				dst   **hip.Buffer
-				bytes uint64
-			}{&p.moeOut, rowSlots * hiddenWidth * 4},
+			bufferSpec{&p.moeLogits, uint64(rows) * experts * 4},
+			bufferSpec{&p.moeIDs, rowSlots * 4},
+			bufferSpec{&p.moeWeights, rowSlots * 4},
+			bufferSpec{&p.moeCounts, experts * 4},
+			bufferSpec{&p.moeAssignRows, experts * rowSlots * 4},
+			bufferSpec{&p.moeAssignSlots, experts * rowSlots * 4},
+			bufferSpec{&p.moeAssignWeights, experts * rowSlots * 4},
+			bufferSpec{&p.moeGate, rowSlots * expertWidth * 4},
+			bufferSpec{&p.moeUp, rowSlots * expertWidth * 4},
+			bufferSpec{&p.moeOut, rowSlots * hiddenWidth * 4},
 		)
 		// The Q8_1 expert tile only exists when an expert row holds a whole
 		// 32-value quantization group; the tiny F32 fixture has a shorter
 		// expert width and selects the FP32 grouped route.
 		if expertWidth%32 == 0 {
 			entries = append(entries,
-				struct {
-					dst   **hip.Buffer
-					bytes uint64
-				}{&p.moeQ8, rowSlots * expertWidth},
-				struct {
-					dst   **hip.Buffer
-					bytes uint64
-				}{&p.moeDS, rowSlots * (expertWidth / 32) * 8},
+				bufferSpec{&p.moeQ8, rowSlots * expertWidth},
+				bufferSpec{&p.moeDS, rowSlots * (expertWidth / 32) * 8},
 			)
 		}
 	}
@@ -863,10 +824,7 @@ func (m *Model) configurePrefill(rows int) error {
 		!m.forceTiledAttention {
 		values := 4*(cfg.HeadDim+2) + 1
 		bytes := uint64(rows) * uint64(cfg.HeadCount) * uint64(values) * 4
-		entries = append(entries, struct {
-			dst   **hip.Buffer
-			bytes uint64
-		}{&p.attentionSplit, bytes})
+		entries = append(entries, bufferSpec{&p.attentionSplit, bytes})
 	}
 	m.attentionBlasEnabled = m.attentionBlasCapable
 	if m.attentionBlasEnabled {
@@ -880,29 +838,20 @@ func (m *Model) configurePrefill(rows int) error {
 		if bytes > maxAttentionBlasScratch {
 			m.attentionBlasEnabled = false
 		} else {
-			entries = append(entries, struct {
-				dst   **hip.Buffer
-				bytes uint64
-			}{&p.attentionBlas, bytes})
+			entries = append(entries, bufferSpec{&p.attentionBlas, bytes})
 		}
 	}
 	// Q8_1 activations for the int8 prefill GEMM: one int8 value per element
 	// and one float2 block scale pair per 32 values.
 	entries = append(entries,
-		struct {
-			dst   **hip.Buffer
-			bytes uint64
-		}{&p.xQ8, uint64(rows) * uint64(maxOutWidth)},
-		struct {
-			dst   **hip.Buffer
-			bytes uint64
-		}{&p.xDS, uint64(rows) * ((uint64(maxOutWidth) + 31) / 32) * 8})
+		bufferSpec{&p.xQ8, uint64(rows) * uint64(maxOutWidth)},
+		bufferSpec{&p.xDS, uint64(rows) * ((uint64(maxOutWidth) + 31) / 32) * 8})
 	for _, entry := range entries {
 		buf, err := m.allocTransient(entry.bytes)
 		if err != nil {
 			return fmt.Errorf("allocate prefill chunk buffer: %w", err)
 		}
-		*entry.dst = buf
+		*entry.target = buf
 		m.prefillAll = append(m.prefillAll, buf)
 	}
 	m.prefillRows = rows
