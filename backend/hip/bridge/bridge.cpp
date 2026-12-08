@@ -5655,7 +5655,7 @@ YUUKA_API yuuka_status yuuka_graph_create(yuuka_plan * plan, yuuka_stream * stre
             if ((op.flags & YUUKA_OP_FLAG_TAIL) != 0 && run_tail == 0) {
                 continue;
             }
-            for (int i = 0; i < 12; ++i) {
+            for (int i = 0; i < YUUKA_OP_BUF_SLOTS; ++i) {
                 if (op.buf[i] != nullptr && op.buf[i]->ptr == nullptr) {
                     hipGraph_t abandoned = nullptr;
                     (void)hipStreamEndCapture(stream->stream, &abandoned);
@@ -5970,7 +5970,7 @@ YUUKA_API yuuka_status yuuka_plan_add(yuuka_plan * plan, const yuuka_op * op) {
                 status = validate_kv_write_plan_op(*op);
                 break;
             default:
-                break;
+                return fail(YUUKA_ERR_UNSUPPORTED, "unknown op code %u", op->code);
         }
         if (status != YUUKA_OK) {
             return status;
@@ -6031,7 +6031,7 @@ YUUKA_API yuuka_status yuuka_plan_execute_profiled(
             if ((op.flags & YUUKA_OP_FLAG_TAIL) != 0 && run_tail == 0) {
                 continue;
             }
-            for (int i = 0; i < 12; ++i) {
+            for (int i = 0; i < YUUKA_OP_BUF_SLOTS; ++i) {
                 if (op.buf[i] != nullptr && op.buf[i]->ptr == nullptr) {
                     cleanup();
                     return fail(YUUKA_ERR_INVALID_ARGUMENT, "plan op %u has a null buffer", op.code);
@@ -6106,7 +6106,7 @@ YUUKA_API yuuka_status yuuka_plan_execute(yuuka_plan * plan, yuuka_stream * stre
             if ((op.flags & YUUKA_OP_FLAG_TAIL) != 0 && run_tail == 0) {
                 continue;
             }
-            for (int i = 0; i < 12; ++i) {
+            for (int i = 0; i < YUUKA_OP_BUF_SLOTS; ++i) {
                 if (op.buf[i] != nullptr && op.buf[i]->ptr == nullptr) {
                     return fail(YUUKA_ERR_INVALID_ARGUMENT, "plan op %u has a null buffer", op.code);
                 }

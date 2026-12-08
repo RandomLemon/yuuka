@@ -331,6 +331,65 @@ bool test_ssm_conv_validation(yuuka_device * device, yuuka_plan * plan) {
     return ok;
 }
 
+// The execute-time guard only reads the device pointer of a buffer handle.
+// No public call produces an invalidated handle, so the guard test mirrors the
+// opaque handle layout to reach that check with a null device allocation.
+struct NullBufferHandle {
+    void * ptr;
+    uint64_t bytes;
+};
+
+bool test_plan_path_guards(yuuka_device * device, yuuka_buffer * roomy) {
+    yuuka_plan * plan = nullptr;
+    yuuka_stream * stream = nullptr;
+    bool ok = yuuka_plan_create(device, &plan) == YUUKA_OK &&
+              yuuka_stream_create(device, &stream) == YUUKA_OK;
+    if (!ok) {
+        std::fprintf(stderr, "plan guard setup: %s\n", yuuka_last_error());
+        yuuka_plan_destroy(plan);
+        yuuka_stream_destroy(stream);
+        return false;
+    }
+    for (uint32_t code : {0u, uint32_t(YUUKA_OP_MOE_REDUCE_HC_COMBINE_Q8) + 1}) {
+        yuuka_op op = make_op(code, roomy);
+        ok = expect(yuuka_plan_add(plan, &op), YUUKA_ERR_UNSUPPORTED,
+                    code == 0 ? "opcode below range" : "opcode above range") && ok;
+    }
+    uint32_t codes[1] = {};
+    uint64_t times[1] = {};
+    uint64_t count = 1;
+    ok = expect(yuuka_plan_execute_profiled(plan, stream, 0, 0, 1, codes, times, 1,
+                                            &count, nullptr),
+                YUUKA_OK, "rejected opcodes were not appended") && ok;
+    if (count != 0) {
+        std::fprintf(stderr, "rejected opcodes left %llu plan ops\n",
+                     static_cast<unsigned long long>(count));
+        ok = false;
+    }
+    for (int slot : {12, 13}) {
+        yuuka_plan * guarded = nullptr;
+        if (yuuka_plan_create(device, &guarded) != YUUKA_OK) {
+            std::fprintf(stderr, "plan guard create: %s\n", yuuka_last_error());
+            ok = false;
+            break;
+        }
+        yuuka_op op = make_op(YUUKA_OP_RMSNORM, roomy);
+        op.n[0] = 8;
+        op.f[0] = 1e-6f;
+        ok = expect(yuuka_plan_add(guarded, &op), YUUKA_OK, "guard op accepted") && ok;
+        NullBufferHandle null_buffer{nullptr, 256};
+        op.buf[slot] = reinterpret_cast<yuuka_buffer *>(&null_buffer);
+        ok = expect(yuuka_plan_add(guarded, &op), YUUKA_OK, "null handle slot accepted") && ok;
+        ok = expect(yuuka_plan_execute(guarded, stream, 0, 0, 1, nullptr),
+                    YUUKA_ERR_INVALID_ARGUMENT,
+                    slot == 12 ? "null handle in slot 12" : "null handle in slot 13") && ok;
+        yuuka_plan_destroy(guarded);
+    }
+    yuuka_stream_destroy(stream);
+    yuuka_plan_destroy(plan);
+    return ok;
+}
+
 int main() {
     yuuka_device * device = nullptr;
     if (yuuka_device_open(0, &device) != YUUKA_OK) {
@@ -347,6 +406,8 @@ int main() {
         std::fprintf(stderr, "setup: %s\n", yuuka_last_error());
         return 1;
     }
+
+    ok = test_plan_path_guards(device, roomy) && ok;
 
     // Each undersized operation must be rejected at plan construction.
     {

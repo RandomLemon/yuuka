@@ -441,11 +441,14 @@ static inline int yuuka_moe_tiles_compute_layout(uint64_t rows, uint64_t experts
  *
  * Q4_K, Q5_K, Q6_K, and Q8_0 are supported; rows are not, because speculative
  * verification keeps the FP32 streaming kernel. */
+/* Number of buffer slots and matching byte offsets in one plan operation. */
+enum { YUUKA_OP_BUF_SLOTS = 16 };
+
 typedef struct yuuka_op {
     uint32_t code;
     uint32_t flags;
-    yuuka_buffer * buf[16];
-    uint64_t off[16];
+    yuuka_buffer * buf[YUUKA_OP_BUF_SLOTS];
+    uint64_t off[YUUKA_OP_BUF_SLOTS];
     uint64_t n[6];
     uint32_t u[4];
     float f[4];
