@@ -234,6 +234,17 @@ without the four-tap kernel, with misaligned spans, or with unknown flags.
 `YUUKA_QWEN4_DISABLE_SSM_CONV=1` keeps the split route in the attribution
 benchmark and `-disable-ssm-conv` does the same in `yuuka-compare`.
 
+The Phase 7 plan's bit-exactness gates and the tests that enforce them:
+
+| Gate | Test | Coverage |
+| --- | --- | --- |
+| Expert tile invariance | `hip_moe_f16_tile_invariance` | production register route vs the LDS reference route at 1/7/9/16/17/33/48/95/96/127/128/129/512 assignments, empty and hot buckets, and every decoded dtype pair; the F16 down output is the RNE image of FP32 |
+| Dense tile invariance | `hip_gemm_f16_tile_invariance` | 128- and 256-channel tiles, the 256- and 512-thread layouts, the F16 activation copy, and the magic Q8_0 decode are byte-identical to the 128-channel FP32-activation kernel |
+| QSA tile invariance | `hip_qsa_sparse_f16_exact` | packed four-query tile vs single-row tile at 1/64/65 query rows, dense and truncated sparse |
+| Fused SSM convolution | `hip_ssm_conv_f16_exact` | fused projection + recurrent chunk vs split projection + convolution over two chunks at 128/129/161/512 rows |
+| Fused reduce/combine | `hip_hc_correctness` | fused op vs the three-op sequence at 1/7/64/129/512 rows and row offsets 0/7/512/1024 |
+| Dense, QSA, expert, HC, SSM plan admission | `hip_plan_validation` | the Phase 7 flags and their rejected combinations |
+
 The Phase 5 chunk policy adds these gates.
 `hip_gemm_correctness` runs the FP32 router tile against the scalar kernel at
 512, 1024, and 2048 rows and at partial 65, 1000, 1055, and 2047-row

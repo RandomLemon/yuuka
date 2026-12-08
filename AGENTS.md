@@ -66,7 +66,8 @@ The repository contains an end-to-end single-node implementation:
 - `yuuka` CLI and OpenAI-compatible `yuuka-server`.
 - Native CTest coverage for the ABI, quantized GEMV, operators, GEMM, prefill
   (including the LM head dtypes, the wide F16 dense tile and its tile
-  invariance), paged KV/graph, embedding, and MoE kernels.
+  invariance, and the fused SSM convolution's bit-identity), paged KV/graph,
+  embedding, and the MoE kernels with their tile-invariance test.
 
 The HIP planner executes `qwen35moe` decode and chunked prefill with grouped
 expert kernels for prefill and selected-expert kernels for decode; expert

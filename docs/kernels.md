@@ -820,6 +820,34 @@ chunk evaluates only the last query, applies its selected-expert decode
 path and output HC, and projects its logit row. The all-logits plan evaluates
 every row.
 
+### 5.10 Selected gfx1151 route resources and numerics
+
+The figures below are `hipFuncGetAttributes` / `-Rpass-analysis=kernel-resource-usage`
+values for the selected gfx1151 routes (`-O3`, HIP 7.16.26385). Dynamic LDS is
+the launcher's shared-memory request; static LDS is the kernel's own
+declaration. The per-shape A/B cells that selected each route are in
+[docs/benchmarks/qwen4_35b_a3b.md](benchmarks/qwen4_35b_a3b.md).
+
+| Route | Dtypes / shapes | ABI | VGPR | LDS | Numerics |
+| --- | --- | --- | ---: | ---: | --- |
+| Routed expert gate/up, register codes | Q4_K/Q5_K (Q6_K/Q8_0 variants) | `MOE_GATE_UP_F16` (+ `MOE_F16_REFERENCE`) | 192 | 18,688 static | Bit-identical to the LDS reference route |
+| Routed expert down, register codes | Q4_K/Q5_K (Q6_K/Q8_0 variants) | `MOE_DOWN_F16` (+ `MOE_F16_REFERENCE`, `MOE_OUT_F16`) | 192 | 24,832 static | Bit-identical to the LDS reference route |
+| Wide F16 dense, 256ch x 128tok, 512 threads | Q8_0/BF16/F16 | `GEMM` path `F16_128` (+ `F16_ACT`) | 158-159 | 49,152 static | Bit-identical across tile widths and to the in-tile F16 conversion |
+| Fused SSM convolution epilogue | Q8_0/BF16/F16, N%256 == 0 | `GEMM` path `F16_128` + `SSM_CONV` | 158-159 | 49,152 static | Bit-identical to the split projection plus standalone convolution |
+| SSM convolution boundary pass | FP32, four taps | `RECURRENT_CHUNK` + `SSM_CONV_APPLIED` | 66 | 0 | Same `ssm_conv4_value` order as every convolution route |
+| Packed four-query QSA tile, 8:1 | F16 KV, 256-wide heads | `QSA_ATTENTION` (+ `QSA_SINGLE_ROW`) | 198 | 30,152 static | 0 at one row, 7.45e-9 at 64/65; 2.93e-6 sparse vs host |
+| Fused MoE reduce + HC combine | FP32 or F16 expert rows, four streams | `MOE_REDUCE_HC_COMBINE_Q8` | 42 (LDS stage) / 46 (re-read) | 5,264 static + 32,768 dynamic | Bit-identical to reduce + write-combine + norm/quant |
+| Cached F16 activation cast | FP32 -> F16, 16-byte spans | `CAST_F16` | 14 (vector) / 7 (scalar) | 0 | Bit-identical to the GEMM's in-tile conversion |
+
+All selected routes have zero scratch except the two register-expert kernels,
+whose Q5_K forms use 44 B (gate/up) and 60 B (down) and whose Q4_K forms use
+none.
+
+The SSM convolution's 159 VGPRs are the production wide tile's own count: the
+32-token staging window and the convolution reuse the stage LDS and add no
+registers to the live accumulator set. The boundary pass has no LDS because it
+reads the raw rows and the channel-major carry state directly.
+
 ## 6. Fusion
 
 Fused operators reduce launch count or intermediate traffic where the measured

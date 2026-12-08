@@ -8,15 +8,17 @@ strix-llama.cpp](#matched-comparison-with-strix-llamacpp), against
 2026-12-07 against the reference build at
 `1579b02545274244eb159d204218d8dfab37baf0`; the yuuka implementation tree for
 the Phase 6 release record is
-`c93c7693d37dfd5da28b7a771143640b262e54e7`. The `../strix-llama.cpp` section
-remains the 2026-12-06 record at
+`c93c7693d37dfd5da28b7a771143640b262e54e7`, and the Phase 7 release tree is
+`c3554060465a96e656dba3c6fa959f37599ef780` (2026-12-08). The
+`../strix-llama.cpp` section remains the 2026-12-06 record at
 `95b2b262856823ea9a6910327779e991c12c1fc2`; the device-resident MTP cycle was
 measured on the tree at `ba89de57ca20e384afabca2eabdd00d039f41f11`, and the
 adaptive draft depth on the tree at
 `10c014749c6a4ff2668ace8f715ecdeb7e64fc45`. This is the latest measurement
 record; the earlier step-by-step tables were removed. The fast quantized prefill
 route is the default for plans of at least 128 rows, and `--prefill-exact`
-keeps the tier-1 arithmetic. The Phase 6 release section records the final
+keeps the tier-1 arithmetic. The
+[Phase 7 release record](#phase-7-release-record-2026-12-08) records the final
 acceptance cells. Correctness gates are recorded below.
 
 Latest matched results:
@@ -33,10 +35,10 @@ Latest matched results:
 - The matched tables below are the 2026-12-07 run. The yuuka 128/512 cells use
   chunk 512 and the 2048/4096/8192 cells use chunk 2048; the reference uses
   `n_batch = n_ubatch = 512`. The
-  [Phase 6 section](#phase-6-release-record-2026-12-07) has the release-tree
-  acceptance cells, and the
+  [Phase 7 release record](#phase-7-release-record-2026-12-08) has the current
+  release-tree acceptance cells, and the
   [post-release re-screen](#post-release-2048-dense-re-screen-2026-12-07) has
-  the current 2048-8192 cells.
+  the 2026-12-07 dense re-screen.
 
 Latest matched results against `../strix-llama.cpp` `1bbb0aa` (a different,
 qwen4-optimized reference; see the added section), re-measured on the tree at
@@ -56,9 +58,9 @@ qwen4-optimized reference; see the added section), re-measured on the tree at
 
 | Field | Value |
 | --- | --- |
-| Date | 2026-12-07 for the `../llama.cpp` and Phase 6 cells; 2026-12-06 for the `../strix-llama.cpp`, decode, and MTP cells |
+| Date | 2026-12-08 for the Phase 7 release cells; 2026-12-07 for the `../llama.cpp` and Phase 6 cells; 2026-12-06 for the `../strix-llama.cpp`, decode, and MTP cells |
 | Model | `Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf` and `Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf` |
-| Commit | `c93c7693d37dfd5da28b7a771143640b262e54e7` for the Phase 6 yuuka cells; `1579b02545274244eb159d204218d8dfab37baf0` for the `../llama.cpp` reference; `95b2b262856823ea9a6910327779e991c12c1fc2` for the `../strix-llama.cpp` section; `ba89de57ca20e384afabca2eabdd00d039f41f11` for the device-resident MTP cycle; `10c014749c6a4ff2668ace8f715ecdeb7e64fc45` for the adaptive draft depth |
+| Commit | `c3554060465a96e656dba3c6fa959f37599ef780` for the Phase 7 release cells; `c93c7693d37dfd5da28b7a771143640b262e54e7` for the Phase 6 yuuka cells; `1579b02545274244eb159d204218d8dfab37baf0` for the `../llama.cpp` reference; `95b2b262856823ea9a6910327779e991c12c1fc2` for the `../strix-llama.cpp` section; `ba89de57ca20e384afabca2eabdd00d039f41f11` for the device-resident MTP cycle; `10c014749c6a4ff2668ace8f715ecdeb7e64fc45` for the adaptive draft depth |
 | Model SHA-256 | `e726deb276e49404c7f4c9f9b095755f658504fc7a2debd81c23f50be45f7d76` (shard 1), `419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4` (shard 2) |
 | Model size | 23,664,328,800 + 11,520,258,240 bytes |
 | Architecture | `qwen4exp`, 40 trunk layers: 10 sparse-attention (QSA) and 30 gated-delta-net layers |
@@ -68,13 +70,13 @@ qwen4-optimized reference; see the added section), re-measured on the tree at
 | ROCm / HIP | ROCm 10.1.0-3 packages, HIP 7.16.26385-0000000 |
 | Host | AMD Ryzen AI MAX+ 395, 32 threads, 120 GiB |
 | Kernel / driver / firmware | 7.3.7-1-pve for the Phase 6 and `../llama.cpp` cells; 7.0.14-30-pve for the 2026-12-06 cells; amdgpu version not recorded |
-| Power / thermal | not pinned; CPU governor `performance`, GPU 78 C and 2636 MHz (of 2900 MHz) at the start of the Phase 6 run |
+| Power / thermal | not pinned; CPU governor `performance`, GPU 78 C and 2636 MHz (of 2900 MHz) at the start of the Phase 6 run; the Phase 7 release cells sampled 2,432-2,746 MHz with a 119.8 W peak package power |
 | Go | go1.24.4, `-tags hip` |
 | Reference implementation | `../llama.cpp` `1579b02545274244eb159d204218d8dfab37baf0` (build 12977, version 1.1.1-dev, Release, `GGML_HIP=ON`, ROCm backend), `n_gpu_layers 99`, split mode none, F16 K/V, flash attention auto, `n_batch = n_ubatch = 512` |
 | yuuka route | fast prefill (default), F16 KV, chunk 512 or 2048 as selected per cell, no HIP Graph replay |
 | Sampling | greedy |
 | KV format | F16 |
-| Prefill chunk | 512 for the 128/512-token cells and the `../llama.cpp` comparison; 2048 for the 2048/4096/8192 Phase 6 cells (the fast cap); the CLI/server default stays 512 |
+| Prefill chunk | 512 for the 128/512-token cells and the `../llama.cpp` comparison; 2048 for the 2048/4096/8192 Phase 6 and Phase 7 release cells (the fast cap); the CLI/server default stays 512 |
 | Warmup / repetitions / statistic | 3 warmups and 5 timed repetitions, median; the `../strix-llama.cpp` section uses serve mode with 1 warmup, 3 repetitions, and 5 AB/BA rounds; the 8192-token decode cell uses greedy continuation with 2 warmups and 3 repetitions |
 | Concurrency | 1 |
 | Prompt set / token stream | one 8192-token file, `sha256 e613216db780a72fdbe796b31c63b4afabf273199dbc67f799b5c082d18e3e30` |
@@ -103,6 +105,147 @@ The fast-route gate records 0.9891-0.9969 cosine on plans of 128 or more rows
 identical 64-token greedy continuations, and 0.0000% teacher-forced PPL drift at
 73 tokens. The 0.999 cosine criterion is not met, so the test exits nonzero; the
 record keeps the measured criterion rather than relaxing it.
+
+## Phase 7 release record (2026-12-08)
+
+This is the release record for the Qwen4 prefill Phase 7 plan (Phases 1-6 are
+recorded in [Current attribution](#current-attribution)). The release tree is
+`c3554060465a96e656dba3c6fa959f37599ef780`: the register-resident routed
+experts, the fused MoE reduce and hyper-connection combine, the 256-channel
+wide F16 dense tile with the cached F16 activation, the router and
+hyper-connection screening, the packed four-query QSA tile, and the fused SSM
+convolution. The plan's projected outcome was not reached; the phase gates and
+the remaining gap are recorded below.
+
+**Corrected ceilings.** gufo's `gfx1151_peak.hip` calibrator was rebuilt and
+re-run on this host on 2026-12-08 (2.90 GHz reported, checksums verified). The
+plan's 2026-12-07 values are shown for comparison:
+
+| Path | 2026-12-08 | Plan record |
+| --- | ---: | ---: |
+| F16 WMMA issue rate | 55.04 TFLOPS | 55.06 |
+| BF16 WMMA issue rate | 55.05 TFLOPS | - |
+| int8 WMMA issue rate | 57.10 TOPS | 57.11 |
+| VALU FP32 FMA | 24.08 TFLOPS | 24.12 |
+| LDS read | 6,752 GB/s | 6,739 |
+| DRAM read | 242.11 GB/s | 241.73 |
+| DRAM write | 222.44 GB/s | - |
+| DRAM copy (read+write) | 211.08 GB/s | - |
+
+The production-attainable WMMA rate fed from LDS fragments is 47-52 TFLOPS
+(the plan's microbenchmark; not re-run). The in-situ production clock during
+the release runs was 2,432-2,746 MHz, which scales the issue rate down by about
+8% from the calibrator's 2.90 GHz.
+
+**Final attribution at 2048 rows** (fast route, fused SSM convolution, prefix
+0, event-instrumented; profiled wall 918.87 ms, event sum 910.33 ms):
+
+| Class | ms | Share |
+| --- | ---: | ---: |
+| Dense GEMM (including the 25.95 ms FP32 router) | 289.24 | 31.8% |
+| Routed experts (F16 + int8) | 248.65 | 27.3% |
+| Hyper-connection trio (fused reduce/combine + write-combine + norm/quant) | 101.95 | 11.2% |
+| Gated delta-net recurrence + SSM boundary pass | 85.59 | 9.4% |
+| HC up/read-mix Q8 | 69.08 | 7.6% |
+| QSA attention + selection | 44.02 | 4.8% |
+| Activation casts (F16 + BF16) | 21.12 | 2.3% |
+| Beta/alpha pair, quantization, norms, RoPE, LM head, PLE, embedding, rest | 50.68 | 5.6% |
+| Event sum | 910.33 | 100% |
+
+The event sum is 85.8 ms below the plan's 2026-12-07 baseline of 996.1 ms
+(-8.6%), not the 240.9 ms the plan projected. The plan allocated 110.1 ms to
+the routed experts, 43.0 to the HC trio, 32.2 to the dense tile, 28.3 to the
+router and `hc_down`, 13.5 to QSA, and 13.8 to the SSM convolution; the
+measured class reductions are 36.3, 6.0, 9.4 (wide dense, including the fused
+convolution's +4.5 ms), 2.9, 2.1, and 14.0 ms. `hc_up_read_mix_q8` (69.1 ms,
+7.6%) has no phase in the plan and is unchanged.
+
+**Efficiency against the corrected ceilings** (release classes at 2048 rows;
+the rates use 2·M·N·K per projection, 39 MoE layers with 8 of 256 experts per
+row, and the 512-row hyper-connection down blocks):
+
+| Path | Release measured | Ceiling | Fraction |
+| --- | ---: | ---: | ---: |
+| Dense wide F16 GEMM @2048 (five shapes, fused conv included) | 27.5 TFLOPS (187.7 ms) | 47-52 TFLOPS | 53-58% |
+| Routed experts @2048 | 16.2 TFLOPS (248.7 ms) | 47-52 TFLOPS | 31-34% |
+| Routed experts weight read @2048 | 83.2 GB/s (20.70 GB) | 242.1 GB/s | 34% |
+| Router F32 @2048 | 3.23 TFLOPS (25.95 ms) | 24.08 TFLOPS | 13% |
+| `hc_down` int8 @2048 | 16.1 TOPS (41.45 ms) | 57.10 TOPS | 28% |
+| `indexer.q_proj` BF16 @2048 | 13.6 TFLOPS (3.17 ms) | 47-52 TFLOPS | 26-29% |
+
+The dense and expert cells move up from the plan's 26.1 and 14.5 TFLOPS (50-55%
+and 28-31%); the router stays at the plan's 13% of the VALU ceiling and
+`hc_down` is 28% of the int8 ceiling. The remaining class gaps are recorded in
+[Known limits](#known-limits).
+
+**Release wall cells** (`yuuka-compare`, 3 warmups and 5 repetitions,
+interleaved fused/split A/B/BA around the Phase 6 change, median of medians,
+one process on the GPU):
+
+| Prompt | Chunk | Baseline 2026-12-07 | Phase 7 target | Release | Stretch | Gufo |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 128 | 512 | 127.3 ms / 1005 tok/s | <= 115 ms | 116.1 ms / 1103 tok/s | <= 100 ms | not measured |
+| 512 | 512 | 284.6-295.9 ms / 1796 tok/s | <= 250 ms | 253.4 ms / 2020 tok/s | <= 225 ms | not measured |
+| 2048 | 2048 | 979.3-1005.8 ms / 2036 tok/s | <= 800 ms | 928.2 ms / 2206 tok/s | <= 760 ms | 619 ms / 3306 tok/s |
+| 8192 | 2048 | 4150.0 ms / 1974 tok/s | <= 3400 ms | 3948 ms / 2075 tok/s | <= 3200 ms | not measured |
+
+None of the four throughput targets is met. The 128-row cell is 1.1 ms over,
+512 rows 3.4 ms over, 2048 rows 128.2 ms over, and 8192 rows 548 ms over.
+Relative to the recorded baseline the release gains 8.8%, 12.7% (midpoint),
+6.5% (midpoint), and 4.9%; the plan projected about 31% at 2048 rows. The 2048
+cell is 2206 tok/s against the plan's 2560 tok/s target, the 2695 tok/s stretch,
+and gufo's 3306 tok/s.
+
+**Phase gates against the plan:**
+
+| Phase | Gate | Target | Release | Result |
+| --- | --- | ---: | ---: | --- |
+| 1 | Routed-expert F16 subtotal @2048 | <= 175 ms | 178.8 ms (179.1 recorded) | missed; the eight IQ4_XS layers stay on int8 at 69.9 ms, so the all-expert class is 248.7 ms |
+| 2 | HC trio @2048 | <= 65 ms | 101.95 ms | missed |
+| 3 | Dense wide @2048 | <= 165 ms | 187.7 ms | missed |
+| 4 | Router @2048 | <= 12 ms | 25.95 ms | missed, recorded bounded |
+| 4 | `hc_down` @2048 | <= 30 ms | 41.45 ms | missed |
+| 5 | QSA @2048, prefix 2048 | <= 100 ms | 111.3 ms | missed |
+| 5 | QSA @2048, prefix 0 | <= 32 ms | 43.43 ms (plus 0.59 ms selection) | missed; the dense paged route runs there |
+| 6 | GDN class @2048 | <= 95 ms | 85.59 ms | met |
+| 6 | GDN class @512 | <= 19 ms | 20.15 ms | missed by 1.15 ms |
+| 4/5/6 | Expert, dense, QSA, SSM, HC bit-exactness | bit-identical | native tests pass | met |
+| 4 | Decode and real prefill | no regression | 16/16 decode, identical prefill tokens | met |
+| 4 | Fast numerics | top-10/greedy/PPL pass | 10/10, equal, 0.0000% | met |
+| 4 | Fast numerics cosine | 0.999 | 0.9884-0.9971 | recorded unmet, not relaxed |
+
+The environment is in family with the plan's record (same checkpoint, device,
+chunk policy, and warmup/repetition protocol), and the class cells come from
+HIP events in the same process; the misses are the class limits the phase
+sections record: the expert weight read at 83 GB/s, the 512-row
+hyper-connection blocking, the serial dense stage loop, the router's occupancy
+bound, the int8 WMMA loop family, the QSA one-workgroup-per-CU bound, and the
+SSM boundary pass.
+
+**Release metadata.**
+
+| Field | Value |
+| --- | --- |
+| Tree | `c3554060465a96e656dba3c6fa959f37599ef780` |
+| Model | `Qwen4-35B-A3B-UD-Q4_K_M`, shard SHA-256 `e726deb276e49404c7f4c9f9b095755f658504fc7a2debd81c23f50be45f7d76` / `419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4` |
+| Build | CMake Release, `-tags hip`; HIP 7.16.26385-0000000, ROCm 10.1.0-3 packages |
+| Device | AMD Radeon 8060S (gfx1151), 20 CUs, 120 GiB UMA |
+| Kernel / driver | 7.3.7-1-pve; power and clocks not pinned |
+| Clock / power | 2,432-2,746 MHz sampled during the compare runs, peak package power 119.8 W; calibrator reports 2.90 GHz |
+| KV / sampling / concurrency | F16, greedy, one request |
+| Chunk | 512 at 128/512 prompt tokens, 2048 at 2048/8192 |
+| Warmup / repetitions / statistic | 3 warmups, 5 timed repetitions, median of medians, interleaved A/B/BA |
+| Prompt token stream | `sha256 e613216db780a72fdbe796b31c63b4afabf273199dbc67f799b5c082d18e3e30` |
+| Exclusions | model load, tokenization, and warmup |
+
+The per-phase attribution, A/B cells, and rejected routes stay in their phase
+sections above: the register-resident expert route (G2 repack, non-temporal
+codes, BF16 down output, double-buffered stages), the fused reduce/combine
+(fused write+norm, F16 HC down operand), the wide dense tile (256-thread
+transpose form, one fragment per wave, `StepK = 32`, 1024-thread blocks, the
+register prefetch), the narrow dense cells (vectorized LDS reads, 32x32 and
+64x128 router tiles, split-K), the packed QSA tile (packed two-row tile, halved
+union words), and the fused SSM convolution (wave-private 256-thread window).
 
 ## Matched comparison with llama.cpp
 
@@ -2061,8 +2204,23 @@ diagnosis.
 
 ## Known limits
 
-- The plan's final targets are met at 128 tokens (127.3 vs 150 ms) and 8192
-  (4150.0 vs 5200 ms), and missed at 512 (277.8 vs 255, 22.8 ms short) and
+- The Phase 7 plan's throughput targets are not met: the release tree measures
+  116.1 ms at 128 prompt tokens (target 115), 253.4 at 512 (250), 928.2 at 2048
+  (800), and 3948 at 8192 (3400). The 2048 cell is 2206 tok/s against the
+  2560 tok/s target and gufo's 3306. Only the Phase 6 GDN class at 2048 rows
+  met its class gate; the other phase gates are recorded as missed in the
+  release record and their phase sections. The largest unphased class is
+  `hc_up_read_mix_q8` (69.1 ms at 2048 rows, 7.6%), which the plan deferred
+  until after the dense tile landed. The router and `hc_down` stay bounded at
+  13% of the VALU and 28% of the int8 ceilings, and the expert weight read is
+  34% of the DRAM read ceiling.
+- The fast-route cosine cells are not repeatable across processes: the compacted
+  expert-slot order is assigned with atomics, so repeated runs of the same arm
+  move the cosine by up to about 0.002. The operator-level bit-identity tests
+  are the Phase 7 comparison contract, and the 0.999 logit criterion stays
+  unmet.
+- The Phase 1-6 plan's final targets are met at 128 tokens (127.3 vs 150 ms) and
+  8192 (4150.0 vs 5200 ms), and missed at 512 (277.8 vs 255, 22.8 ms short) and
   2048 (986.7 vs 950, 36.7 ms short). The post-release dense re-screen reduced
   the 2048 gap from 52 to 36.7 ms. The fast-route logit cosine remains
   0.9892-0.9967 against the 0.999 target; the top-10, greedy, and PPL gates
