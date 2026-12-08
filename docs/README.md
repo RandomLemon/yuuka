@@ -105,6 +105,7 @@ and NPU Linux runtime support are not assumed from marketing specifications.
 - [Qwen3.6-35B-A3B benchmark](benchmarks/qwen3.6_35b_a3b.md) — The matched 128/512/2048/8192-token `qwen35moe` HIP prefill comparison next to llama.cpp, the per-operation attribution, the assignment-tile table, and the correctness gates.
 - [Qwen4-35B-A3B benchmark](benchmarks/qwen4_35b_a3b.md) — Matched single-request prefill and decode against llama.cpp, the current fast/exact route, attribution, and correctness gates.
 - [Qwen3.8-Flash-Next benchmark](benchmarks/qwen3.8_flash_next_iq3_s.md) — HIP prefill and decode comparisons, long-prompt PLE reads, per-operation timings, graph replay, and HTTP first-token latency.
+- [Structural optimization plans](structure-optimize/yuuka-structure-optimization.md) — Proposed and not started: an index plus six phase files (S1-S30) covering documentation and CI hygiene, Go contract-level restructuring, the native plan path, native test and build hygiene, kernel ownership policy, and the verification gate. Each step carries its own evidence, acceptance criteria, guardrails and commit subject, and is behavior-preserving unless explicitly marked behavior-adjacent or ABI-affecting.
 
 ## Reading paths
 

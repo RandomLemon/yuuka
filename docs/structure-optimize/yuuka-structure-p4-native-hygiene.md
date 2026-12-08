@@ -1,0 +1,261 @@
+# Phase 4 — native hygiene: headers, warnings, host reference, splits, CMake (S19-S21, S24-S27)
+
+Status: **proposed, not started.** Split from `yuuka-structure-optimization.md`
+(revision 4) on 2026-12-08.
+Target tree: this repository at `7189871`.
+
+Read the index file first for the execution protocol (section 3), the canonical
+verification block (section 4) and the guardrails (section 6). This file is
+self-contained for the steps it owns.
+
+## 1. Character and prerequisites
+
+| Item | Value |
+| --- | --- |
+| Steps | S19, S20, S21, S24, S25, S26, S27 |
+| GPU | **Required** — every step touches native build or test sources. |
+| Runtime behavior change | None intended. S21 is the highest-risk step here because the host reference is what the kernels are validated against; it must be a pure de-duplication. |
+| Rough effort | ~6-9 days |
+| Prerequisites | **Phase 3** must land first: S17 and S18 before S25's `bridge.cpp` split, and S17 before S24's table-driven rejection test. |
+| Blocking questions | Q10 (S21) — see index section 8. |
+
+Ordering inside the phase: **S21 before S24** (the prefill split should consume
+the shared fixture); **S25 after Phase 3**; S19, S20, S26 and S27 are
+independent and can land in any order.
+
+## 2. Guardrails for this phase
+
+- **Do not split `yuuka_kernels.h`.** 117 launchers, 9 of them called only from
+  other kernel TUs — it is a coherent cross-family internal interface, and
+  splitting it per directory is churn. S27 only normalizes its return types and
+  documents the `void` convention.
+- **Do not unify the four `quant.cuh` decoder families.** They are deliberately
+  restated, documented as such (`quant.cuh:174-176`, `:364-368`, `:496-505`),
+  and pinned by equivalence tests. S27.4 touches only `pack4` and the Q6_K
+  ladder.
+- **Do not move the `__gfx1151__` guards out of `qsa.hip`.** Compile-time arch
+  selection is the correct mechanism.
+- **`bench/hip` prototypes do not diverge from production kernels** — they
+  compile the same sources, and directory-scoped `set_source_files_properties`
+  means there is no flag drift (verified in generated `flags.make`). S26 gates
+  them; it does not "fix" a divergence that does not exist.
+- Keep `mmq_tile.cuh`'s explicit "the layout itself must not diverge" contract
+  and its `stage_weights_with` hook intact.
+- Keep `common.cuh`'s shared `ssm_conv4_value` / `kSsmConvTileTokens` intact —
+  that sharing is what makes the fused and split SSM-convolution routes
+  bit-identical.
+
+## 3. Evidence for this phase
+
+| Fact | Evidence |
+| --- | --- |
+| `kernels/hip/iq_decode.cuh:10` opens an anonymous namespace and never closes it (closes at the last line). Four TUs include it — `gemm/dequant.hip:2`, `gemm/mmq_gemm.hip:2`, `moe/moe.hip:2`, `moe/moe_mmq.hip:2` — so each gets its own copy of `k_iq2xxs_grid[256]` (2 KiB), `k_iq2s_grid[1024]` (8 KiB), `k_iq3s_grid[512]` (2 KiB), `k_iq3xxs_grid[256]` (1 KiB) and `k_sign_masks` | file read |
+| Device headers include the public C ABI header: `common.cuh:7`, `quant.cuh:5`, `kv.cuh:4` (redundant), `embedding/embedding.hip:3`. Consequence: any ABI enum/flag edit recompiles every kernel TU, and the host-only `static inline` layout algorithm at `yuuka_hip.h:280-325` is compiled into every device TU as dead code | file read |
+| 24 of 25 test targets compile with no warning flags; only five targets get `-Wall -Wextra -Werror` (`CMakeLists.txt:79,133,148,163,312`). Confirmed in generated flags: `build/CMakeFiles/yuuka_hip_prefill_test.dir/flags.make` has `CXX_FLAGS = -O3 -DNDEBUG -std=c++17` | `CMakeLists.txt`, `flags.make` |
+| `tests/hip` has 608 wasted lines across 21 exact-duplicate helper groups: `half_to_float` 4+5 (two variants), `float_to_half` 4+3, `upload` 8, `setup`/`teardown` 7/6, `struct context` 10, `CHECK`/`CHECK_STATUS` 12, `get_scale_min_k4` 4, `quantize_q8_1_host` 3, per-dtype dot references 2 each, plus `row_bytes`, `dequant`, `fill_packed`, `put_bf16`, `unpack_bf16`, `from_hex`, `worst_diff` | normalized-body hashing |
+| Two **semantically different** `half_to_float` oracles: an 11-line variant mapping NaN → ±Inf (5 files: `gemm_f16_test.cpp`, `iq_moe_mmq_test.cpp`, `iq_moe_test.cpp`, `moe_f16_test.cpp`, `moe_mmq_test.cpp`) and a 26-line variant preserving NaN (4 files: `gemm_test.cpp`, `gemv_test.cpp`, `ops_test.cpp`, `prefill_test.cpp`) | file read |
+| Only 6 of 25 test files use the existing shared helper `tests/hip/operator_fixture.h` (99 lines): `hc_test`, `lm_head_ws_test`, `moe_grouped_ws_test`, `moe_test`, `ple_test`, `qsa_test` | grep |
+| `tests/hip` and `bench/hip` share reference code verbatim: `float_to_half` (22 lines) in 3 tests + 3 bench sweeps; `check` (5 lines) in 4 tests + 3 bench sweeps. Within `bench/hip`: `pread_tensor`, `resolve_shard_path`, `load_bf16_operand`, `cast_f32_to_bf16_vec4_proto`, `launch_cast_f32_to_bf16_proto`, `pack_bf16x8` ×2 each; `float_to_half` ×3; `row_bytes` ×2 | normalized-body hashing |
+| `cast_f32_to_bf16_vec4_proto` is a `__global__` kernel duplicated between two prototypes, and is a **third** F32→BF16 cast alongside `prefill/prefill.hip:697` and `common.cuh:52` (`bf16_rne`) | file read |
+| `tests/hip/prefill_test.cpp` is 3,408 lines (19% of `tests/hip`, the largest file in the repository) with one anonymous namespace spanning `:11-3074`; four suites (`wmma`, `mmq`, `blas_bf16`, `attention_recurrent`) are selected by a `--suite` string compare (`:3077-3092`) and registered as four CTest entries on one binary (`CMakeLists.txt:218-228`) | file read |
+| `tests/hip/plan_validation_test.cpp` covers 32 of 75 opcodes; `docs/testing.md:118-121` requires rejection at add time for unsupported dtypes, block-layout violations, oversized batches, null buffers and undersized buffers | grep |
+| `backend/hip/hip.go` is 3,695 lines with `*Plan` carrying 158 methods across 10 families; HC uses `addWithBuffers` (12 uses) and `addHC`/`addHCOptional` (10 uses), MoE (43 methods) uses them **zero** times; hand-filled `op.buf[` 296, `op.n[` 230, `op.off[` 93, `op.u[` 74 | grep counts, `hip.go:3491-3521` |
+| `bridge.cpp` is 6,133 lines (4,560 in the anonymous namespace, 523 in `extern "C"`); `plan_qwen4exp_prefill.go` 1,539; `plan.go` 1,275 | `wc -l` |
+| The three `.hip` prototypes are one-shot measurement gates by their own headers (`moe_bf16_gateup_proto.hip:11-12` "This file is not part of the runtime"; `q6k_prepack.hip:1` "Benchmark-only") yet build by default (`YUUKA_BUILD_BENCH=ON`), so the documented `cmake -S . -B build` compiles 11 bench targets and recompiles production kernel sources twice more | `CMakeLists.txt`, file read |
+| `YUUKA_BENCH_IQ4_LDS_CONTROL` (`CMakeLists.txt:11`, applied `:149-150`) is a bench option that changes how production `kernels/hip/moe/moe_mmq.hip:850` compiles, and controls whether `moe_bf16_proto_gate.hip:12` includes `iq_decode.cuh` at all | file read |
+| All five arch/feature gates use `STREQUAL "gfx1151"` (`CMakeLists.txt:31,134,149,170,215,289,300`). If `CMAKE_HIP_ARCHITECTURES` is a list, an environment override, or unset, six feature paths switch off at once with no diagnostic: packed HC down, direct FP16 WMMA, direct BF16 WMMA, the QSA packed tile, the GDN K4 row tile, and the MoE J16 split waves. `.github/workflows/hip.yml` does not pass `-DCMAKE_HIP_ARCHITECTURES` | file read |
+| CMake: 26 test blocks repeat an identical 4-line pattern (~100 lines); `install(TARGETS yuuka_hip LIBRARY DESTINATION lib)` (`:84`) installs the `.so` but not `yuuka_hip.h`; `set_source_files_properties(backend/hip/bridge/bridge.cpp PROPERTIES LANGUAGE HIP)` (`:30`) compiles the host-side shim with the device compiler with no explanation | file read |
+| `yuuka_plan_execute_profiled` (`bridge.cpp:6003-6070`) re-implements the tail-skip + null-buffer-check + `execute_op` loop of `yuuka_plan_execute` (`:6105-6118`) and has **no** `hipGetLastError()` after the loop, which the non-profiled path has at `:6119` | file read |
+| Five destructors assign `g_last_error` directly, bypassing `guard()` (`bridge.cpp:4711,4761,4763,4769,4775`) — the only place a `std::string` allocation can escape the C boundary | file read |
+| `yuuka_kernels.h` return types are inconsistent: ~90 `void`, plus `int` (rocBLAS status at `:109,118`; `YUUKA_OK` at `:531,538,609,626,647,654`), `bool` (shape admission at `:84,97,121,126,131`) and `hipError_t` (14 sites). `mmq_tile.cuh:58` `pack4` is byte-identical to `quant.cuh:353` `pack4_i8`; the Q6_K slice ladder appears 5× (`quant.cuh:69`, `:410`, `mmq_tile.cuh:76`, `:186`, `gemv_quant.hip:159`) | grep |
+
+## 4. Steps
+
+### S19 — Kernel header hygiene: named IQ namespace and a device-side types header
+
+- **Changes:**
+  1. `kernels/hip/iq_decode.cuh:10` — change the never-closed `namespace {` to a
+     named namespace (for example `namespace yuuka_iq {`) and qualify the call
+     sites (or add `using namespace yuuka_iq;` inside each consuming `.hip`'s
+     anonymous namespace). Zero behavior change; it stops four TUs from each
+     allocating ~13 KB of `__constant__` tables.
+  2. Add `kernels/hip/yuuka_types.h` holding just the `YUUKA_DTYPE_*`,
+     `YUUKA_GATE_*` and op-flag constants the kernels need; have `yuuka_hip.h`
+     include it; drop the `#include "yuuka_hip.h"` from `common.cuh:7`,
+     `quant.cuh:5`, `kv.cuh:4` (redundant) and `embedding/embedding.hip:3`.
+- **Acceptance:** identical generated device code for the affected TUs
+  (spot-check one MoE TU and compare the symbol table); `ctest` passes; `git diff`
+  shows includes and namespace only.
+- **Risk:** low. **Effort:** half a day. **GPU:** yes.
+- **Commit subject:** `kernels: give the IQ tables a named namespace and a device types header`
+
+### S20 — Enable warnings on every test and bench target
+
+- **Why:** 24 of 25 test targets and 8 of 11 bench TUs compile with no warning
+  flags, against AGENTS.md 10.4 ("Enable compiler warnings and treat new
+  warnings in touched code as defects").
+- **Changes:** one `add_compile_options(-Wall -Wextra -Werror)` inside the
+  `if(YUUKA_ENABLE_HIP)` block, or a shared `INTERFACE` target linked by all test
+  and bench targets. Expect a one-time warning cleanup — do it in the same
+  commit, and do not silence warnings in production kernel code to make it pass.
+- **Acceptance:** a clean `-Wall -Wextra -Werror` build of every test and bench
+  target; the CI HIP tier still passes.
+- **Risk:** low-medium (the cleanup can touch many files).
+  **Effort:** one day. **GPU:** yes.
+- **Commit subject:** `cmake: build every test and bench target with warnings as errors`
+
+### S21 — Single-source the native host reference helpers
+
+- **Goal:** one host oracle, not 21 duplicate helper groups and two incompatible
+  FP16 decoders.
+- **Why:** the "same" host reference decodes NaN differently depending on which
+  test runs. That does not bite today (weights and scales are finite) but it means
+  the oracle is not one oracle.
+- **Changes:**
+  - Extend `tests/hip/operator_fixture.h` (used by 6 of 25 tests today) or add
+    `tests/hip/host_ref.h` with: `half_to_float` / `float_to_half` / bf16
+    conversions, `get_scale_min_k4`, the per-dtype host dequant and dot
+    references, and the `context` / `upload` / `download` / `CHECK` /
+    `CHECK_STATUS` helpers. Have all 25 tests include it.
+  - Add `bench/hip/bench_common.h` with the tensor reader, bf16 helpers and FP16
+    conversion; both prototypes include it.
+  - If the NaN divergence is intentional, keep both under distinct names
+    (`half_to_float_ieee` / `half_to_float_finite`) and pin the difference with an
+    explicit test; if not, pick one. **Decide Q10 first.**
+- **Acceptance:** every test and bench TU includes the shared header; a test pins
+  the chosen NaN behavior; `ctest` passes with **no numeric change in any
+  assertion**.
+- **Risk:** medium — the host oracle is what the kernels are validated against.
+  **Effort:** 1-2 days. **GPU:** yes.
+- **Commit subject:** `tests: single-source the native host reference helpers`
+
+### S24 — Split `prefill_test.cpp` and drive rejection coverage from the table
+
+- **Changes:**
+  1. Split `tests/hip/prefill_test.cpp` into `prefill_wmma_test.cpp`,
+     `prefill_mmq_test.cpp`, `prefill_blas_bf16_test.cpp` and
+     `prefill_attention_recurrent_test.cpp` over a shared `prefill_fixture.h`;
+     keep `--suite all` as a compatibility shim or drop it; register one CTest
+     entry per binary with no dispatch indirection.
+  2. Replace the 32-of-75 opcode coverage in `plan_validation_test.cpp` with a
+     table-driven rejection test generated from the `OpDesc` table (Phase 3
+     S17), so every opcode automatically contributes a null-buffer, an
+     undersized-buffer and a bad-dtype case. This is what
+     `docs/testing.md:118-121` already requires.
+- **Acceptance:** four independent CTest entries; the rejection test covers all
+  75 opcodes; `ctest -j4` passes.
+- **Risk:** low-medium. **Effort:** 1-2 days. **GPU:** yes.
+- **Commit subject:** `tests: split the prefill suites and cover every opcode rejection`
+
+### S25 — Mechanically split the oversized files and close the MoE helper gap
+
+- **Changes (one commit per file):**
+  - `backend/hip/hip.go` (3,695 lines, `*Plan` with 158 methods) → per-family
+    files: `hip_device.go`, `hip_plan.go`, `hip_plan_gemv.go`,
+    `hip_plan_norm.go`, `hip_plan_attention.go`, `hip_plan_moe.go`,
+    `hip_plan_hc.go`, `hip_plan_ple_qsa.go` — same package, no symbol renames.
+  - `backend/hip/bridge/bridge.cpp` (6,133 lines) → per-family translation
+    units; update the `CMakeLists.txt` source list. **Land after Phase 3 S17 and
+    S18** so those diffs do not collide.
+  - `engine/gpu/plan_qwen4exp_prefill.go` (1,539) and `plan.go` (1,275) → split
+    by layer/stage, same package.
+  - Separately: generalize `addWithBuffers` (12 uses) / `addHC` (10 uses) to the
+    MoE family's 43 methods, which currently use neither; `addHCOptional`
+    (`hip.go:3503-3521`) already proves nil slots work. Expected saving is on the
+    order of 250 lines, not a rewrite.
+- **Acceptance:** `git diff -M --stat` shows moves only for the splits; no
+  identifier renamed; `gofmt`, `go vet -tags hip ./...`, `cmake --build`, `ctest`
+  and the HIP Go tests pass. The MoE helper change is its own commit with a
+  differential test against the hand-filled form.
+- **Risk:** low per split commit, medium for the MoE helper.
+  **Effort:** 1-2 days. **GPU:** yes.
+- **Commit subject:** `hip: split the bridge bindings by operator family` (one
+  subject per file)
+
+### S26 — CMake hygiene
+
+- **Changes:**
+  1. Gate the three one-shot `.hip` prototypes behind a new
+     `YUUKA_BUILD_PROTOTYPES` option defaulting OFF, so the documented
+     `cmake -S . -B build` stops compiling 11 bench targets and recompiling
+     production kernel sources twice more.
+  2. Rename `YUUKA_BENCH_IQ4_LDS_CONTROL` or move its effect out of
+     `moe_mmq.hip:850` — a bench option must not change how a production kernel
+     compiles.
+  3. Replace the five `STREQUAL "gfx1151"` gates with `MATCHES`/`IN_LIST` and add
+     a `message(WARNING ...)` naming each feature path that was compiled out.
+  4. Add a `yuuka_add_hip_test(<name> <src>)` function collapsing the 26 repeated
+     4-line blocks.
+  5. `install(FILES backend/hip/bridge/yuuka_hip.h DESTINATION include)`.
+  6. Comment why `bridge.cpp` is compiled with `LANGUAGE HIP`
+     (`CMakeLists.txt:30`) even though it contains no `__host__`/`__device__`
+     code.
+  7. Add a comment at `CMakeLists.txt:31` stating the directory-scope intent of
+     the per-file defines, since that is what keeps library and bench/test TUs in
+     sync.
+- **Acceptance:** a default configure no longer builds the prototypes; a
+  `gfx1151;gfx1150` architecture list produces warnings instead of silent feature
+  loss; `ctest` passes; the CI HIP tier still passes.
+- **Risk:** low-medium (option defaults change what CI builds).
+  **Effort:** one day. **GPU:** yes.
+- **Commit subject:** `cmake: gate the bench prototypes and warn on disabled feature paths`
+
+### S27 — Bridge and kernel-header small fixes (as capacity allows)
+
+- **Items (one commit each):**
+  1. `yuuka_plan_execute_profiled` (`bridge.cpp:6003-6070`) — factor the shared
+     loop into one helper taking an optional per-op event-recording callback, and
+     add the trailing `hipGetLastError()` that the non-profiled path has at
+     `:6119`, so a launch-configuration error is reported the same way by both
+     entry points.
+  2. The five destructors that assign `g_last_error` directly
+     (`:4711,4761,4763,4769,4775`) — route through a `set_error(const char *)`
+     helper inside a try/catch, or document that they are `noexcept` by
+     construction.
+  3. `yuuka_kernels.h` — normalize every launcher that can fail to `hipError_t`,
+     and add a header comment stating that `void` means the bridge already
+     validated the shape. **Do not split the header.**
+  4. `mmq_tile.cuh:58` `pack4` — fold into `quant.cuh:353` `pack4_i8`; factor the
+     Q6_K slice ladder (5 copies) into one
+     `q6k_slice(int l, int &qlbase, int &qhbase, int &shift, int &sidx)`.
+     **Leave the four `quant.cuh` decoder families alone.**
+- **Acceptance:** each item is its own commit; `ctest` passes; no numeric change.
+- **Risk:** low. **Effort:** one day total. **GPU:** yes.
+- **Commit subject:** one per item, e.g.
+  `bridge: check launch errors on the profiled execute path`
+
+## 5. Phase verification
+
+```bash
+# GPU host required for every step in this phase.
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j"$(nproc)"
+ctest --test-dir build -j4 --output-on-failure
+go build -tags hip ./...
+go vet -tags hip ./...
+go test -race -short -tags hip ./...
+
+# S25 additionally: git diff -M --stat must show moves only.
+# S26 additionally: configure with -DCMAKE_HIP_ARCHITECTURES="gfx1151;gfx1150"
+# and confirm warnings name the compiled-out feature paths.
+```
+
+## 6. Phase definition of done
+
+- [ ] S19-S21 and S24-S27 each landed as its own commit with an English
+      imperative subject.
+- [ ] `iq_decode.cuh` has a named namespace; no device header includes
+      `yuuka_hip.h`.
+- [ ] Every test and bench target builds with `-Wall -Wextra -Werror`.
+- [ ] One host reference header is included by all 25 test files; the NaN
+      behavior is pinned by a test; no assertion's numeric expectation changed.
+- [ ] `prefill_test.cpp` is four independent CTest binaries; the rejection test
+      covers all 75 opcodes.
+- [ ] `hip.go`, `bridge.cpp` and the two `plan*.go` files are split with
+      `git diff -M` showing moves only; the MoE family uses the shared
+      `addWithBuffers` helper with a differential test.
+- [ ] A default configure does not build the bench prototypes; the arch gates
+      warn instead of failing silently; `yuuka_hip.h` is installed.
+- [ ] The profiled execute path checks launch errors; no destructor can leak a
+      `std::string` allocation across the C boundary.
+- [ ] No test was deleted, weakened, or re-pinned; no kernel or route changed.
