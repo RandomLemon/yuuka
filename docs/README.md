@@ -101,6 +101,8 @@ and NPU Linux runtime support are not assumed from marketing specifications.
 
 ### Module indexes
 
+- [Qwen prefill optimization](prefill-optimization/README.md) — The `qwen35` HIP prefill program: per-stage roadmaps, correctness and performance acceptance records, and the measured dispatch decisions behind the current prefill route.
+- [Qwen3.8-Flash-Next adaptation](qwen3.8flash/README.md) — The `qwen4exp` module index: architecture design, six phase handoff specs, the prefill optimization sub-tree, and the acceptance gates for the new architecture.
 - [Qwen3.5-4B benchmark](benchmarks/qwen3.5_4b.md) — The single-request `qwen35` HIP record: prefill and decode curves, KV formats, isolated kernel sweeps, serving, the llama.cpp comparison, and the measured dispatch decisions.
 - [Qwen3.6-35B-A3B benchmark](benchmarks/qwen3.6_35b_a3b.md) — The matched 128/512/2048/8192-token `qwen35moe` HIP prefill comparison next to llama.cpp, the per-operation attribution, the assignment-tile table, and the correctness gates.
 - [Qwen4-35B-A3B benchmark](benchmarks/qwen4_35b_a3b.md) — Matched single-request prefill and decode against llama.cpp, the current fast/exact route, attribution, and correctness gates.
