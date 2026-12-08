@@ -322,8 +322,8 @@ per-session storage and grows with the recurrent state.
 
 The verify route uses the grouped work-tile experts. `Options.MoEVerifySelected`
 routes the verify through the selected-expert kernels with rows greater than
-one; it is token-identical but measured slower (`docs/benchmarks/qwen4_35b_a3b.md`),
-so it stays an A/B toggle rather than the default.
+one; it is token-identical but measured slower, so it stays an A/B toggle
+rather than the default.
 
 `Options.MTPAdaptiveDepth` chooses the draft length from a measured context
 prior (depth 4 below 1024 prompt tokens, depth 3 above) and the recent

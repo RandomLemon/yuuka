@@ -175,10 +175,9 @@ per chunk, which is 2048 on gfx1151, and takes the fast route described below
 for every plan with at least `qwen4FastPrefillMinRows` rows (128). Plans below
 that floor keep the 16-row arithmetic of tier 1, so a short final chunk is
 exact. The cap was raised from 512 after the 1024-row chunk measured below
-twice the 512-row wall and the 2048-row chunk below four times it; the working
-set regressions that blocked the raise and their fixes are recorded in
-[docs/benchmarks/qwen4_35b_a3b.md](benchmarks/qwen4_35b_a3b.md). Two tiers sit
-above the 16-row streaming matvec family:
+twice the 512-row wall and the 2048-row chunk below four times it, with the
+router's partial 64-row block and the adjacent hyper-connection update/mix
+blocks in place. Two tiers sit above the 16-row streaming matvec family:
 
 - **Tier 1** (`Options.PrefillFastNumerics` off, or a plan below the row floor)
   keeps the arithmetic of the 16-row submission. Dense projections take the
@@ -236,7 +235,7 @@ projections at every fast-route row count, the 4096 -> 2048 output projections
 from 256 rows up (the int8 route's own Q8_1 pass makes the group total higher
 even where its GEMM is 1.2 ms faster), the 256 -> 8192 hyper-connection up
 projection, and the BF16 PLE and indexer projections at 512 outputs or more.
-The 512-row screening, the 2048-row re-screen, and the per-shape cells are in
+The per-shape cells at 512 and 2048 rows are in
 [docs/benchmarks/qwen4_35b_a3b.md](benchmarks/qwen4_35b_a3b.md). The 512-wide
 outputs and the 8192 -> 256 hyper-connection down keep their int8 routes.
 `MoEPrefillF16` is unrelated: it is the grouped routed-expert route.
@@ -255,9 +254,8 @@ submission (4096 rows). The block raster order picks which operand stays
 resident: submissions of up to 512 rows run the row blocks of one channel
 block back to back so the 2 MiB weight matrix is reused while resident, and
 larger submissions run the channel blocks of one row block together so the
-multi-megabyte activation is. The comparison is in
-[docs/benchmarks/qwen4_35b_a3b.md](benchmarks/qwen4_35b_a3b.md); the order
-changes only the block schedule, not any output value.
+multi-megabyte activation is. The order changes only the block schedule, not
+any output value.
 
 Above 512 rows the fused Q8_0 hyper-connection mix submits the pending residual
 update (attention or MoE output) and the norm/quant, down, and up/read-mix that
@@ -266,7 +264,7 @@ the shared cache between producer and consumer; the arithmetic and row order are
 unchanged, so it is bitwise equal to one launch over the whole chunk. Tiling
 only the consumer without the producer was measured slower and is not used.
 
-The default, the row cap, and both tiers are measured in
+The fast-route cells and the row cap are measured in
 [docs/benchmarks/qwen4_35b_a3b.md](benchmarks/qwen4_35b_a3b.md). The Q8_0 dense
 weights use the same direct int8 tile as the K-quants. Q8_0 has no generic MMQ
 tile, so the ABI admits only its 128-aligned shapes at 64 or more rows and
@@ -696,8 +694,8 @@ and the eight-dword exchange is the only cross-lane traffic of the weight path.
 The stage is 64 K (two K32 blocks, four K16 slices) and the activation tile is a
 single-buffered 128-row by 64-K LDS span with two barriers per stage, which
 keeps the LDS footprint at 18,688 B (gate/up) and 24,832 B (down) against the
-37,120-47,360 B of the LDS weight-block form. The measured per-kernel figures
-are in `docs/benchmarks/qwen4_35b_a3b.md`.
+37,120-47,360 B of the LDS weight-block form. The figures are the
+compiler-reported resources from `scripts/kernel_resources.sh`.
 
 The operand contract this route depends on was measured on gfx1151, not assumed:
 
@@ -825,7 +823,7 @@ every row.
 The figures below are `hipFuncGetAttributes` / `-Rpass-analysis=kernel-resource-usage`
 values for the selected gfx1151 routes (`-O3`, HIP 7.16.26385). Dynamic LDS is
 the launcher's shared-memory request; static LDS is the kernel's own
-declaration. The per-shape A/B cells that selected each route are in
+declaration. The per-shape cells and the achieved rate of each route are in
 [docs/benchmarks/qwen4_35b_a3b.md](benchmarks/qwen4_35b_a3b.md).
 
 | Route | Dtypes / shapes | ABI | VGPR | LDS | Numerics |
