@@ -236,14 +236,14 @@ pair, `runtime.go` ↔ `qwen4_runtime.go`, the `kv_pool.go` pair, the four
 
 | # | Question | Blocks |
 | --- | --- | --- |
-| 1 | Does any external consumer import `github.com/yuuka-ai/yuuka/backend`? The plan assumes no. | P1 S3 |
-| 2 | Is turning 26 silently-ignored `Options` fields into hard errors acceptable? It will break callers that set a qwen4exp-only option on the qwen35 path or pass options through `newRuntime`. | P2 S8 |
+| 1 | Does any external consumer import `github.com/yuuka-ai/yuuka/backend`? The plan assumes no. **Resolved 2026-12-08: no external consumer; the package was deleted in S3.** | P1 S3 |
+| 2 | Is turning 26 silently-ignored `Options` fields into hard errors acceptable? It will break callers that set a qwen4exp-only option on the qwen35 path or pass options through `newRuntime`. **Resolved 2026-12-08: yes; take the full split with compile-time rejection.** | P2 S8 |
 | 3 | Is an ABI bump acceptable? If not, route enums stay out of scope and the opcode count keeps growing with each fused route. | P6 S29 |
-| 4 | Which package owns the YQ4S format: `model/qwen4exp` or `memory`? | P2 S10 |
-| 5 | Should the CPU reference runtime live in `backend/cpu` (matching AGENTS.md section 7) or in a new `engine/cpu`? | P2 S12 |
-| 6 | Build tag (`profile`, proposed) or move the profiling harnesses to `bench/`? `bench/` cannot see `engine/gpu`'s unexported internals, so a tag is the only option that preserves them. | P1 S5 |
-| 7 | Is `YUUKA_OP_DEQUANT_F16` intentionally native-only? If yes, allow-list it with a reason in `docs/kernels.md`; if no, add the binding. | P1 S6 |
-| 8 | Is unifying the loader mechanism worth the cross-package dependency on `gguf`, given the two loaders deliberately differ in policy? | P2 S15.6 |
+| 4 | Which package owns the YQ4S format: `model/qwen4exp` or `memory`? **Resolved 2026-12-08: `model/qwen4exp`; the GPU path already imports that package and the format encodes its state.** | P2 S10 |
+| 5 | Should the CPU reference runtime live in `backend/cpu` (matching AGENTS.md section 7) or in a new `engine/cpu`? **Resolved 2026-12-08: `engine/cpu`. A direct placement in `backend/cpu` would import the model packages while `model/qwen35` and `model/qwen4exp` already import `backend/cpu`, forming an import cycle.** | P2 S12 |
+| 6 | Build tag (`profile`, proposed) or move the profiling harnesses to `bench/`? `bench/` cannot see `engine/gpu`'s unexported internals, so a tag is the only option that preserves them. **Resolved 2026-12-08: `profile` build tag, landed in S5.** | P1 S5 |
+| 7 | Is `YUUKA_OP_DEQUANT_F16` intentionally native-only? If yes, allow-list it with a reason in `docs/kernels.md`; if no, add the binding. **Resolved 2026-12-08: native-only, allow-listed in S6.** | P1 S6 |
+| 8 | Is unifying the loader mechanism worth the cross-package dependency on `gguf`, given the two loaders deliberately differ in policy? **Resolved 2026-12-08: yes; both model packages already import `gguf`, and the narrow `readMetadata` move preserves each loader's policy.** | P2 S15.6 |
 | 9 | Collapse the 14 direct entry points onto the plan path (no ABI change), fence them behind a define, or delete them (ABI break)? And is `yuuka_gemm_mmq_packed` deleted or marked bench-only? | P3 S18 |
 | 10 | Is the `half_to_float` NaN divergence intentional? If yes, keep both under distinct names with a pinning test; if no, pick one. | P4 S21 |
 | 11 | Should the measured-shape table live in a host-side C++ TU or in the Go planner? The planner is the AGENTS.md-consistent answer, but it moves the table across the cgo boundary. | P5 S23 |
