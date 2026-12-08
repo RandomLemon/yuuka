@@ -109,11 +109,11 @@ type Runtime interface {
 }
 ```
 
-`engine` owns this interface; the CPU reference runtime and the HIP runtime
-implement it, and `engine.SpeculativeRuntime` extends it with per-position
-logits plus snapshot/restore for exact greedy speculative decoding. The runtime
-owns model execution state; the engine owns sampling, stop handling, timings,
-and text streaming.
+`engine` owns this interface; `engine/cpu` (the CPU reference runtime) and the
+HIP runtime implement it, and `engine.SpeculativeRuntime` extends it with
+per-position logits plus snapshot/restore for exact greedy speculative
+decoding. The runtime owns model execution state; the engine owns sampling,
+stop handling, timings, and text streaming.
 
 **Serving contracts (`serving.Backend`, `serving.Sequence`).** `serving`
 defines the contracts its scheduler consumes:

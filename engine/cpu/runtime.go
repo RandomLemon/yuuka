@@ -1,0 +1,129 @@
+// Package cpu adapts the loaded CPU reference models to the generation
+// runtime surface. The stateless operators live in backend/cpu; this package
+// owns the per-request state that the generation loop and the CPU serving
+// backends drive.
+package cpu
+
+import (
+	"fmt"
+
+	"github.com/yuuka-ai/yuuka/memory"
+	"github.com/yuuka-ai/yuuka/model/qwen35"
+	"github.com/yuuka-ai/yuuka/model/qwen4exp"
+)
+
+// Runtime executes one Qwen3.5 request against the CPU reference model.
+type Runtime struct {
+	model *qwen35.Model
+	state *qwen35.State
+}
+
+// NewRuntime binds a loaded model to a fresh request state with the requested
+// KV storage format. capacity must not exceed the model context length.
+func NewRuntime(model *qwen35.Model, capacity int, format qwen35.KVFormat) (*Runtime, error) {
+	if model == nil {
+		return nil, fmt.Errorf("cpu: qwen35 model is required")
+	}
+	state, err := qwen35.NewStateWithFormat(model.Config, capacity, format)
+	if err != nil {
+		return nil, err
+	}
+	return &Runtime{model: model, state: state}, nil
+}
+
+// Reset restarts the request at position zero.
+func (r *Runtime) Reset() { r.state.Reset() }
+
+// Forward processes prompt tokens and returns the final token's logits.
+func (r *Runtime) Forward(tokens []int32) ([]float32, error) {
+	return r.model.Forward(tokens, r.state)
+}
+
+// Step feeds one token and returns logits for the next position.
+func (r *Runtime) Step(token int32) ([]float32, error) {
+	return r.model.Step(token, r.state)
+}
+
+// Capacity returns the state's token capacity.
+func (r *Runtime) Capacity() int { return r.state.Capacity }
+
+// VocabSize returns the model vocabulary size.
+func (r *Runtime) VocabSize() int { return r.model.Config.VocabSize }
+
+// Close releases runtime-owned resources. The shared model stays open.
+func (r *Runtime) Close() error { return nil }
+
+// PrefillLogits returns independent logits for every token.
+func (r *Runtime) PrefillLogits(tokens []int32) ([][]float32, error) {
+	return r.model.PrefillLogits(tokens, r.state)
+}
+
+// SnapshotState returns the nonpaged state and its absolute position.
+func (r *Runtime) SnapshotState() ([]byte, int, error) {
+	return r.state.Snapshot(), r.state.Pos, nil
+}
+
+// RestoreState restores the nonpaged state and sets the absolute position.
+func (r *Runtime) RestoreState(data []byte, position int) error {
+	if err := r.state.Restore(data); err != nil {
+		return err
+	}
+	return r.state.SetPos(position)
+}
+
+// Qwen4Runtime executes one Qwen3.8-Flash-Next request against the CPU
+// reference model.
+type Qwen4Runtime struct {
+	model *qwen4exp.Model
+	state *qwen4exp.State
+}
+
+// NewQwen4Runtime binds a loaded model to a fresh request state with the
+// requested main KV storage format.
+func NewQwen4Runtime(model *qwen4exp.Model, capacity int, format memory.KVFormat) (*Qwen4Runtime, error) {
+	if model == nil || model.Config == nil {
+		return nil, fmt.Errorf("cpu: qwen4exp model is required")
+	}
+	state, err := qwen4exp.NewStateWithFormat(model.Config, capacity, format)
+	if err != nil {
+		return nil, err
+	}
+	return &Qwen4Runtime{model: model, state: state}, nil
+}
+
+// Reset restarts the request at position zero.
+func (r *Qwen4Runtime) Reset() { r.state.Reset() }
+
+// Forward processes prompt tokens and returns the final token's logits.
+func (r *Qwen4Runtime) Forward(tokens []int32) ([]float32, error) {
+	return r.model.Forward(tokens, r.state)
+}
+
+// Step feeds one token and returns logits for the next position.
+func (r *Qwen4Runtime) Step(token int32) ([]float32, error) {
+	return r.model.Step(token, r.state)
+}
+
+// Capacity returns the state's token capacity.
+func (r *Qwen4Runtime) Capacity() int { return r.state.Capacity }
+
+// VocabSize returns the model vocabulary size.
+func (r *Qwen4Runtime) VocabSize() int { return int(r.model.Config.VocabSize) }
+
+// Close releases runtime-owned resources. The shared model stays open.
+func (r *Qwen4Runtime) Close() error { return nil }
+
+// PrefillLogits returns independent logits for every token.
+func (r *Qwen4Runtime) PrefillLogits(tokens []int32) ([][]float32, error) {
+	return r.model.PrefillLogits(tokens, r.state)
+}
+
+// SnapshotState returns the YQ4S payload and its absolute position.
+func (r *Qwen4Runtime) SnapshotState() ([]byte, int, error) {
+	return r.state.Snapshot(), r.state.Pos, nil
+}
+
+// RestoreState restores a YQ4S snapshot and its absolute position.
+func (r *Qwen4Runtime) RestoreState(data []byte, position int) error {
+	return r.state.RestoreAt(data, position)
+}

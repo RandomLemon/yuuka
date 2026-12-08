@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/yuuka-ai/yuuka/engine/cpu"
 	"github.com/yuuka-ai/yuuka/memory"
 	"github.com/yuuka-ai/yuuka/model/qwen35"
 	"github.com/yuuka-ai/yuuka/model/qwen4exp"
@@ -90,66 +91,12 @@ type Runtime interface {
 	Close() error
 }
 
-type cpuRuntime struct {
-	model *qwen35.Model
-	state *qwen35.State
-}
-
-func (r *cpuRuntime) Reset() { r.state.Reset() }
-func (r *cpuRuntime) Forward(tokens []int32) ([]float32, error) {
-	return r.model.Forward(tokens, r.state)
-}
-func (r *cpuRuntime) Step(token int32) ([]float32, error) {
-	return r.model.Step(token, r.state)
-}
-func (r *cpuRuntime) Capacity() int  { return r.state.Capacity }
-func (r *cpuRuntime) VocabSize() int { return r.model.Config.VocabSize }
-func (r *cpuRuntime) Close() error   { return nil }
-
-func (r *cpuRuntime) PrefillLogits(tokens []int32) ([][]float32, error) {
-	return r.model.PrefillLogits(tokens, r.state)
-}
-
-func (r *cpuRuntime) SnapshotState() ([]byte, int, error) {
-	return r.state.Snapshot(), r.state.Pos, nil
-}
-
-func (r *cpuRuntime) RestoreState(data []byte, position int) error {
-	if err := r.state.Restore(data); err != nil {
-		return err
-	}
-	return r.state.SetPos(position)
-}
-
-type qwen4CPURuntime struct {
-	model *qwen4exp.Model
-	state *qwen4exp.State
-}
-
-var _ SpeculativeRuntime = (*qwen4CPURuntime)(nil)
-
-func (r *qwen4CPURuntime) Reset() { r.state.Reset() }
-func (r *qwen4CPURuntime) Forward(tokens []int32) ([]float32, error) {
-	return r.model.Forward(tokens, r.state)
-}
-func (r *qwen4CPURuntime) Step(token int32) ([]float32, error) {
-	return r.model.Step(token, r.state)
-}
-func (r *qwen4CPURuntime) Capacity() int  { return r.state.Capacity }
-func (r *qwen4CPURuntime) VocabSize() int { return int(r.model.Config.VocabSize) }
-func (r *qwen4CPURuntime) Close() error   { return nil }
-
-func (r *qwen4CPURuntime) PrefillLogits(tokens []int32) ([][]float32, error) {
-	return r.model.PrefillLogits(tokens, r.state)
-}
-
-func (r *qwen4CPURuntime) SnapshotState() ([]byte, int, error) {
-	return r.state.Snapshot(), r.state.Pos, nil
-}
-
-func (r *qwen4CPURuntime) RestoreState(data []byte, position int) error {
-	return r.state.RestoreAt(data, position)
-}
+var (
+	_ Runtime            = (*cpu.Runtime)(nil)
+	_ SpeculativeRuntime = (*cpu.Runtime)(nil)
+	_ Runtime            = (*cpu.Qwen4Runtime)(nil)
+	_ SpeculativeRuntime = (*cpu.Qwen4Runtime)(nil)
+)
 
 // Engine owns a runtime, tokenizer, and sampler.
 type Engine struct {
@@ -167,11 +114,10 @@ func New(model *qwen35.Model, tok *tokenizer.Tokenizer, capacity int, sampler *S
 // NewWithKVFormat creates a CPU reference engine with an explicit KV cache
 // format.
 func NewWithKVFormat(model *qwen35.Model, tok *tokenizer.Tokenizer, capacity int, sampler *Sampler, format qwen35.KVFormat) (*Engine, error) {
-	state, err := qwen35.NewStateWithFormat(model.Config, capacity, format)
+	runtime, err := cpu.NewRuntime(model, capacity, format)
 	if err != nil {
 		return nil, err
 	}
-	runtime := &cpuRuntime{model: model, state: state}
 	return NewWithRuntime(runtime, tok, sampler)
 }
 
@@ -187,11 +133,11 @@ func NewQwen4ExpWithKVFormat(model *qwen4exp.Model, tok *tokenizer.Tokenizer, ca
 	if model == nil || tok == nil {
 		return nil, fmt.Errorf("model and tokenizer are required")
 	}
-	state, err := qwen4exp.NewStateWithFormat(model.Config, capacity, format)
+	runtime, err := cpu.NewQwen4Runtime(model, capacity, format)
 	if err != nil {
 		return nil, err
 	}
-	return NewWithRuntime(&qwen4CPURuntime{model: model, state: state}, tok, sampler)
+	return NewWithRuntime(runtime, tok, sampler)
 }
 
 // Close releases the runtime. It is idempotent.
