@@ -88,7 +88,10 @@ Q8_0/Q6_K up projection plus read-mix); these are gfx1151-only selections with
 explicit opt-outs. Fast prefill submissions cover up to 2048 rows; above 512
 rows the Q8_0 hyper-connection residual update and the mix that consumes it run
 as adjacent 512-row blocks, and the FP32 router tile serves partial 64-row
-blocks. The packed two-row sparse QSA tile was measured slower than the
+blocks. The router's block raster order keeps the 2 MiB weight matrix resident
+for submissions up to 512 rows and the activation resident above that; the
+Q8_0/IQ4 int8 MMQ epilogue skips the absent minimum scale slot. The packed
+two-row sparse QSA tile was measured slower than the
 single-row tile and is not selected.
 The `qwen4exp` fast prefill route also fuses the routed-expert reduce, the gated
 shared expert, the hyper-connection residual update, and the next mixer's

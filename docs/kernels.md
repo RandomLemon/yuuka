@@ -247,7 +247,13 @@ submission of at least 64 rows; its final partial 64-row block pads the input
 rows with zeros instead of falling back to the row-blocked GEMV. The tile keeps
 one ascending-K FP32 accumulator per output, so it is bitwise equal to the
 scalar router on the same rows. The qwen4 planner uses it up to the largest
-submission (4096 rows).
+submission (4096 rows). The block raster order picks which operand stays
+resident: submissions of up to 512 rows run the row blocks of one channel
+block back to back so the 2 MiB weight matrix is reused while resident, and
+larger submissions run the channel blocks of one row block together so the
+multi-megabyte activation is. The comparison is in
+[docs/benchmarks/qwen4_35b_a3b.md](benchmarks/qwen4_35b_a3b.md); the order
+changes only the block schedule, not any output value.
 
 Above 512 rows the fused Q8_0 hyper-connection mix submits the pending residual
 update (attention or MoE output) and the norm/quant, down, and up/read-mix that
@@ -263,7 +269,13 @@ tile, so the ABI admits only its 128-aligned shapes at 64 or more rows and
 every other Q8_0 shape stays on the FP16 WMMA route. The measured
 `8192 → 256` hyper-connection down cell uses a 32-token direct tile, which
 doubles the CTA count at 512 rows; every other measured Q8_0 cell keeps the
-64-token tile.
+64-token tile. Q8_0 and the IQ4 codebooks carry one scale per 32 values and no
+minimum, so the direct and generic epilogues skip the second scale slot, its
+LDS read, and the extra FMA that the Q4_K/Q5_K minimum or the Q6_K second
+16-value scale needs; the Q8_0 weight stage also no longer writes the unused
+zero slot. The skipped term is `fmaf(0, ds, sum)`, which adds no rounding, so
+the output matches the two-term form bit for bit except that an exactly
+negative-zero partial sum would become positive zero.
 The narrow FP32-activation BF16 GEMM tile keeps aligned outputs
 between 8 and 60 channels divisible by four reusing each activation vector
 across four channels. The wave evaluates four rows at a time and preserves the

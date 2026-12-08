@@ -428,6 +428,9 @@ Measurement-only harness:
   on identical plan inputs.
 - `YUUKA_QWEN4_COUNTS_DIR` makes `BenchmarkRealQwen4MoECounts` write the real
   per-layer histograms at 128, 512, and 2048 rows.
+- `YUUKA_F32_ROUTER_ROWMAJOR=0|1` forces the channel-block-first or
+  row-block-first router raster order; the default selects row-block-first up
+  to 512 rows.
 - `build/yuuka_moe_sweep --counts <path> ...` runs the synthetic expert sweep
   with a captured histogram.
 
@@ -909,6 +912,124 @@ stage/compute loop; the measured gain over the 128-channel tile is about 1%,
 not the 16% the target assumed. The remaining levers are the producer-side F16
 writes (the cast costs 20 ms at 2048 rows) and a larger channel tile with a
 different accumulator layout; neither is part of this phase.
+
+### Phase 7 Phase 4 narrow dense shapes (2026-12-08)
+
+The phase targets the two narrow dense cells: the FP32 MoE router
+(`ffn_gate_inp`, 2048 -> 256, 39 operations) and the int8 hyper-connection
+down (`8192 -> 256`, 310 operations at the 2048-row chunk and 79 at the
+512-row chunk). The measured starting cells on this tree were 26.2-26.4 ms for
+the router and 42.7 ms for the down at 2048 rows, and 10.0-10.6 ms and
+10.8-11.0 ms at 512 rows.
+
+**Router.** The 64-row by 64-channel tile stays. Five alternative tiles were
+implemented and measured with the same ascending-K FP32 accumulator, so all of
+them are byte-equal to the scalar router and were admitted by
+`hip_gemm_correctness` at 512/1024/2048 and 65/1000/1055/2047 rows. Every one
+lost the model-context cell:
+
+| Router artifact at 2048 rows (39 ops) | Shape / threads | ms | Isolated TF/s |
+| --- | --- | ---: | ---: |
+| Selected 64x64 4x4 tile | 64 rows, 64 ch, 256 thr | **25.7-26.4** | 5.7 |
+| Wider per-thread tile | 64x64, 8x4, 128 thr | 29.1-30.2 | 6.9 |
+| Wider per-thread tile | 64x64, 8x8, 64 thr | not run | 4.5 |
+| Wide block | 128x128, 4x4, 1024 thr | 38.5 | 4.4 |
+| Wide block | 128x128, 4x8, 512 thr | 49.1 | 4.4 |
+| Wide block | 256x128, 4x8, 1024 thr | 53.5 | 5.1 |
+
+The isolated numbers are batched submissions of one 2 MiB weight matrix, so
+they keep it resident; the model-context cell is about twice that time because
+each layer's weight matrix is cold when the router runs. The wider blocks
+halve or quarter the operand re-reads (the 64-row tile moves 128 MiB per
+projection at 2048 rows, the 256-row tile 48 MiB) but lose 30-100% of their
+throughput: the 8x4/8x8 forms cut the resident warps by 2-4x and the
+128/256-row blocks drop to one block per CU. The cell is recorded as bounded at
+3.2 TFLOPS against the 24.12 TFLOPS VALU ceiling; the 12 ms gate is not met.
+
+The one change that survived is the block raster order. Up to and including a
+512-row submission the router runs the row blocks of one channel block back to
+back, which reuses the cold 2 MiB weight matrix while it is resident; larger
+submissions keep the channel blocks of one row block together, which reuses
+the 4-16 MiB activation. The order changes no output value. Model-context A/B
+(`YUUKA_QWEN4_FAST_NUMERICS=1`, prefix 0, two alternating runs per arm):
+
+| Rows | Channel-block-first (ms) | Row-block-first (ms) |
+| ---: | ---: | ---: |
+| 512 | 9.84 / 10.16 | **8.69 / 8.85** |
+| 2048 | **25.71 / 25.99** | 30.55 / 30.92 |
+
+The 512-row wall moves 266.1-266.5 -> 262.7-265.5 ms. The 512-row gate (<= 7
+ms) is still not met.
+
+**`hc_down`.** The direct int8 epilogue now specializes the dtypes without a
+minimum (Q8_0, IQ4_NL, IQ4_XS) and without Q6_K's second 16-value scale: it
+skips the odd scale-slot load and the `fmaf(0, ds, sum)` term, and the Q8_0
+weight stage stops storing the unused zero slot. The skipped term is exactly
+zero in FP32, so the output is unchanged (verified by `hip_prefill_mmq` and
+`hip_hc_correctness`). Measured in the model (event-instrumented):
+
+| Cell | Two-term epilogue | Single-scale epilogue |
+| --- | ---: | ---: |
+| `hc_down` @512 (79 ops) | 10.82-11.04 ms | 10.28-10.74 ms |
+| `hc_down` @2048 (310 ops) | 42.72 ms | 41.30-41.58 ms |
+
+Isolated (batched, one weight matrix): 0.1257 ms at 512 rows (17.1 TOPS),
+0.2082 at 1024 (20.6), and 0.4425 at 2048 (19.4), against 0.1427, 0.2293, and
+0.4402 before the change. Two further experiments were rejected:
+
+- *A 64-channel by 64-token direct tile* (the same 32 blocks and work per
+  block at 512 rows, 32 MiB instead of 40 MiB of operand traffic): neutral in
+  the model at 128, 512, and 2048 rows (41.20 vs 41.34 ms at 2048), so the
+  extra layout was removed.
+- *A 1024-row hyper-connection block* (`YUUKA_QWEN4_HC_BLOCK=1024`): the down
+  falls 41.30 -> 40.31 ms but `hc_norm_quant_q8` rises 12.17 -> 34.98 ms and
+  the wall is 931.6 against 925.6 ms, so the 512-row blocking stays.
+
+A staging-only and a compute-only run of the down kernel time the same as the
+full kernel at every row count, so the cell is not operand-bandwidth bound;
+the int8 WMMA loop family tops out at about 20.5 TOPS against the 57.11 TOPS
+ceiling. Gufo's 32-channel by 128-token W8A8 tile reads its pre-tiled
+activation directly from global, prefetches one 256-value weight stage, and
+reaches 26.4 TOPS; that structure is the remaining lever and is not part of
+this phase.
+
+**Acceptance against the plan.**
+
+| Gate | Target | Measured | Result |
+| --- | ---: | ---: | --- |
+| Router @2048 | <= 12 ms (7.0 TFLOPS) | 25.7-26.4 ms (3.2) | not met, recorded bounded |
+| Router @512 | <= 7 ms | 8.69-8.85 ms | not met |
+| `hc_down` @2048 | <= 30 ms (22.2 TOPS) | 41.30-41.58 ms (15.6) | not met |
+| `hc_down` @512 | <= 7.5 ms | 10.28-10.74 ms (16.0) | not met |
+| Greedy tokens | identical | identical at 79/1055/2060 tokens and chunks 1-2048 | met |
+| Fast numerics cosine | unchanged band | 0.9923-0.9968 | met |
+
+Verification on this tree: `ctest` 27/27, including `hip_gemm_correctness`
+(the router byte-equality cells) and `hip_prefill_mmq` (the Q8_0 down cell
+against the CPU oracle); `go build`, `go vet`, `go test`, `go test -race`, and
+`go test -tags hip` pass; the real prefill gate returns identical greedy
+tokens; the fast-numerics gate keeps top-10 10/10, identical 64-token greedy
+continuations, and 0.0000% teacher-forced PPL drift, with the recorded 0.999
+cosine criterion still unmet.
+
+Wall, `yuuka-compare`, 3 warmups and 5 repetitions, one process on the GPU,
+chunk 512 for the 128/512 cells and chunk 2048 for the 2048/8192 cells; the
+sampled clock was 2,600-2,739 MHz and the peak package power 119.7 W during
+the run. The same checkpoint as the Phase 6 record
+(`Qwen4-35B-A3B-UD-Q4_K_M`, shard sha256 `e726deb2...` / `419b9385...`), base
+commit `29505bf` plus this change, gfx1151, HIP 7.16.26385-0000000:
+
+| Prompt | Chunk | Median ms | tok/s | Top-1 |
+| ---: | ---: | ---: | ---: | ---: |
+| 128 | 512 | 116.9 | 1095 | 5388 |
+| 512 | 512 | 251.9 | 2033 | 13477 |
+| 2048 | 2048 | 928.9 | 2205 | 5388 |
+| 8192 | 2048 | 3963.5 | 2067 | 13477 |
+
+The Phase 3 record measured 118.2, 258.5, 937.2, and 4037.8 ms on the same
+cells, so the wall change is inside the run-to-run spread; the per-class
+attribution above is the phase's evidence. The `hc_down` and router cells are
+small shares of the wall at these prompts, so a wall delta was not expected.
 
 ### Phase 2 wide F16 dense route and paired beta/alpha (2026-12-07)
 
@@ -1803,6 +1924,15 @@ diagnosis.
   chunk); the packed two-row tile was exact but measured 39.7-41.4 ms and was
   reverted. The remaining dense-window QSA at the 2048 cell (51.1 ms in the
   one-chunk attribution) and the F16 MoE reduce are the identified levers.
+- The Phase 7 Phase 4 narrow-dense gates are not met. The router is 25.7-26.2
+  ms at 2048 rows against the 12 ms target and 8.69-8.85 ms at 512 against 7;
+  five alternative tiles measured slower in the model, so the cell is recorded
+  as bounded at 3.2 TFLOPS against the 24.12 TFLOPS VALU ceiling. The int8
+  `8192 -> 256` down is 41.30-41.34 ms at 2048 rows against 30 and 10.28-10.46
+  ms at 512 against 7.5; its epilogue now skips the absent Q8_0 minimum, which
+  is the 2-3% it moved, and the remaining gap is the int8 WMMA loop's 20.5 TOPS
+  ceiling. The 64-channel by 64-token tile and the 1024-row hyper-connection
+  block were measured and rejected.
 - The decode CPU-oracle gate needs `YUUKA_TEST_LLAMA_ROOT`. The gates in this
   record used the main `../llama.cpp` tree. `../strix-llama.cpp` `1bbb0aa` now
   loads this checkpoint and is measured in the strix section; the older strix
