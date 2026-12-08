@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -31,6 +30,22 @@ const (
 	qwen4RealSteps      = 16
 	qwen4SharedCapacity = 2080
 )
+
+// loadProfileTokens reads need little-endian int32 tokens from a profile file.
+func loadProfileTokens(path string, need int) ([]int32, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read profile tokens %q: %w", path, err)
+	}
+	if len(data)%4 != 0 || len(data)/4 < need {
+		return nil, fmt.Errorf("profile token file %q has %d bytes, need at least %d aligned bytes", path, len(data), 4*need)
+	}
+	tokens := make([]int32, need)
+	if err := binary.Read(bytes.NewReader(data[:4*need]), binary.LittleEndian, tokens); err != nil {
+		return nil, fmt.Errorf("decode profile tokens %q: %w", path, err)
+	}
+	return tokens, nil
+}
 
 func TestRealQwen4ExpGPUPackedHCDown(t *testing.T) {
 	path := os.Getenv("YUUKA_TEST_QWEN4_MODEL")
@@ -114,39 +129,6 @@ type qwen4SharedRealModel struct {
 	reader     *gguf.Reader
 	spec       *qwen4exp.Model
 	model      *Qwen4Model
-}
-
-var sharedQwen4Real qwen4SharedRealModel
-
-func TestMain(m *testing.M) {
-	code := m.Run()
-	if err := sharedQwen4Real.close(); err != nil {
-		fmt.Fprintf(os.Stderr, "close shared qwen4exp GPU model: %v\n", err)
-		if code == 0 {
-			code = 1
-		}
-	}
-	os.Exit(code)
-}
-
-func (s *qwen4SharedRealModel) close() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var err error
-	if s.model != nil {
-		err = errors.Join(err, s.model.Close())
-		s.model = nil
-	}
-	if s.reader != nil {
-		err = errors.Join(err, s.reader.Close())
-		s.reader = nil
-	}
-	s.spec = nil
-	s.path = ""
-	s.capacity = 0
-	s.rowLimit = 0
-	s.hcNormBF16 = false
-	return err
 }
 
 func (s *qwen4SharedRealModel) acquire(

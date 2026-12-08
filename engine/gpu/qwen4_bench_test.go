@@ -1,4 +1,4 @@
-//go:build hip && linux
+//go:build hip && linux && profile
 
 package gpu
 
@@ -23,21 +23,6 @@ import (
 	"github.com/yuuka-ai/yuuka/model/qwen4exp"
 	"github.com/yuuka-ai/yuuka/tokenizer"
 )
-
-func loadProfileTokens(path string, need int) ([]int32, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("read profile tokens %q: %w", path, err)
-	}
-	if len(data)%4 != 0 || len(data)/4 < need {
-		return nil, fmt.Errorf("profile token file %q has %d bytes, need at least %d aligned bytes", path, len(data), 4*need)
-	}
-	tokens := make([]int32, need)
-	if err := binary.Read(bytes.NewReader(data[:4*need]), binary.LittleEndian, tokens); err != nil {
-		return nil, fmt.Errorf("decode profile tokens %q: %w", path, err)
-	}
-	return tokens, nil
-}
 
 func quickModelFingerprint(path string) (string, error) {
 	f, err := os.Open(path)

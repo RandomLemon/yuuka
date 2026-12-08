@@ -528,6 +528,16 @@ message when the prerequisite is absent and must never silently pass. Large
 model files are not committed to the repository; deterministic tiny GGUF
 fixtures are generated at test time.
 
+Profiling, attribution, and real-model benchmark harnesses live in the same
+package as the correctness tests so they can reach unexported internals, but
+they are gated behind the `profile` build tag and are not compiled into the
+correctness binary. Run them explicitly:
+
+```bash
+go test -tags 'hip profile' -run TestGPUProfile -v ./engine/gpu
+go test -tags 'hip profile' -run '^$' -bench BenchmarkRealQwen4 ./engine/gpu
+```
+
 ### 10.1 Execution tiers and `-short` scope
 
 To keep iterative feedback fast without weakening correctness coverage, run

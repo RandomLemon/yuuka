@@ -1,4 +1,4 @@
-//go:build hip && linux
+//go:build hip && linux && profile
 
 package gpu
 

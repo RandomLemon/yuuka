@@ -1,4 +1,4 @@
-//go:build hip && linux
+//go:build hip && linux && profile
 
 package gpu
 
@@ -99,13 +99,6 @@ func TestGPUProfileMoE(t *testing.T) {
 	logMoEProfile(t, "decode", 1, time.Since(start), times)
 	logMoESelectedIDs(t, "decode", rt)
 }
-
-// moePrefillBenchmarkText is the fixed benchmark stream the prefill comparison
-// driver tokenizes, so this attribution covers the same prefixes the release
-// score uses. It is repeated rather than loaded from the driver's token file so
-// the profile stays self-contained; the prefixes are identical because BPE
-// encoding is deterministic for a leading token prefix.
-const moePrefillBenchmarkText = "The quick brown fox jumps over the lazy dog. "
 
 // TestGPUProfileMoEPrefillLong attributes the fixed 8192-token benchmark stream
 // chunk by chunk at the release chunk size. Unlike TestGPUProfileMoE, every
