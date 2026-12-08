@@ -86,13 +86,14 @@ Commands use `$M35` and `$L` as defined in Reproduction.
 
 | Gate | Command | Result |
 | --- | --- | --- |
-| Native kernels | `ctest --test-dir build --output-on-failure` | 25/25 pass, including QSA, typed selected MoE, MMQ, F16 experts, the wide F16 dense tile, LM-head, and plan validation |
+| Native kernels | `ctest --test-dir build --output-on-failure` | 26/26 pass, including QSA, typed selected MoE, MMQ, F16 experts, the expert tile-invariance test, the wide F16 dense tile, LM-head, the fused reduce/combine, and plan validation |
 | Go | `go build ./... && go vet ./... && go test ./... && go test -race ./... && go test -tags hip ./...` | pass |
 | Real decode | `YUUKA_TEST_LLAMA_ROOT=$L YUUKA_TEST_QWEN4_MODEL=$M35 go test -tags hip ./engine/gpu -run '^TestRealQwen4ExpGPUDecode$' -v` | 16/16 CPU-oracle greedy tokens; max logit abs 1.06e-4; logit relative RMS 1.20e-5; graph replay bitwise equal to direct decode; peak VmHWM 22.63 GiB |
 | Real prefill | `YUUKA_TEST_QWEN4_MODEL=$M35 go test -tags hip ./engine/gpu -run '^TestRealQwen4ExpGPUPrefill$' -v` | pass at 79/1055/2060 prompt tokens and chunks 1/17/128/256/512/1024/2048; greedy tokens identical |
 | Tier-1 exact | `yuuka-compare -prefill-exact` logits compared with `cmp` at 128 and 512 rows | bitwise equal; the exact route keeps the 512-output decode floor for its final row |
 | Typed selected MoE | `build/yuuka_hip_moe_mmq_test` | bitwise equal to the generic selected route for Q4_K, Q5_K, and Q6_K at the qwen4exp decode shape |
 | Sparse QSA 8:1 | `build/yuuka_hip_qsa_sparse_f16_test` | pass; the 16:2 group at 64 rows with a 32-block budget matches the host reference |
+| Fused reduce/combine | `build/yuuka_hip_hc_test` | the fused op is byte-identical to the reduce + write-combine + norm/quant sequence at 1/7/64/129/512 rows, row offsets 0/7/512/1024, F16 expert rows, and a BF16 shared gate |
 | Fast-route numerics | `YUUKA_TEST_QWEN4_MODEL=$M35 YUUKA_TEST_QWEN4_FAST_NUMERICS=1 go test -tags hip ./engine/gpu -run '^TestRealQwen4ExpGPUPrefillFastNumerics$'` | 0.9896-0.9973 cosine; top-10 10/10, greedy equal, and PPL 0.0000% pass; the 0.999 criterion is unmet |
 
 The fast-route gate records 0.9896-0.9973 cosine on plans of 128 or more rows
@@ -637,6 +638,124 @@ test, but the model path keeps FP32: the plan records that a separate F16 reduce
 is measured neutral and that the output only pays once the reduce is fused, and
 flipping it now would move the fast-route cosine that Phase 1 is required to
 leave untouched.
+
+### Phase 7 fused MoE reduce + hyper-connection combine (2026-12-07)
+
+`MOE_REDUCE_HC_COMBINE_Q8` (ABI 28) fuses the three passes that follow the
+routed-expert down projection into one kernel over the expert rows: the
+weighted sum of the routed expert rows plus the gated shared expert, the
+hyper-connection residual update, and the next mixer's norm, Q8_1 quantization,
+and four Q8_0 injection dots. One workgroup owns one token row and stages the
+updated `[4, hidden]` residual row in LDS, so the sublayer output is never
+materialized and the norm pass does not re-read the residual. Each stage keeps
+the arithmetic of the op it replaces: the reduce's ascending-slot FP32 sum and
+block-reduced shared gate, the write-combine's `r + gate * sub_out`, and
+`hc_norm_quant_q8`'s per-stream reduction tree, warp-to-chunk assignment, and
+injection accumulation order.
+
+**Per-kernel resources** (`hipFuncGetAttributes`, `-O3`, gfx1151, `hidden` 2048):
+
+| Kernel | VGPR | LDS static | LDS dynamic | Scratch |
+| --- | ---: | ---: | ---: | ---: |
+| fused reduce/combine, FP32 rows, LDS stage | 42 | 5,264 | 32,768 | 0 |
+| fused reduce/combine, FP32 rows, re-read operand | 46 | 5,264 | 0 | 0 |
+| fused reduce/combine, F16 rows, LDS stage | 42 | 5,264 | 32,768 | 0 |
+| fused reduce/combine, F16 rows, re-read operand | 46 | 5,264 | 0 | 0 |
+| `hc_norm_quant_q8` (split route) | 44 | 4,240 | 0 | 0 |
+
+**Model-context A/B**, `BenchmarkRealQwen4GPUAttribution`, prefix 0,
+`YUUKA_QWEN4_FAST_NUMERICS=1`, `YUUKA_QWEN4_HC_DETAIL=1`, one process on the GPU,
+same checkpoint (`Qwen4-35B-A3B-UD-Q4_K_M`), F16 KV, chunk 2048 for the 2048-row
+cell and chunk 512 for the 512-row cell. Three alternating rounds per arm; the
+per-class spread is below 1%:
+
+| Rows | Class | Split ms | Fused ms | Note |
+| ---: | --- | ---: | ---: | --- |
+| 2048 | `moe_reduce_add` | 33.04 | 0.77 | only the cropped one-row layer |
+| 2048 | `moe_reduce_hc_combine_q8` | - | 62.21 | replaces reduce + update + norm/quant of the MoE path |
+| 2048 | `hc_write_combine` | 51.89 | 27.22 | the attention-to-FFN half stays split |
+| 2048 | `hc_norm_quant_q8` | 23.46 | 12.41 | the attention-mix half stays split |
+| 2048 | **three bins** | **108.42** | **102.62** | |
+| 512 | `moe_reduce_add` | 8.08 | 0.21 | |
+| 512 | `moe_reduce_hc_combine_q8` | - | 13.38 | |
+| 512 | `hc_write_combine` | 7.83 | 4.64 | |
+| 512 | `hc_norm_quant_q8` | 5.68 | 3.02 | |
+| 512 | **three bins** | **21.59** | **21.25** | |
+
+The fused class replaces 70.7 ms of the three split ops at 2048 rows
+(33.04 reduce, half of `hc_write_combine`, half of `hc_norm_quant_q8`) with
+62.21 ms, a 12% reduction of the fused portion; the traffic it removes is the
+sublayer-output write and read and the residual re-read, 48 KiB of the 201 KiB
+per row the three passes move. The fused kernel sustains about 151 GB/s of
+device traffic against the 160-200 GB/s of the three ops it replaces, so the
+class sum falls by 5.8 ms rather than by the 24% the traffic ratio suggests.
+`dense_gemm`, `hc_up_read_mix_q8`, and the expert kernels are unchanged within
+1% across the two arms.
+
+**Wall**, `yuuka-compare`, 3 warmups, 7 repetitions, three interleaved
+A/B/B/A rounds, median of medians, same checkpoint:
+
+| Prompt | Chunk | Split ms | Fused ms | Delta |
+| ---: | ---: | ---: | ---: | ---: |
+| 128 | 128 | 116.7 | 116.8 | +0.1 |
+| 512 | 512 | 264.6 | 263.5 | -1.1 |
+| 2048 | 2048 | 961.6 | 954.0 | -7.6 |
+
+The same-arm spread at 2048 rows is 5-10 ms within a run and the split arm
+produced two runs with a 985-990 ms cluster, so the -7.6 ms delta is read as the
+class-sum delta rather than as a larger wall effect. The top-1 tokens are
+identical in every cell (5388 at 128 and 2048, 13477 at 512).
+
+**Rejected inside this phase**, all measured in the model context:
+
+- *A single whole-chunk fused launch* instead of the 512-row producer/consumer
+  blocks (`YUUKA_QWEN4_REDUCE_COMBINE_BLOCK=2048`): the fused class falls from
+  62.11 to 57.23 ms, but the interleaved wall is 957.3 against 952.4 ms for the
+  blocked form, so the blocking stays (Phase 7 task 3).
+- *Re-reading the updated residual instead of the LDS stage* (`u[1]=1`): the
+  fused class is 63.74 ms against 62.11 ms, so the stage stays even though it
+  costs one workgroup per CU.
+- *F16 expert rows* (`Options.PrefillMoEOutF16`): `moe_down_f16` falls from
+  72.08 to 61.73 ms because it writes half the bytes, but the fused class rises
+  from 62.11 to 63.62 ms, and the wall moves 959.6 -> 949.7 ms on a single
+  replay. The route is not bit-identical to the FP32 form, so production keeps
+  FP32 and the option stays off.
+
+**Bit-exactness.** `hip_hc_correctness` runs the fused op against the
+`MOE_REDUCE_ADD` + `HC_WRITE_COMBINE` + `HC_NORM_QUANT_Q8` sequence on identical
+inputs and requires byte-identical residual, injection, per-(row,stream) scales,
+Q8_1 digits, and Q8_1 block scales at 1/7/64/129/512 rows, at row offsets
+0/7/512/1024, with F16 expert rows, and with a BF16 shared gate. The
+model-context logits of the two routes differ by 0.84 at most on a 512-token
+prompt, which is inside the 0.95 spread of two runs of the *same* route on this
+host, so the logits comparison is not a gate here; the native test is.
+
+**Fast-numerics cells.** Two fused and two split runs of
+`TestRealQwen4ExpGPUPrefillFastNumerics` on this tree: every cell keeps top-10
+10/10, identical 64-token greedy continuations, and 0.0000% teacher-forced PPL
+drift. The cosine cells are 0.9876-0.9971 (fused) and 0.9867-0.9969 (split); the
+same route differs by up to 0.0057 between two runs, so the two arms are not
+distinguishable at this resolution. The 0.999 criterion stays recorded as unmet
+and the gate exits nonzero on it, as since Phase 1.
+
+**Acceptance against the plan.**
+
+| Gate | Target | Measured | Result |
+| --- | --- | ---: | --- |
+| Fused class @2048 | <= 65 ms | 62.21 ms | met |
+| Fused class @512 | <= 22 ms | 13.38 ms | met |
+| Three bins @512 | <= 22 ms | 21.25 ms | met |
+| Three bins @2048 | <= 65 ms | 102.62 ms | not met |
+| Greedy tokens | identical | identical | met |
+| Fast numerics cosine | unchanged band | 0.9876-0.9971 vs 0.9867-0.9969 | met (within run spread) |
+
+The 2048-row three-bin gate is not met and is not reachable by this phase's
+task list: 39.6 ms of the 102.6 ms is the attention-to-FFN half of
+`hc_write_combine` and `hc_norm_quant_q8`, which has no routed-expert reduce to
+fuse. Fusing that half as well is a separate measurement; the previous plan
+recorded a loss for a fused write-combine plus norm on a different operand set
+(22.1 ms against 8.5 + 7.7 ms at 512 rows), so it is left for a re-measurement
+rather than assumed.
 
 ### Phase 2 wide F16 dense route and paired beta/alpha (2026-12-07)
 

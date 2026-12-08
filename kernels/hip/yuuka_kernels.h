@@ -293,6 +293,29 @@ hipError_t launch_hc_write_norm(float * residual, const float * sub_out, const f
 hipError_t launch_hc_norm_quant_q8(float * inject_out, float * scales, void * qs, void * ds,
     const float * residual, const float * norm_w, const void * inject_w,
     uint64_t hidden, uint64_t streams, uint64_t rows, float eps, hipStream_t stream);
+/* launch_moe_reduce_hc_combine_q8 fuses the routed-expert reduce, the gated
+ * shared expert, the hyper-connection residual update, and the next mixer's
+ * norm, Q8_1 quantization, and Q8_0 injection dots into one pass over the
+ * expert rows. expert_out is [rows*used, hidden] in FP32, or F16 when
+ * expert_f16 is set; weights is [rows, used]; shared_out and shared_norm are
+ * [rows, hidden]; shared_gate is [hidden] in FP32 or BF16 (shared_gate_dtype);
+ * inject is the [rows, streams] gate of the sublayer whose output is being
+ * added; norm_w is [streams, hidden] and inject_w the Q8_0 [streams,
+ * streams*hidden] injection weights of the next mixer. It writes the updated
+ * residual in place plus the next mixer's inject_out [rows, streams], scales
+ * [rows, streams], Q8_1 digits qs [rows, streams*hidden], and block scales ds
+ * [rows, streams*hidden/32]. It requires streams == 4 and hidden divisible by 4
+ * with streams*hidden divisible by 128. stage_row keeps the updated residual row
+ * in LDS for the norm pass, which needs a row that fits the LDS budget; without
+ * it the norm pass re-reads the row the same workgroup just wrote. */
+hipError_t launch_moe_reduce_hc_combine_q8(
+    float * residual, const void * expert_out, const float * weights,
+    const float * shared_out, const void * shared_gate, const float * shared_norm,
+    const float * inject, const float * norm_w, const void * inject_w,
+    float * inject_out, float * scales, void * qs, void * ds,
+    uint64_t hidden, uint64_t streams, uint64_t rows, uint64_t used, float eps,
+    hipStream_t stream, bool expert_f16, uint32_t shared_gate_dtype,
+    bool stage_row = true);
 hipError_t launch_hc_up_read_mix(float * out, const uint16_t * x, const uint16_t * w,
     const void * normed, float * scratch, uint64_t rank, uint64_t hidden,
     uint64_t streams, uint64_t rows, hipStream_t stream, bool norm_bf16 = false,

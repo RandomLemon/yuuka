@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
@@ -311,11 +312,17 @@ func (m *Qwen4Model) buildPrefillPlan(s *Qwen4Session, rows int, mode prefillOut
 			if s.pleConv[i] != nil {
 				return nil, fmt.Errorf("gpu: deferred %s residual update crosses a PLE stage", prefix)
 			}
-			// A deferred MoE residual update is consumed by this layer's
-			// attention mix in the same cache-resident block. Layers with a
-			// PLE stage never receive a pending update.
-			activeInject, err = m.addQwen4PrefillHCMixAfterUpdate(p, prefix+"hc_attn_", n, *pending,
-				normReady, nil, !normReady)
+			if pending.mixDone {
+				// The fused reduce/combine op already applied the residual
+				// update and submitted this layer's attention mix.
+				activeInject = pending.inject
+			} else {
+				// A deferred MoE residual update is consumed by this layer's
+				// attention mix in the same cache-resident block. Layers with a
+				// PLE stage never receive a pending update.
+				activeInject, err = m.addQwen4PrefillHCMixAfterUpdate(p, prefix+"hc_attn_", n, *pending,
+					normReady, nil, !normReady)
+			}
 			pending = nil
 		} else {
 			if s.pleConv[i] != nil {
@@ -344,21 +351,21 @@ func (m *Qwen4Model) buildPrefillPlan(s *Qwen4Session, rows int, mode prefillOut
 			// so only the last row runs it. That row's attention still consumes
 			// the batched queries and selected blocks of the whole chunk.
 			p.MarkTail()
-			if _, _, err := m.addQwen4PrefillFFN(p, i, prefix, 1, uint64(n-1), "", activeInject, mode, false); err != nil {
+			if _, _, err := m.addQwen4PrefillFFN(p, i, prefix, 1, uint64(n-1), "", "", activeInject, mode, false); err != nil {
 				return nil, err
 			}
 			continue
 		}
-		var nextNorm string
+		var nextNorm, nextAttn string
 		if i+1 < len(c.CompressRatios) && s.pleConv[i+1] == nil {
-			next := fmt.Sprintf("blk.%d.hc_attn_", i+1)
-			if m.usePrefillHCFusion(next, n) {
-				nextNorm = next
+			nextAttn = fmt.Sprintf("blk.%d.hc_attn_", i+1)
+			if m.usePrefillHCFusion(nextAttn, n) {
+				nextNorm = nextAttn
 			}
 		}
 		nextPLE := i+1 < len(c.CompressRatios) && s.pleConv[i+1] != nil
 		deferUpdate := i+1 < len(c.CompressRatios) && !nextPLE && nextNorm == ""
-		activeInject, pending, err = m.addQwen4PrefillFFN(p, i, prefix, n, 0, nextNorm, activeInject, mode, deferUpdate)
+		activeInject, pending, err = m.addQwen4PrefillFFN(p, i, prefix, n, 0, nextNorm, nextAttn, activeInject, mode, deferUpdate)
 		if err != nil {
 			return nil, err
 		}
@@ -368,6 +375,9 @@ func (m *Qwen4Model) buildPrefillPlan(s *Qwen4Session, rows int, mode prefillOut
 		normReady = nextNorm != ""
 	}
 	if pending != nil {
+		if pending.mixDone {
+			return nil, fmt.Errorf("gpu: fused hyper-connection combine without a following layer")
+		}
 		pf := &m.prefill
 		if err := p.AddHCWriteCombineAt(pf.residual, pf.subOut, pending.inject, pending.residualOff,
 			pending.subOff, pending.injectOff, c.HiddenSize, c.HCCount, n); err != nil {
@@ -467,14 +477,16 @@ func (m *Qwen4Model) addQwen4HCMixQ8(p *hip.Plan, a *qwen4Activations, prefix st
 	}
 	// The unpaired mix keeps one launch for the whole chunk. The paired updater
 	// drives addQwen4HCMixQ8Rows per block.
-	return m.addQwen4HCMixQ8Rows(p, a, prefix, 0, rows)
+	return m.addQwen4HCMixQ8Rows(p, a, prefix, 0, rows, false)
 }
 
 // addQwen4HCMixQ8Rows is addQwen4HCMixQ8 for rows rows starting at row0. It
 // exists so a pending residual update and the norm/quant that consumes it can
-// be submitted as one cache-resident block.
+// be submitted as one cache-resident block. normReady reports that the fused
+// reduce/combine op already produced this mixer's norm scales, Q8_1 digits, and
+// injection gates, so the norm/quant launch is skipped.
 func (m *Qwen4Model) addQwen4HCMixQ8Rows(p *hip.Plan, a *qwen4Activations, prefix string,
-	row0, rows int64) error {
+	row0, rows int64, normReady bool) error {
 	pf, c := &m.prefill, m.config
 	width := m.width.hc
 	down := m.weights[prefix+"down.weight"]
@@ -490,10 +502,12 @@ func (m *Qwen4Model) addQwen4HCMixQ8Rows(p *hip.Plan, a *qwen4Activations, prefi
 	// The fused norm/quant writes the Q8_1 activation for the int8 down, the
 	// per-stream scales for the up/mix, and the injection gates in one kernel,
 	// so the FP32 normalized matrix is never materialized.
-	if err := p.AddHCNormQuantQ8At(a.residual, normW, injectW.buf, a.hcInject, pf.hcNormScales,
-		pf.xQ8, pf.xDS, [7]uint64{residualBytes, 0, 0, streamBytes, streamBytes, q8Bytes, dsBytes},
-		c.HiddenSize, c.HCCount, rows, float32(c.RMSNormEps)); err != nil {
-		return fmt.Errorf("gpu: %sQ8 norm/quant: %w", prefix, err)
+	if !normReady {
+		if err := p.AddHCNormQuantQ8At(a.residual, normW, injectW.buf, a.hcInject, pf.hcNormScales,
+			pf.xQ8, pf.xDS, [7]uint64{residualBytes, 0, 0, streamBytes, streamBytes, q8Bytes, dsBytes},
+			c.HiddenSize, c.HCCount, rows, float32(c.RMSNormEps)); err != nil {
+			return fmt.Errorf("gpu: %sQ8 norm/quant: %w", prefix, err)
+		}
 	}
 	if err := p.AddGemmMmqOffAt(down.buf, 0, pf.xQ8, q8Bytes, pf.xDS, dsBytes,
 		a.hcLowRank, lowBytes, width, c.HCLowRank, rows, down.dtype); err != nil {
@@ -533,6 +547,120 @@ func qwen4HCMixTile(rows int64) (block int64, count int) {
 type qwen4HCUpdate struct {
 	inject                         *hip.Buffer
 	residualOff, subOff, injectOff uint64
+	// mixDone reports that the fused reduce/combine op already applied the
+	// update and submitted the consuming mix, so the next layer only adopts
+	// inject as its active injection gate.
+	mixDone bool
+}
+
+// usePrefillReduceCombine reports whether the routed-expert reduce, the
+// hyper-connection residual update, and the next mixer's norm, Q8_1
+// quantization, and injection may run as one fused pass. The route is
+// prefill-only, gfx1151-only, and requires the fused Q8_0 hyper-connection
+// kernels on both sides of the update; Options.DisablePrefillReduceCombine
+// keeps the three separate passes for A/B measurement.
+func (m *Qwen4Model) usePrefillReduceCombine(ffnPrefix, nextPrefix string, rows int64) bool {
+	if m.opts.DisablePrefillReduceCombine || nextPrefix == "" || ffnPrefix == "" {
+		return false
+	}
+	c := m.config
+	if !m.usePrefillHCFusionQ8(ffnPrefix, rows) || !m.usePrefillHCFusionQ8(nextPrefix, rows) {
+		return false
+	}
+	if m.weights[nextPrefix+"inject.weight"].dtype != tensor.Q8_0 {
+		return false
+	}
+	hidden, streams := uint64(c.HiddenSize), uint64(c.HCCount)
+	// The kernel stages the updated [streams, hidden] residual row in LDS.
+	return hidden%4 == 0 && (hidden*streams)%128 == 0 &&
+		hidden*streams*4 <= hip.MaxHCNormQuantStageBytes
+}
+
+// qwen4ReduceCombineTile returns the row block of the fused reduce/combine
+// loop. It follows the hyper-connection block bound so the expert rows, the
+// residual block, and the Q8_1 activation of one block stay resident between
+// the producer and the mix that consumes them. The measurement-only
+// YUUKA_QWEN4_REDUCE_COMBINE_BLOCK override selects a single whole-chunk launch
+// for the A/B of section 6.3 of the Phase 7 plan.
+func qwen4ReduceCombineTile(rows int64) (block int64, count int) {
+	if text := os.Getenv("YUUKA_QWEN4_REDUCE_COMBINE_BLOCK"); text != "" {
+		if limit, err := strconv.ParseInt(text, 10, 64); err == nil && limit > 0 {
+			if rows <= limit {
+				return rows, 1
+			}
+			count = int((rows + limit - 1) / limit)
+			return (rows + int64(count) - 1) / int64(count), count
+		}
+	}
+	return qwen4HCMixTile(rows)
+}
+
+// addQwen4ReduceCombineRows submits the fused reduce/combine pass for rows rows
+// starting at row0: the weighted routed-expert sum with the gated shared
+// expert, the residual update of the sublayer whose gates are in inject, and
+// the next mixer's norm scales, Q8_1 digits, and injection gates.
+func (m *Qwen4Model) addQwen4ReduceCombineRows(p *hip.Plan, layerPrefix, nextPrefix string,
+	row0, rows int64, inject, nextInject *hip.Buffer, expertF16 bool) error {
+	pf, c := &m.prefill, m.config
+	width, h, u := m.width.hc, c.HiddenSize, c.ExpertUsedCount
+	gateVec := m.weights[layerPrefix+"ffn_gate_inp_shexp.weight"]
+	injectW := m.weights[nextPrefix+"inject.weight"]
+	expertRowBytes := uint64(4)
+	if expertF16 {
+		expertRowBytes = 2
+	}
+	offsets := [13]uint64{
+		uint64(row0) * uint64(width) * 4,
+		uint64(row0) * uint64(u) * uint64(h) * expertRowBytes,
+		uint64(row0) * uint64(u) * 4,
+		uint64(row0) * uint64(h) * 4,
+		0,
+		uint64(row0) * uint64(h) * 4,
+		uint64(row0) * uint64(c.HCCount) * 4,
+		0,
+		0,
+		uint64(row0) * uint64(c.HCCount) * 4,
+		uint64(row0) * uint64(c.HCCount) * 4,
+		uint64(row0) * uint64(width),
+		uint64(row0) * uint64(width/32) * 8,
+	}
+	// YUUKA_QWEN4_REDUCE_COMBINE_RESTAGE=1 is the measurement-only A/B of the
+	// norm operand: the norm pass re-reads the residual row instead of taking it
+	// from the LDS stage.
+	stageRow := os.Getenv("YUUKA_QWEN4_REDUCE_COMBINE_RESTAGE") != "1"
+	if err := p.AddMoEReduceHCCombineQ8Mode(pf.residual, pf.moeOut, pf.moeWeights, pf.sharedOut,
+		gateVec.buf, pf.subIn, inject, m.weights[nextPrefix+"norm.weight"].buf, injectW.buf,
+		nextInject, pf.hcNormScales, pf.xQ8, pf.xDS, offsets, h, c.HCCount, rows, u,
+		float32(c.RMSNormEps), gateVec.dtype, expertF16, stageRow); err != nil {
+		return fmt.Errorf("gpu: %s fused reduce/combine: %w", layerPrefix, err)
+	}
+	return nil
+}
+
+// addQwen4PrefillReduceCombine submits the fused reduce/combine pass and the
+// hyper-connection mix that consumes it as one row-block loop, and returns the
+// next mixer's injection gates. It replaces the reduce, the deferred residual
+// update, and the norm/quantize launch of the next layer.
+func (m *Qwen4Model) addQwen4PrefillReduceCombine(p *hip.Plan, layerPrefix, nextPrefix string,
+	rows int64, activeInject *hip.Buffer, expertF16 bool) (*hip.Buffer, error) {
+	pf := &m.prefill
+	nextInject := m.otherInject(activeInject)
+	blockRows, blocks := qwen4ReduceCombineTile(rows)
+	for i := range blocks {
+		row := int64(i) * blockRows
+		n := min(blockRows, rows-row)
+		if n <= 0 {
+			break
+		}
+		if err := m.addQwen4ReduceCombineRows(p, layerPrefix, nextPrefix, row, n,
+			activeInject, nextInject, expertF16); err != nil {
+			return nil, err
+		}
+		if err := m.addQwen4HCMixQ8Rows(p, &pf.qwen4Activations, nextPrefix, row, n, true); err != nil {
+			return nil, err
+		}
+	}
+	return nextInject, nil
 }
 
 // addQwen4PrefillHCMixAfterUpdate submits a pending residual update and the
@@ -565,7 +693,7 @@ func (m *Qwen4Model) addQwen4PrefillHCMixAfterUpdate(p *hip.Plan, prefix string,
 			c.HiddenSize, c.HCCount, n); err != nil {
 			return nil, err
 		}
-		if err := m.addQwen4HCMixQ8Rows(p, &pf.qwen4Activations, prefix, row, n); err != nil {
+		if err := m.addQwen4HCMixQ8Rows(p, &pf.qwen4Activations, prefix, row, n, false); err != nil {
 			return nil, err
 		}
 	}
@@ -733,7 +861,7 @@ func (m *Qwen4Model) addPrefillHCWriteNorm(p *hip.Plan, prefix string, rows int6
 }
 
 func (m *Qwen4Model) addQwen4PrefillFFN(p *hip.Plan, layer int, prefix string, rows int64,
-	row uint64, nextNorm string, activeInject *hip.Buffer, mode prefillOutput,
+	row uint64, nextNorm, nextAttn string, activeInject *hip.Buffer, mode prefillOutput,
 	deferUpdate bool) (*hip.Buffer, *qwen4HCUpdate, error) {
 	pf, c := &m.prefill, m.config
 	off, inj := row*uint64(m.width.hc)*4, row*uint64(c.HCCount)*4
@@ -769,7 +897,12 @@ func (m *Qwen4Model) addQwen4PrefillFFN(p *hip.Plan, layer int, prefix string, r
 			return nil, nil, err
 		}
 	}
-	if err := m.addQwen4PrefillMoE(p, &a, layer, prefix, rows, mode); err != nil {
+	// The fused route consumes the expert rows in the same pass that updates
+	// the residual, so the reduce is not submitted on its own.
+	fused := nextNorm == "" && !m.moeDiag.isDumpLayer(layer) && rows > 1 &&
+		m.usePrefillReduceCombine(ffnPrefix, nextAttn, rows)
+	expertF16, err := m.addQwen4PrefillMoE(p, &a, layer, prefix, rows, mode, fused)
+	if err != nil {
 		return nil, nil, fmt.Errorf("gpu: %sMoE: %w", prefix, err)
 	}
 	if m.moeDiag.isDumpLayer(layer) {
@@ -778,6 +911,16 @@ func (m *Qwen4Model) addQwen4PrefillFFN(p *hip.Plan, layer int, prefix string, r
 	if nextNorm != "" {
 		next, err := m.addPrefillHCWriteNorm(p, nextNorm, rows, activeInject, false)
 		return next, nil, err
+	}
+	if fused {
+		// The reduce, the residual update, the next mixer's norm/quantize, and
+		// the mix that consumes them run as one block loop, so the next layer
+		// only adopts the new injection gates.
+		next, err := m.addQwen4PrefillReduceCombine(p, prefix, nextAttn, rows, activeInject, expertF16)
+		if err != nil {
+			return nil, nil, err
+		}
+		return next, &qwen4HCUpdate{inject: next, residualOff: off, mixDone: true}, nil
 	}
 	// The caller consumes the MoE residual update together with the next
 	// layer's attention mix so both touch one cache-resident block.
@@ -978,14 +1121,26 @@ func (m *Qwen4Model) selectQwen4MoEPaths(gate, down tensor.DType, rows, used, ex
 	return gatePath, gateTile, downPath, downTile, nil
 }
 
-func (m *Qwen4Model) addQwen4PrefillMoE(p *hip.Plan, a *qwen4Activations, layer int, prefix string, rows int64, mode prefillOutput) error {
+// addQwen4PrefillMoE submits one layer's routed and shared experts. fusedCombine
+// reports that the caller fuses the weighted reduce into the hyper-connection
+// combine, so this function leaves the expert rows in pf.moeOut and returns
+// whether they were written as F16.
+func (m *Qwen4Model) addQwen4PrefillMoE(p *hip.Plan, a *qwen4Activations, layer int, prefix string, rows int64, mode prefillOutput, fusedCombine bool) (bool, error) {
 	pf, c := &m.prefill, m.config
+	// The fused route replaces this function's reduce, so every early return
+	// that does not produce the grouped expert rows in pf.moeOut has to fail
+	// instead of dropping the residual update.
+	if fusedCombine && (rows == 1 || m.moeDiag.isDumpLayer(layer) ||
+		(mode == prefillAllLogits && m.opts.MoEVerifySelected &&
+			rows <= qwen4MoEVerifySelectedMaxRows)) {
+		return false, fmt.Errorf("gpu: %s fused reduce/combine needs the grouped expert route", prefix)
+	}
 	if rows == 1 {
-		return m.addQwen4MoE(p, a, prefix)
+		return false, m.addQwen4MoE(p, a, prefix)
 	}
 	if mode == prefillAllLogits && m.opts.MoEVerifySelected &&
 		rows <= qwen4MoEVerifySelectedMaxRows {
-		return m.addQwen4VerifyMoESelected(p, a, prefix, rows)
+		return false, m.addQwen4VerifyMoESelected(p, a, prefix, rows)
 	}
 	h, f, e, u := c.HiddenSize, c.ExpertFFNSize, c.ExpertCount, c.ExpertUsedCount
 	router := m.weights[prefix+"ffn_gate_inp.weight"]
@@ -998,19 +1153,19 @@ func (m *Qwen4Model) addQwen4PrefillMoE(p *hip.Plan, a *qwen4Activations, layer 
 	if m.fastPrefill(rows) && rows >= 64 && rows <= int64(maxPrefillChunk) {
 		if err := p.AddGemmPathAt(router.buf, 0, pf.subIn, 0, pf.moeLogits, 0,
 			h, e, rows, router.dtype, hip.GemmAuto); err != nil {
-			return err
+			return false, err
 		}
 	} else {
 		for i := int64(0); i < rows; i += hip.MaxLMHeadRows {
 			n := min(int64(hip.MaxLMHeadRows), rows-i)
 			if err := p.AddGemvBatchAt(router.buf, 0, pf.subIn, uint64(i*h)*4, pf.moeLogits, uint64(i*e)*4,
 				h, e, n, router.dtype); err != nil {
-				return err
+				return false, err
 			}
 		}
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if pf.moeTiles != nil {
 		err = p.AddMoERouteCompactTiles(pf.moeLogits, pf.moeIDs, pf.moeWeights, pf.moeCounts, pf.moeAssignRows,
@@ -1020,11 +1175,11 @@ func (m *Qwen4Model) addQwen4PrefillMoE(p *hip.Plan, a *qwen4Activations, layer 
 			pf.moeAssignSlots, pf.moeAssignWeights, pf.moeOffsets, rows, e, u)
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if m.moeDiag != nil && m.moeDiag.countsDst != nil {
 		if err := p.AddCopyAt(m.moeDiag.countsDst, uint64(layer)*uint64(e)*4, pf.moeCounts, 0, e); err != nil {
-			return err
+			return false, err
 		}
 	}
 	gate := m.weights[prefix+"ffn_gate_exps.weight"]
@@ -1033,7 +1188,7 @@ func (m *Qwen4Model) addQwen4PrefillMoE(p *hip.Plan, a *qwen4Activations, layer 
 	gatePath, gateTile, downPath, downTile, err := m.selectQwen4MoEPaths(
 		gate.dtype, down.dtype, rows, u, e, h, f)
 	if err != nil {
-		return fmt.Errorf("gpu: %s expert route: %w", prefix, err)
+		return false, fmt.Errorf("gpu: %s expert route: %w", prefix, err)
 	}
 	// qwen4exp concentrates most of its 8-of-256 assignments in a few experts:
 	// at 512 rows 168 experts are empty, 22 hold at least 64 assignments, and
@@ -1065,6 +1220,7 @@ func (m *Qwen4Model) addQwen4PrefillMoE(p *hip.Plan, a *qwen4Activations, layer 
 		downTile = qwen4MoEPrefillTile(rows)
 	}
 	q8 := path != hip.MoEPrefillF32Grouped && path != hip.MoEPrefillF16
+	expertF16 := false
 	// Gate-tested on all 10 fixed prompt lengths: BF16 moeOut regresses L=73
 	// greedy parity (27/64 vs 64/64), so production retains coalesced FP32
 	// moeOut while keeping the tested YUUKA_OP_FLAG_MOE_OUT_BF16 ABI path.
@@ -1092,11 +1248,11 @@ func (m *Qwen4Model) addQwen4PrefillMoE(p *hip.Plan, a *qwen4Activations, layer 
 			)
 		}
 		if err != nil {
-			return err
+			return false, err
 		}
 		if err := m.addQwen4ProjectionsQ8(p, pf.sharedGate, 0, shared, rows, pf.sharedQ8, pf.sharedDS, false,
 			qwen4Projection{prefix + "ffn_down_shexp.weight", pf.sharedOut, h}); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if path == hip.MoEPrefillF16 {
@@ -1104,7 +1260,7 @@ func (m *Qwen4Model) addQwen4PrefillMoE(p *hip.Plan, a *qwen4Activations, layer 
 		// SwiGLU tile the down kernel reads, so the layer skips the standalone
 		// Q8_1 quantization pass entirely.
 		if pf.moeF16 == nil || pf.xF16 == nil || offsets == nil {
-			return fmt.Errorf("gpu: %s F16 expert route is missing its staging buffers", prefix)
+			return false, fmt.Errorf("gpu: %s F16 expert route is missing its staging buffers", prefix)
 		}
 		// Options.MoEF16ReferenceRoute keeps the LDS weight-block kernels for the
 		// Phase 1 A/B measurement; production sessions leave it false.
@@ -1112,19 +1268,28 @@ func (m *Qwen4Model) addQwen4PrefillMoE(p *hip.Plan, a *qwen4Activations, layer 
 		if m.opts.MoEF16ReferenceRoute {
 			expertFlags = hip.MoEF16FlagReference
 		}
+		// Options.PrefillMoEOutF16 rounds the down rows to F16 for the fused
+		// reduce; it is only reachable when the caller fuses that reduce.
+		expertF16 = fusedCombine && m.opts.PrefillMoEOutF16
+		// Only the down kernel accepts the F16 output flag; the gate/up kernel
+		// writes its own F16 SwiGLU tile unconditionally.
+		downFlags := expertFlags
+		if expertF16 {
+			downFlags |= hip.MoEF16FlagOutF16
+		}
 		if err := errors.Join(
 			p.AddCastF16At(pf.subIn, 0, pf.xF16, 0, rows*h),
 			p.AddMoEGateUpF16(pf.xF16, gate.buf, up.buf, counts, rr, pf.moeF16,
 				offsets, h, f, rows, e, u, gate.dtype, expertFlags),
 			p.AddMoEDownF16(pf.moeF16, down.buf, counts, rr, ss, pf.moeOut,
-				offsets, f, h, rows, e, u, down.dtype, expertFlags),
+				offsets, f, h, rows, e, u, down.dtype, downFlags),
 		); err != nil {
-			return err
+			return false, err
 		}
 	} else if q8 {
 		if !subInQ8Ready {
 			if err := p.AddQuantizeQ8_1At(pf.subIn, 0, pf.xQ8, pf.xDS, h, rows); err != nil {
-				return err
+				return false, err
 			}
 		}
 		// Keep intermediate Q8 and split gate/up outputs in compact expert
@@ -1146,7 +1311,7 @@ func (m *Qwen4Model) addQwen4PrefillMoE(p *hip.Plan, a *qwen4Activations, layer 
 				compactFlag = 0
 			}
 			if err != nil {
-				return err
+				return false, err
 			}
 			if dumpThis {
 				// Populate pre-quantization FP32 SwiGLU activations in pf.moeGate
@@ -1159,10 +1324,10 @@ func (m *Qwen4Model) addQwen4PrefillMoE(p *hip.Plan, a *qwen4Activations, layer 
 						pf.moeGate, pf.moeUp, offsets, h, f, rows, e, u, gateTile, gate.dtype)
 				}
 				if err != nil {
-					return err
+					return false, err
 				}
 				if err := p.AddSiluMul(pf.moeGate, pf.moeUp, pf.moeGate, rows*u*f); err != nil {
-					return err
+					return false, err
 				}
 			}
 		} else {
@@ -1180,14 +1345,14 @@ func (m *Qwen4Model) addQwen4PrefillMoE(p *hip.Plan, a *qwen4Activations, layer 
 					pf.moeGate, pf.moeUp, offsets, h, f, rows, e, u, gate.dtype)
 			}
 			if err != nil {
-				return err
+				return false, err
 			}
 			if err := p.AddSiluMulQuantQ8_1At(pf.moeGate, 0, pf.moeUp, 0, pf.moeQ8, 0, pf.moeDS, 0, f, rows*u); err != nil {
-				return err
+				return false, err
 			}
 			if dumpThis {
 				if err := p.AddSiluMul(pf.moeGate, pf.moeUp, pf.moeGate, rows*u*f); err != nil {
-					return err
+					return false, err
 				}
 			}
 		}
@@ -1219,10 +1384,13 @@ func (m *Qwen4Model) addQwen4PrefillMoE(p *hip.Plan, a *qwen4Activations, layer 
 		)
 	}
 	if err != nil || dumpThis {
-		return err
+		return false, err
+	}
+	if fusedCombine {
+		return expertF16, nil
 	}
 	gateVec := m.weights[prefix+"ffn_gate_inp_shexp.weight"]
-	return p.AddMoEReduceSharedAddMode(pf.subOut, pf.moeOut, pf.moeWeights, pf.sharedOut,
+	return false, p.AddMoEReduceSharedAddMode(pf.subOut, pf.moeOut, pf.moeWeights, pf.sharedOut,
 		gateVec.buf, pf.subIn, h, rows, u, true, gateVec.dtype, 0)
 }
 

@@ -249,6 +249,18 @@ type Options struct {
 	// for the Phase 1 A/B measurement and the bit-exactness comparison of the
 	// two routes; production sessions leave it false.
 	MoEF16ReferenceRoute bool
+	// DisablePrefillReduceCombine keeps the routed-expert reduce, the
+	// hyper-connection residual update, and the next mixer's norm, Q8_1
+	// quantization, and injection as three separate passes instead of the one
+	// fused pass. It exists so the two forms can be compared on identical plan
+	// inputs; the fused form is the measured default on gfx1151 where the fused
+	// Q8_0 hyper-connection route is selected.
+	DisablePrefillReduceCombine bool
+	// PrefillMoEOutF16 writes the routed-expert down rows as F16 so the fused
+	// reduce reads half the bytes. The rows are the round-to-nearest image of
+	// the FP32 rows, so the route is not bit-identical to the FP32 form; it is
+	// only reachable together with the fused reduce.
+	PrefillMoEOutF16 bool
 	// MTPAdaptiveDepth lets the qwen4exp MTP loop choose the draft length from
 	// observed acceptance instead of always using the full maxDraft. It grows
 	// only after fully accepted chains and backs off to the accepted count on a

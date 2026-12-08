@@ -47,7 +47,7 @@ type Device struct {
 }
 
 // RequiredABI is the shared-library ABI this package was compiled against.
-const RequiredABI = 27
+const RequiredABI = 28
 
 // Open opens a HIP device by index after checking the library ABI version.
 func Open(index int) (*Device, error) {
@@ -2236,6 +2236,12 @@ const (
 	MoEF16FlagOutF16 uint32 = C.YUUKA_OP_FLAG_MOE_OUT_F16
 )
 
+// MaxHCNormQuantStageBytes bounds the LDS stage of the fused MoE reduce and
+// hyper-connection combine. The kernel stages one updated [streams, hidden]
+// FP32 residual row, so a row wider than this keeps the three separate passes.
+// It mirrors kMaxCombineStageBytes in kernels/hip/ops/hc.hip.
+const MaxHCNormQuantStageBytes = 56 * 1024
+
 // AddMoEGateUpMMQCompactTilesFlags consumes compact assignments and pre-built
 // work-tile descriptors with optional ABI flags (such as MoEFlagCompactAct).
 func (p *Plan) AddMoEGateUpMMQCompactTilesFlags(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut, offsets, tiles *Buffer, hidden, ffn, rows, experts, used, tileJ int64, dtype tensor.DType, flags uint32) error {
@@ -3172,6 +3178,58 @@ func (p *Plan) AddHCNormQuantQ8At(residual, normWeight, injectW, injectOut, scal
 	op.f[0] = C.float(eps)
 	return p.addWithBuffers(op, offsets[:], residual, normWeight, injectW, injectOut,
 		scales, qs, ds)
+}
+
+// AddMoEReduceHCCombineQ8At fuses the routed-expert reduce (with the gated
+// shared expert), the hyper-connection residual update, and the next mixer's
+// norm, Q8_1 quantization, and injection dots into one pass over the expert
+// rows. It replaces AddMoEReduceSharedAddMode + AddHCWriteCombineAt +
+// AddHCNormQuantQ8At for a prefill plan whose next mixer takes the fused Q8_0
+// hyper-connection route; every stage keeps the arithmetic of the op it
+// replaces. offsets holds the byte offsets of the thirteen buffers in the
+// listed order. residual is [rows,streams,hidden] FP32 in place, expertOut is
+// [rows*used,hidden] FP32 (or F16 with expertF16), weights is [rows,used],
+// sharedOut and sharedNorm are [rows,hidden], sharedGate is [hidden] in
+// sharedGateDType, inject is the [rows,streams] gate of the sublayer being
+// added, and normWeight [streams,hidden], injectW [streams,streams*hidden]
+// Q8_0, injectOut [rows,streams], scales [rows,streams], qs
+// [rows,streams*hidden] int8, and ds [rows,streams*hidden/32] float2 describe
+// the next mixer.
+func (p *Plan) AddMoEReduceHCCombineQ8At(residual, expertOut, weights, sharedOut, sharedGate, sharedNorm,
+	inject, normWeight, injectW, injectOut, scales, qs, ds *Buffer, offsets [13]uint64,
+	hidden, streams, rows, used int64, eps float32, sharedGateDType tensor.DType, expertF16 bool) error {
+	return p.AddMoEReduceHCCombineQ8Mode(residual, expertOut, weights, sharedOut, sharedGate,
+		sharedNorm, inject, normWeight, injectW, injectOut, scales, qs, ds, offsets,
+		hidden, streams, rows, used, eps, sharedGateDType, expertF16, true)
+}
+
+// AddMoEReduceHCCombineQ8Mode is AddMoEReduceHCCombineQ8At with the norm operand
+// selected: stageRow keeps the updated residual row in LDS for the norm pass,
+// and without it the pass re-reads the row the same workgroup just wrote.
+func (p *Plan) AddMoEReduceHCCombineQ8Mode(residual, expertOut, weights, sharedOut, sharedGate, sharedNorm,
+	inject, normWeight, injectW, injectOut, scales, qs, ds *Buffer, offsets [13]uint64,
+	hidden, streams, rows, used int64, eps float32, sharedGateDType tensor.DType, expertF16, stageRow bool) error {
+	if hidden <= 0 || streams != 4 || rows <= 0 || used <= 0 {
+		return errors.New("hip: invalid fused MoE reduce + hyper-connection dimensions")
+	}
+	switch sharedGateDType {
+	case tensor.F32, tensor.BF16:
+	default:
+		return fmt.Errorf("hip: fused MoE reduce + hyper-connection does not support a %s shared gate", sharedGateDType)
+	}
+	op := C.yuuka_op{code: C.YUUKA_OP_MOE_REDUCE_HC_COMBINE_Q8}
+	if expertF16 {
+		op.flags = C.YUUKA_OP_FLAG_MOE_OUT_F16
+	}
+	op.n[0], op.n[1], op.n[2], op.n[3] = C.uint64_t(hidden), C.uint64_t(streams),
+		C.uint64_t(rows), C.uint64_t(used)
+	op.f[0] = C.float(eps)
+	op.u[0] = C.uint32_t(sharedGateDType)
+	if !stageRow {
+		op.u[1] = 1
+	}
+	return p.addWithBuffers(op, offsets[:], residual, expertOut, weights, sharedOut,
+		sharedGate, sharedNorm, inject, normWeight, injectW, injectOut, scales, qs, ds)
 }
 
 // AddHCWriteNormScalesAt is AddHCWriteNormAt without the FP32 norm matrix: the

@@ -193,6 +193,20 @@ round-to-nearest-even image of the FP32 rows the same route writes without it.
 `YUUKA_QWEN4_MOE_F16_REFERENCE=1` selects the reference route in the model
 attribution benchmark.
 
+The Phase 7 fused reduce/combine is covered by the native
+`hip_hc_correctness` suite: `MOE_REDUCE_HC_COMBINE_Q8` runs against the
+`MOE_REDUCE_ADD` + `HC_WRITE_COMBINE` + `HC_NORM_QUANT_Q8` sequence on identical
+inputs and requires byte-identical residual, injection gates, per-(row,stream)
+scales, Q8_1 digits, and Q8_1 block scales. It covers 1, 7, 64, 129, and 512
+rows, the 2560-wide checkpoint with a four-slot expert count, a single-slot
+count, F16 expert rows, a BF16 shared gate, and row blocks that start at row 7,
+512, and 1024 so the per-row spans of the fused op are compared against the
+split ops at the same offsets. A non-four-stream shape must be rejected by plan
+validation. `YUUKA_QWEN4_DISABLE_REDUCE_COMBINE=1` keeps the three-pass route in
+the model attribution benchmark and in
+`TestRealQwen4ExpGPUPrefillFastNumerics`, and `YUUKA_QWEN4_MOE_OUT_F16=1`
+selects F16 expert rows for the A/B.
+
 The Phase 5 chunk policy adds these gates.
 `hip_gemm_correctness` runs the FP32 router tile against the scalar kernel at
 512, 1024, and 2048 rows and at partial 65, 1000, 1055, and 2047-row

@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define YUUKA_HIP_ABI_VERSION 27
+#define YUUKA_HIP_ABI_VERSION 28
 
 /* Output activation for gated RMSNorm and recurrent operators. */
 #define YUUKA_GATE_SILU 0u
@@ -183,7 +183,8 @@ typedef enum yuuka_op_code {
     YUUKA_OP_MOE_GATE_UP_F16 = 71,
     YUUKA_OP_MOE_DOWN_F16 = 72,
     YUUKA_OP_HC_UP_READ_MIX_Q8 = 73,
-    YUUKA_OP_HC_NORM_QUANT_Q8 = 74
+    YUUKA_OP_HC_NORM_QUANT_Q8 = 74,
+    YUUKA_OP_MOE_REDUCE_HC_COMBINE_Q8 = 75
 } yuuka_op_code;
 
 #define YUUKA_OP_FLAG_TAIL 0x1u
@@ -379,6 +380,24 @@ static inline int yuuka_moe_tiles_compute_layout(uint64_t rows, uint64_t experts
  *   Q8_1 digits [rows,streams*hidden], buf6 float2 Q8_1 block scales
  *   [rows,streams*hidden/32]. It matches the split norm + quantize + inject
  *   arithmetic and lets the planner drop the FP32 normalized matrix.
+ *
+ * MOE_REDUCE_HC_COMBINE_Q8: prefill-only fusion of MOE_REDUCE_ADD (with the
+ *   shared expert), HC_WRITE_COMBINE, and HC_NORM_QUANT_Q8 into one pass over
+ *   the routed expert rows. n={hidden,streams,rows,used}, f[0]=eps,
+ *   u[0]=shared gate dtype. buf0 FP32 residual [rows,streams,hidden] in place,
+ *   buf1 expert rows [rows*used,hidden] (FP32, or F16 with
+ *   YUUKA_OP_FLAG_MOE_OUT_F16), buf2 FP32 weights [rows,used], buf3 FP32 shared
+ *   expert output [rows,hidden], buf4 shared gate [hidden], buf5 FP32 shared
+ *   norm [rows,hidden], buf6 FP32 inject [rows,streams] of the sublayer being
+ *   added, and buf7..buf12 the HC_NORM_QUANT_Q8 operands and outputs of the
+ *   next mixer: buf7 FP32 norm weights [streams,hidden], buf8 Q8_0 injection
+ *   weights [streams,streams*hidden], buf9 FP32 injection output
+ *   [rows,streams], buf10 FP32 scales [rows,streams], buf11 int8 Q8_1 digits
+ *   [rows,streams*hidden], buf12 float2 block scales
+ *   [rows,streams*hidden/32]. Every stage keeps the arithmetic of the split op
+ *   it replaces; only the memory round trips between them are removed.
+ *   u[1] selects the norm operand: 0 stages the updated residual row in LDS,
+ *   1 re-reads the row the same workgroup just wrote.
  */
 /* Int8 decode matvec: out[n_out] = W[n_out, n_in] * x. buf[0] holds the packed
  * weights, buf[3] the FP32 output, n[0] = n_in, n[1] = n_out, u[0] = dtype.

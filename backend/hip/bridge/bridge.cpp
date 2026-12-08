@@ -1801,6 +1801,56 @@ yuuka_status validate_hc_plan_op(const yuuka_op & op) {
             {inject_w_bytes, 16}, {group_bytes, 4, true}, {group_bytes, 4, true},
             {elements, 4, true}, {ds_bytes, 8, true}});
     }
+    if (op.code == YUUKA_OP_MOE_REDUCE_HC_COMBINE_Q8) {
+        const uint64_t used = op.n[3];
+        uint64_t row_el = 0, stream_el = 0, groups = 0, elements = 0;
+        uint64_t assignments = 0, expert_el = 0, weight_el = 0, gate_bytes = 0;
+        if (hidden == 0 || streams != 4 || rows == 0 || used == 0 || hidden % 4 != 0 ||
+            hidden > INT32_MAX || rows > INT32_MAX || used > INT32_MAX ||
+            (op.u[0] != YUUKA_DTYPE_F32 && op.u[0] != YUUKA_DTYPE_BF16) ||
+            op.u[1] > 1 ||
+            (op.flags & ~(YUUKA_OP_FLAG_TAIL | YUUKA_OP_FLAG_MOE_OUT_F16)) != 0 ||
+            __builtin_mul_overflow(rows, hidden, &row_el) ||
+            __builtin_mul_overflow(streams, hidden, &stream_el) ||
+            __builtin_mul_overflow(rows, streams, &groups) ||
+            __builtin_mul_overflow(groups, hidden, &elements) ||
+            __builtin_mul_overflow(rows, used, &assignments) ||
+            __builtin_mul_overflow(assignments, hidden, &expert_el) ||
+            !checked_float_bytes(assignments, &weight_el) ||
+            !checked_row_bytes(hidden, op.u[0], &gate_bytes) ||
+            stream_el % 128 != 0 || elements > UINT64_MAX / 4) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                        "invalid fused MoE reduce + hyper-connection dimensions");
+        }
+        const bool out_f16 = (op.flags & YUUKA_OP_FLAG_MOE_OUT_F16) != 0;
+        for (int i = 0; i < 13; ++i) {
+            if (op.buf[i] == nullptr) {
+                return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                            "fused MoE reduce + hyper-connection buffer %d is null", i);
+            }
+        }
+        const uint64_t residual_bytes = elements * 4;
+        const uint64_t expert_bytes = out_f16 ? expert_el * 2 : expert_el * 4;
+        const uint64_t norm_bytes = stream_el * 4;
+        const uint64_t inject_w_bytes = (stream_el / 32) * 4 * 34;
+        const uint64_t group_bytes = groups * 4;
+        const uint64_t ds_bytes = (elements / 32) * 8;
+        return validate_plan_spans(op, {
+            {residual_bytes, 16, true},
+            {expert_bytes, out_f16 ? uint64_t(8) : uint64_t(16)},
+            {weight_el, 4},
+            {row_el * 4, 16},
+            {gate_bytes, op.u[0] == YUUKA_DTYPE_BF16 ? uint64_t(2) : uint64_t(4)},
+            {row_el * 4, 16},
+            {group_bytes, 4},
+            {norm_bytes, 16},
+            {inject_w_bytes, 16},
+            {group_bytes, 4, true},
+            {group_bytes, 4, true},
+            {elements, 4, true},
+            {ds_bytes, 8, true},
+        });
+    }
     if (op.code == YUUKA_OP_HC_UP_READ_MIX) {
         const uint64_t rank = op.n[0], width = op.n[1];
         const uint64_t mixes = op.n[2], batch = op.n[3];
@@ -3836,6 +3886,21 @@ yuuka_status execute_op(yuuka_op const & op, int32_t token, uint32_t position,
             if (error != hipSuccess) return fail(YUUKA_ERR_DEVICE, "HC norm/quant Q8: %s", hip_error(error));
             break;
         }
+        case YUUKA_OP_MOE_REDUCE_HC_COMBINE_Q8: {
+            const auto error = yuuka::launch_moe_reduce_hc_combine_q8(
+                op_ptr<float>(op, 0), op_ptr<const void>(op, 1), op_ptr<const float>(op, 2),
+                op_ptr<const float>(op, 3), op_ptr<const void>(op, 4),
+                op_ptr<const float>(op, 5), op_ptr<const float>(op, 6),
+                op_ptr<const float>(op, 7), op_ptr<const void>(op, 8),
+                op_ptr<float>(op, 9), op_ptr<float>(op, 10), op_ptr<void>(op, 11),
+                op_ptr<void>(op, 12), op.n[0], op.n[1], op.n[2], op.n[3], op.f[0], stream,
+                (op.flags & YUUKA_OP_FLAG_MOE_OUT_F16) != 0, op.u[0], op.u[1] == 0);
+            if (error != hipSuccess) {
+                return fail(YUUKA_ERR_DEVICE, "fused MoE reduce + hyper-connection: %s",
+                            hip_error(error));
+            }
+            break;
+        }
         case YUUKA_OP_HC_READ_MIX:
             yuuka::launch_hc_read_mix(op_ptr<float>(op, 2), op_ptr<const float>(op, 0),
                                       op_ptr<const float>(op, 1),
@@ -5599,7 +5664,7 @@ YUUKA_API yuuka_status yuuka_plan_add(yuuka_plan * plan, const yuuka_op * op) {
         if (plan == nullptr || op == nullptr) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT, "plan or op is null");
         }
-        if (op->code < YUUKA_OP_GEMV || op->code > YUUKA_OP_HC_NORM_QUANT_Q8) {
+        if (op->code < YUUKA_OP_GEMV || op->code > YUUKA_OP_MOE_REDUCE_HC_COMBINE_Q8) {
             return fail(YUUKA_ERR_UNSUPPORTED, "unknown op code %u", op->code);
         }
         const bool packed_input = (op->flags & YUUKA_OP_FLAG_HC_PACKED_INPUT) != 0;
@@ -5778,6 +5843,9 @@ YUUKA_API yuuka_status yuuka_plan_add(yuuka_plan * plan, const yuuka_op * op) {
             case YUUKA_OP_HC_UP_READ_MIX:
             case YUUKA_OP_HC_UP_READ_MIX_Q8:
             case YUUKA_OP_HC_NORM_QUANT_Q8:
+                status = validate_hc_plan_op(*op);
+                break;
+            case YUUKA_OP_MOE_REDUCE_HC_COMBINE_Q8:
                 status = validate_hc_plan_op(*op);
                 break;
             case YUUKA_OP_GATED_RMSNORM:

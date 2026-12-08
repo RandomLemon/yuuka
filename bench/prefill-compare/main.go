@@ -33,6 +33,7 @@ type config struct {
 	packedHCDown, noPackedHCDown               bool
 	prefillExact, disableDenseF16, disableHCQ8 bool
 	noPairFusion                               bool
+	disableReduceCombine, moeOutF16            bool
 	graph, decodeGreedy, decodeOnce            bool
 	serve                                      bool
 }
@@ -64,6 +65,8 @@ func main() {
 	flag.BoolVar(&cfg.disableDenseF16, "disable-dense-f16", false, "keep the int8/rocBLAS qwen4exp dense routes instead of the wide F16 route")
 	flag.BoolVar(&cfg.disableHCQ8, "disable-hc-q8", false, "keep the split hyper-connection up projection and read-mix instead of the fused Q8_0 route")
 	flag.BoolVar(&cfg.noPairFusion, "no-pair-fusion", false, "keep the separate qwen4exp beta/alpha projections instead of the paired launch")
+	flag.BoolVar(&cfg.disableReduceCombine, "disable-reduce-combine", false, "keep the qwen4exp routed-expert reduce, residual update, and next-mixer norm/quantize as three passes")
+	flag.BoolVar(&cfg.moeOutF16, "moe-out-f16", false, "write the qwen4exp routed-expert down rows as F16 for the fused reduce")
 	flag.Parse()
 	if err := run(cfg); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -144,6 +147,9 @@ func run(cfg config) (runErr error) {
 		DisablePrefillDenseF16: cfg.disableDenseF16,
 		DisablePrefillHCQ8:     cfg.disableHCQ8,
 		NoPairFusion:           cfg.noPairFusion,
+
+		DisablePrefillReduceCombine: cfg.disableReduceCombine,
+		PrefillMoEOutF16:            cfg.moeOutF16,
 	}
 	sessionOpts := gpu.SessionOptions{Capacity: capacity, EnableGraph: cfg.graph, GraphMinSteps: 1}
 	var alloc *memory.Allocator

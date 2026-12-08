@@ -525,10 +525,33 @@ weight tile. The plan selects the pair on gfx1151 for the Qwen4 fast prefill at
 Q6_K; `Options.DisablePrefillHCQ8` and `--prefill-exact` keep the split route,
 and other dtypes or shapes fall back to the split projection and read-mix.
 
-ABI 25 is the current version. The changes after it — the chunk-policy raise,
-the router partial-block tile, and the hyper-connection block scheduling — are
-plan-level selections over existing opcodes, so they add no ABI surface and do
-not require a version bump.
+ABI 28 adds `MOE_REDUCE_HC_COMBINE_Q8`, the Phase 7 fusion of the routed-expert
+reduce, the hyper-connection residual update, and the next mixer's norm, Q8_1
+quantization, and injection into one pass over the expert rows. One workgroup
+owns one token row. It first reduces the shared-expert gate with the reduce
+kernel's block reduction, then forms each column of the sublayer output with the
+reduce's ascending-slot FP32 sum plus the gated shared expert, applies it to all
+four residual streams with the write-combine's `r + gate * sub_out` form, and
+runs the `HC_NORM_QUANT_Q8` stage over the same row. The sublayer output is
+never materialized and the norm pass takes its operand from the LDS stage
+instead of re-reading the residual, so the pass removes the sublayer-output
+write and read and the residual re-read; `u[1]=1` selects the re-read operand
+for A/B measurement. Every stage keeps the arithmetic of the op it replaces, so
+the residual, the injection, the per-(row,stream) scales, and the Q8_1 digits
+and block scales are bit-identical to the three-op sequence; `hip_hc_correctness`
+compares them at 1/7/64/129/512 rows, at row offsets 0/7/512/1024, and for F16
+expert rows and a BF16 shared gate. The expert rows may be read as F16 with
+`YUUKA_OP_FLAG_MOE_OUT_F16`, which is the round-to-nearest image of the FP32
+rows and therefore not bit-identical to the FP32 form; the planner keeps FP32
+(`Options.PrefillMoEOutF16` selects F16) because the fused reduce measured no
+faster on F16 rows and the flag moves the fast-route cosine. The op requires
+four streams, `hidden % 4 == 0`, `(hidden * streams) % 128 == 0`, and a row that
+fits the 56 KiB LDS stage.
+
+ABI 28 is the current version. The changes between ABI 25 and it — the
+chunk-policy raise, the router partial-block tile, the hyper-connection block
+scheduling, and the two routed-expert flags of ABI 27 — are plan-level
+selections or flags over existing opcodes.
 
 ### 5.8 Routed and shared experts
 

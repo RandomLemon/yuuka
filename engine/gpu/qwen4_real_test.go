@@ -688,6 +688,8 @@ func TestRealQwen4ExpGPUPrefillFastNumerics(t *testing.T) {
 		opts.MoEF16ReferenceRoute = os.Getenv("YUUKA_QWEN4_MOE_F16_REFERENCE") == "1"
 		opts.DisablePrefillDenseF16 = os.Getenv("YUUKA_QWEN4_DISABLE_DENSE_F16") == "1"
 		opts.DisablePrefillHCQ8 = os.Getenv("YUUKA_QWEN4_DISABLE_HC_Q8") == "1"
+		opts.DisablePrefillReduceCombine = os.Getenv("YUUKA_QWEN4_DISABLE_REDUCE_COMBINE") == "1"
+		opts.PrefillMoEOutF16 = os.Getenv("YUUKA_QWEN4_MOE_OUT_F16") == "1"
 		r, err := NewQwen4RuntimeWithOptions(reader, spec, capacity, opts)
 		qwen4OK(t, err)
 		defer func() { qwen4OK(t, r.Close()) }()

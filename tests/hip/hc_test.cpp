@@ -500,6 +500,184 @@ void check_norm_quant_q8(yuuka_test::Fixture & f, int rows, int hidden) {
     yuuka_test::compare("HC norm/quant Q8 injection", got_inject, want_inject, 2e-3f * peak);
 }
 
+float f16_to_float(uint16_t bits) {
+    // Normal halfs only: the generator keeps the exponent inside [1, 30].
+    const uint32_t sign = uint32_t(bits & 0x8000u) << 16;
+    const uint32_t exponent = (bits >> 10) & 0x1fu;
+    const uint32_t mantissa = bits & 0x3ffu;
+    const uint32_t wide = sign | ((exponent + 112u) << 23) | (mantissa << 13);
+    float value = 0.0f;
+    std::memcpy(&value, &wide, sizeof(value));
+    return value;
+}
+
+uint16_t f16_pattern(size_t index) {
+    // Small normal halfs with a repeating digit pattern, so the widened rows
+    // stay in a range the Q8_1 quantization of the split route also serves.
+    const uint16_t mantissa = uint16_t((index * 37u) % 1024u);
+    const uint16_t exponent = uint16_t(10u + (index * 7u) % 6u);
+    return uint16_t(((index * 13u) % 2u) << 15) | uint16_t(exponent << 10) | mantissa;
+}
+
+// check_reduce_combine_quant_q8 compares the fused routed-expert reduce +
+// hyper-connection combine + norm/quantize op against the three split ops it
+// replaces. Every output must be bit-identical, which is the contract that lets
+// the planner drop the intermediate passes without moving the numerics.
+void check_reduce_combine_quant_q8(yuuka_test::Fixture & f, int rows, int hidden, int used,
+                                   bool expert_f16 = false, bool gate_bf16 = false,
+                                   int row0 = 0) {
+    using yuuka_test::check;
+    using yuuka_test::compare;
+    constexpr int streams = 4;
+    const int width = streams * hidden;
+    // A row-block submission advances every per-row span, so the case covers a
+    // block that does not start at row zero exactly as the planner emits it.
+    const size_t total_rows = size_t(row0) + rows;
+    const size_t res_size = size_t(rows) * width;
+    const size_t expert_size = size_t(rows) * used * hidden;
+    const size_t ds_bytes = size_t(rows) * (width / 32) * 8;
+    const uint64_t res_off = uint64_t(row0) * width * sizeof(float);
+    const uint64_t sub_off = uint64_t(row0) * hidden * sizeof(float);
+    const uint64_t expert_off = uint64_t(row0) * used * hidden * sizeof(float);
+    const uint64_t weight_off = uint64_t(row0) * used * sizeof(float);
+    const uint64_t stream_off = uint64_t(row0) * streams * sizeof(float);
+    const uint64_t qs_off = uint64_t(row0) * width;
+    const uint64_t ds_off = uint64_t(row0) * (width / 32) * 8;
+
+    std::vector<float> residual(total_rows * width, 91.0f),
+                       shared_out(total_rows * hidden, 92.0f),
+                       shared_norm(total_rows * hidden, 93.0f),
+                       weights(total_rows * used, 94.0f),
+                       inject(total_rows * streams, 95.0f),
+                       normw(size_t(streams) * hidden);
+    for (size_t i = 0; i < residual.size(); ++i) residual[i] = float(int(i % 67) - 33) * 0.019f;
+    for (size_t i = 0; i < shared_out.size(); ++i) shared_out[i] = float(int(i % 41) - 20) * 0.031f;
+    for (size_t i = 0; i < shared_norm.size(); ++i) shared_norm[i] = float(int(i % 53) - 26) * 0.017f;
+    for (size_t i = 0; i < weights.size(); ++i) weights[i] = 0.05f + (i % 7) * 0.03f;
+    for (size_t i = 0; i < inject.size(); ++i) inject[i] = float(int(i % 17) - 8) * 0.25f;
+    for (size_t i = 0; i < normw.size(); ++i) normw[i] = 0.7f + (i % 31) * 0.09f;
+    const auto inject_q8 = q8_weights(4, size_t(width));
+
+    // Expert rows are stored as F16 when the op is asked to read them, so the
+    // FP32 arm widens the very same halfs.
+    const size_t expert_total = total_rows * used * hidden;
+    std::vector<uint16_t> expert_half(expert_total);
+    std::vector<float> expert(expert_total);
+    for (size_t i = 0; i < expert_total; ++i) {
+        expert_half[i] = f16_pattern(i);
+        expert[i] = f16_to_float(expert_half[i]);
+    }
+    std::vector<float> gate(static_cast<size_t>(hidden));
+    std::vector<uint16_t> gate_bits(static_cast<size_t>(hidden));
+    for (size_t i = 0; i < gate.size(); ++i) {
+        gate[i] = float(int(i % 29) - 14) * 0.011f;
+        gate_bits[i] = to_bf16(gate[i]);
+    }
+    const uint32_t gate_dtype = gate_bf16 ? YUUKA_DTYPE_BF16 : YUUKA_DTYPE_F32;
+
+    auto * expected_res = f.upload(residual);
+    auto * actual_res = f.upload(residual);
+    auto * expert_buf = f.upload(expert);
+    auto * expert_half_buf = f.upload(expert_half);
+    auto * weights_buf = f.upload(weights);
+    auto * shared_out_buf = f.upload(shared_out);
+    auto * shared_norm_buf = f.upload(shared_norm);
+    auto * gate_buf = gate_bf16 ? f.upload(gate_bits) : f.upload(gate);
+    auto * inject_buf = f.upload(inject);
+    auto * normw_buf = f.upload(normw);
+    auto * inject_w_buf = f.upload(inject_q8);
+    auto * sub_out = f.alloc(total_rows * hidden * sizeof(float));
+    auto * split_inject = f.alloc(total_rows * streams * sizeof(float));
+    auto * split_scales = f.alloc(total_rows * streams * sizeof(float));
+    auto * split_qs = f.alloc(total_rows * width);
+    auto * split_ds = f.alloc(total_rows * (width / 32) * 8);
+    auto * actual_inject = f.alloc(total_rows * streams * sizeof(float));
+    auto * actual_scales = f.alloc(total_rows * streams * sizeof(float));
+    auto * actual_qs = f.alloc(total_rows * width);
+    auto * actual_ds = f.alloc(total_rows * (width / 32) * 8);
+
+    // Split reference: reduce + shared, residual update, then norm/quantize.
+    auto * split = f.plan();
+    yuuka_op reduce{};
+    reduce.code = YUUKA_OP_MOE_REDUCE_ADD;
+    reduce.buf[0] = sub_out; reduce.buf[1] = expert_buf; reduce.buf[2] = weights_buf;
+    reduce.buf[3] = shared_out_buf; reduce.buf[4] = gate_buf; reduce.buf[5] = shared_norm_buf;
+    reduce.off[0] = sub_off; reduce.off[1] = expert_off; reduce.off[2] = weight_off;
+    reduce.off[3] = sub_off; reduce.off[5] = sub_off;
+    reduce.n[0] = hidden; reduce.n[1] = rows; reduce.n[2] = used;
+    reduce.u[0] = 1;
+    reduce.u[1] = gate_dtype;
+    check(yuuka_plan_add(split, &reduce), "add split MoE reduce");
+    yuuka_op combine{};
+    combine.code = YUUKA_OP_HC_WRITE_COMBINE;
+    combine.buf[0] = expected_res; combine.buf[1] = sub_out; combine.buf[2] = inject_buf;
+    combine.off[0] = res_off; combine.off[1] = sub_off; combine.off[2] = stream_off;
+    combine.n[0] = hidden; combine.n[1] = streams; combine.n[2] = rows;
+    check(yuuka_plan_add(split, &combine), "add split HC write combine");
+    yuuka_op quant{};
+    quant.code = YUUKA_OP_HC_NORM_QUANT_Q8;
+    quant.buf[0] = expected_res; quant.buf[1] = normw_buf; quant.buf[2] = inject_w_buf;
+    quant.buf[3] = split_inject; quant.buf[4] = split_scales;
+    quant.buf[5] = split_qs; quant.buf[6] = split_ds;
+    quant.off[0] = res_off; quant.off[3] = stream_off; quant.off[4] = stream_off;
+    quant.off[5] = qs_off; quant.off[6] = ds_off;
+    quant.n[0] = hidden; quant.n[1] = streams; quant.n[2] = rows; quant.f[0] = 1e-6f;
+    check(yuuka_plan_add(split, &quant), "add split HC norm/quant Q8");
+    f.execute(split);
+
+    auto * fused = f.plan();
+    yuuka_op op{};
+    op.code = YUUKA_OP_MOE_REDUCE_HC_COMBINE_Q8;
+    op.buf[0] = actual_res; op.buf[1] = expert_f16 ? expert_half_buf : expert_buf;
+    op.buf[2] = weights_buf; op.buf[3] = shared_out_buf; op.buf[4] = gate_buf;
+    op.buf[5] = shared_norm_buf; op.buf[6] = inject_buf; op.buf[7] = normw_buf;
+    op.buf[8] = inject_w_buf; op.buf[9] = actual_inject; op.buf[10] = actual_scales;
+    op.buf[11] = actual_qs; op.buf[12] = actual_ds;
+    op.off[0] = res_off; op.off[1] = expert_f16 ? expert_off / 2 : expert_off;
+    op.off[2] = weight_off; op.off[3] = sub_off; op.off[5] = sub_off;
+    op.off[6] = stream_off; op.off[9] = stream_off; op.off[10] = stream_off;
+    op.off[11] = qs_off; op.off[12] = ds_off;
+    op.n[0] = hidden; op.n[1] = streams; op.n[2] = rows; op.n[3] = used;
+    op.f[0] = 1e-6f;
+    op.u[0] = gate_dtype;
+    if (expert_f16) op.flags = YUUKA_OP_FLAG_MOE_OUT_F16;
+    check(yuuka_plan_add(fused, &op), "add fused MoE reduce + HC combine");
+    auto bad = op;
+    bad.n[1] = 2;
+    if (yuuka_plan_add(fused, &bad) != YUUKA_ERR_INVALID_ARGUMENT) {
+        throw std::runtime_error("fused MoE reduce + HC combine accepted a non-four-stream shape");
+    }
+    f.execute(fused);
+
+    // Only the block the ops were given is compared; the surrounding rows must
+    // stay untouched by both routes.
+    const auto slice = [](std::vector<float> values, size_t offset, size_t count) {
+        return std::vector<float>(values.begin() + offset, values.begin() + offset + count);
+    };
+    const auto bytes = [](std::vector<uint8_t> values, size_t offset, size_t count) {
+        return std::vector<uint8_t>(values.begin() + offset, values.begin() + offset + count);
+    };
+    compare("fused MoE reduce residual",
+            slice(f.download<float>(actual_res, total_rows * width), res_off / 4, res_size),
+            slice(f.download<float>(expected_res, total_rows * width), res_off / 4, res_size), 0.0f);
+    compare("fused MoE reduce injection",
+            slice(f.download<float>(actual_inject, total_rows * streams), row0 * streams, size_t(rows) * streams),
+            slice(f.download<float>(split_inject, total_rows * streams), row0 * streams, size_t(rows) * streams), 0.0f);
+    compare("fused MoE reduce scales",
+            slice(f.download<float>(actual_scales, total_rows * streams), row0 * streams, size_t(rows) * streams),
+            slice(f.download<float>(split_scales, total_rows * streams), row0 * streams, size_t(rows) * streams), 0.0f);
+    if (bytes(f.download<uint8_t>(actual_qs, total_rows * width), qs_off, res_size) !=
+        bytes(f.download<uint8_t>(split_qs, total_rows * width), qs_off, res_size)) {
+        throw std::runtime_error("fused MoE reduce Q8_1 digits differ from the split route");
+    }
+    if (bytes(f.download<uint8_t>(actual_ds, total_rows * (width / 32) * 8), ds_off, ds_bytes) !=
+        bytes(f.download<uint8_t>(split_ds, total_rows * (width / 32) * 8), ds_off, ds_bytes)) {
+        throw std::runtime_error("fused MoE reduce Q8_1 block scales differ from the split route");
+    }
+    std::printf("fused MoE reduce + HC combine rows=%d row0=%d hidden=%d used=%d f16=%d bf16gate=%d: pass\n",
+                rows, row0, hidden, used, int(expert_f16), int(gate_bf16));
+}
+
 void check_fused_norm_inject(yuuka_test::Fixture & f, int rows, int hidden,
                              bool inject_q8 = false) {
     using yuuka_test::check;
@@ -790,6 +968,20 @@ int main() {
         check_norm_quant_q8(fixture, rows, 2048);
     }
     check_norm_quant_q8(fixture, 73, 2560);
+    // The fused reduce + combine + norm/quant pass must reproduce the three
+    // split ops bit for bit, including the F16 expert rows and the BF16 gate.
+    for (int rows : {1, 7, 64, 129, 512}) {
+        check_reduce_combine_quant_q8(fixture, rows, 2048, 8);
+    }
+    check_reduce_combine_quant_q8(fixture, 64, 2048, 8, true);
+    check_reduce_combine_quant_q8(fixture, 129, 2048, 8, false, true);
+    check_reduce_combine_quant_q8(fixture, 64, 2560, 4);
+    check_reduce_combine_quant_q8(fixture, 32, 2048, 1);
+    // Row-block submissions start at a nonzero row, so the per-row spans of the
+    // fused op must advance exactly like the split ops.
+    check_reduce_combine_quant_q8(fixture, 512, 2048, 8, false, false, 512);
+    check_reduce_combine_quant_q8(fixture, 512, 2048, 8, true, true, 1024);
+    check_reduce_combine_quant_q8(fixture, 129, 2048, 8, false, false, 7);
     } catch (const std::exception & error) {
         std::fprintf(stderr, "%s\n", error.what());
         return 1;

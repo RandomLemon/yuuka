@@ -88,6 +88,12 @@ rows the Q8_0 hyper-connection residual update and the mix that consumes it run
 as adjacent 512-row blocks, and the FP32 router tile serves partial 64-row
 blocks. The packed two-row sparse QSA tile was measured slower than the
 single-row tile and is not selected.
+The `qwen4exp` fast prefill route also fuses the routed-expert reduce, the gated
+shared expert, the hyper-connection residual update, and the next mixer's
+norm/Q8_1/injection into one pass (`MOE_REDUCE_HC_COMBINE_Q8`, ABI 28), which is
+bit-identical to the three ops it replaces and keeps the 512-row block
+scheduling; `Options.DisablePrefillReduceCombine` restores the three passes for
+A/B measurement.
 
 Not yet implemented: model architectures other than `qwen35`, `qwen35moe`, and
 `qwen4exp`; NPU execution (the probe is diagnostic); quantization presets

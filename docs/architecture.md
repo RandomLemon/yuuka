@@ -284,6 +284,11 @@ Event -> Go completion -> sampling/streaming
   `YUUKA_OP_FLAG_MOE_F16_REFERENCE` selects the LDS weight-block reference
   route and `YUUKA_OP_FLAG_MOE_OUT_F16` writes the down rows as F16. No opcode
   was added.
+- ABI 28 adds `MOE_REDUCE_HC_COMBINE_Q8`, the Phase 7 fusion of the
+  routed-expert reduce, the hyper-connection residual update, and the next
+  mixer's norm, Q8_1 quantization, and injection into one pass over the expert
+  rows. It reuses `YUUKA_OP_FLAG_MOE_OUT_F16` for F16 expert rows and carries
+  the norm-operand selection in `u[1]`.
 - ABI 25 adds the Qwen4 Q8_0 `HC_NORM_QUANT_Q8` and `HC_UP_READ_MIX_Q8` prefill
   hyper-connection ops. The chunk-policy and QSA
   work above it is plan-level selection and reuses existing opcodes.
