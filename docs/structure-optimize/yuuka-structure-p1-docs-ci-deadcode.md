@@ -1,7 +1,9 @@
 # Phase 1 — documentation, CI, dead code, and leaf extraction (S1-S7)
 
-Status: **proposed, not started.** Split from `yuuka-structure-optimization.md`
-(revision 4) on 2026-12-08.
+Status: **complete on 2026-12-08.** Split from
+`yuuka-structure-optimization.md` (revision 4) on 2026-12-08. Landed in commits
+`7d5585f` (S1), `09bbdee` (S2), `c3b8175` (S3), `a5482a0` (S4), `da387e3` (S5),
+`f383646` (S6), and `4976261` (S7).
 Target tree: this repository at `7189871`.
 
 Read the index file first for the execution protocol (section 3), the canonical
@@ -221,19 +223,23 @@ go test -tags 'hip profile' -run TestGPUProfile -v ./engine/gpu   # S5 harness s
 
 ## 6. Phase definition of done
 
-- [ ] S1-S7 each landed as its own commit with an English imperative subject.
-- [ ] `docs/README.md` indexes every documentation tree; the Qwen3.8 report has
+- [x] S1-S7 each landed as its own commit with an English imperative subject.
+- [x] `docs/README.md` indexes every documentation tree; the Qwen3.8 report has
       no lost measurement and no broken anchor.
-- [ ] `ci.yml` type-checks the HIP-tagged Go packages on pull requests.
-- [ ] `github.com/yuuka-ai/yuuka/backend` no longer exists and
+- [x] `ci.yml` type-checks the HIP-tagged Go packages on pull requests.
+- [x] `github.com/yuuka-ai/yuuka/backend` no longer exists and
       `docs/architecture.md` section 4 describes the real seams.
-- [ ] `argmax`, the UTF-8 stream and the stop-set builder each have one
+- [x] `argmax`, the UTF-8 stream and the stop-set builder each have one
       implementation with a direct unit test.
-- [ ] `go test -tags hip ./engine/gpu` no longer compiles the profiling
+- [x] `go test -tags hip ./engine/gpu` no longer compiles the profiling
       harnesses; `TestMain` lives in `main_test.go`.
-- [ ] The 15 uncalled `Plan.Add*` methods are gone or documented, and the opcode
-      binding check fails when a binding is removed.
-- [ ] No test was deleted, weakened, or re-pinned; no default route, tolerance or
+- [x] The uncalled `Plan.Add*` methods are gone or documented, and the opcode
+      binding check fails when a binding is removed. The fresh sweep found 16
+      dead methods (the 15 from the plan plus `AddKVWriteAt`, which became dead
+      when its only caller was removed); all 16 were deleted, and
+      `YUUKA_OP_DEQUANT_F16` plus the two dense KV-write opcodes are
+      allow-listed with reasons in `docs/kernels.md`.
+- [x] No test was deleted, weakened, or re-pinned; no default route, tolerance or
       measured value changed.
-- [ ] Each commit body records which commands ran and which were skipped, with
+- [x] Each commit body records which commands ran and which were skipped, with
       the reason.
