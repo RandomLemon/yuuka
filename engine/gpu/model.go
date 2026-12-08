@@ -3,6 +3,7 @@
 package gpu
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -396,6 +397,7 @@ type Model struct {
 
 	stepMu sync.Mutex
 	all    []*hip.Buffer
+	active int
 	closed bool
 }
 
@@ -965,28 +967,40 @@ func (m *Model) Capacity() int { return m.capacity }
 func (m *Model) PrefillRows() int { return m.prefillRows }
 
 // Close releases the stream, device, and every allocation. Sessions must be
-// closed first.
+// closed first; Close rejects the call while any session is open.
 func (m *Model) Close() error {
-	if m == nil || m.closed {
+	if m == nil {
 		return nil
 	}
+	m.stepMu.Lock()
+	defer m.stepMu.Unlock()
+	if m.closed {
+		return nil
+	}
+	if m.active != 0 {
+		return fmt.Errorf("gpu: model still has %d open sessions", m.active)
+	}
 	m.closed = true
+	var err error
+	if m.stream != nil {
+		err = m.stream.Synchronize()
+	}
 	for i := len(m.prefillAll) - 1; i >= 0; i-- {
-		_ = m.prefillAll[i].Close()
+		err = errors.Join(err, m.prefillAll[i].Close())
 	}
 	m.prefillAll = nil
 	for i := len(m.all) - 1; i >= 0; i-- {
-		_ = m.all[i].Close()
+		err = errors.Join(err, m.all[i].Close())
 	}
 	m.all = nil
 	if m.event != nil {
-		_ = m.event.Close()
+		err = errors.Join(err, m.event.Close())
 	}
 	if m.stream != nil {
-		_ = m.stream.Close()
+		err = errors.Join(err, m.stream.Close())
 	}
 	if m.device != nil {
-		_ = m.device.Close()
+		err = errors.Join(err, m.device.Close())
 	}
-	return nil
+	return err
 }

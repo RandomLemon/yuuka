@@ -7,6 +7,7 @@
 package gpu
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
@@ -209,16 +210,17 @@ func (r *Runtime) Close() error {
 		return nil
 	}
 	r.closed = true
+	var err error
 	if r.session != nil {
-		_ = r.session.Close()
+		err = errors.Join(err, r.session.Close())
 	}
 	if r.table != nil {
 		r.table.Release()
 	}
 	if r.model != nil {
-		_ = r.model.Close()
+		err = errors.Join(err, r.model.Close())
 	}
-	return nil
+	return err
 }
 
 var _ engine.Runtime = (*Runtime)(nil)

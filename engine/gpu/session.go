@@ -61,8 +61,13 @@ type Session struct {
 }
 
 // NewSession allocates per-request state and builds the decode plan.
-func (m *Model) NewSession(table *memory.Table, position int, state []byte, opts SessionOptions) (*Session, error) {
-	if m == nil || m.closed {
+func (m *Model) NewSession(table *memory.Table, position int, state []byte, opts SessionOptions) (_ *Session, err error) {
+	if m == nil {
+		return nil, fmt.Errorf("gpu: model is closed")
+	}
+	m.stepMu.Lock()
+	defer m.stepMu.Unlock()
+	if m.closed {
 		return nil, fmt.Errorf("gpu: model is closed")
 	}
 	if table == nil {
@@ -101,9 +106,12 @@ func (m *Model) NewSession(table *memory.Table, position int, state []byte, opts
 	if s.graphMin <= 0 {
 		s.graphMin = 1
 	}
-	cleanup := func() { _ = s.Close() }
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, s.release())
+		}
+	}()
 	if err := s.allocState(); err != nil {
-		cleanup()
 		return nil, err
 	}
 	ids := make([]int32, nblocks)
@@ -112,29 +120,24 @@ func (m *Model) NewSession(table *memory.Table, position int, state []byte, opts
 	}
 	buf, err := m.allocTransient(uint64(len(ids)) * 4)
 	if err != nil {
-		cleanup()
 		return nil, err
 	}
 	s.tableBuf = buf
 	if err := m.device.UploadInt32(buf, ids); err != nil {
-		cleanup()
 		return nil, err
 	}
 	dyn, err := m.allocTransient(8)
 	if err != nil {
-		cleanup()
 		return nil, err
 	}
 	s.dyn = dyn
 	if len(state) > 0 {
 		if err := s.Restore(state); err != nil {
-			cleanup()
 			return nil, err
 		}
 	}
 	plan, err := m.buildDecodePlan(s, false)
 	if err != nil {
-		cleanup()
 		return nil, err
 	}
 	s.plan = plan
@@ -143,18 +146,17 @@ func (m *Model) NewSession(table *memory.Table, position int, state []byte, opts
 		for i := range s.traceBufs {
 			buf, err := m.allocTransient(uint64(m.config.HiddenSize) * 4)
 			if err != nil {
-				cleanup()
 				return nil, err
 			}
 			s.traceBufs[i] = buf
 		}
 		tracePlan, err := m.buildDecodePlan(s, true)
 		if err != nil {
-			cleanup()
 			return nil, err
 		}
 		s.tracePlan = tracePlan
 	}
+	m.active++
 	return s, nil
 }
 
@@ -624,45 +626,51 @@ func (s *Session) ProfileStep(token int32) ([]hip.OpTime, error) {
 
 // Close releases the session plans, state buffers, and block table references.
 func (s *Session) Close() error {
-	if s == nil || s.closed {
+	if s == nil {
 		return nil
 	}
+	m := s.model
+	m.stepMu.Lock()
+	defer m.stepMu.Unlock()
+	if s.closed {
+		return nil
+	}
+	m.active--
+	return s.release()
+}
+
+func (s *Session) release() error {
 	s.closed = true
+	var err error
 	if s.graph != nil {
-		_ = s.graph.Close()
+		err = errors.Join(err, s.graph.Close())
 		s.graph = nil
 	}
-	if s.plan != nil {
-		_ = s.plan.Close()
-	}
-	if s.tracePlan != nil {
-		_ = s.tracePlan.Close()
-	}
-	if s.logitsPlan != nil {
-		_ = s.logitsPlan.Close()
+	for _, plan := range []*hip.Plan{s.plan, s.tracePlan, s.logitsPlan} {
+		err = errors.Join(err, plan.Close())
 	}
 	for _, plan := range s.prefillPlans {
-		_ = plan.Close()
+		err = errors.Join(err, plan.Close())
 	}
 	s.prefillPlans = nil
 	for i := len(s.traceBufs) - 1; i >= 0; i-- {
 		if s.traceBufs[i] != nil {
-			_ = s.traceBufs[i].Close()
+			err = errors.Join(err, s.traceBufs[i].Close())
 		}
 	}
 	for i := range s.conv {
 		if s.conv[i] != nil {
-			_ = s.conv[i].Close()
+			err = errors.Join(err, s.conv[i].Close())
 		}
 		if s.recState[i] != nil {
-			_ = s.recState[i].Close()
+			err = errors.Join(err, s.recState[i].Close())
 		}
 	}
 	if s.tableBuf != nil {
-		_ = s.tableBuf.Close()
+		err = errors.Join(err, s.tableBuf.Close())
 	}
 	if s.dyn != nil {
-		_ = s.dyn.Close()
+		err = errors.Join(err, s.dyn.Close())
 	}
-	return nil
+	return err
 }
