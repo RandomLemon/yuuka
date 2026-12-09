@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define YUUKA_HIP_ABI_VERSION 31
+#define YUUKA_HIP_ABI_VERSION 32
 
 /* Output activation for gated RMSNorm and recurrent operators. */
 #define YUUKA_GATE_SILU 0u
@@ -528,22 +528,6 @@ YUUKA_API yuuka_status yuuka_gemm_mmq(yuuka_stream * stream, yuuka_buffer * out,
                         const yuuka_buffer * qs, const yuuka_buffer * ds,
                         const yuuka_buffer * w, uint64_t n_in, uint64_t n_out,
                         uint64_t batch, uint32_t dtype, yuuka_event * completion);
-
-/* Packed Q6_K MMQ prototype:
- *
- * out[batch, n_out] = W[n_out, n_in] * x[batch, n_in]
- *
- * w holds predecoded tiles instead of GGUF Q6_K blocks. Each tile covers 128
- * output channels and 128 input values and stores, per 32-value pair and
- * ascending channel, a 32-byte signed-digit vector followed by one FP32 scale
- * plane per 16-value slice; a tile is 20,480 bytes. The buffer holds
- * (n_out/128) * (n_in/128) tiles in channel-major order. The admitted shapes
- * are the measured Direct Q6_K cells (2560 x 6144/10240/12288) at 64..1024
- * rows; a 6144-wide input cell does not pay off and stays on GGUF bytes. */
-YUUKA_API yuuka_status yuuka_gemm_mmq_packed(yuuka_stream * stream, yuuka_buffer * out,
-                        const yuuka_buffer * qs, const yuuka_buffer * ds,
-                        const yuuka_buffer * w, uint64_t n_in, uint64_t n_out,
-                        uint64_t batch, yuuka_event * completion);
 
 /* rocBLAS prefill route:
  *

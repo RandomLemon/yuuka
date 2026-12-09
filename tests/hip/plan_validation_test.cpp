@@ -428,6 +428,10 @@ int main() {
     }
 
     ok = test_plan_path_guards(device, roomy) && ok;
+    if (yuuka_buffer_ptr(roomy) == nullptr) {
+        std::fprintf(stderr, "yuuka_buffer_ptr returned null for a live buffer\n");
+        ok = false;
+    }
 
     // Each undersized operation must be rejected at plan construction.
     {

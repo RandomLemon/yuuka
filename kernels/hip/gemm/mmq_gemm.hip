@@ -766,13 +766,6 @@ void launch_mmq_tile(float * out, const int8_t * xs, const float2 * xds,
             out, xs, xds, w, n_in, n_out, rows, row_bytes);
 }
 
-// packed_q6k_shape covers the measured Direct Q6_K cells that the packed tile
-// layout serves and that yuuka_gemm_mmq_packed admits.
-constexpr bool packed_q6k_shape(int64_t n_in, int64_t n_out, int64_t rows) {
-    return n_in == 2560 && rows >= 64 && rows <= 1024 &&
-           (n_out == 6144 || n_out == 10240 || n_out == 12288);
-}
-
 // The vectorized direct path was measured for these model projections on
 // gfx1151. All cells fill the channel tile; partial token tiles are masked.
 bool measured_direct_shape(uint32_t dtype, int64_t n_in, int64_t n_out, int64_t rows) {
@@ -1003,19 +996,5 @@ bool mmq_direct_serves(uint32_t dtype, uint64_t n_in, uint64_t n_out, uint64_t b
                                                        static_cast<int64_t>(batch));
 }
 
-void launch_gemm_mmq_packed_f32out(float * out, const void * qs, const void * ds,
-                                   const void * w, uint64_t n_in, uint64_t n_out,
-                                   uint64_t batch, hipStream_t stream) {
-    if (!packed_q6k_shape(static_cast<int64_t>(n_in), static_cast<int64_t>(n_out),
-                          static_cast<int64_t>(batch)) ||
-        reinterpret_cast<uintptr_t>(qs) % alignof(uint4) != 0 ||
-        reinterpret_cast<uintptr_t>(w) % alignof(uint4) != 0) {
-        return;
-    }
-    launch_direct_mmq<YUUKA_DTYPE_Q6_K, true>(
-        out, static_cast<const int8_t *>(qs), static_cast<const float2 *>(ds),
-        static_cast<const uint8_t *>(w), static_cast<int64_t>(n_in),
-        static_cast<int64_t>(n_out), static_cast<int64_t>(batch), 0, kDirectTileJ, stream);
-}
 
 } // namespace yuuka

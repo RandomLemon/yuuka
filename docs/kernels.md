@@ -609,10 +609,12 @@ faster on F16 rows and the flag moves the fast-route cosine. The op requires
 four streams, `hidden % 4 == 0`, `(hidden * streams) % 128 == 0`, and a row that
 fits the 56 KiB LDS stage.
 
-ABI 31 is the current version. The changes between ABI 25 and it — the
-chunk-policy raise, the router partial-block tile, the hyper-connection block
-scheduling, the two routed-expert flags of ABI 27, and the fused-convolution
-flags below — are plan-level selections or flags over existing opcodes.
+ABI 32 is the current version. It removes the benchmark-only
+`yuuka_gemm_mmq_packed` entry point; the opcode set is unchanged. The changes
+between ABI 25 and ABI 31 — the chunk-policy raise, the router partial-block
+tile, the hyper-connection block scheduling, the two routed-expert flags of ABI
+27, and the fused-convolution flags below — are plan-level selections or flags
+over existing opcodes.
 
 ABI 31 adds the fused SSM convolution. `YUUKA_OP_FLAG_SSM_CONV` on the
 `YUUKA_GEMM_PATH_F16_128` GEMM makes the epilogue apply the four-tap depthwise

@@ -110,12 +110,6 @@ if(YUUKA_ENABLE_HIP)
         add_executable(yuuka_gemv_decode_sweep bench/hip/gemv_decode_sweep.cpp)
         target_link_libraries(yuuka_gemv_decode_sweep PRIVATE yuuka_hip)
 
-        add_executable(yuuka_q6k_prepack bench/hip/q6k_prepack.hip)
-        target_include_directories(yuuka_q6k_prepack PRIVATE
-            ${CMAKE_SOURCE_DIR}/kernels/hip
-            ${CMAKE_SOURCE_DIR}/backend/hip/bridge)
-        target_link_libraries(yuuka_q6k_prepack PRIVATE hip::device)
-
         add_executable(yuuka_deltanet_sweep bench/hip/deltanet_sweep.hip)
         target_link_libraries(yuuka_deltanet_sweep PRIVATE hip::device)
 

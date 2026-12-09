@@ -342,6 +342,10 @@ Event -> Go completion -> sampling/streaming
   raw tile-boundary rows and the FP32 taps through the extra buffer slots;
   `YUUKA_OP_FLAG_SSM_CONV_APPLIED` lets `RECURRENT_CHUNK` patch that projection's
   boundary rows and skip the standalone convolution. No opcode was added.
+- ABI 32 removes `yuuka_gemm_mmq_packed`, the benchmark-only predecoded Q6_K
+  entry point. Its packed tile layout had no production producer or consumer;
+  the `yuuka_q6k_prepack` benchmark prototype and the packed sweep cells were
+  removed with it. No opcode was added or removed.
 - ABI 25 adds the Qwen4 Q8_0 `HC_NORM_QUANT_Q8` and `HC_UP_READ_MIX_Q8` prefill
   hyper-connection ops. The chunk-policy and QSA
   work above it is plan-level selection and reuses existing opcodes.

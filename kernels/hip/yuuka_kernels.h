@@ -160,9 +160,6 @@ void launch_gemm_mmq_f32out(float * out, const void * qs, const void * ds,
 // and shape. Every dtype except Q8_0 has a generic tile; Q8_0 is limited to the
 // measured direct layout, so the bridge must reject the shapes this rejects.
 bool mmq_direct_serves(uint32_t dtype, uint64_t n_in, uint64_t n_out, uint64_t batch);
-void launch_gemm_mmq_packed_f32out(float * out, const void * qs, const void * ds,
-                                   const void * w, uint64_t n_in, uint64_t n_out,
-                                   uint64_t batch, hipStream_t stream);
 
 /* Streaming LM head for the prefill graph.
  *

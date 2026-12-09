@@ -706,13 +706,6 @@ yuuka_status validate_plan_spans(const yuuka_op & op, std::initializer_list<plan
     return YUUKA_OK;
 }
 
-// q6k_packed_shape admits exactly the measured Direct Q6_K cells that the
-// prepacked tile layout serves.
-bool q6k_packed_shape(uint64_t n_in, uint64_t n_out, int64_t rows) {
-    return n_in == 2560 && rows >= 64 && rows <= 1024 &&
-           (n_out == 6144 || n_out == 10240 || n_out == 12288);
-}
-
 // check_mmq_weights admits the int8 MMQ weight dtypes. Q8_0 has no generic tile:
 // the direct layout is its only form, so its shape must also be one the direct
 // layout serves, and every other Q8_0 shape has to stay on the WMMA route.
@@ -6145,6 +6138,46 @@ yuuka_status execute_op(yuuka_op const & op, int32_t token, uint32_t position,
     const OpContext ctx{token, position, owner, dynamic};
     return desc.dispatch(op, ctx);
 }
+
+// Direct entry points build one plan operation, run the same validator and
+// dispatcher the plan path uses, and record the completion event.
+yuuka_status validate_direct_op(const yuuka_op & op) {
+    if (op.code < YUUKA_OP_GEMV || op.code > YUUKA_OP_MOE_REDUCE_HC_COMBINE_Q8) {
+        return fail(YUUKA_ERR_UNSUPPORTED, "unknown op code %u", op.code);
+    }
+    const OpDesc & desc = kOpDesc[op.code];
+    if (desc.validate == nullptr) {
+        return fail(YUUKA_ERR_UNSUPPORTED, "unknown op code %u", op.code);
+    }
+    return desc.validate(&op, false);
+}
+
+yuuka_status finish_direct(yuuka_stream * stream, yuuka_event * completion) {
+    hipError_t err = hipGetLastError();
+    if (err != hipSuccess) {
+        return fail(YUUKA_ERR_DEVICE, "direct launch: %s", hip_error(err));
+    }
+    if (completion != nullptr) {
+        err = hipEventRecord(completion->event, stream->stream);
+        if (err != hipSuccess) {
+            return fail(YUUKA_ERR_DEVICE, "hipEventRecord: %s", hip_error(err));
+        }
+    }
+    return YUUKA_OK;
+}
+
+yuuka_status submit_direct(const yuuka_op & op, yuuka_stream * stream,
+                           yuuka_event * completion) {
+    const yuuka_status status = validate_direct_op(op);
+    if (status != YUUKA_OK) {
+        return status;
+    }
+    const yuuka_status executed = execute_op(op, 0, 0, stream, nullptr);
+    if (executed != YUUKA_OK) {
+        return executed;
+    }
+    return finish_direct(stream, completion);
+}
 } // namespace
 
 extern "C" {
@@ -6552,243 +6585,44 @@ YUUKA_API yuuka_status yuuka_add_f32(yuuka_stream * stream, yuuka_buffer * dst,
 }
 
 YUUKA_API yuuka_status yuuka_gemv_batch(yuuka_stream * stream, yuuka_buffer * out,
-                                        const yuuka_buffer * x, const yuuka_buffer * w,
-                                        uint64_t n_in, uint64_t n_out, uint64_t batch,
-                                        uint32_t dtype, yuuka_event * completion) {
-    return guard([&]() -> yuuka_status {
-        if (stream == nullptr || out == nullptr || x == nullptr || w == nullptr) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT, "null stream or buffer");
-        }
-        if (!check_gemv_shapes(n_in, dtype)) {
-            return fail(YUUKA_ERR_UNSUPPORTED,
-                        "unsupported gemv dtype %u or input width %llu",
-                        dtype, static_cast<unsigned long long>(n_in));
-        }
-        if (n_out == 0 || batch == 0 || batch > 16) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT, "output width or batch is invalid");
-        }
-        uint64_t weight_row_bytes = 0;
-        uint64_t weight_bytes = 0;
-        uint64_t input_elements = 0;
-        uint64_t output_elements = 0;
-        uint64_t input_bytes = 0;
-        uint64_t output_bytes = 0;
-        if (!checked_row_bytes(n_in, dtype, &weight_row_bytes) ||
-            __builtin_mul_overflow(weight_row_bytes, n_out, &weight_bytes) ||
-            __builtin_mul_overflow(n_in, batch, &input_elements) ||
-            __builtin_mul_overflow(n_out, batch, &output_elements) ||
-            !checked_float_bytes(input_elements, &input_bytes) ||
-            !checked_float_bytes(output_elements, &output_bytes)) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT, "gemv batch dimensions overflow");
-        }
-        if (w->bytes != weight_bytes) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT,
-                        "weight buffer has %llu bytes, expected %llu",
-                        static_cast<unsigned long long>(w->bytes),
-                        static_cast<unsigned long long>(weight_bytes));
-        }
-        if (x->bytes < input_bytes || out->bytes < output_bytes) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT, "gemv batch buffer is too small");
-        }
-        const float * x_ptr = static_cast<const float *>(x->ptr);
-        float * out_ptr = static_cast<float *>(out->ptr);
-        switch (dtype) {
-            case YUUKA_DTYPE_F32: yuuka::launch_gemv_batch_f32(out_ptr, x_ptr, static_cast<const float *>(w->ptr), n_in, n_out, batch, stream->stream); break;
-            case YUUKA_DTYPE_F16: yuuka::launch_gemv_batch_f16(out_ptr, x_ptr, w->ptr, n_in, n_out, batch, stream->stream); break;
-            case YUUKA_DTYPE_BF16:
-            case YUUKA_DTYPE_IQ4_NL:
-            case YUUKA_DTYPE_IQ4_XS:
-                yuuka::launch_gemv_bf16_iq4(out_ptr, x_ptr, w->ptr, n_in, n_out, batch, dtype, stream->stream);
-                break;
-            case YUUKA_DTYPE_Q4_0: yuuka::launch_gemv_batch_q4_0(out_ptr, x_ptr, w->ptr, n_in, n_out, batch, stream->stream); break;
-            case YUUKA_DTYPE_Q5_0: yuuka::launch_gemv_batch_q5_0(out_ptr, x_ptr, w->ptr, n_in, n_out, batch, stream->stream); break;
-            case YUUKA_DTYPE_Q8_0: yuuka::launch_gemv_batch_q8_0(out_ptr, x_ptr, w->ptr, n_in, n_out, batch, stream->stream); break;
-            case YUUKA_DTYPE_Q4_K: yuuka::launch_gemv_batch_q4_k(out_ptr, x_ptr, w->ptr, n_in, n_out, batch, stream->stream); break;
-            case YUUKA_DTYPE_Q5_K: yuuka::launch_gemv_batch_q5_k(out_ptr, x_ptr, w->ptr, n_in, n_out, batch, stream->stream); break;
-            case YUUKA_DTYPE_Q6_K: yuuka::launch_gemv_batch_q6_k(out_ptr, x_ptr, w->ptr, n_in, n_out, batch, stream->stream); break;
-            default: return fail(YUUKA_ERR_UNSUPPORTED, "unsupported gemv dtype %u", dtype);
-        }
-        hipError_t err = hipGetLastError();
-        if (err != hipSuccess) {
-            return fail(YUUKA_ERR_DEVICE, "gemv batch launch: %s", hip_error(err));
-        }
-        if (completion != nullptr) {
-            err = hipEventRecord(completion->event, stream->stream);
-            if (err != hipSuccess) {
-                return fail(YUUKA_ERR_DEVICE, "hipEventRecord: %s", hip_error(err));
-            }
-        }
-        return YUUKA_OK;
-    });
-}
-
-YUUKA_API yuuka_status yuuka_gemm(yuuka_stream * stream, yuuka_buffer * out,
-                                  const yuuka_buffer * x, const yuuka_buffer * w,
-                                  uint64_t n_in, uint64_t n_out, uint64_t batch,
-                                  uint32_t dtype, yuuka_event * completion) {
-    return guard([&]() -> yuuka_status {
-        if (stream == nullptr || out == nullptr || x == nullptr || w == nullptr) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT, "null stream or buffer");
-        }
-        if (!check_gemv_shapes(n_in, dtype) ||
-            (dtype != YUUKA_DTYPE_F32 && dtype != YUUKA_DTYPE_F16 && dtype != YUUKA_DTYPE_BF16)) {
-            return fail(YUUKA_ERR_UNSUPPORTED,
-                        "unsupported gemm dtype %u or input width %llu",
-                        dtype, static_cast<unsigned long long>(n_in));
-        }
-        if (n_out == 0 || batch == 0) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT, "output width or batch is zero");
-        }
-        uint64_t weight_row_bytes = 0;
-        uint64_t weight_bytes = 0;
-        uint64_t input_elements = 0;
-        uint64_t output_elements = 0;
-        uint64_t input_bytes = 0;
-        uint64_t output_bytes = 0;
-        if (!checked_row_bytes(n_in, dtype, &weight_row_bytes) ||
-            __builtin_mul_overflow(weight_row_bytes, n_out, &weight_bytes) ||
-            __builtin_mul_overflow(n_in, batch, &input_elements) ||
-            __builtin_mul_overflow(n_out, batch, &output_elements) ||
-            !checked_float_bytes(input_elements, &input_bytes) ||
-            !checked_float_bytes(output_elements, &output_bytes)) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT, "gemm dimensions overflow");
-        }
-        if (w->bytes != weight_bytes) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT,
-                        "weight buffer has %llu bytes, expected %llu",
-                        static_cast<unsigned long long>(w->bytes),
-                        static_cast<unsigned long long>(weight_bytes));
-        }
-        if (x->bytes < input_bytes || out->bytes < output_bytes) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT, "gemm buffer is too small");
-        }
-        const float * x_ptr = static_cast<const float *>(x->ptr);
-        float * out_ptr = static_cast<float *>(out->ptr);
-        if (dtype == YUUKA_DTYPE_F32) {
-            yuuka::launch_gemm_f32(out_ptr, x_ptr, static_cast<const float *>(w->ptr),
-                                   n_in, n_out, batch, stream->stream);
-        } else if (dtype == YUUKA_DTYPE_BF16) {
-            yuuka::launch_gemm_bf16(out_ptr, x_ptr, w->ptr, n_in, n_out, batch,
-                                    stream->stream);
-        } else {
-            yuuka::launch_gemm_f16(out_ptr, x_ptr, w->ptr, n_in, n_out, batch,
-                                   stream->stream);
-        }
-        hipError_t err = hipGetLastError();
-        if (err != hipSuccess) {
-            return fail(YUUKA_ERR_DEVICE, "gemm launch: %s", hip_error(err));
-        }
-        if (completion != nullptr) {
-            err = hipEventRecord(completion->event, stream->stream);
-            if (err != hipSuccess) {
-                return fail(YUUKA_ERR_DEVICE, "hipEventRecord: %s", hip_error(err));
-            }
-        }
-        return YUUKA_OK;
-    });
-}
-
-YUUKA_API yuuka_status yuuka_gemv(yuuka_stream * stream, yuuka_buffer * out,
-                                  const yuuka_buffer * x, const yuuka_buffer * w,
-                                  uint64_t n_in, uint64_t n_out, uint32_t dtype,
-                                  yuuka_event * completion) {
-    return guard([&]() -> yuuka_status {
-        if (stream == nullptr || out == nullptr || x == nullptr || w == nullptr) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT, "null stream or buffer");
-        }
-        if (!check_gemv_shapes(n_in, dtype)) {
-            return fail(YUUKA_ERR_UNSUPPORTED,
-                        "unsupported gemv dtype %u or input width %llu",
-                        dtype, static_cast<unsigned long long>(n_in));
-        }
-        if (n_out == 0) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT, "output width is zero");
-        }
-        uint64_t weight_row_bytes = 0;
-        uint64_t weight_bytes = 0;
-        uint64_t input_bytes = 0;
-        uint64_t output_bytes = 0;
-        if (!checked_row_bytes(n_in, dtype, &weight_row_bytes) ||
-            __builtin_mul_overflow(weight_row_bytes, n_out, &weight_bytes) ||
-            !checked_float_bytes(n_in, &input_bytes) ||
-            !checked_float_bytes(n_out, &output_bytes)) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT, "gemv dimensions overflow");
-        }
-        if (w->bytes != weight_bytes) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT,
-                        "weight buffer has %llu bytes, expected %llu",
-                        static_cast<unsigned long long>(w->bytes),
-                        static_cast<unsigned long long>(weight_bytes));
-        }
-        if (x->bytes < input_bytes || out->bytes < output_bytes) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT,
-                        "gemv vector buffer is too small");
-        }
-        const float * x_ptr = static_cast<const float *>(x->ptr);
-        float * out_ptr = static_cast<float *>(out->ptr);
-        switch (dtype) {
-            case YUUKA_DTYPE_F32:
-                yuuka::launch_gemv_f32(out_ptr, x_ptr,
-                                       static_cast<const float *>(w->ptr),
-                                       n_in, n_out, stream->stream);
-                break;
-            case YUUKA_DTYPE_F16:
-                yuuka::launch_gemv_f16(out_ptr, x_ptr, w->ptr, n_in, n_out,
-                                       stream->stream);
-                break;
-            case YUUKA_DTYPE_BF16:
-            case YUUKA_DTYPE_IQ4_NL:
-            case YUUKA_DTYPE_IQ4_XS:
-                yuuka::launch_gemv_bf16_iq4(out_ptr, x_ptr, w->ptr, n_in, n_out, 1, dtype, stream->stream);
-                break;
-            case YUUKA_DTYPE_Q4_0:
-                yuuka::launch_gemv_q4_0(out_ptr, x_ptr, w->ptr, n_in, n_out,
-                                        stream->stream);
-                break;
-            case YUUKA_DTYPE_Q5_0:
-                yuuka::launch_gemv_q5_0(out_ptr, x_ptr, w->ptr, n_in, n_out,
-                                        stream->stream);
-                break;
-            case YUUKA_DTYPE_Q8_0:
-                yuuka::launch_gemv_q8_0(out_ptr, x_ptr, w->ptr, n_in, n_out,
-                                        stream->stream);
-                break;
-            case YUUKA_DTYPE_Q4_K:
-                yuuka::launch_gemv_q4_k(out_ptr, x_ptr, w->ptr, n_in, n_out,
-                                        stream->stream);
-                break;
-            case YUUKA_DTYPE_Q5_K:
-                yuuka::launch_gemv_q5_k(out_ptr, x_ptr, w->ptr, n_in, n_out,
-                                        stream->stream);
-                break;
-            case YUUKA_DTYPE_Q6_K:
-                yuuka::launch_gemv_q6_k(out_ptr, x_ptr, w->ptr, n_in, n_out,
-                                        stream->stream);
-                break;
-            default:
-                return fail(YUUKA_ERR_UNSUPPORTED, "unsupported gemv dtype %u", dtype);
-        }
-        hipError_t err = hipGetLastError();
-        if (err != hipSuccess) {
-            return fail(YUUKA_ERR_DEVICE, "gemv launch: %s", hip_error(err));
-        }
-        if (completion != nullptr) {
-            err = hipEventRecord(completion->event, stream->stream);
-            if (err != hipSuccess) {
-                return fail(YUUKA_ERR_DEVICE, "hipEventRecord: %s", hip_error(err));
-            }
-        }
-        return YUUKA_OK;
-    });
-}
-
-YUUKA_API yuuka_status yuuka_gemm_wmma(yuuka_stream * stream, yuuka_buffer * out,
                         const yuuka_buffer * x, const yuuka_buffer * w,
                         uint64_t n_in, uint64_t n_out, uint64_t batch,
                         uint32_t dtype, yuuka_event * completion) {
     return guard([&]() -> yuuka_status {
-        if (stream == nullptr || out == nullptr || x == nullptr || w == nullptr) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT, "null stream or buffer");
+        if (stream == nullptr) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "null stream");
+        }
+        if (out == nullptr || x == nullptr || w == nullptr) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "null buffer");
+        }
+        yuuka_op op{};
+        op.code = YUUKA_OP_GEMV_BATCH;
+        op.buf[0] = const_cast<yuuka_buffer *>(w);
+        op.buf[1] = const_cast<yuuka_buffer *>(x);
+        op.buf[2] = out;
+        op.n[0] = n_in;
+        op.n[1] = n_out;
+        op.n[2] = batch;
+        op.u[0] = dtype;
+        return submit_direct(op, stream, completion);
+    });
+}
+
+
+YUUKA_API yuuka_status yuuka_gemm(yuuka_stream * stream, yuuka_buffer * out,
+                        const yuuka_buffer * x, const yuuka_buffer * w,
+                        uint64_t n_in, uint64_t n_out, uint64_t batch,
+                        uint32_t dtype, yuuka_event * completion) {
+    return guard([&]() -> yuuka_status {
+        if (stream == nullptr) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "null stream");
+        }
+        if (out == nullptr || x == nullptr || w == nullptr) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "null buffer");
+        }
+        if (dtype != YUUKA_DTYPE_F32 && dtype != YUUKA_DTYPE_F16 &&
+            dtype != YUUKA_DTYPE_BF16) {
+            return fail(YUUKA_ERR_UNSUPPORTED, "unsupported gemm dtype %u", dtype);
         }
         yuuka_op op{};
         op.code = YUUKA_OP_GEMM;
@@ -6799,185 +6633,136 @@ YUUKA_API yuuka_status yuuka_gemm_wmma(yuuka_stream * stream, yuuka_buffer * out
         op.n[1] = n_out;
         op.n[2] = batch;
         op.u[0] = dtype;
-        op.u[1] = YUUKA_GEMM_PATH_WMMA;
-        yuuka_status status = validate_gemm_plan_op(op);
-        if (status != YUUKA_OK) {
-            return status;
-        }
-        yuuka::launch_gemm_wmma_f32out(static_cast<float *>(out->ptr),
-                                       static_cast<const float *>(x->ptr),
-                                       w->ptr, n_in, n_out, batch, dtype,
-                                       stream->stream);
-        hipError_t err = hipGetLastError();
-        if (err != hipSuccess) {
-            return fail(YUUKA_ERR_DEVICE, "wmma gemm launch: %s", hip_error(err));
-        }
-        if (completion != nullptr) {
-            err = hipEventRecord(completion->event, stream->stream);
-            if (err != hipSuccess) {
-                return fail(YUUKA_ERR_DEVICE, "hipEventRecord: %s", hip_error(err));
+        op.u[1] = YUUKA_GEMM_PATH_AUTO;
+        if (dtype == YUUKA_DTYPE_F16) {
+            // Keep the legacy dense F16 kernel this entry point has always used;
+            // the plan's AUTO path would select the wide WMMA kernel instead.
+            const yuuka_status status = validate_direct_op(op);
+            if (status != YUUKA_OK) {
+                return status;
             }
+            yuuka::launch_gemm_f16(static_cast<float *>(out->ptr),
+                                   static_cast<const float *>(x->ptr), w->ptr,
+                                   n_in, n_out, batch, stream->stream);
+            return finish_direct(stream, completion);
         }
-        return YUUKA_OK;
+        return submit_direct(op, stream, completion);
     });
 }
 
-YUUKA_API yuuka_status yuuka_quantize_q8_1(yuuka_stream * stream, yuuka_buffer * qs,
-                        yuuka_buffer * ds, const yuuka_buffer * x, uint64_t n,
-                        uint64_t batch, yuuka_event * completion) {
+
+YUUKA_API yuuka_status yuuka_gemv(yuuka_stream * stream, yuuka_buffer * out,
+                        const yuuka_buffer * x, const yuuka_buffer * w,
+                        uint64_t n_in, uint64_t n_out, uint32_t dtype,
+                        yuuka_event * completion) {
     return guard([&]() -> yuuka_status {
-        if (stream == nullptr || qs == nullptr || ds == nullptr || x == nullptr) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT, "null stream or buffer");
+        if (stream == nullptr) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "null stream");
         }
-        yuuka_status status = validate_q8_1_quantize(n, batch, x, 0, qs, 0, ds, 0);
-        if (status != YUUKA_OK) {
-            return status;
+        if (out == nullptr || x == nullptr || w == nullptr) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "null buffer");
         }
-        yuuka::launch_quantize_q8_1(qs->ptr, ds->ptr, static_cast<const float *>(x->ptr),
-                                    n, batch, stream->stream);
-        hipError_t err = hipGetLastError();
-        if (err != hipSuccess) {
-            return fail(YUUKA_ERR_DEVICE, "q8_1 quantize launch: %s",
-                        hip_error(err));
-        }
-        if (completion != nullptr) {
-            err = hipEventRecord(completion->event, stream->stream);
-            if (err != hipSuccess) {
-                return fail(YUUKA_ERR_DEVICE, "hipEventRecord: %s", hip_error(err));
-            }
-        }
-        return YUUKA_OK;
+        yuuka_op op{};
+        op.code = YUUKA_OP_GEMV;
+        op.buf[0] = const_cast<yuuka_buffer *>(w);
+        op.buf[1] = const_cast<yuuka_buffer *>(x);
+        op.buf[2] = out;
+        op.n[0] = n_in;
+        op.n[1] = n_out;
+
+        op.u[0] = dtype;
+        return submit_direct(op, stream, completion);
     });
 }
+
+
+YUUKA_API yuuka_status yuuka_gemm_wmma(yuuka_stream * stream, yuuka_buffer * out,
+                        const yuuka_buffer * x, const yuuka_buffer * w,
+                        uint64_t n_in, uint64_t n_out, uint64_t batch,
+                        uint32_t dtype, yuuka_event * completion) {
+    return guard([&]() -> yuuka_status {
+        if (stream == nullptr) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "null stream");
+        }
+        if (out == nullptr || x == nullptr || w == nullptr) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "null buffer");
+        }
+        yuuka_op op{};
+        op.code = YUUKA_OP_GEMM;
+        op.buf[0] = const_cast<yuuka_buffer *>(w);
+        op.buf[1] = const_cast<yuuka_buffer *>(x);
+        op.buf[2] = out;
+        op.n[0] = n_in;
+        op.n[1] = n_out;
+        op.n[2] = batch;
+        op.u[1] = YUUKA_GEMM_PATH_WMMA;
+        op.u[0] = dtype;
+        return submit_direct(op, stream, completion);
+    });
+}
+
+
+YUUKA_API yuuka_status yuuka_quantize_q8_1(yuuka_stream * stream, yuuka_buffer * qs,
+                        yuuka_buffer * ds, const yuuka_buffer * x,
+                        uint64_t n, uint64_t batch, yuuka_event * completion) {
+    return guard([&]() -> yuuka_status {
+        if (stream == nullptr) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "null stream");
+        }
+        if (qs == nullptr || ds == nullptr || x == nullptr) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "null buffer");
+        }
+        yuuka_op op{};
+        op.code = YUUKA_OP_QUANT_Q8_1;
+        op.buf[0] = const_cast<yuuka_buffer *>(x);
+        op.buf[1] = qs;
+        op.buf[2] = ds;
+        op.n[0] = n;
+        op.n[1] = batch;
+        return submit_direct(op, stream, completion);
+    });
+}
+
 
 YUUKA_API yuuka_status yuuka_gemm_mmq(yuuka_stream * stream, yuuka_buffer * out,
                         const yuuka_buffer * qs, const yuuka_buffer * ds,
                         const yuuka_buffer * w, uint64_t n_in, uint64_t n_out,
                         uint64_t batch, uint32_t dtype, yuuka_event * completion) {
     return guard([&]() -> yuuka_status {
-        if (stream == nullptr || out == nullptr || qs == nullptr || ds == nullptr ||
-            w == nullptr) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT, "null stream or buffer");
+        if (stream == nullptr) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "null stream");
         }
-        const yuuka_status weights = check_mmq_weights(n_in, n_out, batch, dtype);
-        if (weights != YUUKA_OK) {
-            return weights;
+        if (out == nullptr || qs == nullptr || ds == nullptr || w == nullptr) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "null buffer");
         }
-        if (!check_gemv_shapes(n_in, dtype)) {
-            return fail(YUUKA_ERR_UNSUPPORTED,
-                        "mmq gemm input width %llu does not fit its weight blocks",
-                        static_cast<unsigned long long>(n_in));
-        }
-        if (n_out == 0) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT, "mmq gemm output width is zero");
-        }
-        if ((dtype == YUUKA_DTYPE_IQ4_NL || dtype == YUUKA_DTYPE_IQ4_XS) &&
-            (out == w || out == qs || out == ds)) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT, "IQ4 GEMM output overlaps an input");
-        }
-        yuuka_status status = check_q8_1_layout(n_in, batch, qs, 0, ds, 0);
-        if (status != YUUKA_OK) {
-            return status;
-        }
-        uint64_t weight_row_bytes = 0;
-        uint64_t weight_bytes = 0;
-        uint64_t output_bytes = 0, output_elements = 0;
-        if (!checked_row_bytes(n_in, dtype, &weight_row_bytes) ||
-            __builtin_mul_overflow(weight_row_bytes, n_out, &weight_bytes) ||
-            __builtin_mul_overflow(n_out, batch, &output_elements) ||
-            !checked_float_bytes(output_elements, &output_bytes)) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT, "mmq gemm dimensions overflow");
-        }
-        if (!buffer_range_ok(w, 0, weight_bytes)) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT, "mmq gemm weight buffer is too small");
-        }
-        if (!buffer_range_ok(out, 0, output_bytes)) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT, "mmq gemm output buffer is too small");
-        }
-        yuuka::launch_gemm_mmq_f32out(static_cast<float *>(out->ptr), qs->ptr, ds->ptr,
-                                      w->ptr, n_in, n_out, batch, dtype,
-                                      stream->stream);
-        hipError_t err = hipGetLastError();
-        if (err != hipSuccess) {
-            return fail(YUUKA_ERR_DEVICE, "mmq gemm launch: %s", hip_error(err));
-        }
-        if (completion != nullptr) {
-            err = hipEventRecord(completion->event, stream->stream);
-            if (err != hipSuccess) {
-                return fail(YUUKA_ERR_DEVICE, "hipEventRecord: %s", hip_error(err));
-            }
-        }
-        return YUUKA_OK;
+        yuuka_op op{};
+        op.code = YUUKA_OP_GEMM;
+        op.buf[0] = const_cast<yuuka_buffer *>(w);
+        op.buf[1] = const_cast<yuuka_buffer *>(qs);
+        op.buf[2] = out;
+        op.buf[3] = const_cast<yuuka_buffer *>(ds);
+        op.n[0] = n_in;
+        op.n[1] = n_out;
+        op.n[2] = batch;
+        op.u[0] = dtype;
+        op.u[1] = YUUKA_GEMM_PATH_MMQ;
+        return submit_direct(op, stream, completion);
     });
 }
 
-YUUKA_API yuuka_status yuuka_gemm_mmq_packed(yuuka_stream * stream, yuuka_buffer * out,
-                        const yuuka_buffer * qs, const yuuka_buffer * ds,
-                        const yuuka_buffer * w, uint64_t n_in, uint64_t n_out,
-                        uint64_t batch, yuuka_event * completion) {
-    return guard([&]() -> yuuka_status {
-        if (stream == nullptr || out == nullptr || qs == nullptr || ds == nullptr ||
-            w == nullptr) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT, "null stream or buffer");
-        }
-        if (!q6k_packed_shape(n_in, n_out, static_cast<int64_t>(batch))) {
-            return fail(YUUKA_ERR_UNSUPPORTED,
-                        "packed Q6_K gemm requires 2560 input, 6144/10240/12288 output, "
-                        "and 64..1024 rows");
-        }
-        if (out == qs || out == ds || out == w) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT,
-                        "packed Q6_K gemm output overlaps an input");
-        }
-        const yuuka_status status = check_q8_1_layout(n_in, batch, qs, 0, ds, 0);
-        if (status != YUUKA_OK) {
-            return status;
-        }
-        uint64_t tiles = 0;
-        uint64_t packed_bytes = 0;
-        uint64_t output_elements = 0;
-        uint64_t output_bytes = 0;
-        if (__builtin_mul_overflow(n_out / 128u, n_in / 128u, &tiles) ||
-            __builtin_mul_overflow(tiles, uint64_t(20480), &packed_bytes) ||
-            __builtin_mul_overflow(n_out, batch, &output_elements) ||
-            !checked_float_bytes(output_elements, &output_bytes)) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT,
-                        "packed Q6_K gemm dimensions overflow");
-        }
-        if (!buffer_range_ok(w, 0, packed_bytes)) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT,
-                        "packed Q6_K weight buffer is too small");
-        }
-        if (!buffer_range_ok(out, 0, output_bytes)) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT,
-                        "packed Q6_K output buffer is too small");
-        }
-        yuuka::launch_gemm_mmq_packed_f32out(static_cast<float *>(out->ptr), qs->ptr,
-                                             ds->ptr, w->ptr, n_in, n_out, batch,
-                                             stream->stream);
-        hipError_t err = hipGetLastError();
-        if (err != hipSuccess) {
-            return fail(YUUKA_ERR_DEVICE, "packed Q6_K gemm launch: %s",
-                        hip_error(err));
-        }
-        if (completion != nullptr) {
-            err = hipEventRecord(completion->event, stream->stream);
-            if (err != hipSuccess) {
-                return fail(YUUKA_ERR_DEVICE, "hipEventRecord: %s", hip_error(err));
-            }
-        }
-        return YUUKA_OK;
-    });
-}
+
+
 
 YUUKA_API yuuka_status yuuka_gemm_blas(yuuka_stream * stream, yuuka_buffer * out,
                         yuuka_buffer * out16, const yuuka_buffer * x16,
                         const yuuka_buffer * w, uint64_t n_in, uint64_t n_out,
                         uint64_t batch, yuuka_event * completion) {
     return guard([&]() -> yuuka_status {
-        if (stream == nullptr || out == nullptr || out16 == nullptr ||
-            x16 == nullptr || w == nullptr) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT, "null stream or buffer");
+        if (stream == nullptr) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "null stream");
+        }
+        if (out == nullptr || out16 == nullptr || x16 == nullptr || w == nullptr) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "null buffer");
         }
         yuuka_op op{};
         op.code = YUUKA_OP_GEMM;
@@ -6990,38 +6775,21 @@ YUUKA_API yuuka_status yuuka_gemm_blas(yuuka_stream * stream, yuuka_buffer * out
         op.n[2] = batch;
         op.u[0] = YUUKA_DTYPE_F16;
         op.u[1] = YUUKA_GEMM_PATH_BLAS;
-        yuuka_status status = validate_gemm_plan_op(op);
-        if (status != YUUKA_OK) {
-            return status;
-        }
-        const int blas = yuuka::launch_gemm_blas_f16(static_cast<float *>(out->ptr),
-                                                     out16->ptr, x16->ptr, w->ptr,
-                                                     n_in, n_out, batch,
-                                                     stream->stream);
-        if (blas != 0) {
-            return fail(YUUKA_ERR_DEVICE, "rocBLAS gemm failed with status %d", blas);
-        }
-        hipError_t err = hipGetLastError();
-        if (err != hipSuccess) {
-            return fail(YUUKA_ERR_DEVICE, "rocBLAS gemm launch: %s", hip_error(err));
-        }
-        if (completion != nullptr) {
-            err = hipEventRecord(completion->event, stream->stream);
-            if (err != hipSuccess) {
-                return fail(YUUKA_ERR_DEVICE, "hipEventRecord: %s", hip_error(err));
-            }
-        }
-        return YUUKA_OK;
+        return submit_direct(op, stream, completion);
     });
 }
+
 
 YUUKA_API yuuka_status yuuka_lm_head(yuuka_stream * stream, yuuka_buffer * out,
                         const yuuka_buffer * x, const yuuka_buffer * w,
                         uint64_t n_in, uint64_t n_out, uint64_t rows,
                         uint32_t dtype, yuuka_event * completion) {
     return guard([&]() -> yuuka_status {
-        if (stream == nullptr || out == nullptr || x == nullptr || w == nullptr) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT, "null stream or buffer");
+        if (stream == nullptr) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "null stream");
+        }
+        if (out == nullptr || x == nullptr || w == nullptr) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "null buffer");
         }
         yuuka_op op{};
         op.code = YUUKA_OP_LM_HEAD;
@@ -7032,34 +6800,21 @@ YUUKA_API yuuka_status yuuka_lm_head(yuuka_stream * stream, yuuka_buffer * out,
         op.n[1] = n_out;
         op.n[2] = rows;
         op.u[0] = dtype;
-        yuuka_status status = validate_lm_head_plan_op(op);
-        if (status != YUUKA_OK) {
-            return status;
-        }
-        yuuka::launch_lm_head_f32out(static_cast<float *>(out->ptr),
-                                     static_cast<const float *>(x->ptr), w->ptr,
-                                     n_in, n_out, rows, dtype, stream->stream);
-        hipError_t err = hipGetLastError();
-        if (err != hipSuccess) {
-            return fail(YUUKA_ERR_DEVICE, "lm head launch: %s", hip_error(err));
-        }
-        if (completion != nullptr) {
-            err = hipEventRecord(completion->event, stream->stream);
-            if (err != hipSuccess) {
-                return fail(YUUKA_ERR_DEVICE, "hipEventRecord: %s", hip_error(err));
-            }
-        }
-        return YUUKA_OK;
+        return submit_direct(op, stream, completion);
     });
 }
+
 
 YUUKA_API yuuka_status yuuka_lm_head_ws(yuuka_stream * stream, yuuka_buffer * out,
                         const yuuka_buffer * x, const yuuka_buffer * w,
                         uint64_t n_in, uint64_t n_out, uint64_t rows,
                         uint32_t dtype, yuuka_event * completion) {
     return guard([&]() -> yuuka_status {
-        if (stream == nullptr || out == nullptr || x == nullptr || w == nullptr) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT, "null stream or buffer");
+        if (stream == nullptr) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "null stream");
+        }
+        if (out == nullptr || x == nullptr || w == nullptr) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "null buffer");
         }
         yuuka_op op{};
         op.code = YUUKA_OP_LM_HEAD_WS;
@@ -7070,64 +6825,39 @@ YUUKA_API yuuka_status yuuka_lm_head_ws(yuuka_stream * stream, yuuka_buffer * ou
         op.n[1] = n_out;
         op.n[2] = rows;
         op.u[0] = dtype;
-        yuuka_status status = validate_lm_head_ws_plan_op(op);
-        if (status != YUUKA_OK) {
-            return status;
-        }
-        yuuka::launch_lm_head_ws_f32out(static_cast<float *>(out->ptr),
-                                        static_cast<const float *>(x->ptr), w->ptr,
-                                        n_in, n_out, rows, dtype, stream->stream);
-        hipError_t err = hipGetLastError();
-        if (err != hipSuccess) {
-            return fail(YUUKA_ERR_DEVICE, "lm head ws launch: %s", hip_error(err));
-        }
-        if (completion != nullptr) {
-            err = hipEventRecord(completion->event, stream->stream);
-            if (err != hipSuccess) {
-                return fail(YUUKA_ERR_DEVICE, "hipEventRecord: %s", hip_error(err));
-            }
-        }
-        return YUUKA_OK;
+        return submit_direct(op, stream, completion);
     });
 }
+
 
 YUUKA_API yuuka_status yuuka_cast_f32_to_f16(yuuka_stream * stream, yuuka_buffer * dst,
                         const yuuka_buffer * src, uint64_t n, yuuka_event * completion) {
     return guard([&]() -> yuuka_status {
-        if (stream == nullptr || dst == nullptr || src == nullptr) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT, "null stream or buffer");
+        if (stream == nullptr) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "null stream");
+        }
+        if (dst == nullptr || src == nullptr) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "null buffer");
         }
         yuuka_op op{};
         op.code = YUUKA_OP_CAST_F16;
         op.buf[0] = const_cast<yuuka_buffer *>(src);
         op.buf[1] = dst;
         op.n[0] = n;
-        yuuka_status status = validate_cast_plan_op(op);
-        if (status != YUUKA_OK) {
-            return status;
-        }
-        yuuka::launch_cast_f32_to_f16(dst->ptr, static_cast<const float *>(src->ptr),
-                                       n, stream->stream);
-        hipError_t err = hipGetLastError();
-        if (err != hipSuccess) {
-            return fail(YUUKA_ERR_DEVICE, "cast launch: %s", hip_error(err));
-        }
-        if (completion != nullptr) {
-            err = hipEventRecord(completion->event, stream->stream);
-            if (err != hipSuccess) {
-                return fail(YUUKA_ERR_DEVICE, "hipEventRecord: %s", hip_error(err));
-            }
-        }
-        return YUUKA_OK;
+        return submit_direct(op, stream, completion);
     });
 }
+
 
 YUUKA_API yuuka_status yuuka_dequant_f16(yuuka_stream * stream, yuuka_buffer * dst,
                         const yuuka_buffer * src, uint64_t n_in, uint64_t n_out,
                         uint32_t dtype, yuuka_event * completion) {
     return guard([&]() -> yuuka_status {
-        if (stream == nullptr || dst == nullptr || src == nullptr) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT, "null stream or buffer");
+        if (stream == nullptr) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "null stream");
+        }
+        if (dst == nullptr || src == nullptr) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "null buffer");
         }
         yuuka_op op{};
         op.code = YUUKA_OP_DEQUANT_F16;
@@ -7136,25 +6866,10 @@ YUUKA_API yuuka_status yuuka_dequant_f16(yuuka_stream * stream, yuuka_buffer * d
         op.n[0] = n_in;
         op.n[1] = n_out;
         op.u[0] = dtype;
-        yuuka_status status = validate_dequant_plan_op(op);
-        if (status != YUUKA_OK) {
-            return status;
-        }
-        yuuka::launch_dequant_f16(dst->ptr, src->ptr, n_in, n_out, dtype,
-                                  stream->stream);
-        hipError_t err = hipGetLastError();
-        if (err != hipSuccess) {
-            return fail(YUUKA_ERR_DEVICE, "dequant launch: %s", hip_error(err));
-        }
-        if (completion != nullptr) {
-            err = hipEventRecord(completion->event, stream->stream);
-            if (err != hipSuccess) {
-                return fail(YUUKA_ERR_DEVICE, "hipEventRecord: %s", hip_error(err));
-            }
-        }
-        return YUUKA_OK;
+        return submit_direct(op, stream, completion);
     });
 }
+
 
 
 YUUKA_API yuuka_status yuuka_graph_create(yuuka_plan * plan, yuuka_stream * stream,
