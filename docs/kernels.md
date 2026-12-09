@@ -164,8 +164,8 @@ deliberately not split per directory.
 Known misplacements, to be corrected by pure file moves (no identifier change):
 the HC kernels that live in `gemm/wmma_gemm.hip` (`launch_hc_up_read_mix_q8`)
 and `gemm/gemm_bf16_wmma.hip` (`launch_hc_down_bf16_packed`,
-`launch_hc_read_mix`, `launch_hc_up_read_mix`, `launch_reduce`); the MoE
-reduce/combine fusion in `ops/hc.hip` (`launch_moe_reduce_hc_combine_q8`); and
+`launch_hc_read_mix`, `launch_hc_up_read_mix`); the MoE reduce/combine fusion in
+`ops/hc.hip` (`launch_moe_reduce_hc_combine_q8`); and
 the batch casts, embedding, and KV writers in `prefill/prefill.hip`, which belong
 with their operator families. Until those moves land, the file that defines a
 launcher is the authoritative owner, not the directory name.
