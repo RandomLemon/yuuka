@@ -4,6 +4,24 @@
 #include <hip/hip_runtime.h>
 #include <stdint.h>
 
+// Launch-status convention.
+//
+// A launcher that returns void has already had its shape, dtype and buffer
+// spans validated by the bridge; its only remaining failure is a
+// launch-configuration error, which the bridge observes with hipGetLastError()
+// right after the dispatch. Do not add a silent early return to a void
+// launcher: reject the shape in the bridge, where the caller can act on it.
+//
+// A launcher that returns hipError_t (the QSA, hyper-connection, PLE and
+// prefill-attention routes) or int (the MoE routes return yuuka_status values,
+// the rocBLAS routes return the rocBLAS status) selects its tile or handle
+// inside the launcher, so the caller inspects the return code. Those codes are
+// reported in their own status domain and are not interchangeable with
+// hipError_t.
+//
+// bool launchers are queries: they report whether a device or shape path is
+// available and perform no device work.
+
 namespace yuuka {
 
 void launch_add_f32(float * dst, const float * a, const float * b, uint64_t n,

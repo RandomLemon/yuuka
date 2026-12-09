@@ -170,6 +170,23 @@ the batch casts, embedding, and KV writers in `prefill/prefill.hip`, which belon
 with their operator families. Until those moves land, the file that defines a
 launcher is the authoritative owner, not the directory name.
 
+### 4.2 Launcher return types
+
+`yuuka_kernels.h` keeps one return-type convention, documented at the top of the
+header:
+
+- `void` means the bridge has already validated the shape, dtype and buffer
+  spans; the only remaining failure is a launch-configuration error, which the
+  bridge reads with `hipGetLastError()` after the dispatch. A void launcher does
+  not perform its own validation and does not return early.
+- `hipError_t` marks the routes that select their tile or handle inside the
+  launcher (QSA, hyper-connection, PLE, prefill attention). The bridge maps the
+  code through `hip_error()`.
+- `int` carries a `yuuka_status` value on the MoE routes and a rocBLAS status on
+  the BLAS routes. The bridge reports those in their own status domain; they are
+  not converted to `hipError_t` because the conversion would erase the reason.
+- `bool` launchers are availability queries and perform no device work.
+
 ## 5. Selection rules
 
 ### 5.1 Decode matvec
