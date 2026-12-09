@@ -61,6 +61,22 @@ yuuka_status fail(yuuka_status status, const char * format, ...) {
     return status;
 }
 
+// set_error stores the message of a void entry point that cannot return a
+// status. Those entry points are destructors, so the store must not throw: a
+// failed allocation drops the message instead of letting a C++ exception cross
+// the C boundary.
+void set_error(const char * format, ...) noexcept {
+    char buffer[512];
+    va_list args;
+    va_start(args, format);
+    std::vsnprintf(buffer, sizeof(buffer), format, args);
+    va_end(args);
+    try {
+        g_last_error = buffer;
+    } catch (...) {
+    }
+}
+
 const char * hip_error(hipError_t err) {
     return hipGetErrorString(err);
 }
@@ -6313,7 +6329,7 @@ YUUKA_API void yuuka_buffer_free(yuuka_buffer * buf) {
     if (buf->ptr != nullptr) {
         hipError_t err = hipFree(buf->ptr);
         if (err != hipSuccess) {
-            g_last_error = std::string("hipFree: ") + hip_error(err);
+            set_error("hipFree: %s", hip_error(err));
         }
     }
     delete buf;
@@ -6363,21 +6379,21 @@ YUUKA_API void yuuka_stream_destroy(yuuka_stream * stream) {
         const hipError_t err = hipStreamSynchronize(stream->stream);
         const int status = yuuka::destroy_gemm_blas_handle(stream->bf16_blas);
         if (err != hipSuccess) {
-            g_last_error = std::string("BF16 rocBLAS stream synchronize: ") + hip_error(err);
+            set_error("BF16 rocBLAS stream synchronize: %s", hip_error(err));
         } else if (status != 0) {
-            g_last_error = "BF16 rocBLAS handle destruction failed with status " + std::to_string(status);
+            set_error("BF16 rocBLAS handle destruction failed with status %d", status);
         }
     }
     if (stream->stream != nullptr) {
         hipError_t err = hipStreamDestroy(stream->stream);
         if (err != hipSuccess) {
-            g_last_error = std::string("hipStreamDestroy: ") + hip_error(err);
+            set_error("hipStreamDestroy: %s", hip_error(err));
         }
     }
     if (stream->dynamic_staging != nullptr) {
         hipError_t err = hipHostFree(stream->dynamic_staging);
         if (err != hipSuccess) {
-            g_last_error = std::string("hipHostFree: ") + hip_error(err);
+            set_error("hipHostFree: %s", hip_error(err));
         }
     }
     delete stream;
@@ -6423,7 +6439,7 @@ YUUKA_API void yuuka_event_destroy(yuuka_event * event) {
     if (event->event != nullptr) {
         hipError_t err = hipEventDestroy(event->event);
         if (err != hipSuccess) {
-            g_last_error = std::string("hipEventDestroy: ") + hip_error(err);
+            set_error("hipEventDestroy: %s", hip_error(err));
         }
     }
     delete event;
