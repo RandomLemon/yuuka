@@ -330,7 +330,7 @@ void free_buffers(buffers & b) {
     b = buffers{};
 }
 
-bool alloc_buffers(context & ctx, buffers & b, int rows, int experts, int used,
+bool alloc_buffers(context & ctx, buffers & b, int rows, int used,
                    int hidden, int ffn, const std::vector<uint16_t> & norm,
                    const std::vector<uint8_t> & gate_packed,
                    const std::vector<uint8_t> & up_packed,
@@ -460,7 +460,7 @@ int check_pattern(context & ctx, uint32_t dtype) {
     }
     const routing r = build_routing(rows, experts, used);
     buffers b;
-    if (!alloc_buffers(ctx, b, rows, experts, used, hidden, ffn, norm, packed, packed,
+    if (!alloc_buffers(ctx, b, rows, used, hidden, ffn, norm, packed, packed,
                        packed, r)) {
         free_buffers(b);
         return 1;
@@ -518,7 +518,7 @@ int check_case(context & ctx, uint32_t gate_dtype, uint32_t down_dtype, int rows
 
     const routing r = build_routing(rows, experts, used);
     buffers b;
-    if (!alloc_buffers(ctx, b, rows, experts, used, hidden, ffn, norm, gate_packed,
+    if (!alloc_buffers(ctx, b, rows, used, hidden, ffn, norm, gate_packed,
                        up_packed, down_packed, r)) {
         free_buffers(b);
         std::fprintf(stderr, "F16 MoE allocation failed\n");

@@ -1,6 +1,6 @@
 # Phase 4 — native hygiene: headers, warnings, host reference, splits, CMake (S19-S21, S24-S27)
 
-Status: **S19 landed; no other step started.** Split from
+Status: **S19 and S20 landed; no other step started.** Split from
 `yuuka-structure-optimization.md` (revision 4) on 2026-12-08. Q10 was resolved
 on 2026-12-09 in favor of the NaN-preserving `half_to_float` oracle. S19 landed
 on 2026-12-09; its outcome notes record two measured corrections to the plan.
@@ -128,6 +128,27 @@ rather than claimed in the commit:
 - **Risk:** low-medium (the cleanup can touch many files).
   **Effort:** one day. **GPU:** yes.
 - **Commit subject:** `cmake: build every test and bench target with warnings as errors`
+
+**Outcome (2026-12-09):** landed as `cmake: build every test and bench target
+with warnings as errors`. One `add_compile_options(-Wall -Wextra -Werror)` at
+directory scope inside `if(YUUKA_ENABLE_HIP)` replaced the five per-target
+copies. The one-time cleanup fixed seven warnings in six test/bench files with
+no suppression and no production-kernel change:
+
+| File | Warning | Fix |
+| --- | --- | --- |
+| `tests/hip/hc_test.cpp:537` | unused `expert_size` local | removed the dead local |
+| `tests/hip/ssm_conv_f16_test.cpp:203` | unused `ctx` parameter | dropped it from `compare_round` and its one call |
+| `tests/hip/moe_f16_tile_invariance_test.cpp:209` | unused `experts` parameter | dropped it from `alloc_buffers` and its call |
+| `tests/hip/iq_moe_mmq_test.cpp:277` | unused `experts` parameter | same, three calls |
+| `tests/hip/moe_f16_test.cpp:333` | unused `experts` parameter | same, two calls |
+| `tests/hip/moe_mmq_test.cpp:219` | unused `silu` helper | removed the dead helper |
+| `bench/hip/gemv_decode_sweep.cpp:321` | unused `make_elementwise` helper | removed the dead helper |
+
+Every current test and bench target now carries the flags (verified in the
+generated `flags.make` of all 34 targets; the three targets without them are
+stale build directories from an older configuration, not current targets).
+`ctest -j4` still passes 28/28.
 
 ### S21 — Single-source the native host reference helpers
 

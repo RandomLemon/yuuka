@@ -318,13 +318,6 @@ bool alloc_floats(yuuka_device * device, int64_t count, yuuka_buffer ** out) {
     return check(yuuka_memcpy_h2d(*out, host.data(), uint64_t(count) * sizeof(float)), "h2d");
 }
 
-yuuka_op make_elementwise(uint32_t code, uint64_t n) {
-    yuuka_op op{};
-    op.code = code;
-    op.n[0] = n;
-    return op;
-}
-
 // run_recurrent times one recurrent layer's delta-net unit in the unfused and
 // fused plans. Both submit the same arithmetic: the separate operators are the
 // CONV1D, two L2NORM, GDN, and GATED_RMSNORM operations of the legacy plan, and

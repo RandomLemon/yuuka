@@ -206,7 +206,7 @@ void free_buffers(buffers & b) {
     b = buffers{};
 }
 
-bool alloc_buffers(context & ctx, buffers & b, int rows, int experts, int used,
+bool alloc_buffers(context & ctx, buffers & b, int rows, int used,
                    int hidden, int ffn, const std::vector<uint16_t> & norm,
                    const std::vector<uint8_t> & gate_packed,
                    const std::vector<uint8_t> & up_packed,
@@ -326,7 +326,7 @@ int check_invariance(context & ctx, const char * label, const std::vector<int> &
     for (size_t i = 0; i < norm.size(); ++i) norm[i] = float_to_half(dist(rng));
 
     buffers b;
-    if (!alloc_buffers(ctx, b, rows, experts, used, hidden, ffn, norm, gate_packed,
+    if (!alloc_buffers(ctx, b, rows, used, hidden, ffn, norm, gate_packed,
                        up_packed, down_packed, r)) {
         free_buffers(b);
         std::fprintf(stderr, "tile invariance: allocation failed\n");

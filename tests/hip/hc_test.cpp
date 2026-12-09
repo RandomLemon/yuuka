@@ -534,7 +534,6 @@ void check_reduce_combine_quant_q8(yuuka_test::Fixture & f, int rows, int hidden
     // block that does not start at row zero exactly as the planner emits it.
     const size_t total_rows = size_t(row0) + rows;
     const size_t res_size = size_t(rows) * width;
-    const size_t expert_size = size_t(rows) * used * hidden;
     const size_t ds_bytes = size_t(rows) * (width / 32) * 8;
     const uint64_t res_off = uint64_t(row0) * width * sizeof(float);
     const uint64_t sub_off = uint64_t(row0) * hidden * sizeof(float);

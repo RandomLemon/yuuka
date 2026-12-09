@@ -216,8 +216,6 @@ std::vector<float> dequant_host(const std::vector<uint8_t> & packed, uint32_t dt
     return out;
 }
 
-float silu(float x) { return x / (1.0f + std::exp(-x)); }
-
 // quantize_q8_1_host reproduces the device Q8_1 quantizer for a matrix of whole
 // 32-value blocks: the scale is amax/127 and each value becomes digit * scale.
 // That is the value both the WMMA digits and the minimum term of Q4_K see.

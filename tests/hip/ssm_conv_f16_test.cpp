@@ -200,7 +200,7 @@ struct geometry {
 
 // compare_round checks one executed round of both arms. It returns the number
 // of mismatching buffers reported.
-int compare_round(context & ctx, const geometry & g, int64_t rows, int round,
+int compare_round(const geometry & g, int64_t rows, int round,
                   buffer & out_ref, buffer & out_fused, buffer & conv_ref,
                   buffer & conv_out, buffer & conv_state_ref, buffer & conv_state_fused,
                   buffer & rec_state_ref, buffer & rec_state_fused, buffer & qkv_ref,
@@ -370,7 +370,7 @@ int run_case(context & ctx, const geometry & g, int64_t rows, uint32_t seed) {
             break;
         }
         CHECK_STATUS(yuuka_stream_synchronize(ctx.stream));
-        status = compare_round(ctx, g, rows, round, out_ref, out_fused, conv_ref, conv_out,
+        status = compare_round(g, rows, round, out_ref, out_fused, conv_ref, conv_out,
                                conv_state[0], conv_state[1], rec_state[0], rec_state[1],
                                qkv_ref, raw);
     }

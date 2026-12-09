@@ -274,7 +274,7 @@ void free_buffers(buffers & b) {
     b = buffers{};
 }
 
-bool alloc_buffers(context & ctx, buffers & b, int rows, int experts, int used,
+bool alloc_buffers(context & ctx, buffers & b, int rows, int used,
                    int hidden, int ffn, const std::vector<uint8_t> & gate_packed,
                    const std::vector<uint8_t> & up_packed,
                    const std::vector<uint8_t> & down_packed,
@@ -536,7 +536,7 @@ int check_fused_case(context & ctx, fused_format format, int tile_j,
         buffers & value;
         ~cleanup() { free_buffers(value); }
     } guard{b};
-    CHECK(alloc_buffers(ctx, b, rows, experts, used, hidden, ffn, gate_w, up_w,
+    CHECK(alloc_buffers(ctx, b, rows, used, hidden, ffn, gate_w, up_w,
                         down_w, norm, weights, counts, rr, ss));
     b.offsets = upload(ctx, offsets.data(), offsets.size() * sizeof(int32_t));
     CHECK(b.offsets != nullptr);
@@ -681,7 +681,7 @@ int check_case(context & ctx, uint32_t dtype, int tile_j) {
     std::vector<float> weights(size_t(rows) * used, 1.0f);
 
     buffers b;
-    if (!alloc_buffers(ctx, b, rows, experts, used, hidden, ffn, packed[0], packed[1],
+    if (!alloc_buffers(ctx, b, rows, used, hidden, ffn, packed[0], packed[1],
                        packed[2], norm, weights, counts, assign_rows, assign_slots)) {
         std::fprintf(stderr, "buffer allocation failed\n");
         free_buffers(b);
@@ -868,7 +868,7 @@ int check_direct_case(context & ctx, uint32_t down_dtype) {
     std::vector<float> weights(size_t(rows) * used, 1.0f);
 
     buffers b;
-    if (!alloc_buffers(ctx, b, rows, experts, used, hidden, ffn, packed[0], packed[1],
+    if (!alloc_buffers(ctx, b, rows, used, hidden, ffn, packed[0], packed[1],
                        packed[2], norm, weights, counts, assign_rows, assign_slots)) {
         std::fprintf(stderr, "direct IQ2 buffer allocation failed\n");
         free_buffers(b);

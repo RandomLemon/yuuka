@@ -27,6 +27,9 @@ if(YUUKA_ENABLE_HIP)
             INTERFACE_LINK_LIBRARIES OpenMP::OpenMP_CXX)
     endif()
     enable_language(HIP)
+    # Every target in this tree compiles with warnings as errors, including the
+    # tests and benchmarks, so a warning in a touched file cannot accumulate.
+    add_compile_options(-Wall -Wextra -Werror)
     set_source_files_properties(backend/hip/bridge/bridge.cpp PROPERTIES LANGUAGE HIP)
     if(CMAKE_HIP_ARCHITECTURES STREQUAL "gfx1151")
         set_source_files_properties(kernels/hip/moe/moe_mmq.hip PROPERTIES
@@ -76,7 +79,6 @@ if(YUUKA_ENABLE_HIP)
         ${CMAKE_CURRENT_SOURCE_DIR}/kernels/hip
     )
     target_link_libraries(yuuka_hip PRIVATE hip::device roc::rocblas roc::rocwmma)
-    target_compile_options(yuuka_hip PRIVATE -Wall -Wextra -Werror)
     set_target_properties(yuuka_hip PROPERTIES
         CXX_VISIBILITY_PRESET hidden
         VISIBILITY_INLINES_HIDDEN ON
@@ -124,7 +126,6 @@ if(YUUKA_ENABLE_HIP)
             ${CMAKE_CURRENT_SOURCE_DIR}/kernels/hip
         )
         target_link_libraries(yuuka_hc_down_isolation PRIVATE hip::device)
-        target_compile_options(yuuka_hc_down_isolation PRIVATE -Wall -Wextra -Werror)
         if(CMAKE_HIP_ARCHITECTURES STREQUAL "gfx1151")
             target_compile_definitions(yuuka_hc_down_isolation PRIVATE YUUKA_BENCH_HC_DOWN_PACKED)
         endif()
@@ -139,7 +140,6 @@ if(YUUKA_ENABLE_HIP)
             ${CMAKE_CURRENT_SOURCE_DIR}/kernels/hip
         )
         target_link_libraries(yuuka_moe_bf16_proto_gate PRIVATE hip::device roc::rocwmma)
-        target_compile_options(yuuka_moe_bf16_proto_gate PRIVATE -Wall -Wextra -Werror)
         if(YUUKA_BENCH_IQ4_LDS_CONTROL OR NOT CMAKE_HIP_ARCHITECTURES STREQUAL "gfx1151")
             target_compile_definitions(yuuka_moe_bf16_proto_gate PRIVATE YUUKA_BENCH_IQ4_LDS_CONTROL)
         endif()
@@ -154,7 +154,6 @@ if(YUUKA_ENABLE_HIP)
             ${CMAKE_CURRENT_SOURCE_DIR}/kernels/hip
         )
         target_link_libraries(yuuka_moe_bf16_gateup_proto PRIVATE hip::device roc::rocwmma)
-        target_compile_options(yuuka_moe_bf16_gateup_proto PRIVATE -Wall -Wextra -Werror)
     endif()
 
     if(YUUKA_BUILD_TESTS)
@@ -303,7 +302,6 @@ if(YUUKA_ENABLE_HIP)
             )
             target_compile_definitions(yuuka_hip_qsa_sparse_f16_test PRIVATE
                 YUUKA_TEST_QSA_SPARSE_F16 YUUKA_QSA_WAVE_SCORES YUUKA_QSA_PACKED)
-            target_compile_options(yuuka_hip_qsa_sparse_f16_test PRIVATE -Wall -Wextra -Werror)
             target_link_libraries(yuuka_hip_qsa_sparse_f16_test PRIVATE hip::device roc::rocwmma)
             add_test(NAME hip_qsa_sparse_f16_exact COMMAND yuuka_hip_qsa_sparse_f16_test)
             set_tests_properties(hip_qsa_sparse_f16_exact PROPERTIES SKIP_RETURN_CODE 77)
