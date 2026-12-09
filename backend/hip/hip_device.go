@@ -47,7 +47,7 @@ type Device struct {
 }
 
 // RequiredABI is the shared-library ABI this package was compiled against.
-const RequiredABI = 32
+const RequiredABI = 33
 
 // Open opens a HIP device by index after checking the library ABI version.
 func Open(index int) (*Device, error) {

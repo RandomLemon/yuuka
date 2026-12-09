@@ -95,6 +95,18 @@ const opFlagTail = 0x1
 // name or role.
 const MaxOpCode = OpMoEReduceHCCombineQ8
 
+// Route selectors from yuuka_route. A route is meaningful only on the opcode
+// that documents it; zero is always that opcode's generic route.
+const (
+	RouteMoEGrouped   uint32 = 0
+	RouteMoEGroupedWS uint32 = 1
+	RouteMoEQ8        uint32 = 2
+	RouteMoEMMQ       uint32 = 3
+	RouteMoEF16       uint32 = 4
+	RouteMoESelected  uint32 = 5
+	RouteLMHeadWide   uint32 = 1
+)
+
 // OpRole names what a plan operation holds in one of its buffer slots. The role
 // is a property of the ABI opcode, so it is recorded once per code in opRoles
 // instead of at every Add* call site.
@@ -135,6 +147,8 @@ type OpInfo struct {
 	Code uint32
 	// Flags is the yuuka_op flags word, including YUUKA_OP_FLAG_TAIL.
 	Flags uint32
+	// Route is the yuuka_route selector of the operation.
+	Route uint32
 	// N is the dimension block the ABI passes to the kernel.
 	N [6]int64
 	// U is the selector block: dtype, GEMM path, capacity, or block size

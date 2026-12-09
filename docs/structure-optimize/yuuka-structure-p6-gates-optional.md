@@ -1,7 +1,7 @@
 # Phase 6 — verification gate and optional contract-level changes (S28-S30)
 
-Status: **S28 landed; S29 accepted (ABI bump approved) and not started; S30
-deferred by decision.** Split from
+Status: **S28 landed; S29 landed (ABI 33 route selector, variant opcodes
+deprecated); S30 deferred by decision.** Split from
 `yuuka-structure-optimization.md` (revision 4) on 2026-12-08.
 Target tree: this repository at `7189871`.
 
@@ -119,6 +119,35 @@ check_clean_build.sh`. The script now is the only place the command list lives:
 - **Risk:** high — the only external-contract change in the plan.
   **Effort:** multi-day. **GPU:** yes.
 - **Commit subject:** `bridge: replace variant opcodes with route enums`
+
+**Outcome (2026-12-09):** landed as `bridge: add the route selector and
+deprecate the MoE and LM head variant opcodes`. ABI 33 adds `yuuka_op.route`
+(plus a reserved alignment word) and the `YUUKA_ROUTE_*` selector. The MoE
+gate/up and down families and `LM_HEAD_WS` are expressed as routes on their
+base opcodes: the Go planner emits `MOE_GATE_UP`/`MOE_DOWN` with
+`YUUKA_ROUTE_MOE_{GROUPED,GROUPED_WS,Q8,MMQ,F16,SELECTED}` and `LM_HEAD` with
+`YUUKA_ROUTE_LM_HEAD_WIDE`. Route wrappers in the bridge dispatch to the same
+validators and launchers the variant opcodes used, so native callers keep
+working. The eleven variant opcodes are kept for the ABI 33 compatibility
+window and documented as deprecated; the op-binding test records each
+replacement, and a later bump removes them. `RequiredABI` and the startup check
+were bumped to 33.
+
+Decisions and limitations recorded:
+
+- The other variant families named in the evidence (attention paged forms, the
+  `*_BATCH` forms, `GEMV_BATCH`, `MOE_ROUTE_SELECTED`) still have their own
+  opcodes. Converting them is the same route-wrapper pattern and is left for a
+  follow-up slice; deprecating them now without a Go consumer would only move
+  the compatibility surface around.
+- The route is a plain `uint32_t` on the op rather than a separate parameter
+  descriptor array. The per-op documentation already owns the meaning of each
+  route and its fields; a descriptor array would duplicate it across the C and
+  Go boundaries.
+- Verified: `cmake --build`; `ctest -j4` (29/29, including the native tests that
+  still use the deprecated opcodes); `go build/vet -tags hip ./...`; `go test
+  -race -short -count=1 -tags hip ./backend/hip/ ./engine/gpu/ ./serving/
+  ./cmd/yuuka-server/`; `go test ./tests/opbindings/`.
 
 ### S30 — Split `engine/gpu` into `qwen35` / `qwen4exp` sub-packages (optional, last)
 

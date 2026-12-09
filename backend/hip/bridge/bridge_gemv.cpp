@@ -856,3 +856,23 @@ yuuka_status validate_prefill_q8_0_pair(const yuuka_op * op, bool gfx1151) {
                     return status;
 }
 
+
+// Route selectors on LM_HEAD: the streaming and wide-streaming forms share the
+// opcode and differ only in the launch strategy.
+yuuka_status validate_lm_head_route(const yuuka_op * op, bool gfx1151) {
+    switch (op->route) {
+        case YUUKA_ROUTE_LM_HEAD_STREAMING: return validate_lm_head(op, gfx1151);
+        case YUUKA_ROUTE_LM_HEAD_WIDE: return validate_lm_head_ws(op, gfx1151);
+        default:
+            return fail(YUUKA_ERR_UNSUPPORTED, "unknown LM_HEAD route %u", op->route);
+    }
+}
+
+yuuka_status dispatch_lm_head_route(const yuuka_op & op, const OpContext & ctx) {
+    switch (op.route) {
+        case YUUKA_ROUTE_LM_HEAD_STREAMING: return dispatch_lm_head(op, ctx);
+        case YUUKA_ROUTE_LM_HEAD_WIDE: return dispatch_lm_head_ws(op, ctx);
+        default:
+            return fail(YUUKA_ERR_UNSUPPORTED, "unknown LM_HEAD route %u", op.route);
+    }
+}

@@ -13,10 +13,11 @@ import (
 // shape fields, selector fields, buffer slots and offsets the pre-marshaller
 // methods wrote out one assignment at a time. It is the reference side of the
 // differential check below.
-func wantOp(code uint32, n [6]int64, u [4]uint32, flags uint32, bufs [16]*Buffer, offsets [16]uint64) OpInfo {
+func wantOp(code, route uint32, n [6]int64, u [4]uint32, flags uint32, bufs [16]*Buffer, offsets [16]uint64) OpInfo {
 	want := OpInfo{
 		Code:  code,
 		Flags: flags,
+		Route: route,
 		N:     n,
 		U:     u,
 		Roles: opRoles(code),
@@ -58,7 +59,7 @@ func TestMoEMarshalMatchesHandFilled(t *testing.T) {
 		var bufs [16]*Buffer
 		copy(bufs[:], []*Buffer{b.normQ8, b.normDS, b.gateW, b.upW, b.counts,
 			b.assignRows, b.assignSlots, b.gate, b.up})
-		want := wantOp(OpMoEGateUpQ8,
+		want := wantOp(OpMoEGateUp, RouteMoEQ8,
 			[6]int64{hidden, ffn, rows, experts, used, 0},
 			[4]uint32{uint32(tensor.IQ2XXS), 0, 0, 0}, 0, bufs, [16]uint64{})
 		got := plan.Ops()
@@ -97,7 +98,7 @@ func TestMoEMarshalMatchesHandFilled(t *testing.T) {
 		var bufs [16]*Buffer
 		copy(bufs[:], []*Buffer{b.actQ8, b.actDS, b.downW, b.counts,
 			b.assignRows, b.assignSlots, b.down, offsets, tiles})
-		want := wantOp(OpMoEDownMMQ,
+		want := wantOp(OpMoEDown, RouteMoEMMQ,
 			[6]int64{ffn, hidden, rows, experts, used, 16},
 			[4]uint32{uint32(tensor.Q6_K), 0, 0, 0}, 0, bufs, [16]uint64{})
 		got := plan.Ops()
@@ -131,7 +132,7 @@ func TestMoEMarshalMatchesHandFilled(t *testing.T) {
 		var bufs [16]*Buffer
 		copy(bufs[:], []*Buffer{normF16, b.gateW, b.upW, b.counts,
 			b.assignRows, outF16, b.counts})
-		want := wantOp(OpMoEGateUpF16,
+		want := wantOp(OpMoEGateUp, RouteMoEF16,
 			[6]int64{hidden, ffn, rows, experts, used, 0},
 			[4]uint32{uint32(tensor.Q4_K), 0, 0, 0}, MoEF16FlagReference, bufs, [16]uint64{})
 		got := plan.Ops()

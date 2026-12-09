@@ -76,13 +76,13 @@ static const OpDesc kOpDesc[YUUKA_OP_MOE_REDUCE_HC_COMBINE_Q8 + 1] = {
     {validate_kv_write_batch_paged, dispatch_kv_write_paged, CapturePolicy::Replay}, // 28 KV_WRITE_BATCH_PAGED
     {validate_attention_prefill_paged, dispatch_attention_prefill_paged, CapturePolicy::Never}, // 29 ATTENTION_PREFILL_PAGED
     {validate_moe_route, dispatch_moe_route, CapturePolicy::Replay}, // 30 MOE_ROUTE
-    {validate_moe_gate_up, dispatch_moe_gate_up, CapturePolicy::Replay}, // 31 MOE_GATE_UP
-    {validate_moe_down, dispatch_moe_down, CapturePolicy::Replay}, // 32 MOE_DOWN
+    {validate_moe_gate_up_route, dispatch_moe_gate_up_route, CapturePolicy::Replay}, // 31 MOE_GATE_UP
+    {validate_moe_down_route, dispatch_moe_down_route, CapturePolicy::Replay}, // 32 MOE_DOWN
     {validate_moe_reduce_add, dispatch_moe_reduce_add, CapturePolicy::Replay}, // 33 MOE_REDUCE_ADD
     {validate_gemm_swiglu, dispatch_gemm_swiglu, CapturePolicy::Replay}, // 34 GEMM_SWIGLU
     {validate_dequant_f16, dispatch_dequant_f16, CapturePolicy::Replay}, // 35 DEQUANT_F16
     {validate_quant_q8_1, dispatch_quant_q8_1, CapturePolicy::Replay}, // 36 QUANT_Q8_1
-    {validate_lm_head, dispatch_lm_head, CapturePolicy::Replay}, // 37 LM_HEAD
+    {validate_lm_head_route, dispatch_lm_head_route, CapturePolicy::Replay}, // 37 LM_HEAD
     {validate_gemv_q8_1, dispatch_gemv_q8_1, CapturePolicy::Replay}, // 38 GEMV_Q8_1
     {validate_recurrent_token, dispatch_recurrent_token, CapturePolicy::Replay}, // 39 RECURRENT_TOKEN
     {validate_conv_l2norm, dispatch_conv_l2norm, CapturePolicy::Replay}, // 40 CONV_L2NORM

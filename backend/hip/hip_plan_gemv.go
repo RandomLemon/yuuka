@@ -640,7 +640,7 @@ func (p *Plan) AddLMHeadWSAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, out
 		return fmt.Errorf("hip: LM head ws output buffer holds %d bytes, want %d",
 			out.bytes-outOff, rows*nOut*4)
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_LM_HEAD_WS}
+	op := C.yuuka_op{code: C.YUUKA_OP_LM_HEAD, route: C.uint32_t(RouteLMHeadWide)}
 	op.buf[0] = w.ptr
 	op.buf[1] = x.ptr
 	op.buf[2] = out.ptr

@@ -193,6 +193,12 @@ header:
   not converted to `hipError_t` because the conversion would erase the reason.
 - `bool` launchers are availability queries and perform no device work.
 
+A plan operation also carries a `route` selector (`YUUKA_ROUTE_*`). It is
+meaningful only on the opcode whose documentation names its routes: the MoE
+gate/up and down expert forms and the LM head streaming forms select their
+launcher through it. An unknown route is rejected at plan-add time; `0` is
+always the opcode's generic route.
+
 ## 5. Selection rules
 
 ### 5.1 Decode matvec
@@ -270,13 +276,15 @@ blocks in place. Two tiers sit above the 16-row streaming matvec family:
 
 - **Tier 1** (`Options.PrefillFastNumerics` off, or a plan below the row floor)
   keeps the arithmetic of the 16-row submission. Dense projections take the
-  weight-staged multi-row streaming form (`YUUKA_OP_LM_HEAD_WS`, bitwise equal
+  weight-staged multi-row streaming form (`LM_HEAD` with
+  `YUUKA_ROUTE_LM_HEAD_WIDE`; the deprecated `YUUKA_OP_LM_HEAD_WS` opcode is
+  the same route; bitwise equal
   to `ceil(rows/16)` submissions of the 16-row form) where the measured sweep
   puts it ahead, and the row-blocked streaming or batched GEMV route otherwise.
   The shared expert stays on separate gate/up and down projections, the router
   always takes the row-blocked GEMV, and the routed experts take the typed
-  grouped kernels (`YUUKA_OP_MOE_GATE_UP_GROUPED_WS`,
-  `YUUKA_OP_MOE_DOWN_GROUPED_WS`), which decode the same digits as the grouped
+  grouped kernels (`MOE_GATE_UP`/`MOE_DOWN` with
+  `YUUKA_ROUTE_MOE_GROUPED_WS`), which decode the same digits as the grouped
   kernels and are bitwise equal to them. The hyper-connection fusion stays off
   because it stages BF16 operands. Its row cap stays at `qwen4PrefillRowCap`,
   which is 128.
@@ -611,8 +619,9 @@ ABI 29 adds `YUUKA_OP_FLAG_F16_ACT` to that path: buf1 becomes the pre-converted
 F16 activation copy of `n[2] * n[0]` halves. It also assigns `u[2]` to the
 channel tile (0, 128, or 256) and `u[3]` to the wave layout (0, 256, or 512).
 No opcode was added.
-ABI 23 adds the F16 WMMA routed-expert prefill ops `MOE_GATE_UP_F16` and
-`MOE_DOWN_F16`.
+ABI 23 adds the F16 WMMA routed-expert prefill ops (`MOE_GATE_UP_F16` and
+`MOE_DOWN_F16`, expressed since ABI 33 as `MOE_GATE_UP`/`MOE_DOWN` with
+`YUUKA_ROUTE_MOE_F16`).
 ABI 17 adds optional BF16 output to HC norm and two fused prefill operators.
 ABI 19 adds an optional fused four-channel injection to both HC norm forms and
 a BF16 norm source for the up/mix read. The fused injection decodes BF16
@@ -774,8 +783,8 @@ written in compact assignment order. The down kernel consumes those F16 rows
 and writes FP32 in `(row, slot)` order for the existing reduce-add. Weights are
 decoded to F16 with one FP32 scale/min application per 32-value group (Q6_K and
 Q8_0 per 16 or 32 values) and the two half-waves exchange their decoded words
-with `shfl_xor(16)`. The ABI opcodes are `MOE_GATE_UP_F16` and
-`MOE_DOWN_F16`, and the plan requires the compact `MOE_ROUTE` offsets.
+with `shfl_xor(16)`. The route is `MOE_GATE_UP`/`MOE_DOWN` with
+`YUUKA_ROUTE_MOE_F16`, and the plan requires the compact `MOE_ROUTE` offsets.
 
 #### Phase 7 route: packed codes in registers, single-buffered activations
 
@@ -921,8 +930,8 @@ declaration. The per-shape cells and the achieved rate of each route are in
 
 | Route | Dtypes / shapes | ABI | VGPR | LDS | Numerics |
 | --- | --- | --- | ---: | ---: | --- |
-| Routed expert gate/up, register codes | Q4_K/Q5_K (Q6_K/Q8_0 variants) | `MOE_GATE_UP_F16` (+ `MOE_F16_REFERENCE`) | 192 | 18,688 static | Bit-identical to the LDS reference route |
-| Routed expert down, register codes | Q4_K/Q5_K (Q6_K/Q8_0 variants) | `MOE_DOWN_F16` (+ `MOE_F16_REFERENCE`, `MOE_OUT_F16`) | 192 | 24,832 static | Bit-identical to the LDS reference route |
+| Routed expert gate/up, register codes | Q4_K/Q5_K (Q6_K/Q8_0 variants) | `MOE_GATE_UP` route `MOE_F16` (+ `MOE_F16_REFERENCE`) | 192 | 18,688 static | Bit-identical to the LDS reference route |
+| Routed expert down, register codes | Q4_K/Q5_K (Q6_K/Q8_0 variants) | `MOE_DOWN` route `MOE_F16` (+ `MOE_F16_REFERENCE`, `MOE_OUT_F16`) | 192 | 24,832 static | Bit-identical to the LDS reference route |
 | Wide F16 dense, 256ch x 128tok, 512 threads | Q8_0/BF16/F16 | `GEMM` path `F16_128` (+ `F16_ACT`) | 158-159 | 49,152 static | Bit-identical across tile widths and to the in-tile F16 conversion |
 | Fused SSM convolution epilogue | Q8_0/BF16/F16, N%256 == 0 | `GEMM` path `F16_128` + `SSM_CONV` | 158-159 | 49,152 static | Bit-identical to the split projection plus standalone convolution |
 | SSM convolution boundary pass | FP32, four taps | `RECURRENT_CHUNK` + `SSM_CONV_APPLIED` | 66 | 0 | Same `ssm_conv4_value` order as every convolution route |

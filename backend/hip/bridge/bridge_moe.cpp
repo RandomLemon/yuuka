@@ -1561,3 +1561,59 @@ yuuka_status validate_moe_down_f16(const yuuka_op * op, bool gfx1151) {
                     return status;
 }
 
+
+// Route selectors on MOE_GATE_UP and MOE_DOWN. The variant opcodes of ABI 32
+// are deprecated; the same validators and dispatchers are reached through the
+// base opcode plus a route, so a new expert route adds an enum value rather
+// than an opcode.
+yuuka_status validate_moe_gate_up_route(const yuuka_op * op, bool gfx1151) {
+    switch (op->route) {
+        case YUUKA_ROUTE_MOE_GROUPED: return validate_moe_gate_up(op, gfx1151);
+        case YUUKA_ROUTE_MOE_GROUPED_WS: return validate_moe_gate_up_grouped_ws(op, gfx1151);
+        case YUUKA_ROUTE_MOE_Q8: return validate_moe_gate_up_q8(op, gfx1151);
+        case YUUKA_ROUTE_MOE_MMQ: return validate_moe_gate_up_mmq(op, gfx1151);
+        case YUUKA_ROUTE_MOE_F16: return validate_moe_gate_up_f16(op, gfx1151);
+        case YUUKA_ROUTE_MOE_SELECTED: return validate_moe_gate_up_selected(op, gfx1151);
+        default:
+            return fail(YUUKA_ERR_UNSUPPORTED, "unknown MOE_GATE_UP route %u", op->route);
+    }
+}
+
+yuuka_status dispatch_moe_gate_up_route(const yuuka_op & op, const OpContext & ctx) {
+    switch (op.route) {
+        case YUUKA_ROUTE_MOE_GROUPED: return dispatch_moe_gate_up(op, ctx);
+        case YUUKA_ROUTE_MOE_GROUPED_WS: return dispatch_moe_gate_up_grouped_ws(op, ctx);
+        case YUUKA_ROUTE_MOE_Q8: return dispatch_moe_gate_up_q8(op, ctx);
+        case YUUKA_ROUTE_MOE_MMQ: return dispatch_moe_gate_up_mmq(op, ctx);
+        case YUUKA_ROUTE_MOE_F16: return dispatch_moe_gate_up_f16(op, ctx);
+        case YUUKA_ROUTE_MOE_SELECTED: return dispatch_moe_gate_up_selected(op, ctx);
+        default:
+            return fail(YUUKA_ERR_UNSUPPORTED, "unknown MOE_GATE_UP route %u", op.route);
+    }
+}
+
+yuuka_status validate_moe_down_route(const yuuka_op * op, bool gfx1151) {
+    switch (op->route) {
+        case YUUKA_ROUTE_MOE_GROUPED: return validate_moe_down(op, gfx1151);
+        case YUUKA_ROUTE_MOE_GROUPED_WS: return validate_moe_down_grouped_ws(op, gfx1151);
+        case YUUKA_ROUTE_MOE_Q8: return validate_moe_down_q8(op, gfx1151);
+        case YUUKA_ROUTE_MOE_MMQ: return validate_moe_down_mmq(op, gfx1151);
+        case YUUKA_ROUTE_MOE_F16: return validate_moe_down_f16(op, gfx1151);
+        case YUUKA_ROUTE_MOE_SELECTED: return validate_moe_down_selected(op, gfx1151);
+        default:
+            return fail(YUUKA_ERR_UNSUPPORTED, "unknown MOE_DOWN route %u", op->route);
+    }
+}
+
+yuuka_status dispatch_moe_down_route(const yuuka_op & op, const OpContext & ctx) {
+    switch (op.route) {
+        case YUUKA_ROUTE_MOE_GROUPED: return dispatch_moe_down(op, ctx);
+        case YUUKA_ROUTE_MOE_GROUPED_WS: return dispatch_moe_down_grouped_ws(op, ctx);
+        case YUUKA_ROUTE_MOE_Q8: return dispatch_moe_down_q8(op, ctx);
+        case YUUKA_ROUTE_MOE_MMQ: return dispatch_moe_down_mmq(op, ctx);
+        case YUUKA_ROUTE_MOE_F16: return dispatch_moe_down_f16(op, ctx);
+        case YUUKA_ROUTE_MOE_SELECTED: return dispatch_moe_down_selected(op, ctx);
+        default:
+            return fail(YUUKA_ERR_UNSUPPORTED, "unknown MOE_DOWN route %u", op.route);
+    }
+}

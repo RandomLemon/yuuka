@@ -12,7 +12,7 @@
 extern "C" {
 #endif
 
-#define YUUKA_HIP_ABI_VERSION 32
+#define YUUKA_HIP_ABI_VERSION 33
 
 #if defined(_WIN32)
 #define YUUKA_API __declspec(dllexport)
@@ -142,12 +142,24 @@ typedef enum yuuka_op_code {
     YUUKA_OP_GEMV_RESIDUAL = 41,
     YUUKA_OP_GEMV_PAIR = 42,
     YUUKA_OP_SILU_MUL_QUANT_Q8_1 = 43,
+    /* Deprecated in ABI 33: use MOE_GATE_UP route YUUKA_ROUTE_MOE_SELECTED. Kept for the ABI 33
+     * compatibility window; a later bump removes it. */
     YUUKA_OP_MOE_GATE_UP_SELECTED = 44,
+    /* Deprecated in ABI 33: use MOE_DOWN route YUUKA_ROUTE_MOE_SELECTED. Kept for the ABI 33
+     * compatibility window; a later bump removes it. */
     YUUKA_OP_MOE_DOWN_SELECTED = 45,
     YUUKA_OP_MOE_SHARED_ADD = 46,
+    /* Deprecated in ABI 33: use MOE_GATE_UP route YUUKA_ROUTE_MOE_Q8. Kept for the ABI 33
+     * compatibility window; a later bump removes it. */
     YUUKA_OP_MOE_GATE_UP_Q8 = 47,
+    /* Deprecated in ABI 33: use MOE_DOWN route YUUKA_ROUTE_MOE_Q8. Kept for the ABI 33
+     * compatibility window; a later bump removes it. */
     YUUKA_OP_MOE_DOWN_Q8 = 48,
+    /* Deprecated in ABI 33: use MOE_GATE_UP route YUUKA_ROUTE_MOE_MMQ. Kept for the ABI 33
+     * compatibility window; a later bump removes it. */
     YUUKA_OP_MOE_GATE_UP_MMQ = 49,
+    /* Deprecated in ABI 33: use MOE_DOWN route YUUKA_ROUTE_MOE_MMQ. Kept for the ABI 33
+     * compatibility window; a later bump removes it. */
     YUUKA_OP_MOE_DOWN_MMQ = 50,
     YUUKA_OP_MOE_ROUTE_SELECTED = 51,
     YUUKA_OP_PREFILL_Q8_0_PAIR = 52,
@@ -165,16 +177,43 @@ typedef enum yuuka_op_code {
     YUUKA_OP_CAST_BF16 = 64,
     YUUKA_OP_HC_WRITE_NORM = 65,
     YUUKA_OP_HC_UP_READ_MIX = 66,
+    /* Deprecated in ABI 33: use LM_HEAD route YUUKA_ROUTE_LM_HEAD_WIDE. Kept for the ABI 33
+     * compatibility window; a later bump removes it. */
     YUUKA_OP_LM_HEAD_WS = 67,
+    /* Deprecated in ABI 33: use MOE_GATE_UP route YUUKA_ROUTE_MOE_GROUPED_WS. Kept for the ABI 33
+     * compatibility window; a later bump removes it. */
     YUUKA_OP_MOE_GATE_UP_GROUPED_WS = 68,
+    /* Deprecated in ABI 33: use MOE_DOWN route YUUKA_ROUTE_MOE_GROUPED_WS. Kept for the ABI 33
+     * compatibility window; a later bump removes it. */
     YUUKA_OP_MOE_DOWN_GROUPED_WS = 69,
     YUUKA_OP_ARGMAX = 70,
+    /* Deprecated in ABI 33: use MOE_GATE_UP route YUUKA_ROUTE_MOE_F16. Kept for the ABI 33
+     * compatibility window; a later bump removes it. */
     YUUKA_OP_MOE_GATE_UP_F16 = 71,
+    /* Deprecated in ABI 33: use MOE_DOWN route YUUKA_ROUTE_MOE_F16. Kept for the ABI 33
+     * compatibility window; a later bump removes it. */
     YUUKA_OP_MOE_DOWN_F16 = 72,
     YUUKA_OP_HC_UP_READ_MIX_Q8 = 73,
     YUUKA_OP_HC_NORM_QUANT_Q8 = 74,
     YUUKA_OP_MOE_REDUCE_HC_COMBINE_Q8 = 75
 } yuuka_op_code;
+
+/* Route selector for opcodes whose math is shared and only the launch strategy
+ * differs. Zero is the opcode's generic route. Each unified opcode documents the
+ * routes it accepts; an unknown route is rejected at plan-add time. */
+typedef enum yuuka_route {
+    /* MOE_GATE_UP and MOE_DOWN expert routes. */
+    YUUKA_ROUTE_DEFAULT = 0,
+    YUUKA_ROUTE_MOE_GROUPED = 0,
+    YUUKA_ROUTE_MOE_GROUPED_WS = 1,
+    YUUKA_ROUTE_MOE_Q8 = 2,
+    YUUKA_ROUTE_MOE_MMQ = 3,
+    YUUKA_ROUTE_MOE_F16 = 4,
+    YUUKA_ROUTE_MOE_SELECTED = 5,
+    /* LM_HEAD routes. */
+    YUUKA_ROUTE_LM_HEAD_STREAMING = 0,
+    YUUKA_ROUTE_LM_HEAD_WIDE = 1
+} yuuka_route;
 
 /* Op flags, gate modes and dtypes are defined in yuuka_types.h, which the
  * device translation units include directly. */
@@ -375,6 +414,10 @@ enum { YUUKA_OP_BUF_SLOTS = 16 };
 typedef struct yuuka_op {
     uint32_t code;
     uint32_t flags;
+    /* YUUKA_ROUTE_* selector for opcodes whose launch strategy is shared. */
+    uint32_t route;
+    /* Reserved for pointer alignment; must be zero. */
+    uint32_t reserved;
     yuuka_buffer * buf[YUUKA_OP_BUF_SLOTS];
     uint64_t off[YUUKA_OP_BUF_SLOTS];
     uint64_t n[6];

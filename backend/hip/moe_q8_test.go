@@ -141,10 +141,12 @@ func TestPlanMoEQ8ShapeRules(t *testing.T) {
 		t.Fatalf("plan holds %d operations, want 2", got)
 	}
 	ops := plan.Ops()
-	if ops[0].Code != OpMoEGateUpQ8 || ops[0].N[0] != hidden || ops[0].N[1] != ffn {
+	if ops[0].Code != OpMoEGateUp || ops[0].Route != RouteMoEQ8 ||
+		ops[0].N[0] != hidden || ops[0].N[1] != ffn {
 		t.Fatalf("unexpected gate/up op: %+v", ops[0])
 	}
-	if ops[1].Code != OpMoEDownQ8 || ops[1].N[0] != ffn || ops[1].N[1] != hidden {
+	if ops[1].Code != OpMoEDown || ops[1].Route != RouteMoEQ8 ||
+		ops[1].N[0] != ffn || ops[1].N[1] != hidden {
 		t.Fatalf("unexpected down op: %+v", ops[1])
 	}
 }

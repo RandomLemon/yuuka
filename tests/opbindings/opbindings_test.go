@@ -20,6 +20,23 @@ var nativeOnly = map[string]string{
 	"YUUKA_OP_KV_WRITE_BATCH": "dense batch KV write exercised by native tests; the Go runtime writes paged caches",
 }
 
+// deprecated lists opcodes that ABI 33 keeps for the compatibility window but
+// no longer expects to be constructed by the Go bridge: each is replaced by its
+// base opcode plus a route selector. A later ABI bump removes them.
+var deprecated = map[string]string{
+	"YUUKA_OP_MOE_GATE_UP_SELECTED":   "YUUKA_OP_MOE_GATE_UP route YUUKA_ROUTE_MOE_SELECTED",
+	"YUUKA_OP_MOE_DOWN_SELECTED":      "YUUKA_OP_MOE_DOWN route YUUKA_ROUTE_MOE_SELECTED",
+	"YUUKA_OP_MOE_GATE_UP_Q8":         "YUUKA_OP_MOE_GATE_UP route YUUKA_ROUTE_MOE_Q8",
+	"YUUKA_OP_MOE_DOWN_Q8":            "YUUKA_OP_MOE_DOWN route YUUKA_ROUTE_MOE_Q8",
+	"YUUKA_OP_MOE_GATE_UP_MMQ":        "YUUKA_OP_MOE_GATE_UP route YUUKA_ROUTE_MOE_MMQ",
+	"YUUKA_OP_MOE_DOWN_MMQ":           "YUUKA_OP_MOE_DOWN route YUUKA_ROUTE_MOE_MMQ",
+	"YUUKA_OP_MOE_GATE_UP_GROUPED_WS": "YUUKA_OP_MOE_GATE_UP route YUUKA_ROUTE_MOE_GROUPED_WS",
+	"YUUKA_OP_MOE_DOWN_GROUPED_WS":    "YUUKA_OP_MOE_DOWN route YUUKA_ROUTE_MOE_GROUPED_WS",
+	"YUUKA_OP_MOE_GATE_UP_F16":        "YUUKA_OP_MOE_GATE_UP route YUUKA_ROUTE_MOE_F16",
+	"YUUKA_OP_MOE_DOWN_F16":           "YUUKA_OP_MOE_DOWN route YUUKA_ROUTE_MOE_F16",
+	"YUUKA_OP_LM_HEAD_WS":             "YUUKA_OP_LM_HEAD route YUUKA_ROUTE_LM_HEAD_WIDE",
+}
+
 var opcodeRE = regexp.MustCompile(`(?m)^\s*(YUUKA_OP_[A-Z0-9_]+)\s*=`)
 
 // TestEveryOpcodeHasGoBinding fails when the header declares an opcode that the
@@ -80,6 +97,15 @@ func TestEveryOpcodeHasGoBinding(t *testing.T) {
 	}
 	for _, match := range opcodes {
 		op := match[1]
+		if reason, ok := deprecated[op]; ok {
+			if strings.TrimSpace(reason) == "" {
+				t.Errorf("%s is deprecated-listed without a reason", op)
+			}
+			if bound[op] {
+				t.Errorf("%s is deprecated but backend/hip still binds it; emit %s instead", op, reason)
+			}
+			continue
+		}
 		reason, allowlisted := nativeOnly[op]
 		if allowlisted {
 			if strings.TrimSpace(reason) == "" {

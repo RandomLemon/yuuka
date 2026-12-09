@@ -352,6 +352,15 @@ Event -> Go completion -> sampling/streaming
 - ABI 25 adds the Qwen4 Q8_0 `HC_NORM_QUANT_Q8` and `HC_UP_READ_MIX_Q8` prefill
   hyper-connection ops. The chunk-policy and QSA
   work above it is plan-level selection and reuses existing opcodes.
+- ABI 33 adds the `route` selector to `yuuka_op` (with a reserved alignment
+  word) and expresses the MoE expert and LM head variants as routes on their
+  base opcodes: `MOE_GATE_UP`/`MOE_DOWN` take `YUUKA_ROUTE_MOE_{GROUPED,
+  GROUPED_WS,Q8,MMQ,F16,SELECTED}`, and `LM_HEAD` takes
+  `YUUKA_ROUTE_LM_HEAD_{STREAMING,WIDE}`. The eleven variant opcodes
+  (`MOE_GATE_UP_*`, `MOE_DOWN_*`, `LM_HEAD_WS`) are deprecated but still
+  dispatch through the same validators for the compatibility window; the Go
+  planner emits the base opcode plus the route, so a new route no longer adds
+  an opcode. A later bump removes the deprecated values.
 
 ABI 17 lets a prefill HC norm write a packed BF16 copy alongside its FP32
 output. ABI 19 lets both HC norm forms accumulate the four-channel injection

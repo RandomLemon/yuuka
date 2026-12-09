@@ -54,6 +54,7 @@ func (p *Plan) add(op C.yuuka_op) error {
 		Index: len(p.ops),
 		Code:  uint32(op.code),
 		Flags: uint32(op.flags),
+		Route: uint32(op.route),
 		Roles: opRoles(uint32(op.code)),
 	}
 	for i := range info.N {
