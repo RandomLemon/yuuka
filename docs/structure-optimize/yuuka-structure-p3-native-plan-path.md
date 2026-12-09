@@ -1,8 +1,8 @@
 # Phase 3 — native plan path: guards, opcode table, direct ABI entry points (S16-S18)
 
-Status: **S16 complete; S17-S18 proposed, not started.** Split from
-`yuuka-structure-optimization.md` (revision 4) on 2026-12-08. S16 landed on
-2026-12-08 in commit `1c5ddc5`.
+Status: **complete on 2026-12-09.** Split from
+`yuuka-structure-optimization.md` (revision 4) on 2026-12-08. Landed in commits
+`1c5ddc5` (S16), `6a10b1b` (S17), and `8cb8058` (S18).
 Target tree: this repository at `7189871`.
 
 Read the index file first for the execution protocol (section 3), the canonical
@@ -159,18 +159,18 @@ cmake --build build -j"$(nproc)" --target yuuka_gemv_decode_sweep yuuka_prefill_
 
 ## 6. Phase definition of done
 
-- [ ] S16, S17 and S18 each landed as its own commit, in that order.
-- [ ] `yuuka_plan_add` rejects an unknown opcode and never appends it; a native
+- [x] S16, S17 and S18 each landed as its own commit, in that order.
+- [x] `yuuka_plan_add` rejects an unknown opcode and never appends it; a native
       test proves it.
-- [ ] Both execute paths check all `kOpBufSlots` buffer slots; a native test
+- [x] Both execute paths check all `kOpBufSlots` buffer slots; a native test
       proves a null slot 12/13 is caught.
-- [ ] Every opcode has one descriptor row; a native test fails if a new enum
+- [x] Every opcode has one descriptor row; a native test fails if a new enum
       value lacks one.
-- [ ] No duplicated dtype switch remains between the direct entry points and the
+- [x] No duplicated dtype switch remains between the direct entry points and the
       plan path; `yuuka_buffer_ptr` is either used or gone.
-- [ ] `yuuka_gemm_mmq_packed` is either deleted or explicitly marked bench-only
+- [x] `yuuka_gemm_mmq_packed` is either deleted or explicitly marked bench-only
       with a single owner for its tile layout.
-- [ ] `YUUKA_HIP_ABI_VERSION` is unchanged unless option (c) was chosen, in which
+- [x] `YUUKA_HIP_ABI_VERSION` is unchanged unless option (c) was chosen, in which
       case the bump and the changelog entry are in the same commit.
-- [ ] S17's dispatch measurement (before/after) is recorded.
-- [ ] No test was deleted, weakened, or re-pinned; no kernel or route changed.
+- [x] S17's dispatch measurement (before/after) is recorded.
+- [x] No test was deleted, weakened, or re-pinned; no kernel or route changed.

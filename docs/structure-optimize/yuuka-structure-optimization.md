@@ -1,10 +1,10 @@
 # yuuka structural optimization — index and shared reference
 
-Status: **Phases 1-2 complete; phase 3 in progress (S16); phases 4-6 proposed,
-not started.** Revision 4, split from the single-file revision 3 plan on
-2026-12-08. Phase 1 landed on 2026-12-08 in commits `7d5585f`..`4976261`; phase
-2 landed on 2026-12-08 in commits `a485c6d`..`3d15db7`; S16 landed on
-2026-12-08 in commit `1c5ddc5`.
+Status: **Phases 1-3 complete; phases 4-6 proposed, not started.** Revision 4,
+split from the single-file revision 3 plan on 2026-12-08. Phase 1 landed on
+2026-12-08 in commits `7d5585f`..`4976261`; phase 2 landed on 2026-12-08 in
+commits `a485c6d`..`3d15db7`; phase 3 landed on 2026-12-09 in commits
+`1c5ddc5`..`8cb8058`.
 Scope: repository structure only — layering, abstraction boundaries, file and
 document organization, build and CI gates, and cross-language duplication.
 Target tree: this repository at `7189871`.
