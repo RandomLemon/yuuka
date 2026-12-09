@@ -85,6 +85,11 @@ if(YUUKA_ENABLE_HIP)
     )
     install(TARGETS yuuka_hip LIBRARY DESTINATION lib)
 
+    # The native benchmarks and tests share the host reference and harness
+    # headers under tests/hip.
+    include_directories(${CMAKE_CURRENT_SOURCE_DIR}/tests/hip
+                        ${CMAKE_CURRENT_SOURCE_DIR}/bench/hip)
+
     if(YUUKA_BUILD_BENCH)
         add_executable(yuuka_hardware_probe bench/hip/hardware_probe.hip)
         target_link_libraries(yuuka_hardware_probe PRIVATE hip::device roc::rocblas roc::rocwmma)
@@ -311,6 +316,10 @@ if(YUUKA_ENABLE_HIP)
         target_link_libraries(yuuka_hip_ple_test PRIVATE yuuka_hip)
         add_test(NAME hip_ple_correctness COMMAND yuuka_hip_ple_test)
         set_tests_properties(hip_ple_correctness PROPERTIES SKIP_RETURN_CODE 77)
+
+        add_executable(yuuka_hip_host_ref_test tests/hip/host_ref_test.cpp)
+        target_link_libraries(yuuka_hip_host_ref_test PRIVATE yuuka_hip)
+        add_test(NAME hip_host_ref COMMAND yuuka_hip_host_ref_test)
 
         add_executable(yuuka_hip_plan_validation_test tests/hip/plan_validation_test.cpp)
         target_link_libraries(yuuka_hip_plan_validation_test PRIVATE yuuka_hip)

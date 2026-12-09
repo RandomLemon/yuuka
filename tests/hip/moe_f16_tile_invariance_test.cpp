@@ -13,6 +13,8 @@
 // round-to-nearest image of the FP32 rows the same route writes without it.
 
 #include "yuuka_hip.h"
+#include "test_harness.h"
+#include "host_ref.h"
 
 #include <algorithm>
 #include <cmath>
@@ -24,131 +26,13 @@
 
 namespace {
 
-#define CHECK(condition)                                                                 \
-    do {                                                                                 \
-        if (!(condition)) {                                                              \
-            std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #condition);    \
-            return 1;                                                                    \
-        }                                                                                \
-    } while (0)
-
-#define CHECK_STATUS(call)                                                               \
-    do {                                                                                 \
-        const yuuka_status st__ = (call);                                                \
-        if (st__ != YUUKA_OK) {                                                          \
-            std::fprintf(stderr, "FAIL %s:%d: %s -> %d (%s)\n", __FILE__, __LINE__,      \
-                         #call, int(st__), yuuka_last_error());                          \
-            return 1;                                                                    \
-        }                                                                                \
-    } while (0)
-
-struct context {
-    yuuka_device * device = nullptr;
-    yuuka_stream * stream = nullptr;
-    yuuka_event * event = nullptr;
-};
-
-int setup(context & ctx) {
-    if (yuuka_device_open(0, &ctx.device) != YUUKA_OK) {
-        return 77;
-    }
-    CHECK_STATUS(yuuka_stream_create(ctx.device, &ctx.stream));
-    CHECK_STATUS(yuuka_event_create(ctx.device, &ctx.event));
-    return 0;
-}
-
-void teardown(context & ctx) {
-    if (ctx.event != nullptr) yuuka_event_destroy(ctx.event);
-    if (ctx.stream != nullptr) yuuka_stream_destroy(ctx.stream);
-    if (ctx.device != nullptr) yuuka_device_close(ctx.device);
-}
-
-yuuka_buffer * upload(context & ctx, const void * data, uint64_t bytes) {
-    yuuka_buffer * buffer = nullptr;
-    if (yuuka_buffer_alloc(ctx.device, bytes, &buffer) != YUUKA_OK) {
-        return nullptr;
-    }
-    if (data != nullptr && yuuka_memcpy_h2d(buffer, data, bytes) != YUUKA_OK) {
-        yuuka_buffer_free(buffer);
-        return nullptr;
-    }
-    return buffer;
-}
+using namespace yuuka_ref;
 
 // float_to_half is the round-to-nearest-even conversion the device's
 // __float2half performs, so the F16 down output can be checked against the FP32
 // rows the same route writes.
-uint16_t float_to_half(float value) {
-    uint32_t bits = 0;
-    std::memcpy(&bits, &value, 4);
-    const uint32_t sign = (bits >> 16) & 0x8000u;
-    const uint32_t magnitude = bits & 0x7FFFFFFFu;
-    if (magnitude >= 0x7F800000u) {
-        return uint16_t(sign | 0x7C00u | (magnitude > 0x7F800000u ? 0x200u : 0u));
-    }
-    int32_t exponent = int32_t((bits >> 23) & 0xFF) - 127;
-    const uint32_t mantissa = bits & 0x7FFFFFu;
-    if (exponent > 15) {
-        return uint16_t(sign | 0x7C00u);
-    }
-    if (exponent < -25) {
-        return uint16_t(sign);
-    }
-    if (exponent < -14) {
-        const uint32_t shift = uint32_t(-exponent - 14) + 13;
-        const uint32_t full = mantissa | 0x800000u;
-        uint32_t q = full >> shift;
-        const uint32_t rem = full & ((1u << shift) - 1u);
-        const uint32_t halfway = 1u << (shift - 1);
-        if (rem > halfway || (rem == halfway && (q & 1u) != 0)) ++q;
-        return uint16_t(sign | q);
-    }
-    uint32_t q = mantissa >> 13;
-    const uint32_t rem = mantissa & 0x1FFFu;
-    if (rem > 0x1000u || (rem == 0x1000u && (q & 1u) != 0)) ++q;
-    if (q == 0x400u) {
-        q = 0;
-        ++exponent;
-    }
-    return exponent > 15 ? uint16_t(sign | 0x7C00u)
-                         : uint16_t(sign | (uint32_t(exponent + 15) << 10) | q);
-}
-
-uint64_t block_bytes(uint32_t dtype) {
-    return dtype == YUUKA_DTYPE_Q4_K ? 144u
-         : dtype == YUUKA_DTYPE_Q5_K ? 176u
-         : dtype == YUUKA_DTYPE_Q6_K ? 210u
-         : dtype == YUUKA_DTYPE_Q8_0 ? 34u
-                                     : 0u;
-}
-
-int64_t block_values(uint32_t dtype) {
-    return dtype == YUUKA_DTYPE_Q8_0 ? 32 : 256;
-}
-
 // fill_packed writes well-formed packed rows: the block scale (and minimum) is
 // finite and the quantized payload is random.
-void fill_packed(std::vector<uint8_t> & data, uint32_t dtype, std::mt19937 & rng) {
-    const uint64_t bytes = block_bytes(dtype);
-    for (uint64_t off = 0; off + bytes <= data.size(); off += bytes) {
-        uint8_t * blk = data.data() + off;
-        for (uint64_t i = 0; i < bytes; ++i) blk[i] = uint8_t(rng() & 0xFF);
-        if (dtype == YUUKA_DTYPE_Q4_K || dtype == YUUKA_DTYPE_Q5_K) {
-            const uint16_t d = float_to_half(0.0002f);
-            const uint16_t m = float_to_half(0.0001f);
-            std::memcpy(blk, &d, 2);
-            std::memcpy(blk + 2, &m, 2);
-        } else if (dtype == YUUKA_DTYPE_Q6_K) {
-            for (int i = 0; i < 16; ++i) blk[192 + i] = uint8_t(rng() & 0x0F);
-            const uint16_t d = float_to_half(0.0002f);
-            std::memcpy(blk + 208, &d, 2);
-        } else {
-            const uint16_t d = float_to_half(0.0005f);
-            std::memcpy(blk, &d, 2);
-        }
-    }
-}
-
 // routing is an explicit compact bucket: the counts are given, so a cell can
 // place empty, short, tile-boundary, and over-tile buckets side by side.
 struct routing {
@@ -318,9 +202,9 @@ int check_invariance(context & ctx, const char * label, const std::vector<int> &
     std::vector<uint8_t> gate_packed(size_t(experts) * ffn * gate_row);
     std::vector<uint8_t> up_packed(gate_packed.size());
     std::vector<uint8_t> down_packed(size_t(experts) * hidden * down_row);
-    fill_packed(gate_packed, gate_dtype, rng);
-    fill_packed(up_packed, gate_dtype, rng);
-    fill_packed(down_packed, down_dtype, rng);
+    fill_packed_kquant(gate_packed, gate_dtype, rng);
+    fill_packed_kquant(up_packed, gate_dtype, rng);
+    fill_packed_kquant(down_packed, down_dtype, rng);
 
     std::vector<uint16_t> norm(size_t(rows) * hidden);
     for (size_t i = 0; i < norm.size(); ++i) norm[i] = float_to_half(dist(rng));

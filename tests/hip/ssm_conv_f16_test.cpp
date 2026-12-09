@@ -12,6 +12,8 @@
 // states, over two consecutive chunks and full and partial row tiles.
 
 #include "yuuka_hip.h"
+#include "test_harness.h"
+#include "host_ref.h"
 
 #include <cmath>
 #include <cstdint>
@@ -22,68 +24,7 @@
 
 namespace {
 
-#define CHECK(condition)                                                                 \
-    do {                                                                                 \
-        if (!(condition)) {                                                              \
-            std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #condition);    \
-            return 1;                                                                    \
-        }                                                                                \
-    } while (0)
-
-#define CHECK_STATUS(call)                                                               \
-    do {                                                                                 \
-        const yuuka_status st__ = (call);                                                \
-        if (st__ != YUUKA_OK) {                                                          \
-            std::fprintf(stderr, "FAIL %s:%d: %s -> %d (%s)\n", __FILE__, __LINE__,      \
-                         #call, int(st__), yuuka_last_error());                          \
-            return 1;                                                                    \
-        }                                                                                \
-    } while (0)
-
-struct context {
-    yuuka_device * device = nullptr;
-    yuuka_stream * stream = nullptr;
-};
-
-int setup(context & ctx) {
-    if (yuuka_device_open(0, &ctx.device) != YUUKA_OK) {
-        return 77;
-    }
-    CHECK_STATUS(yuuka_stream_create(ctx.device, &ctx.stream));
-    return 0;
-}
-
-void teardown(context & ctx) {
-    if (ctx.stream != nullptr) yuuka_stream_destroy(ctx.stream);
-    if (ctx.device != nullptr) yuuka_device_close(ctx.device);
-}
-
-uint16_t float_to_half(float value) {
-    uint32_t bits = 0;
-    std::memcpy(&bits, &value, 4);
-    const uint32_t sign = (bits >> 16) & 0x8000u;
-    int32_t exponent = int32_t((bits >> 23) & 0xFF) - 127;
-    const uint32_t mantissa = bits & 0x7FFFFFu;
-    if (exponent > 15) {
-        return uint16_t(sign | 0x7C00u);
-    }
-    if (exponent < -24) {
-        return uint16_t(sign);
-    }
-    if (exponent < -14) {
-        const uint32_t shift = uint32_t(-exponent - 14);
-        const uint32_t full = mantissa | 0x800000u;
-        return uint16_t(sign | ((full + (1u << (shift + 12))) >> (shift + 13)));
-    }
-    uint32_t rounded = mantissa + 0x1000u;
-    if (rounded & 0x800000u) {
-        rounded = 0;
-        ++exponent;
-    }
-    return exponent > 15 ? uint16_t(sign | 0x7C00u)
-                         : uint16_t(sign | (uint32_t(exponent + 15) << 10) |
-                                    (rounded >> 13));
-}
+using namespace yuuka_ref;
 
 struct buffer {
     yuuka_buffer * buf = nullptr;

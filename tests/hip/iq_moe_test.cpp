@@ -9,6 +9,8 @@
 // computation over those decoded values.
 
 #include "yuuka_hip.h"
+#include "test_harness.h"
+#include "host_ref.h"
 
 #include "iq_fixture.h"
 
@@ -22,118 +24,10 @@
 
 namespace {
 
-#define CHECK(condition)                                                                 \
-    do {                                                                                 \
-        if (!(condition)) {                                                              \
-            std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #condition);    \
-            return 1;                                                                    \
-        }                                                                                \
-    } while (0)
-
-#define CHECK_STATUS(call)                                                               \
-    do {                                                                                 \
-        const yuuka_status st__ = (call);                                                \
-        if (st__ != YUUKA_OK) {                                                          \
-            std::fprintf(stderr, "FAIL %s:%d: %s -> %d (%s)\n", __FILE__, __LINE__,      \
-                         #call, int(st__), yuuka_last_error());                          \
-            return 1;                                                                    \
-        }                                                                                \
-    } while (0)
-
-struct context {
-    yuuka_device * device = nullptr;
-    yuuka_stream * stream = nullptr;
-    yuuka_event * event = nullptr;
-};
-
-int setup(context & ctx) {
-    if (yuuka_device_open(0, &ctx.device) != YUUKA_OK) {
-        return 77;
-    }
-    CHECK_STATUS(yuuka_stream_create(ctx.device, &ctx.stream));
-    CHECK_STATUS(yuuka_event_create(ctx.device, &ctx.event));
-    return 0;
-}
-
-void teardown(context & ctx) {
-    if (ctx.event != nullptr) yuuka_event_destroy(ctx.event);
-    if (ctx.stream != nullptr) yuuka_stream_destroy(ctx.stream);
-    if (ctx.device != nullptr) yuuka_device_close(ctx.device);
-}
-
-yuuka_buffer * upload(context & ctx, const void * data, uint64_t bytes) {
-    yuuka_buffer * buffer = nullptr;
-    if (yuuka_buffer_alloc(ctx.device, bytes, &buffer) != YUUKA_OK) {
-        return nullptr;
-    }
-    if (data != nullptr && yuuka_memcpy_h2d(buffer, data, bytes) != YUUKA_OK) {
-        yuuka_buffer_free(buffer);
-        return nullptr;
-    }
-    return buffer;
-}
-
-float half_to_float(uint16_t h) {
-    const bool negative = (h & 0x8000u) != 0;
-    const int exponent = (h >> 10) & 0x1F;
-    const int mantissa = h & 0x3FF;
-    if (exponent == 0x1F) {
-        return negative ? -INFINITY : INFINITY;
-    }
-    const double value = exponent == 0 ? std::ldexp(double(mantissa), -24)
-                                      : std::ldexp(double(mantissa | 0x400), exponent - 25);
-    return float(negative ? -value : value);
-}
-
-std::vector<uint8_t> from_hex(const char * text) {
-    auto nibble = [](char c) -> uint8_t {
-        if (c >= '0' && c <= '9') return uint8_t(c - '0');
-        return uint8_t((c | 0x20) - 'a' + 10);
-    };
-    std::vector<uint8_t> out;
-    for (const char * p = text; p[0] != '\0' && p[1] != '\0'; p += 2) {
-        out.push_back(uint8_t((nibble(p[0]) << 4) | nibble(p[1])));
-    }
-    return out;
-}
+using namespace yuuka_ref;
 
 // dequant runs yuuka_dequant_f16 over one packed matrix and returns the decoded
 // values as FP32. An empty result means the call failed.
-std::vector<float> dequant(context & ctx, const std::vector<uint8_t> & packed,
-                           uint64_t n_in, uint64_t n_out, uint32_t dtype) {
-    const uint64_t elements = n_in * n_out;
-    std::vector<float> out;
-    yuuka_buffer * src = upload(ctx, packed.data(), packed.size());
-    yuuka_buffer * dst = upload(ctx, nullptr, elements * 2);
-    if (src == nullptr || dst == nullptr) {
-        if (src != nullptr) yuuka_buffer_free(src);
-        if (dst != nullptr) yuuka_buffer_free(dst);
-        return out;
-    }
-    yuuka_status status =
-        yuuka_dequant_f16(ctx.stream, dst, src, n_in, n_out, dtype, ctx.event);
-    if (status == YUUKA_OK) {
-        status = yuuka_event_wait(ctx.event);
-    }
-    if (status == YUUKA_OK) {
-        std::vector<uint16_t> halves(elements);
-        status = yuuka_memcpy_d2h(halves.data(), dst, elements * 2);
-        if (status == YUUKA_OK) {
-            out.resize(elements);
-            for (uint64_t i = 0; i < elements; ++i) {
-                out[i] = half_to_float(halves[i]);
-            }
-        }
-    }
-    if (status != YUUKA_OK) {
-        std::fprintf(stderr, "dequant dtype %u failed: %s\n", dtype, yuuka_last_error());
-        out.clear();
-    }
-    yuuka_buffer_free(src);
-    yuuka_buffer_free(dst);
-    return out;
-}
-
 // variant_block copies one 256-value block and replaces the low byte of its
 // FP16 scale so every row of a test matrix decodes different values while the
 // host reference and the kernel read the same bytes.
@@ -163,24 +57,6 @@ float dot(const float * a, const float * b, int n) {
 // so the value the expert dots see is digit * scale. The block sum the kernel
 // also stores is only read by the K-quant minimum term, which the IQ codebooks
 // do not use.
-std::vector<float> quantize_q8_1_host(const std::vector<float> & x) {
-    std::vector<float> out(x.size());
-    for (size_t base = 0; base + 32 <= x.size(); base += 32) {
-        float amax = 0.0f;
-        for (int i = 0; i < 32; ++i) {
-            amax = std::fmax(amax, std::fabs(x[base + i]));
-        }
-        const float scale = amax / 127.0f;
-        const float inv = amax > 0.0f ? 127.0f / amax : 0.0f;
-        for (int i = 0; i < 32; ++i) {
-            const float digit =
-                std::fmax(-127.0f, std::fmin(127.0f, std::rint(x[base + i] * inv)));
-            out[base + i] = digit * scale;
-        }
-    }
-    return out;
-}
-
 struct moe_buffers {
     yuuka_buffer * norm = nullptr;
     yuuka_buffer * ids = nullptr;
@@ -515,7 +391,7 @@ int main() {
         ref_blocks[i] = from_hex(blocks[i].hex);
         CHECK(ref_blocks[i].size() == (i == 0 ? 66u : (i == 1 ? 110u : 82u)));
         const std::vector<float> got =
-            dequant(ctx, ref_blocks[i], 256, 1, blocks[i].dtype);
+            dequant_f16_matrix(ctx, ref_blocks[i], 256, 1, blocks[i].dtype);
         CHECK(!got.empty());
         float first_diff = 0.0f;
         for (int j = 0; j < 8; ++j) {
@@ -569,7 +445,7 @@ int main() {
                 ref[b * elements + i] = d * value;
             }
         }
-        const auto got = dequant(ctx, packed, 2 * elements, 2, dtype);
+        const auto got = dequant_f16_matrix(ctx, packed, 2 * elements, 2, dtype);
         CHECK(got == ref);
         std::printf("dequant added dtype %u: exact reference match\n", dtype);
     }
@@ -591,9 +467,9 @@ int main() {
         append_block(up_packed, ref_blocks[0], row + 1);
     }
     const std::vector<float> gate_host =
-        dequant(ctx, gate_packed, hidden, uint64_t(experts) * ffn, YUUKA_DTYPE_IQ2_XXS);
+        dequant_f16_matrix(ctx, gate_packed, hidden, uint64_t(experts) * ffn, YUUKA_DTYPE_IQ2_XXS);
     const std::vector<float> up_host =
-        dequant(ctx, up_packed, hidden, uint64_t(experts) * ffn, YUUKA_DTYPE_IQ2_XXS);
+        dequant_f16_matrix(ctx, up_packed, hidden, uint64_t(experts) * ffn, YUUKA_DTYPE_IQ2_XXS);
     CHECK(gate_host.size() == uint64_t(hidden) * experts * ffn);
     CHECK(up_host.size() == uint64_t(hidden) * experts * ffn);
 
@@ -608,7 +484,7 @@ int main() {
         for (int row = 0; row < experts * hidden; ++row) {
             append_block(down_packed, down_block, row);
         }
-        const std::vector<float> down_host = dequant(
+        const std::vector<float> down_host = dequant_f16_matrix(
             ctx, down_packed, ffn, uint64_t(experts) * hidden, down_dtype);
         CHECK(!down_host.empty());
 
@@ -681,10 +557,10 @@ int main() {
                 append_block(big_up, ref_blocks[0], row * 8 + block + 3);
             }
         }
-        const std::vector<float> big_gate_host = dequant(
+        const std::vector<float> big_gate_host = dequant_f16_matrix(
             ctx, big_gate, big_hidden, uint64_t(big_experts) * big_ffn,
             YUUKA_DTYPE_IQ2_XXS);
-        const std::vector<float> big_up_host = dequant(
+        const std::vector<float> big_up_host = dequant_f16_matrix(
             ctx, big_up, big_hidden, uint64_t(big_experts) * big_ffn,
             YUUKA_DTYPE_IQ2_XXS);
         CHECK(!big_gate_host.empty() && !big_up_host.empty());
@@ -699,7 +575,7 @@ int main() {
                     append_block(big_down, down_block, row * 2 + block);
                 }
             }
-            const std::vector<float> big_down_host = dequant(
+            const std::vector<float> big_down_host = dequant_f16_matrix(
                 ctx, big_down, big_ffn, uint64_t(big_experts) * big_hidden,
                 down_dtype);
             CHECK(!big_down_host.empty());
@@ -775,7 +651,7 @@ int main() {
         for (int row = 0; row < q_experts * q_hidden; ++row) {
             append_block(q_down_packed, ref_blocks[2], row);
         }
-        const std::vector<float> q_down_host = dequant(
+        const std::vector<float> q_down_host = dequant_f16_matrix(
             ctx, q_down_packed, q_ffn, uint64_t(q_experts) * q_hidden,
             YUUKA_DTYPE_IQ2_S);
         CHECK(!q_down_host.empty());

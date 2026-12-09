@@ -12,6 +12,8 @@
 // comparison.
 
 #include "yuuka_hip.h"
+#include "test_harness.h"
+#include "host_ref.h"
 
 #include <algorithm>
 #include <cmath>
@@ -23,103 +25,7 @@
 
 namespace {
 
-#define CHECK(condition)                                                                 \
-    do {                                                                                 \
-        if (!(condition)) {                                                              \
-            std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #condition);    \
-            return 1;                                                                    \
-        }                                                                                \
-    } while (0)
-
-#define CHECK_STATUS(call)                                                               \
-    do {                                                                                 \
-        const yuuka_status st__ = (call);                                                \
-        if (st__ != YUUKA_OK) {                                                          \
-            std::fprintf(stderr, "FAIL %s:%d: %s -> %d (%s)\n", __FILE__, __LINE__,      \
-                         #call, int(st__), yuuka_last_error());                          \
-            return 1;                                                                    \
-        }                                                                                \
-    } while (0)
-
-struct context {
-    yuuka_device * device = nullptr;
-    yuuka_stream * stream = nullptr;
-    yuuka_event * event = nullptr;
-};
-
-int setup(context & ctx) {
-    if (yuuka_device_open(0, &ctx.device) != YUUKA_OK) {
-        return 77;
-    }
-    CHECK_STATUS(yuuka_stream_create(ctx.device, &ctx.stream));
-    CHECK_STATUS(yuuka_event_create(ctx.device, &ctx.event));
-    return 0;
-}
-
-void teardown(context & ctx) {
-    if (ctx.event != nullptr) yuuka_event_destroy(ctx.event);
-    if (ctx.stream != nullptr) yuuka_stream_destroy(ctx.stream);
-    if (ctx.device != nullptr) yuuka_device_close(ctx.device);
-}
-
-yuuka_buffer * upload(context & ctx, const void * data, uint64_t bytes) {
-    yuuka_buffer * buffer = nullptr;
-    if (yuuka_buffer_alloc(ctx.device, bytes, &buffer) != YUUKA_OK) {
-        return nullptr;
-    }
-    if (data != nullptr && yuuka_memcpy_h2d(buffer, data, bytes) != YUUKA_OK) {
-        yuuka_buffer_free(buffer);
-        return nullptr;
-    }
-    return buffer;
-}
-
-float half_to_float(uint16_t h) {
-    const bool negative = (h & 0x8000u) != 0;
-    const int exponent = (h >> 10) & 0x1F;
-    const int mantissa = h & 0x3FF;
-    if (exponent == 0x1F) {
-        return negative ? -INFINITY : INFINITY;
-    }
-    const double value = exponent == 0 ? std::ldexp(double(mantissa), -24)
-                                      : std::ldexp(double(mantissa | 0x400), exponent - 25);
-    return float(negative ? -value : value);
-}
-
-void put_half(uint8_t * dst, float value) {
-    uint32_t bits = 0;
-    std::memcpy(&bits, &value, 4);
-    const uint32_t sign = (bits >> 16) & 0x8000u;
-    int32_t exponent = int32_t((bits >> 23) & 0xFF) - 127;
-    const uint32_t mantissa = bits & 0x7FFFFFu;
-    uint16_t half = 0;
-    if (exponent > 15) {
-        half = uint16_t(sign | 0x7C00u);
-    } else if (exponent < -24) {
-        half = uint16_t(sign);
-    } else if (exponent < -14) {
-        const uint32_t shift = uint32_t(-exponent - 14);
-        const uint32_t full = mantissa | 0x800000u;
-        half = uint16_t(sign | ((full + (1u << (shift + 12))) >> (shift + 13)));
-    } else {
-        uint32_t rounded = mantissa + 0x1000u;
-        if (rounded & 0x800000u) {
-            rounded = 0;
-            ++exponent;
-        }
-        half = exponent > 15 ? uint16_t(sign | 0x7C00u)
-                             : uint16_t(sign | (uint32_t(exponent + 15) << 10) |
-                                        (rounded >> 13));
-    }
-    *reinterpret_cast<uint16_t *>(dst) = half;
-}
-
-uint64_t block_bytes(uint32_t dtype) {
-    return dtype == YUUKA_DTYPE_Q4_K ? 144u
-         : dtype == YUUKA_DTYPE_Q5_K ? 176u
-         : dtype == YUUKA_DTYPE_Q6_K ? 210u
-                                     : 0u;
-}
+using namespace yuuka_ref;
 
 // fill_packed writes a synthetic but well-formed packed matrix. Every block
 // carries a finite FP16 scale so the decode stays in range; the quantized
@@ -150,58 +56,9 @@ void fill_packed(std::vector<uint8_t> & data, uint32_t dtype, std::mt19937 & rng
 
 // get_scale_min_k4 restates the Q4_K scale/min nibble layout of the format so
 // the host reference reads the packed bytes without the device decoder.
-void get_scale_min_k4(int j, const uint8_t * q, uint8_t & d, uint8_t & m) {
-    if (j < 4) {
-        d = uint8_t(q[j] & 63);
-        m = uint8_t(q[j + 4] & 63);
-        return;
-    }
-    d = uint8_t((q[j + 4] & 0xF) | ((q[j - 4] >> 6) << 4));
-    m = uint8_t((q[j + 4] >> 4) | ((q[j] >> 6) << 4));
-}
-
 // dequant_ref_value decodes one element of a packed Q4_K or Q6_K row. It is an
 // independent statement of the format arithmetic, so a nibble, scale-slot, or
 // minimum error in the kernel cannot hide behind the tolerance.
-float dequant_ref_value(uint32_t dtype, const uint8_t * row, int64_t index) {
-    if (dtype == YUUKA_DTYPE_Q4_K) {
-        const uint8_t * blk = row + (index / 256) * 144;
-        const float d = half_to_float(uint16_t(blk[0] | (blk[1] << 8)));
-        const float dm = half_to_float(uint16_t(blk[2] | (blk[3] << 8)));
-        const int sub = int((index % 256) / 32);
-        const int within = int(index & 31);
-        uint8_t sc = 0;
-        uint8_t m = 0;
-        get_scale_min_k4(sub, blk + 4, sc, m);
-        const uint8_t qs = blk[16 + (sub / 2) * 32 + within];
-        const int q = (sub & 1) ? (qs >> 4) : (qs & 0xF);
-        return d * float(sc) * float(q) - dm * float(m);
-    }
-    const uint8_t * blk = row + (index / 256) * 210;
-    const int n = int((index % 256) / 128);
-    const int l = int(index & 127);
-    const uint8_t * ql = blk + n * 64;
-    const uint8_t * qh = blk + 128 + n * 32;
-    const int8_t * scales = reinterpret_cast<const int8_t *>(blk + 192);
-    const float d = half_to_float(uint16_t(blk[208] | (blk[209] << 8)));
-    int q = 0;
-    int sidx = 0;
-    if (l < 32) {
-        q = (ql[l] & 0xF) | (((qh[l] >> 0) & 3) << 4);
-        sidx = l / 16;
-    } else if (l < 64) {
-        q = (ql[l] & 0xF) | (((qh[l - 32] >> 2) & 3) << 4);
-        sidx = (l - 32) / 16 + 2;
-    } else if (l < 96) {
-        q = (ql[l - 64] >> 4) | (((qh[l - 64] >> 4) & 3) << 4);
-        sidx = (l - 64) / 16 + 4;
-    } else {
-        q = (ql[l - 64] >> 4) | (((qh[l - 96] >> 6) & 3) << 4);
-        sidx = (l - 96) / 16 + 6;
-    }
-    return d * float(scales[n * 8 + sidx]) * float(q - 32);
-}
-
 // dequant_host decodes a whole packed matrix to FP32 with the host reference.
 std::vector<float> dequant_host(const std::vector<uint8_t> & packed, uint32_t dtype,
                                 int n_in, int n_out) {
@@ -219,24 +76,6 @@ std::vector<float> dequant_host(const std::vector<uint8_t> & packed, uint32_t dt
 // quantize_q8_1_host reproduces the device Q8_1 quantizer for a matrix of whole
 // 32-value blocks: the scale is amax/127 and each value becomes digit * scale.
 // That is the value both the WMMA digits and the minimum term of Q4_K see.
-std::vector<float> quantize_q8_1_host(const std::vector<float> & x) {
-    std::vector<float> out(x.size());
-    for (size_t base = 0; base + 32 <= x.size(); base += 32) {
-        float amax = 0.0f;
-        for (int i = 0; i < 32; ++i) {
-            amax = std::fmax(amax, std::fabs(x[base + i]));
-        }
-        const float scale = amax / 127.0f;
-        const float inv = amax > 0.0f ? 127.0f / amax : 0.0f;
-        for (int i = 0; i < 32; ++i) {
-            const float digit =
-                std::fmax(-127.0f, std::fmin(127.0f, std::rint(x[base + i] * inv)));
-            out[base + i] = digit * scale;
-        }
-    }
-    return out;
-}
-
 struct moe_buffers {
     yuuka_buffer * norm = nullptr;
     yuuka_buffer * logits = nullptr;
@@ -302,12 +141,6 @@ void free_buffers(moe_buffers & b) {
         if (buffer != nullptr) yuuka_buffer_free(buffer);
     }
     b = moe_buffers{};
-}
-
-yuuka_status add_op(yuuka_plan * plan, yuuka_op & op) {
-    const yuuka_status status = yuuka_plan_add(plan, &op);
-    op = yuuka_op{};
-    return status;
 }
 
 // build_mmq_plan appends the routed-expert int8 WMMA pipeline: routing, the
@@ -489,16 +322,6 @@ std::vector<float> down_reference(const std::vector<float> & down_host,
 
 // worst_diff returns the largest absolute difference and the largest reference
 // magnitude, so a failure reports the scale the tolerance acts on.
-void worst_diff(const std::vector<float> & got, const std::vector<float> & want,
-                float & worst, float & magnitude) {
-    worst = 0.0f;
-    magnitude = 0.0f;
-    for (size_t i = 0; i < got.size(); ++i) {
-        worst = std::fmax(worst, std::fabs(got[i] - want[i]));
-        magnitude = std::fmax(magnitude, std::fabs(want[i]));
-    }
-}
-
 // check_case runs one (dtype, rows, tile_j) cell end to end.
 int check_case(context & ctx, uint32_t dtype, int rows, int tile_j) {
     const int experts = 8, used = 2, hidden = 256, ffn = 256;

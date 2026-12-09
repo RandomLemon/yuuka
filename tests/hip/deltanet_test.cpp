@@ -14,6 +14,7 @@
 // mistakes in this kernel are invisible when the state barely decays, and the
 // first version of the fused kernel was one of them.
 #include "yuuka_hip.h"
+#include "test_harness.h"
 
 #include <algorithm>
 #include <cmath>
@@ -33,22 +34,14 @@ constexpr int64_t kConvDim = 2 * kKey + kInner;
 constexpr int kTokens = 3;
 constexpr float kEps = 1e-6f;
 
-bool check(yuuka_status status, const char * what) {
-    if (status == YUUKA_OK) {
-        return true;
-    }
-    std::fprintf(stderr, "%s: %s\n", what, yuuka_last_error());
-    return false;
-}
-
 bool upload(yuuka_device * device, const std::vector<float> & host, yuuka_buffer ** out) {
     const uint64_t bytes = uint64_t(host.size()) * sizeof(float);
-    return check(yuuka_buffer_alloc(device, bytes, out), "alloc") &&
-           check(yuuka_memcpy_h2d(*out, host.data(), bytes), "h2d");
+    return check_status(yuuka_buffer_alloc(device, bytes, out), "alloc") &&
+           check_status(yuuka_memcpy_h2d(*out, host.data(), bytes), "h2d");
 }
 
 bool download(yuuka_buffer * buf, std::vector<float> & host) {
-    return check(yuuka_memcpy_d2h(host.data(), buf, uint64_t(host.size()) * sizeof(float)),
+    return check_status(yuuka_memcpy_d2h(host.data(), buf, uint64_t(host.size()) * sizeof(float)),
                  "d2h");
 }
 
@@ -91,7 +84,7 @@ bool build_legacy(yuuka_plan * plan, const Fixture & f, uint32_t gate_mode) {
     conv.buf[3] = f.conv_out_legacy;
     conv.n[0] = uint64_t(kConvDim);
     conv.n[1] = uint64_t(kKernel);
-    bool ok = check(yuuka_plan_add(plan, &conv), "legacy conv1d");
+    bool ok = check_status(yuuka_plan_add(plan, &conv), "legacy conv1d");
     for (int pass = 0; pass < 2; ++pass) {
         yuuka_op norm = basis(YUUKA_OP_L2NORM);
         norm.buf[0] = f.conv_out_legacy;
@@ -103,7 +96,7 @@ bool build_legacy(yuuka_plan * plan, const Fixture & f, uint32_t gate_mode) {
         norm.n[2] = uint64_t(kState);
         norm.f[0] = kEps;
         norm.f[1] = pass == 0 ? float(1.0 / std::sqrt(double(kState))) : 1.0f;
-        ok = check(yuuka_plan_add(plan, &norm), "legacy l2norm") && ok;
+        ok = check_status(yuuka_plan_add(plan, &norm), "legacy l2norm") && ok;
     }
     yuuka_op gdn = basis(YUUKA_OP_GDN);
     gdn.buf[0] = f.rec_state_legacy;
@@ -120,7 +113,7 @@ bool build_legacy(yuuka_plan * plan, const Fixture & f, uint32_t gate_mode) {
     gdn.n[0] = uint64_t(kGroups);
     gdn.n[1] = uint64_t(kHeads);
     gdn.n[2] = uint64_t(kState);
-    ok = check(yuuka_plan_add(plan, &gdn), "legacy gdn") && ok;
+    ok = check_status(yuuka_plan_add(plan, &gdn), "legacy gdn") && ok;
     yuuka_op gnorm = basis(YUUKA_OP_GATED_RMSNORM);
     gnorm.u[0] = gate_mode;
     gnorm.buf[0] = f.gdn_legacy;
@@ -131,7 +124,7 @@ bool build_legacy(yuuka_plan * plan, const Fixture & f, uint32_t gate_mode) {
     gnorm.n[1] = uint64_t(kHeads);
     gnorm.n[2] = uint64_t(kState);
     gnorm.f[0] = kEps;
-    ok = check(yuuka_plan_add(plan, &gnorm), "legacy gated rmsnorm") && ok;
+    ok = check_status(yuuka_plan_add(plan, &gnorm), "legacy gated rmsnorm") && ok;
     return ok;
 }
 
@@ -149,7 +142,7 @@ bool build_fused(yuuka_plan * plan, const Fixture & f, uint32_t gate_mode) {
     conv.n[4] = uint64_t(kState);
     conv.f[0] = kEps;
     conv.f[1] = float(1.0 / std::sqrt(double(kState)));
-    bool ok = check(yuuka_plan_add(plan, &conv), "fused conv_l2norm");
+    bool ok = check_status(yuuka_plan_add(plan, &conv), "fused conv_l2norm");
     yuuka_op token = basis(YUUKA_OP_RECURRENT_TOKEN);
     token.u[0] = gate_mode;
     token.buf[0] = f.rec_state_fused;
@@ -172,7 +165,7 @@ bool build_fused(yuuka_plan * plan, const Fixture & f, uint32_t gate_mode) {
     yuuka_op bad = token;
     bad.u[0] = 2;
     if (yuuka_plan_add(plan, &bad) != YUUKA_ERR_INVALID_ARGUMENT) return false;
-    ok = check(yuuka_plan_add(plan, &token), "fused recurrent token") && ok;
+    ok = check_status(yuuka_plan_add(plan, &token), "fused recurrent token") && ok;
     return ok;
 }
 
@@ -251,8 +244,8 @@ int run_case(uint32_t gate_mode) {
     }
     yuuka_stream * stream = nullptr;
     yuuka_event * completion = nullptr;
-    if (!check(yuuka_stream_create(device, &stream), "stream") ||
-        !check(yuuka_event_create(device, &completion), "event")) {
+    if (!check_status(yuuka_stream_create(device, &stream), "stream") ||
+        !check_status(yuuka_event_create(device, &completion), "event")) {
         return 1;
     }
 
@@ -303,8 +296,8 @@ int run_case(uint32_t gate_mode) {
 
     yuuka_plan * legacy = nullptr;
     yuuka_plan * fused = nullptr;
-    if (!check(yuuka_plan_create(device, &legacy), "legacy plan") ||
-        !check(yuuka_plan_create(device, &fused), "fused plan") ||
+    if (!check_status(yuuka_plan_create(device, &legacy), "legacy plan") ||
+        !check_status(yuuka_plan_create(device, &fused), "fused plan") ||
         !build_legacy(legacy, f, gate_mode) || !build_fused(fused, f, gate_mode)) {
         return 1;
     }
@@ -334,8 +327,8 @@ int run_case(uint32_t gate_mode) {
     double worst_host = 0.0;
     for (int token = 0; token < kTokens; ++token) {
         for (yuuka_plan * plan : {legacy, fused}) {
-            if (!check(yuuka_plan_execute(plan, stream, 0, 0, 1, completion), "execute") ||
-                !check(yuuka_event_wait(completion), "wait")) {
+            if (!check_status(yuuka_plan_execute(plan, stream, 0, 0, 1, completion), "execute") ||
+                !check_status(yuuka_event_wait(completion), "wait")) {
                 match = false;
                 break;
             }

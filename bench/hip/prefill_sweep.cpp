@@ -5,6 +5,8 @@
 // Qwen4 dense K-quant projections with the linked library's dispatch.
 
 #include "yuuka_hip.h"
+#include "test_harness.h"
+#include "host_ref.h"
 
 #include <algorithm>
 #include <chrono>
@@ -19,6 +21,8 @@
 #include <vector>
 
 namespace {
+
+using namespace yuuka_ref;
 
 using Clock = std::chrono::steady_clock;
 
@@ -40,35 +44,15 @@ struct Buffer {
     uint64_t bytes = 0;
 };
 
-bool check(yuuka_status status, const char * what) {
-    if (status == YUUKA_OK) return true;
-    std::fprintf(stderr, "%s: %s\n", what, yuuka_last_error());
-    return false;
-}
-
 bool alloc(yuuka_device * device, Buffer & b, uint64_t bytes) {
     b.bytes = bytes;
-    return check(yuuka_buffer_alloc(device, bytes, &b.buf), "alloc");
+    return check_status(yuuka_buffer_alloc(device, bytes, &b.buf), "alloc");
 }
 
 void release(Buffer & b) {
     if (b.buf != nullptr) {
         yuuka_buffer_free(b.buf);
         b.buf = nullptr;
-    }
-}
-
-uint64_t row_bytes(yuuka_dtype dtype, uint64_t n) {
-    switch (dtype) {
-        case YUUKA_DTYPE_F32: return n * 4;
-        case YUUKA_DTYPE_F16: return n * 2;
-        case YUUKA_DTYPE_Q8_0: return (n / 32) * 34;
-        case YUUKA_DTYPE_Q4_K: return (n / 256) * 144;
-        case YUUKA_DTYPE_Q5_K: return (n / 256) * 176;
-        case YUUKA_DTYPE_Q6_K: return (n / 256) * 210;
-        case YUUKA_DTYPE_IQ4_NL: return (n / 32) * 18;
-        case YUUKA_DTYPE_IQ4_XS: return (n / 256) * 136;
-        default: return 0;
     }
 }
 
@@ -155,13 +139,13 @@ bool run_shape(yuuka_device * device, yuuka_stream * stream, yuuka_event * event
              alloc(device, dsb, uint64_t(rows) * uint64_t(n_in / 32) * 8);
     }
     if (ok) {
-        ok = check(yuuka_memcpy_h2d(wb.buf, weights.data(), weights.size()), "h2d w") &&
-             check(yuuka_memcpy_h2d(xb.buf, x.data(), x.size() * 4), "h2d x");
+        ok = check_status(yuuka_memcpy_h2d(wb.buf, weights.data(), weights.size()), "h2d w") &&
+             check_status(yuuka_memcpy_h2d(xb.buf, x.data(), x.size() * 4), "h2d x");
     }
 
     yuuka_plan * plan = nullptr;
     if (ok) {
-        ok = check(yuuka_plan_create(device, &plan), "plan create");
+        ok = check_status(yuuka_plan_create(device, &plan), "plan create");
     }
     if (ok) {
         for (int64_t row = 0; row < rows; ++row) {
@@ -175,7 +159,7 @@ bool run_shape(yuuka_device * device, yuuka_stream * stream, yuuka_event * event
             op.n[0] = uint64_t(n_in);
             op.n[1] = uint64_t(n_out);
             op.u[0] = dtype;
-            if (!check(yuuka_plan_add(plan, &op), "add per-row gemv")) {
+            if (!check_status(yuuka_plan_add(plan, &op), "add per-row gemv")) {
                 ok = false;
                 break;
             }
@@ -184,37 +168,37 @@ bool run_shape(yuuka_device * device, yuuka_stream * stream, yuuka_event * event
 
     std::vector<Result> results;
     auto wait_event = [&]() {
-        ok = ok && check(yuuka_event_wait(event), "wait");
+        ok = ok && check_status(yuuka_event_wait(event), "wait");
         return ok;
     };
     if (ok) {
         results.push_back(bench_rows(device, stream, event, plan, "row-gemv", 5, [&]() {
-            ok = check(yuuka_plan_execute(plan, stream, 0, 0, 1, event), "row gemv");
+            ok = check_status(yuuka_plan_execute(plan, stream, 0, 0, 1, event), "row gemv");
         }, wait_event));
     }
     if (ok && rows <= 16) {
         results.push_back(bench_rows(device, stream, event, plan, "batch-gemv", 5, [&]() {
-            ok = check(yuuka_gemv_batch(stream, ob.buf, xb.buf, wb.buf, n_in, n_out,
+            ok = check_status(yuuka_gemv_batch(stream, ob.buf, xb.buf, wb.buf, n_in, n_out,
                                         rows, dtype, event), "batched gemv");
         }, wait_event));
     }
     if (ok && rows <= 16 && n_out >= 1024 && n_in % 256 == 0) {
         results.push_back(bench_rows(device, stream, event, plan, "lmhead", 5, [&]() {
-            ok = check(yuuka_lm_head(stream, ob.buf, xb.buf, wb.buf, n_in, n_out,
+            ok = check_status(yuuka_lm_head(stream, ob.buf, xb.buf, wb.buf, n_in, n_out,
                                      rows, dtype, event), "streaming projection");
         }, wait_event));
     }
     if (ok) {
         results.push_back(bench_rows(device, stream, event, plan, "wmma", 5, [&]() {
-            ok = check(yuuka_gemm_wmma(stream, ob.buf, xb.buf, wb.buf, n_in, n_out,
+            ok = check_status(yuuka_gemm_wmma(stream, ob.buf, xb.buf, wb.buf, n_in, n_out,
                                         rows, dtype, event), "wmma");
         }, wait_event));
     }
     if (ok && dtype == YUUKA_DTYPE_F16) {
         results.push_back(bench_rows(device, stream, event, plan, "rocblas", 5, [&]() {
-            ok = check(yuuka_cast_f32_to_f16(stream, x16.buf, xb.buf, n_in * rows, event),
+            ok = check_status(yuuka_cast_f32_to_f16(stream, x16.buf, xb.buf, n_in * rows, event),
                        "cast blas input") &&
-                 check(yuuka_gemm_blas(stream, ob.buf, o16.buf, x16.buf, wb.buf, n_in,
+                 check_status(yuuka_gemm_blas(stream, ob.buf, o16.buf, x16.buf, wb.buf, n_in,
                                        n_out, rows, event), "rocblas");
         }, wait_event));
     }
@@ -223,8 +207,8 @@ bool run_shape(yuuka_device * device, yuuka_stream * stream, yuuka_event * event
         Buffer up;
         yuuka_plan * fused = nullptr;
         ok = alloc(device, up, weights.size()) &&
-             check(yuuka_memcpy_h2d(up.buf, weights.data(), weights.size()), "h2d up") &&
-             check(yuuka_plan_create(device, &fused), "SwiGLU plan create");
+             check_status(yuuka_memcpy_h2d(up.buf, weights.data(), weights.size()), "h2d up") &&
+             check_status(yuuka_plan_create(device, &fused), "SwiGLU plan create");
         if (ok) {
             yuuka_op op{};
             op.code = YUUKA_OP_GEMM_SWIGLU;
@@ -236,11 +220,11 @@ bool run_shape(yuuka_device * device, yuuka_stream * stream, yuuka_event * event
             op.n[1] = n_out;
             op.n[2] = rows;
             op.u[0] = dtype;
-            ok = check(yuuka_plan_add(fused, &op), "SwiGLU plan add");
+            ok = check_status(yuuka_plan_add(fused, &op), "SwiGLU plan add");
         }
         if (ok) {
             results.push_back(bench_rows(device, stream, event, fused, "swiglu", 5, [&]() {
-                ok = check(yuuka_plan_execute(fused, stream, 0, 0, 1, event), "SwiGLU execute");
+                ok = check_status(yuuka_plan_execute(fused, stream, 0, 0, 1, event), "SwiGLU execute");
             }, wait_event));
         }
         if (fused != nullptr) yuuka_plan_destroy(fused);
@@ -250,11 +234,11 @@ bool run_shape(yuuka_device * device, yuuka_stream * stream, yuuka_event * event
     // the dequantization cost is part of the measured time.
     if (ok && kquant) {
         results.push_back(bench_rows(device, stream, event, plan, "blasq", 5, [&]() {
-            ok = check(yuuka_dequant_f16(stream, w16.buf, wb.buf, n_in, n_out, dtype, event),
+            ok = check_status(yuuka_dequant_f16(stream, w16.buf, wb.buf, n_in, n_out, dtype, event),
                        "dequantize blas weights") &&
-                 check(yuuka_cast_f32_to_f16(stream, x16.buf, xb.buf, n_in * rows, event),
+                 check_status(yuuka_cast_f32_to_f16(stream, x16.buf, xb.buf, n_in * rows, event),
                        "cast blas input") &&
-                 check(yuuka_gemm_blas(stream, ob.buf, o16.buf, x16.buf, w16.buf, n_in,
+                 check_status(yuuka_gemm_blas(stream, ob.buf, o16.buf, x16.buf, w16.buf, n_in,
                                        n_out, rows, event), "quantized rocblas");
         }, wait_event));
     }
@@ -262,9 +246,9 @@ bool run_shape(yuuka_device * device, yuuka_stream * stream, yuuka_event * event
     // part of the measured time.
     if (ok && kquant) {
         results.push_back(bench_rows(device, stream, event, plan, "mmq", 5, [&]() {
-            ok = check(yuuka_quantize_q8_1(stream, qsb.buf, dsb.buf, xb.buf, n_in, rows,
+            ok = check_status(yuuka_quantize_q8_1(stream, qsb.buf, dsb.buf, xb.buf, n_in, rows,
                                            event), "quantize") &&
-                 check(yuuka_gemm_mmq(stream, ob.buf, qsb.buf, dsb.buf, wb.buf, n_in, n_out,
+                 check_status(yuuka_gemm_mmq(stream, ob.buf, qsb.buf, dsb.buf, wb.buf, n_in, n_out,
                                       rows, dtype, event), "mmq");
         }, wait_event));
     }
@@ -321,16 +305,16 @@ bool run_direct_mmq(yuuka_device * device, yuuka_stream * stream, yuuka_event * 
     bool ok = alloc(device, wb, weights.size()) && alloc(device, xb, x.size() * 4) &&
               alloc(device, ob, n_out * rows * 4) && alloc(device, qs, x.size()) &&
               alloc(device, ds, x.size() / 32 * 8) &&
-              check(yuuka_memcpy_h2d(wb.buf, weights.data(), weights.size()), "h2d w") &&
-              check(yuuka_memcpy_h2d(xb.buf, x.data(), x.size() * 4), "h2d x") &&
-              check(yuuka_quantize_q8_1(stream, qs.buf, ds.buf, xb.buf, n_in, rows, event),
+              check_status(yuuka_memcpy_h2d(wb.buf, weights.data(), weights.size()), "h2d w") &&
+              check_status(yuuka_memcpy_h2d(xb.buf, x.data(), x.size() * 4), "h2d x") &&
+              check_status(yuuka_quantize_q8_1(stream, qs.buf, ds.buf, xb.buf, n_in, rows, event),
                     "quantize") &&
-              check(yuuka_event_wait(event), "quantize wait");
+              check_status(yuuka_event_wait(event), "quantize wait");
     if (ok) {
         const auto result = bench_rows(device, stream, event, nullptr, "mmq", 9, [&]() {
-            ok = check(yuuka_gemm_mmq(stream, ob.buf, qs.buf, ds.buf, wb.buf, n_in,
+            ok = check_status(yuuka_gemm_mmq(stream, ob.buf, qs.buf, ds.buf, wb.buf, n_in,
                                       n_out, rows, dtype, event), "mmq");
-        }, [&]() { return ok && check(yuuka_event_wait(event), "mmq wait"); });
+        }, [&]() { return ok && check_status(yuuka_event_wait(event), "mmq wait"); });
         ok = result.ok;
         if (ok) {
             std::printf("%s M=%lld N=%lld K=%lld mmq=%.6fms\n", dtype_name(dtype),
@@ -368,15 +352,15 @@ bool run_wide_f16(yuuka_device * device, yuuka_stream * stream, yuuka_event * ev
               alloc(device, ob, size_t(n_out * rows) * 4) &&
               alloc(device, ref, size_t(n_out * rows) * 4) &&
               alloc(device, qs, x.size()) && alloc(device, ds, x.size() / 32 * 8) &&
-              check(yuuka_memcpy_h2d(wb.buf, weights.data(), weights.size()), "h2d w") &&
-              check(yuuka_memcpy_h2d(xb.buf, x.data(), x.size() * 4), "h2d x") &&
-              check(yuuka_quantize_q8_1(stream, qs.buf, ds.buf, xb.buf, n_in, rows, event),
+              check_status(yuuka_memcpy_h2d(wb.buf, weights.data(), weights.size()), "h2d w") &&
+              check_status(yuuka_memcpy_h2d(xb.buf, x.data(), x.size() * 4), "h2d x") &&
+              check_status(yuuka_quantize_q8_1(stream, qs.buf, ds.buf, xb.buf, n_in, rows, event),
                     "quantize") &&
-              check(yuuka_event_wait(event), "quantize wait");
+              check_status(yuuka_event_wait(event), "quantize wait");
 
     const auto run_plan = [&](uint32_t path, const char * name, yuuka_buffer * out) {
         yuuka_plan * plan = nullptr;
-        if (!check(yuuka_plan_create(device, &plan), "plan create")) {
+        if (!check_status(yuuka_plan_create(device, &plan), "plan create")) {
             return Result{name, 0, false};
         }
         yuuka_op op{};
@@ -392,12 +376,12 @@ bool run_wide_f16(yuuka_device * device, yuuka_stream * stream, yuuka_event * ev
         op.n[2] = uint64_t(rows);
         op.u[0] = YUUKA_DTYPE_Q8_0;
         op.u[1] = path;
-        const bool added = check(yuuka_plan_add(plan, &op), name);
+        const bool added = check_status(yuuka_plan_add(plan, &op), name);
         Result result{name, 0, false};
         if (added) {
             result = bench_rows(device, stream, event, plan, name, 9, [&]() {
-                ok = check(yuuka_plan_execute(plan, stream, 0, 0, 1, event), name);
-            }, [&]() { return ok && check(yuuka_event_wait(event), "wait"); });
+                ok = check_status(yuuka_plan_execute(plan, stream, 0, 0, 1, event), name);
+            }, [&]() { return ok && check_status(yuuka_event_wait(event), "wait"); });
         }
         yuuka_plan_destroy(plan);
         return result;
@@ -409,8 +393,8 @@ bool run_wide_f16(yuuka_device * device, yuuka_stream * stream, yuuka_event * ev
     if (ok) {
         const size_t elements = size_t(n_out * rows);
         std::vector<float> a(elements), b(elements);
-        ok = check(yuuka_memcpy_d2h(a.data(), ref.buf, elements * 4), "d2h mmq") &&
-             check(yuuka_memcpy_d2h(b.data(), ob.buf, elements * 4), "d2h f16");
+        ok = check_status(yuuka_memcpy_d2h(a.data(), ref.buf, elements * 4), "d2h mmq") &&
+             check_status(yuuka_memcpy_d2h(b.data(), ob.buf, elements * 4), "d2h f16");
         if (ok) {
             double diff = 0.0, scale = 0.0;
             float max_abs = 0.0f;
@@ -472,7 +456,7 @@ bool run_recurrent(yuuka_device * device, yuuka_stream * stream, int64_t rows) {
         op.buf[i] = buffers[i].buf;
         if (ok && i >= 2 && i <= 9) {
             const std::vector<float> data(elements[i], i == 8 ? -0.1f : 0.02f);
-            ok = check(yuuka_memcpy_h2d(buffers[i].buf, data.data(), buffers[i].bytes),
+            ok = check_status(yuuka_memcpy_h2d(buffers[i].buf, data.data(), buffers[i].bytes),
                        "recurrent input");
         }
     }
@@ -480,8 +464,8 @@ bool run_recurrent(yuuka_device * device, yuuka_stream * stream, int64_t rows) {
     const auto prepared = op.buf[13];
     for (int path = 0; path < 2 && ok; ++path) {
         op.buf[13] = path == 0 ? nullptr : prepared;
-        ok = check(yuuka_plan_create(device, &plans[path]), "recurrent plan") &&
-             check(yuuka_plan_add(plans[path], &op), "add recurrent chunk");
+        ok = check_status(yuuka_plan_create(device, &plans[path]), "recurrent plan") &&
+             check_status(yuuka_plan_add(plans[path], &op), "add recurrent chunk");
     }
     const std::vector<float> zeros(elements[1], 0.0f);
     std::vector<uint64_t> samples[2];
@@ -490,11 +474,11 @@ bool run_recurrent(yuuka_device * device, yuuka_stream * stream, int64_t rows) {
             const int path = i ^ (rep % 2);
             uint64_t ns = 0, count = 0;
             uint32_t code = 0;
-            ok = check(yuuka_memcpy_h2d(buffers[0].buf, zeros.data(), buffers[0].bytes),
+            ok = check_status(yuuka_memcpy_h2d(buffers[0].buf, zeros.data(), buffers[0].bytes),
                        "reset convolution state") &&
-                 check(yuuka_memcpy_h2d(buffers[1].buf, zeros.data(), buffers[1].bytes),
+                 check_status(yuuka_memcpy_h2d(buffers[1].buf, zeros.data(), buffers[1].bytes),
                        "reset matrix state") &&
-                 check(yuuka_plan_execute_profiled(plans[path], stream, 0, 0, 1,
+                 check_status(yuuka_plan_execute_profiled(plans[path], stream, 0, 0, 1,
                                                      &code, &ns, 1, &count, nullptr),
                        "profile recurrent chunk") && count == 1 &&
                  code == YUUKA_OP_RECURRENT_CHUNK;
@@ -527,11 +511,11 @@ void run_lm_head(yuuka_device * device, yuuka_stream * stream, yuuka_event * eve
     bool ok = alloc(device, wb, weights.size()) &&
               alloc(device, xb, x.size() * 4) &&
               alloc(device, ob, size_t(n_out * rows) * 4) &&
-              check(yuuka_memcpy_h2d(wb.buf, weights.data(), weights.size()), "h2d w") &&
-              check(yuuka_memcpy_h2d(xb.buf, x.data(), x.size() * 4), "h2d x");
+              check_status(yuuka_memcpy_h2d(wb.buf, weights.data(), weights.size()), "h2d w") &&
+              check_status(yuuka_memcpy_h2d(xb.buf, x.data(), x.size() * 4), "h2d x");
     yuuka_plan * plan = nullptr;
     if (ok) {
-        ok = check(yuuka_plan_create(device, &plan), "plan create");
+        ok = check_status(yuuka_plan_create(device, &plan), "plan create");
     }
     if (ok) {
         for (int64_t row = 0; row < rows; ++row) {
@@ -545,13 +529,13 @@ void run_lm_head(yuuka_device * device, yuuka_stream * stream, yuuka_event * eve
             op.n[0] = uint64_t(n_in);
             op.n[1] = uint64_t(n_out);
             op.u[0] = dtype;
-            if (!check(yuuka_plan_add(plan, &op), "add per-row gemv")) {
+            if (!check_status(yuuka_plan_add(plan, &op), "add per-row gemv")) {
                 ok = false;
                 break;
             }
         }
     }
-    auto wait_event = [&]() { return check(yuuka_event_wait(event), "wait"); };
+    auto wait_event = [&]() { return check_status(yuuka_event_wait(event), "wait"); };
     const Result row_gemv = ok
         ? bench_rows(device, stream, event, plan, "row-gemv", 5, [&]() {
               (void)yuuka_plan_execute(plan, stream, 0, 0, 1, event);
@@ -577,35 +561,6 @@ void run_lm_head(yuuka_device * device, yuuka_stream * stream, yuuka_event * eve
     release(ob);
     release(xb);
     release(wb);
-}
-
-uint16_t float_to_half(float value) {
-    uint32_t bits;
-    std::memcpy(&bits, &value, sizeof(bits));
-    const uint32_t sign = (bits >> 16) & 0x8000;
-    const int32_t exp = int32_t((bits >> 23) & 0xff) - 127;
-    const uint32_t mant = bits & 0x7fffff;
-    if (exp > 15) return uint16_t(sign | 0x7c00);
-    if (exp < -24) return uint16_t(sign);
-    if (exp < -14) {
-        const uint32_t shift = uint32_t(-exp - 14);
-        const uint32_t full = mant | 0x800000;
-        return uint16_t(sign | ((full + (1u << (shift + 12))) >> (shift + 13)));
-    }
-    uint32_t rounded = mant + 0x1000;
-    int32_t e = exp;
-    if (rounded & 0x800000) {
-        rounded = 0;
-        e++;
-        if (e > 15) return uint16_t(sign | 0x7c00);
-    }
-    return uint16_t(sign | ((e + 15) << 10) | (rounded >> 13));
-}
-
-void put_half(uint8_t * dst, float value) {
-    const uint16_t half = float_to_half(value);
-    dst[0] = uint8_t(half & 0xff);
-    dst[1] = uint8_t(half >> 8);
 }
 
 // pack_dense_weights builds valid packed K-quant rows with the same scale and
@@ -682,26 +637,26 @@ int run_moe_dense_cells(yuuka_device * device, yuuka_stream * stream,
                  alloc(device, dsb, uint64_t(rows) * uint64_t(cell.n_in / 32) * 8);
         }
         if (ok) {
-            ok = check(yuuka_memcpy_h2d(wb.buf, weights.data(), weights.size()),
+            ok = check_status(yuuka_memcpy_h2d(wb.buf, weights.data(), weights.size()),
                        "h2d dense sweep weights") &&
-                 check(yuuka_memcpy_h2d(xb.buf, x.data(), x.size() * 4),
+                 check_status(yuuka_memcpy_h2d(xb.buf, x.data(), x.size() * 4),
                        "h2d dense sweep x");
         }
         auto submit = [&]() {
             if (cell.dtype == YUUKA_DTYPE_F32) {
-                return check(yuuka_gemm(stream, ob.buf, xb.buf, wb.buf, cell.n_in,
+                return check_status(yuuka_gemm(stream, ob.buf, xb.buf, wb.buf, cell.n_in,
                                         cell.n_out, rows, YUUKA_DTYPE_F32, event),
                              "dense sweep gemm f32");
             }
-            return check(yuuka_quantize_q8_1(stream, qsb.buf, dsb.buf, xb.buf,
+            return check_status(yuuka_quantize_q8_1(stream, qsb.buf, dsb.buf, xb.buf,
                                              cell.n_in, rows, event),
                          "dense sweep quantize") &&
-                   check(yuuka_gemm_mmq(stream, ob.buf, qsb.buf, dsb.buf, wb.buf,
+                   check_status(yuuka_gemm_mmq(stream, ob.buf, qsb.buf, dsb.buf, wb.buf,
                                         cell.n_in, cell.n_out, rows, cell.dtype,
                                         event),
                          "dense sweep gemm mmq");
         };
-        auto wait = [&]() { return check(yuuka_event_wait(event), "dense sweep wait"); };
+        auto wait = [&]() { return check_status(yuuka_event_wait(event), "dense sweep wait"); };
         std::vector<double> samples;
         samples.reserve(5);
         for (int i = 0; ok && i < 7; ++i) {
@@ -765,8 +720,8 @@ int main(int argc, char ** argv) {
     }
     yuuka_stream * stream = nullptr;
     yuuka_event * event = nullptr;
-    if (!check(yuuka_stream_create(device, &stream), "stream") ||
-        !check(yuuka_event_create(device, &event), "event")) {
+    if (!check_status(yuuka_stream_create(device, &stream), "stream") ||
+        !check_status(yuuka_event_create(device, &event), "event")) {
         return 1;
     }
     if (dense) {

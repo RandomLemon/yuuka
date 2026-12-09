@@ -1,3 +1,4 @@
+#include "host_ref.h"
 // Bitwise parity of the typed grouped expert kernels.
 //
 // For every dtype the MoE kernels serve and every tested assignment histogram,
@@ -17,47 +18,10 @@
 
 namespace {
 
+using namespace yuuka_ref;
+
 using yuuka_test::check;
 using yuuka_test::Fixture;
-
-uint64_t row_bytes(yuuka_dtype dtype, int64_t n_in) {
-    switch (dtype) {
-    case YUUKA_DTYPE_F32:
-        return 4 * uint64_t(n_in);
-    case YUUKA_DTYPE_F16:
-    case YUUKA_DTYPE_BF16:
-        return 2 * uint64_t(n_in);
-    case YUUKA_DTYPE_Q4_0:
-    case YUUKA_DTYPE_IQ4_NL:
-        return 18 * uint64_t(n_in / 32);
-    case YUUKA_DTYPE_Q5_0:
-        return 22 * uint64_t(n_in / 32);
-    case YUUKA_DTYPE_Q8_0:
-        return 34 * uint64_t(n_in / 32);
-    case YUUKA_DTYPE_Q4_K:
-        return 144 * uint64_t(n_in / 256);
-    case YUUKA_DTYPE_Q5_K:
-        return 176 * uint64_t(n_in / 256);
-    case YUUKA_DTYPE_Q6_K:
-        return 210 * uint64_t(n_in / 256);
-    case YUUKA_DTYPE_IQ4_XS:
-        return 136 * uint64_t(n_in / 256);
-    default:
-        throw std::runtime_error("unsupported test dtype");
-    }
-}
-
-void put_half(uint8_t * dst, float value) {
-    const _Float16 half = static_cast<_Float16>(value);
-    std::memcpy(dst, &half, 2);
-}
-
-void put_bf16(uint8_t * dst, float value) {
-    uint32_t bits = 0;
-    std::memcpy(&bits, &value, 4);
-    const uint16_t truncated = uint16_t((bits + 0x7fff + ((bits >> 16) & 1)) >> 16);
-    std::memcpy(dst, &truncated, 2);
-}
 
 std::vector<uint8_t> pack_weights(yuuka_dtype dtype, std::mt19937 & rng, int64_t n_in,
                                   int64_t n_out) {

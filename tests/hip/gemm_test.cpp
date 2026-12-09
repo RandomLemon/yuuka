@@ -1,4 +1,6 @@
 #include "yuuka_hip.h"
+#include "test_harness.h"
+#include "host_ref.h"
 
 #include <algorithm>
 #include <cmath>
@@ -11,61 +13,7 @@
 
 namespace {
 
-float half_to_float(uint16_t h) {
-    const uint32_t sign = uint32_t(h & 0x8000) << 16;
-    uint32_t exp = (h >> 10) & 0x1f;
-    uint32_t mant = h & 0x03ff;
-    uint32_t bits;
-    if (exp == 0) {
-        if (mant == 0) {
-            bits = sign;
-        } else {
-            exp = 127 - 15 + 1;
-            while ((mant & 0x400) == 0) {
-                mant <<= 1;
-                exp--;
-            }
-            mant &= 0x3ff;
-            bits = sign | (exp << 23) | (mant << 13);
-        }
-    } else if (exp == 0x1f) {
-        bits = sign | 0x7f800000u | (mant << 13);
-    } else {
-        bits = sign | ((exp + 112) << 23) | (mant << 13);
-    }
-    float out;
-    std::memcpy(&out, &bits, sizeof(out));
-    return out;
-}
-
-uint16_t float_to_half(float value) {
-    uint32_t bits;
-    std::memcpy(&bits, &value, sizeof(bits));
-    const uint32_t sign = (bits >> 16) & 0x8000;
-    const int32_t exp = int32_t((bits >> 23) & 0xff) - 127;
-    const uint32_t mant = bits & 0x7fffff;
-    if (exp > 15) return uint16_t(sign | 0x7c00);
-    if (exp < -24) return uint16_t(sign);
-    if (exp < -14) {
-        const uint32_t shift = uint32_t(-exp - 14);
-        const uint32_t full = mant | 0x800000;
-        return uint16_t(sign | ((full + (1u << (shift + 12))) >> (shift + 13)));
-    }
-    uint32_t rounded = mant + 0x1000;
-    int32_t e = exp;
-    if (rounded & 0x800000) {
-        rounded = 0;
-        e++;
-        if (e > 15) return uint16_t(sign | 0x7c00);
-    }
-    return uint16_t(sign | ((e + 15) << 10) | (rounded >> 13));
-}
-
-bool check(yuuka_status status, const char * what) {
-    if (status == YUUKA_OK) return true;
-    std::fprintf(stderr, "%s: %s\n", what, yuuka_last_error());
-    return false;
-}
+using namespace yuuka_ref;
 
 bool run_case(yuuka_device * device, yuuka_stream * stream, yuuka_event * event,
               uint32_t dtype, const char * name, int64_t n_in, int64_t n_out,
@@ -93,18 +41,18 @@ bool run_case(yuuka_device * device, yuuka_stream * stream, yuuka_event * event,
     yuuka_buffer * wbuf = nullptr;
     yuuka_buffer * xbuf = nullptr;
     yuuka_buffer * obuf = nullptr;
-    bool ok = check(yuuka_buffer_alloc(device, weight_bytes, &wbuf), "alloc weights") &&
-              check(yuuka_buffer_alloc(device, x.size() * 4, &xbuf), "alloc x") &&
-              check(yuuka_buffer_alloc(device, size_t(n_out * batch) * 4, &obuf), "alloc out") &&
-              check(yuuka_memcpy_h2d(wbuf, weight_data, weight_bytes), "h2d weights") &&
-              check(yuuka_memcpy_h2d(xbuf, x.data(), x.size() * 4), "h2d x");
+    bool ok = check_status(yuuka_buffer_alloc(device, weight_bytes, &wbuf), "alloc weights") &&
+              check_status(yuuka_buffer_alloc(device, x.size() * 4, &xbuf), "alloc x") &&
+              check_status(yuuka_buffer_alloc(device, size_t(n_out * batch) * 4, &obuf), "alloc out") &&
+              check_status(yuuka_memcpy_h2d(wbuf, weight_data, weight_bytes), "h2d weights") &&
+              check_status(yuuka_memcpy_h2d(xbuf, x.data(), x.size() * 4), "h2d x");
     if (ok) {
-        ok = check(yuuka_gemm(stream, obuf, xbuf, wbuf, n_in, n_out, batch, dtype, event),
+        ok = check_status(yuuka_gemm(stream, obuf, xbuf, wbuf, n_in, n_out, batch, dtype, event),
                    "gemm") &&
-             check(yuuka_event_wait(event), "event wait");
+             check_status(yuuka_event_wait(event), "event wait");
     }
     std::vector<float> got(size_t(n_out * batch));
-    ok = ok && check(yuuka_memcpy_d2h(got.data(), obuf, got.size() * 4), "d2h");
+    ok = ok && check_status(yuuka_memcpy_d2h(got.data(), obuf, got.size() * 4), "d2h");
     if (ok) {
         for (int64_t row = 0; row < batch; ++row) {
             for (int64_t col = 0; col < n_out; ++col) {
@@ -166,26 +114,26 @@ bool run_router_case(yuuka_device * device, yuuka_stream * stream,
     yuuka_buffer * xbuf = nullptr;
     yuuka_buffer * obuf = nullptr;
     yuuka_buffer * ocbuf = nullptr;
-    bool ok = check(yuuka_buffer_alloc(device, w.size() * 4, &wbuf), "alloc router w") &&
-              check(yuuka_buffer_alloc(device, x.size() * 4, &xbuf), "alloc router x") &&
-              check(yuuka_buffer_alloc(device, size_t(n_out * rows) * 4, &obuf),
+    bool ok = check_status(yuuka_buffer_alloc(device, w.size() * 4, &wbuf), "alloc router w") &&
+              check_status(yuuka_buffer_alloc(device, x.size() * 4, &xbuf), "alloc router x") &&
+              check_status(yuuka_buffer_alloc(device, size_t(n_out * rows) * 4, &obuf),
                     "alloc router out") &&
-              check(yuuka_buffer_alloc(device, size_t(n_out * control_rows) * 4, &ocbuf),
+              check_status(yuuka_buffer_alloc(device, size_t(n_out * control_rows) * 4, &ocbuf),
                     "alloc router control out") &&
-              check(yuuka_memcpy_h2d(wbuf, w.data(), w.size() * 4), "h2d router w") &&
-              check(yuuka_memcpy_h2d(xbuf, x.data(), x.size() * 4), "h2d router x");
+              check_status(yuuka_memcpy_h2d(wbuf, w.data(), w.size() * 4), "h2d router w") &&
+              check_status(yuuka_memcpy_h2d(xbuf, x.data(), x.size() * 4), "h2d router x");
     if (ok) {
-        ok = check(yuuka_gemm(stream, obuf, xbuf, wbuf, n_in, n_out, rows,
+        ok = check_status(yuuka_gemm(stream, obuf, xbuf, wbuf, n_in, n_out, rows,
                               YUUKA_DTYPE_F32, event), "router tiled gemm") &&
-             check(yuuka_event_wait(event), "router tiled wait") &&
-             check(yuuka_gemm(stream, ocbuf, xbuf, wbuf, n_in, n_out, control_rows,
+             check_status(yuuka_event_wait(event), "router tiled wait") &&
+             check_status(yuuka_gemm(stream, ocbuf, xbuf, wbuf, n_in, n_out, control_rows,
                               YUUKA_DTYPE_F32, event), "router scalar gemm") &&
-             check(yuuka_event_wait(event), "router scalar wait");
+             check_status(yuuka_event_wait(event), "router scalar wait");
     }
     std::vector<float> got(size_t(n_out * rows));
     std::vector<float> control(size_t(n_out * control_rows));
-    ok = ok && check(yuuka_memcpy_d2h(got.data(), obuf, got.size() * 4), "d2h router") &&
-         check(yuuka_memcpy_d2h(control.data(), ocbuf, control.size() * 4),
+    ok = ok && check_status(yuuka_memcpy_d2h(got.data(), obuf, got.size() * 4), "d2h router") &&
+         check_status(yuuka_memcpy_d2h(control.data(), ocbuf, control.size() * 4),
                "d2h router control");
     if (ok) {
         const size_t bytes = got.size() * sizeof(float);
@@ -249,13 +197,6 @@ uint16_t pack_bf16(float value) {
     return uint16_t(bits >> 16);
 }
 
-float unpack_bf16(uint16_t packed) {
-    const uint32_t bits = uint32_t(packed) << 16;
-    float value;
-    std::memcpy(&value, &bits, sizeof(value));
-    return value;
-}
-
 std::vector<int> top10(const float * scores, int count) {
     std::vector<int> ids(size_t(count), 0);
     std::iota(ids.begin(), ids.end(), 0);
@@ -296,13 +237,13 @@ bool run_bf16_case(yuuka_device * device, yuuka_stream * stream, yuuka_event * e
     // AUTO also accepts BF16 weights at an odd byte offset.
     std::vector<uint8_t> packed(w.size() * sizeof(uint16_t) + offset);
     std::memcpy(packed.data() + offset, w.data(), w.size() * sizeof(uint16_t));
-    bool ok = check(yuuka_buffer_alloc(device, packed.size(), &wbuf), "alloc BF16 w") &&
-              check(yuuka_buffer_alloc(device, x.size() * 4, &xbuf), "alloc BF16 x") &&
-              check(yuuka_buffer_alloc(device, got.size() * 4, &obuf), "alloc BF16 out") &&
-              check(yuuka_memcpy_h2d(wbuf, packed.data(), packed.size()), "upload BF16 w") &&
-              check(yuuka_memcpy_h2d(xbuf, x.data(), x.size() * 4), "upload BF16 x");
+    bool ok = check_status(yuuka_buffer_alloc(device, packed.size(), &wbuf), "alloc BF16 w") &&
+              check_status(yuuka_buffer_alloc(device, x.size() * 4, &xbuf), "alloc BF16 x") &&
+              check_status(yuuka_buffer_alloc(device, got.size() * 4, &obuf), "alloc BF16 out") &&
+              check_status(yuuka_memcpy_h2d(wbuf, packed.data(), packed.size()), "upload BF16 w") &&
+              check_status(yuuka_memcpy_h2d(xbuf, x.data(), x.size() * 4), "upload BF16 x");
     if (ok && route == Bf16Route::Direct) {
-        ok = check(yuuka_gemm(stream, obuf, xbuf, wbuf, n_in, n_out, batch,
+        ok = check_status(yuuka_gemm(stream, obuf, xbuf, wbuf, n_in, n_out, batch,
                               YUUKA_DTYPE_BF16, event), "direct BF16 GEMM");
     } else if (ok) {
         yuuka_op op{};
@@ -317,12 +258,12 @@ bool run_bf16_case(yuuka_device * device, yuuka_stream * stream, yuuka_event * e
         op.n[2] = batch;
         op.u[0] = YUUKA_DTYPE_BF16;
         op.u[1] = YUUKA_GEMM_PATH_AUTO;
-        ok = check(yuuka_plan_create(device, &plan), "create BF16 plan") &&
-             check(yuuka_plan_add(plan, &op), "add BF16 GEMM") &&
-             check(yuuka_plan_execute(plan, stream, 0, 0, 1, event), "execute BF16 plan");
+        ok = check_status(yuuka_plan_create(device, &plan), "create BF16 plan") &&
+             check_status(yuuka_plan_add(plan, &op), "add BF16 GEMM") &&
+             check_status(yuuka_plan_execute(plan, stream, 0, 0, 1, event), "execute BF16 plan");
     }
-    ok = ok && check(yuuka_event_wait(event), "BF16 wait") &&
-         check(yuuka_memcpy_d2h(got.data(), obuf, got.size() * 4), "download BF16 out");
+    ok = ok && check_status(yuuka_event_wait(event), "BF16 wait") &&
+         check_status(yuuka_memcpy_d2h(got.data(), obuf, got.size() * 4), "download BF16 out");
 
     std::vector<float> expected(size_t(n_out), 0.0f);
     float max_abs = 0.0f;
@@ -381,8 +322,8 @@ int main() {
     }
     yuuka_stream * stream = nullptr;
     yuuka_event * event = nullptr;
-    if (!check(yuuka_stream_create(device, &stream), "stream") ||
-        !check(yuuka_event_create(device, &event), "event")) {
+    if (!check_status(yuuka_stream_create(device, &stream), "stream") ||
+        !check_status(yuuka_event_create(device, &event), "event")) {
         return 1;
     }
     std::mt19937 rng(1234);
@@ -413,7 +354,7 @@ int main() {
               run_bf16_case(device, stream, event, 128, 31, 65, Bf16Route::Auto);
 
     yuuka_buffer * dummy = nullptr;
-    if (ok && check(yuuka_buffer_alloc(device, 4, &dummy), "alloc dummy")) {
+    if (ok && check_status(yuuka_buffer_alloc(device, 4, &dummy), "alloc dummy")) {
         if (yuuka_gemm(stream, dummy, dummy, dummy, 256, 1, 1, YUUKA_DTYPE_Q4_K, nullptr) !=
             YUUKA_ERR_UNSUPPORTED) {
             std::fprintf(stderr, "quantized GEMM was not rejected\n");

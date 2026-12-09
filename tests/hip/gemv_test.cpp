@@ -1,4 +1,6 @@
 #include "yuuka_hip.h"
+#include "test_harness.h"
+#include "host_ref.h"
 
 #include <algorithm>
 #include <cmath>
@@ -10,189 +12,7 @@
 
 namespace {
 
-float half_to_float(uint16_t h) {
-    const uint32_t sign = uint32_t(h & 0x8000) << 16;
-    uint32_t exp = (h >> 10) & 0x1f;
-    uint32_t mant = h & 0x03ff;
-    uint32_t bits;
-    if (exp == 0) {
-        if (mant == 0) {
-            bits = sign;
-        } else {
-            exp = 127 - 15 + 1;
-            while ((mant & 0x400) == 0) {
-                mant <<= 1;
-                exp--;
-            }
-            mant &= 0x3ff;
-            bits = sign | (exp << 23) | (mant << 13);
-        }
-    } else if (exp == 0x1f) {
-        bits = sign | 0x7f800000u | (mant << 13);
-    } else {
-        bits = sign | ((exp + 112) << 23) | (mant << 13);
-    }
-    float out;
-    std::memcpy(&out, &bits, sizeof(out));
-    return out;
-}
-
-void get_scale_min_k4(int j, const uint8_t * q, uint8_t & d, uint8_t & m) {
-    if (j < 4) {
-        d = q[j] & 63;
-        m = q[j + 4] & 63;
-    } else {
-        d = uint8_t((q[j + 4] & 0xF) | ((q[j - 4] >> 6) << 4));
-        m = uint8_t((q[j + 4] >> 4) | ((q[j] >> 6) << 4));
-    }
-}
-
-float dot_q4_k(const uint8_t * row, const float * x, int64_t n) {
-    float sum = 0;
-    for (int64_t block = 0; block < n / 256; ++block) {
-        const uint8_t * blk = row + block * 144;
-        const float d = half_to_float(uint16_t(blk[0] | (blk[1] << 8)));
-        const float dm = half_to_float(uint16_t(blk[2] | (blk[3] << 8)));
-        const uint8_t * scales = blk + 4;
-        const uint8_t * qs = blk + 16;
-        int is = 0;
-        for (int j = 0; j < 256; j += 64) {
-            uint8_t s0, m0, s1, m1;
-            get_scale_min_k4(is, scales, s0, m0);
-            get_scale_min_k4(is + 1, scales, s1, m1);
-            float d1 = d * s0, min1 = dm * m0;
-            float d2 = d * s1, min2 = dm * m1;
-            for (int l = 0; l < 32; ++l) {
-                sum += x[block * 256 + j + l] * (d1 * (qs[l] & 0xF) - min1);
-                sum += x[block * 256 + j + 32 + l] * (d2 * (qs[l] >> 4) - min2);
-            }
-            qs += 32;
-            is += 2;
-        }
-    }
-    return sum;
-}
-
-float dot_q5_k(const uint8_t * row, const float * x, int64_t n) {
-    float sum = 0;
-    for (int64_t block = 0; block < n / 256; ++block) {
-        const uint8_t * blk = row + block * 176;
-        const float d = half_to_float(uint16_t(blk[0] | (blk[1] << 8)));
-        const float dm = half_to_float(uint16_t(blk[2] | (blk[3] << 8)));
-        const uint8_t * scales = blk + 4;
-        const uint8_t * qh = blk + 16;
-        const uint8_t * ql = blk + 48;
-        int is = 0;
-        for (int j = 0; j < 256; j += 64) {
-            uint8_t s0, m0, s1, m1;
-            get_scale_min_k4(is, scales, s0, m0);
-            get_scale_min_k4(is + 1, scales, s1, m1);
-            float d1 = d * s0, min1 = dm * m0;
-            float d2 = d * s1, min2 = dm * m1;
-            int g = j / 64;
-            for (int l = 0; l < 32; ++l) {
-                int q0 = ql[l] & 0xF;
-                if (qh[l] & (1u << (2 * g))) q0 += 16;
-                int q1 = ql[l] >> 4;
-                if (qh[l] & (1u << (2 * g + 1))) q1 += 16;
-                sum += x[block * 256 + j + l] * (d1 * q0 - min1);
-                sum += x[block * 256 + j + 32 + l] * (d2 * q1 - min2);
-            }
-            ql += 32;
-            is += 2;
-        }
-    }
-    return sum;
-}
-
-float dot_q6_k(const uint8_t * row, const float * x, int64_t n) {
-    float sum = 0;
-    for (int64_t block = 0; block < n / 256; ++block) {
-        const uint8_t * blk = row + block * 210;
-        const uint8_t * ql = blk;
-        const uint8_t * qh = blk + 128;
-        const int8_t * sc = reinterpret_cast<const int8_t *>(blk + 192);
-        const float d = half_to_float(uint16_t(blk[208] | (blk[209] << 8)));
-        for (int half = 0; half < 2; ++half) {
-            const uint8_t * qlN = ql + half * 64;
-            const uint8_t * qhN = qh + half * 32;
-            const int8_t * scN = sc + half * 8;
-            for (int l = 0; l < 32; ++l) {
-                int is = l / 16;
-                int q1 = int8_t((qlN[l] & 0xF) | (((qhN[l] >> 0) & 3) << 4)) - 32;
-                int q2 = int8_t((qlN[l + 32] & 0xF) | (((qhN[l] >> 2) & 3) << 4)) - 32;
-                int q3 = int8_t((qlN[l] >> 4) | (((qhN[l] >> 4) & 3) << 4)) - 32;
-                int q4 = int8_t((qlN[l + 32] >> 4) | (((qhN[l] >> 6) & 3) << 4)) - 32;
-                sum += x[block * 256 + half * 128 + l] * d * scN[is + 0] * q1;
-                sum += x[block * 256 + half * 128 + l + 32] * d * scN[is + 2] * q2;
-                sum += x[block * 256 + half * 128 + l + 64] * d * scN[is + 4] * q3;
-                sum += x[block * 256 + half * 128 + l + 96] * d * scN[is + 6] * q4;
-            }
-        }
-    }
-    return sum;
-}
-
-float dot_q4_0(const uint8_t * row, const float * x, int64_t n) {
-    float sum = 0;
-    for (int64_t block = 0; block < n / 32; ++block) {
-        const uint8_t * blk = row + block * 18;
-        const float d = half_to_float(uint16_t(blk[0] | (blk[1] << 8)));
-        for (int l = 0; l < 16; ++l) {
-            sum += x[block * 32 + l] * d * float((blk[2 + l] & 0xF) - 8);
-            sum += x[block * 32 + l + 16] * d * float((blk[2 + l] >> 4) - 8);
-        }
-    }
-    return sum;
-}
-
-float dot_q5_0(const uint8_t * row, const float * x, int64_t n) {
-    float sum = 0;
-    for (int64_t block = 0; block < n / 32; ++block) {
-        const uint8_t * blk = row + block * 22;
-        const float d = half_to_float(uint16_t(blk[0] | (blk[1] << 8)));
-        const uint32_t qh = uint32_t(blk[2]) | (uint32_t(blk[3]) << 8) |
-                            (uint32_t(blk[4]) << 16) | (uint32_t(blk[5]) << 24);
-        for (int l = 0; l < 16; ++l) {
-            const int xh0 = int(((qh >> l) << 4) & 0x10);
-            const int xh1 = int((qh >> (l + 12)) & 0x10);
-            const int q0 = int(blk[6 + l] & 0xF) | xh0;
-            const int q1 = int(blk[6 + l] >> 4) | xh1;
-            sum += x[block * 32 + l] * d * float(q0 - 16);
-            sum += x[block * 32 + l + 16] * d * float(q1 - 16);
-        }
-    }
-    return sum;
-}
-
-float dot_q8_0(const uint8_t * row, const float * x, int64_t n) {
-    float sum = 0;
-    for (int64_t block = 0; block < n / 32; ++block) {
-        const uint8_t * blk = row + block * 34;
-        const float d = half_to_float(uint16_t(blk[0] | (blk[1] << 8)));
-        for (int l = 0; l < 32; ++l) {
-            sum += x[block * 32 + l] * d * int8_t(blk[2 + l]);
-        }
-    }
-    return sum;
-}
-
-float dot_f32(const uint8_t * row, const float * x, int64_t n) {
-    const float * w = reinterpret_cast<const float *>(row);
-    float sum = 0;
-    for (int64_t i = 0; i < n; ++i) {
-        sum += x[i] * w[i];
-    }
-    return sum;
-}
-
-float dot_f16(const uint8_t * row, const float * x, int64_t n) {
-    float sum = 0;
-    for (int64_t i = 0; i < n; ++i) {
-        sum += x[i] * half_to_float(uint16_t(row[i * 2] | (row[i * 2 + 1] << 8)));
-    }
-    return sum;
-}
+using namespace yuuka_ref;
 
 float dot_bf16(const uint8_t * row, const float * x, int64_t n) {
     double sum = 0.0;
@@ -229,41 +49,6 @@ float dot_iq4(const uint8_t * row, const float * x, int64_t n) {
         sum += double(x[j]) * scale * digit[idx < 16 ? packed & 15 : packed >> 4];
     }
     return float(sum);
-}
-
-uint16_t float_to_half(float value) {
-    uint32_t bits;
-    std::memcpy(&bits, &value, sizeof(bits));
-    const uint32_t sign = (bits >> 16) & 0x8000;
-    const int32_t exp = int32_t((bits >> 23) & 0xff) - 127;
-    const uint32_t mant = bits & 0x7fffff;
-    if (exp > 15) return uint16_t(sign | 0x7c00);
-    if (exp < -24) return uint16_t(sign);
-    if (exp < -14) {
-        const uint32_t shift = uint32_t(-exp - 14);
-        const uint32_t full = mant | 0x800000;
-        return uint16_t(sign | ((full + (1u << (shift + 12))) >> (shift + 13)));
-    }
-    uint32_t rounded = mant + 0x1000;
-    int32_t e = exp;
-    if (rounded & 0x800000) {
-        rounded = 0;
-        e++;
-        if (e > 15) return uint16_t(sign | 0x7c00);
-    }
-    return uint16_t(sign | ((e + 15) << 10) | (rounded >> 13));
-}
-
-void put_half(uint8_t * dst, float value) {
-    const uint16_t half = float_to_half(value);
-    dst[0] = uint8_t(half & 0xff);
-    dst[1] = uint8_t(half >> 8);
-}
-
-bool check(yuuka_status status, const char * what) {
-    if (status == YUUKA_OK) return true;
-    std::fprintf(stderr, "%s: %s\n", what, yuuka_last_error());
-    return false;
 }
 
 struct Case {
@@ -389,15 +174,15 @@ bool run_case(yuuka_device * device, yuuka_stream * stream, yuuka_event * event,
     yuuka_buffer * wbuf = nullptr;
     yuuka_buffer * xbuf = nullptr;
     yuuka_buffer * obuf = nullptr;
-    bool ok = check(yuuka_buffer_alloc(device, weights.size(), &wbuf), "alloc weights") &&
-              check(yuuka_buffer_alloc(device, x.size() * 4, &xbuf), "alloc x") &&
-              check(yuuka_buffer_alloc(device, n_out * 4, &obuf), "alloc out") &&
-              check(yuuka_memcpy_h2d(wbuf, weights.data(), weights.size()), "h2d weights") &&
-              check(yuuka_memcpy_h2d(xbuf, x.data(), x.size() * 4), "h2d x") &&
-              check(yuuka_gemv(stream, obuf, xbuf, wbuf, n_in, n_out, tc.dtype, event), "gemv") &&
-              check(yuuka_event_wait(event), "event wait");
+    bool ok = check_status(yuuka_buffer_alloc(device, weights.size(), &wbuf), "alloc weights") &&
+              check_status(yuuka_buffer_alloc(device, x.size() * 4, &xbuf), "alloc x") &&
+              check_status(yuuka_buffer_alloc(device, n_out * 4, &obuf), "alloc out") &&
+              check_status(yuuka_memcpy_h2d(wbuf, weights.data(), weights.size()), "h2d weights") &&
+              check_status(yuuka_memcpy_h2d(xbuf, x.data(), x.size() * 4), "h2d x") &&
+              check_status(yuuka_gemv(stream, obuf, xbuf, wbuf, n_in, n_out, tc.dtype, event), "gemv") &&
+              check_status(yuuka_event_wait(event), "event wait");
     std::vector<float> got(n_out);
-    ok = ok && check(yuuka_memcpy_d2h(got.data(), obuf, n_out * 4), "d2h");
+    ok = ok && check_status(yuuka_memcpy_d2h(got.data(), obuf, n_out * 4), "d2h");
     if (ok) {
         for (int64_t row = 0; row < n_out; ++row) {
             const float tolerance = 2e-3f * (1.0f + std::fabs(expected[row]));
@@ -446,16 +231,16 @@ bool run_batch_case(yuuka_device * device, yuuka_stream * stream, yuuka_event * 
     yuuka_buffer * wbuf = nullptr;
     yuuka_buffer * xbuf = nullptr;
     yuuka_buffer * obuf = nullptr;
-    bool ok = check(yuuka_buffer_alloc(device, weights.size(), &wbuf), "alloc batch weights") &&
-              check(yuuka_buffer_alloc(device, x.size() * 4, &xbuf), "alloc batch x") &&
-              check(yuuka_buffer_alloc(device, expected.size() * 4, &obuf), "alloc batch out") &&
-              check(yuuka_memcpy_h2d(wbuf, weights.data(), weights.size()), "h2d batch weights") &&
-              check(yuuka_memcpy_h2d(xbuf, x.data(), x.size() * 4), "h2d batch x") &&
-              check(yuuka_gemv_batch(stream, obuf, xbuf, wbuf, n_in, n_out, batch, tc.dtype, event),
+    bool ok = check_status(yuuka_buffer_alloc(device, weights.size(), &wbuf), "alloc batch weights") &&
+              check_status(yuuka_buffer_alloc(device, x.size() * 4, &xbuf), "alloc batch x") &&
+              check_status(yuuka_buffer_alloc(device, expected.size() * 4, &obuf), "alloc batch out") &&
+              check_status(yuuka_memcpy_h2d(wbuf, weights.data(), weights.size()), "h2d batch weights") &&
+              check_status(yuuka_memcpy_h2d(xbuf, x.data(), x.size() * 4), "h2d batch x") &&
+              check_status(yuuka_gemv_batch(stream, obuf, xbuf, wbuf, n_in, n_out, batch, tc.dtype, event),
                     "gemv batch") &&
-              check(yuuka_event_wait(event), "batch event wait");
+              check_status(yuuka_event_wait(event), "batch event wait");
     std::vector<float> got(expected.size());
-    ok = ok && check(yuuka_memcpy_d2h(got.data(), obuf, got.size() * 4), "d2h batch");
+    ok = ok && check_status(yuuka_memcpy_d2h(got.data(), obuf, got.size() * 4), "d2h batch");
     if (ok) {
         for (size_t i = 0; i < expected.size(); ++i) {
             const float tolerance = 2e-3f * (1.0f + std::fabs(expected[i]));
@@ -512,17 +297,17 @@ bool run_stream_case(yuuka_device * device, yuuka_stream * stream,
     yuuka_buffer * xbuf = nullptr;
     yuuka_buffer * obuf = nullptr;
     yuuka_buffer * rbuf = nullptr;
-    bool ok = check(yuuka_buffer_alloc(device, weights.size(), &wbuf), "alloc weights") &&
-              check(yuuka_buffer_alloc(device, x.size() * 4, &xbuf), "alloc x") &&
-              check(yuuka_buffer_alloc(device, n_out * 4, &obuf), "alloc out") &&
-              check(yuuka_buffer_alloc(device, n_out * 4, &rbuf), "alloc per-row out") &&
-              check(yuuka_memcpy_h2d(wbuf, weights.data(), weights.size()), "h2d weights") &&
-              check(yuuka_memcpy_h2d(xbuf, x.data(), x.size() * 4), "h2d x");
+    bool ok = check_status(yuuka_buffer_alloc(device, weights.size(), &wbuf), "alloc weights") &&
+              check_status(yuuka_buffer_alloc(device, x.size() * 4, &xbuf), "alloc x") &&
+              check_status(yuuka_buffer_alloc(device, n_out * 4, &obuf), "alloc out") &&
+              check_status(yuuka_buffer_alloc(device, n_out * 4, &rbuf), "alloc per-row out") &&
+              check_status(yuuka_memcpy_h2d(wbuf, weights.data(), weights.size()), "h2d weights") &&
+              check_status(yuuka_memcpy_h2d(xbuf, x.data(), x.size() * 4), "h2d x");
     if (ok) {
         yuuka_plan * stream_plan = nullptr;
         yuuka_plan * row_plan = nullptr;
-        ok = check(yuuka_plan_create(device, &stream_plan), "stream plan") &&
-             check(yuuka_plan_create(device, &row_plan), "row plan");
+        ok = check_status(yuuka_plan_create(device, &stream_plan), "stream plan") &&
+             check_status(yuuka_plan_create(device, &row_plan), "row plan");
         if (ok) {
             yuuka_op op{};
             op.code = YUUKA_OP_LM_HEAD;
@@ -533,7 +318,7 @@ bool run_stream_case(yuuka_device * device, yuuka_stream * stream,
             op.n[1] = static_cast<uint64_t>(n_out);
             op.n[2] = 1;
             op.u[0] = static_cast<uint32_t>(tc.dtype);
-            ok = check(yuuka_plan_add(stream_plan, &op), "add streaming op");
+            ok = check_status(yuuka_plan_add(stream_plan, &op), "add streaming op");
             yuuka_op row_op{};
             row_op.code = YUUKA_OP_GEMV;
             row_op.buf[0] = wbuf;
@@ -542,21 +327,21 @@ bool run_stream_case(yuuka_device * device, yuuka_stream * stream,
             row_op.n[0] = static_cast<uint64_t>(n_in);
             row_op.n[1] = static_cast<uint64_t>(n_out);
             row_op.u[0] = static_cast<uint32_t>(tc.dtype);
-            ok = ok && check(yuuka_plan_add(row_plan, &row_op), "add per-row op");
-            ok = ok && check(yuuka_plan_execute(stream_plan, stream, 0, 0, 1, event),
+            ok = ok && check_status(yuuka_plan_add(row_plan, &row_op), "add per-row op");
+            ok = ok && check_status(yuuka_plan_execute(stream_plan, stream, 0, 0, 1, event),
                              "execute streaming") &&
-                 check(yuuka_event_wait(event), "streaming event wait") &&
-                 check(yuuka_plan_execute(row_plan, stream, 0, 0, 1, event),
+                 check_status(yuuka_event_wait(event), "streaming event wait") &&
+                 check_status(yuuka_plan_execute(row_plan, stream, 0, 0, 1, event),
                        "execute per-row") &&
-                 check(yuuka_event_wait(event), "per-row event wait");
+                 check_status(yuuka_event_wait(event), "per-row event wait");
         }
         if (stream_plan != nullptr) yuuka_plan_destroy(stream_plan);
         if (row_plan != nullptr) yuuka_plan_destroy(row_plan);
     }
     std::vector<float> got(n_out);
     std::vector<float> got_row(n_out);
-    ok = ok && check(yuuka_memcpy_d2h(got.data(), obuf, n_out * 4), "d2h") &&
-         check(yuuka_memcpy_d2h(got_row.data(), rbuf, n_out * 4), "d2h per-row");
+    ok = ok && check_status(yuuka_memcpy_d2h(got.data(), obuf, n_out * 4), "d2h") &&
+         check_status(yuuka_memcpy_d2h(got_row.data(), rbuf, n_out * 4), "d2h per-row");
     float worst_ref = 0.0f;
     float worst_row = 0.0f;
     if (ok) {
@@ -618,19 +403,19 @@ bool run_int8_case(yuuka_device * device, yuuka_stream * stream,
     yuuka_buffer * dsbuf = nullptr;
     yuuka_buffer * refbuf = nullptr;
     yuuka_buffer * int8buf = nullptr;
-    bool ok = check(yuuka_buffer_alloc(device, weights.size(), &wbuf), "alloc weights") &&
-              check(yuuka_buffer_alloc(device, x.size() * 4, &xbuf), "alloc x") &&
-              check(yuuka_buffer_alloc(device, n_in, &qsbuf), "alloc q8 digits") &&
-              check(yuuka_buffer_alloc(device, (n_in / 32) * 8, &dsbuf), "alloc q8 scales") &&
-              check(yuuka_buffer_alloc(device, n_out * 4, &refbuf), "alloc ref") &&
-              check(yuuka_buffer_alloc(device, n_out * 4, &int8buf), "alloc int8") &&
-              check(yuuka_memcpy_h2d(wbuf, weights.data(), weights.size()), "h2d weights") &&
-              check(yuuka_memcpy_h2d(xbuf, x.data(), x.size() * 4), "h2d x");
+    bool ok = check_status(yuuka_buffer_alloc(device, weights.size(), &wbuf), "alloc weights") &&
+              check_status(yuuka_buffer_alloc(device, x.size() * 4, &xbuf), "alloc x") &&
+              check_status(yuuka_buffer_alloc(device, n_in, &qsbuf), "alloc q8 digits") &&
+              check_status(yuuka_buffer_alloc(device, (n_in / 32) * 8, &dsbuf), "alloc q8 scales") &&
+              check_status(yuuka_buffer_alloc(device, n_out * 4, &refbuf), "alloc ref") &&
+              check_status(yuuka_buffer_alloc(device, n_out * 4, &int8buf), "alloc int8") &&
+              check_status(yuuka_memcpy_h2d(wbuf, weights.data(), weights.size()), "h2d weights") &&
+              check_status(yuuka_memcpy_h2d(xbuf, x.data(), x.size() * 4), "h2d x");
     if (ok) {
         yuuka_plan * ref_plan = nullptr;
         yuuka_plan * int8_plan = nullptr;
-        ok = check(yuuka_plan_create(device, &ref_plan), "ref plan") &&
-             check(yuuka_plan_create(device, &int8_plan), "int8 plan");
+        ok = check_status(yuuka_plan_create(device, &ref_plan), "ref plan") &&
+             check_status(yuuka_plan_create(device, &int8_plan), "int8 plan");
         if (ok) {
             yuuka_op quant{};
             quant.code = YUUKA_OP_QUANT_Q8_1;
@@ -639,7 +424,7 @@ bool run_int8_case(yuuka_device * device, yuuka_stream * stream,
             quant.buf[2] = dsbuf;
             quant.n[0] = static_cast<uint64_t>(n_in);
             quant.n[1] = 1;
-            ok = check(yuuka_plan_add(int8_plan, &quant), "add quantize");
+            ok = check_status(yuuka_plan_add(int8_plan, &quant), "add quantize");
             yuuka_op ref{};
             ref.code = YUUKA_OP_LM_HEAD;
             ref.buf[0] = wbuf;
@@ -649,7 +434,7 @@ bool run_int8_case(yuuka_device * device, yuuka_stream * stream,
             ref.n[1] = static_cast<uint64_t>(n_out);
             ref.n[2] = 1;
             ref.u[0] = static_cast<uint32_t>(tc.dtype);
-            ok = ok && check(yuuka_plan_add(ref_plan, &ref), "add fp32 reference");
+            ok = ok && check_status(yuuka_plan_add(ref_plan, &ref), "add fp32 reference");
             yuuka_op i8{};
             i8.code = YUUKA_OP_GEMV_Q8_1;
             i8.buf[0] = wbuf;
@@ -659,13 +444,13 @@ bool run_int8_case(yuuka_device * device, yuuka_stream * stream,
             i8.n[0] = static_cast<uint64_t>(n_in);
             i8.n[1] = static_cast<uint64_t>(n_out);
             i8.u[0] = static_cast<uint32_t>(tc.dtype);
-            ok = ok && check(yuuka_plan_add(int8_plan, &i8), "add int8 op");
-            ok = ok && check(yuuka_plan_execute(ref_plan, stream, 0, 0, 1, event),
+            ok = ok && check_status(yuuka_plan_add(int8_plan, &i8), "add int8 op");
+            ok = ok && check_status(yuuka_plan_execute(ref_plan, stream, 0, 0, 1, event),
                              "execute reference") &&
-                 check(yuuka_event_wait(event), "reference event wait") &&
-                 check(yuuka_plan_execute(int8_plan, stream, 0, 0, 1, event),
+                 check_status(yuuka_event_wait(event), "reference event wait") &&
+                 check_status(yuuka_plan_execute(int8_plan, stream, 0, 0, 1, event),
                        "execute int8") &&
-                 check(yuuka_event_wait(event), "int8 event wait");
+                 check_status(yuuka_event_wait(event), "int8 event wait");
         }
         if (ref_plan != nullptr) yuuka_plan_destroy(ref_plan);
         if (int8_plan != nullptr) yuuka_plan_destroy(int8_plan);
@@ -674,10 +459,10 @@ bool run_int8_case(yuuka_device * device, yuuka_stream * stream,
     std::vector<float> int8_out(n_out);
     std::vector<int8_t> digits(static_cast<size_t>(n_in));
     std::vector<float> scales(static_cast<size_t>(n_in / 32) * 2);
-    ok = ok && check(yuuka_memcpy_d2h(ref_out.data(), refbuf, n_out * 4), "d2h ref") &&
-         check(yuuka_memcpy_d2h(int8_out.data(), int8buf, n_out * 4), "d2h int8") &&
-         check(yuuka_memcpy_d2h(digits.data(), qsbuf, n_in), "d2h digits") &&
-         check(yuuka_memcpy_d2h(scales.data(), dsbuf, (n_in / 32) * 8), "d2h scales");
+    ok = ok && check_status(yuuka_memcpy_d2h(ref_out.data(), refbuf, n_out * 4), "d2h ref") &&
+         check_status(yuuka_memcpy_d2h(int8_out.data(), int8buf, n_out * 4), "d2h int8") &&
+         check_status(yuuka_memcpy_d2h(digits.data(), qsbuf, n_in), "d2h digits") &&
+         check_status(yuuka_memcpy_d2h(scales.data(), dsbuf, (n_in / 32) * 8), "d2h scales");
     // Rebuild the activation the kernel actually multiplies: block scale times
     // digit, exactly as the quantizer wrote them.
     std::vector<float> xq(static_cast<size_t>(n_in));
@@ -727,8 +512,8 @@ int main() {
     }
     yuuka_stream * stream = nullptr;
     yuuka_event * event = nullptr;
-    if (!check(yuuka_stream_create(device, &stream), "stream") ||
-        !check(yuuka_event_create(device, &event), "event")) {
+    if (!check_status(yuuka_stream_create(device, &stream), "stream") ||
+        !check_status(yuuka_event_create(device, &event), "event")) {
         return 1;
     }
     std::mt19937 rng(1234);
@@ -835,7 +620,7 @@ int main() {
     }
 
     yuuka_buffer * dummy = nullptr;
-    if (ok && check(yuuka_buffer_alloc(device, 4, &dummy), "alloc dummy")) {
+    if (ok && check_status(yuuka_buffer_alloc(device, 4, &dummy), "alloc dummy")) {
         const struct { yuuka_dtype dtype; uint64_t width; } invalid[] = {
             {YUUKA_DTYPE_Q4_0, 33}, {YUUKA_DTYPE_Q5_0, 33},
             {YUUKA_DTYPE_Q4_K, 100}, {YUUKA_DTYPE_Q5_K, 100},
@@ -858,7 +643,7 @@ int main() {
         // the plan must reject it so dispatch falls back to the per-row GEMV.
         for (uint64_t width : {32ull, 288ull, 544ull}) {
             yuuka_plan * plan = nullptr;
-            if (!check(yuuka_plan_create(device, &plan), "plan create")) break;
+            if (!check_status(yuuka_plan_create(device, &plan), "plan create")) break;
             yuuka_op op{};
             op.code = YUUKA_OP_LM_HEAD;
             op.buf[0] = dummy;
@@ -879,7 +664,7 @@ int main() {
         // Plan construction must reject unsupported dtype/shape combinations
         // instead of submitting a silent no-op.
         yuuka_plan * plan = nullptr;
-        if (ok && check(yuuka_plan_create(device, &plan), "plan create")) {
+        if (ok && check_status(yuuka_plan_create(device, &plan), "plan create")) {
             yuuka_op op{};
             op.code = YUUKA_OP_GEMV;
             op.buf[0] = dummy;
@@ -924,10 +709,10 @@ int main() {
         yuuka_buffer * vx = nullptr;
         yuuka_buffer * vo = nullptr;
         plan = nullptr;
-        if (check(yuuka_buffer_alloc(device, 34, &vw), "alloc valid w") &&
-            check(yuuka_buffer_alloc(device, 32 * 4, &vx), "alloc valid x") &&
-            check(yuuka_buffer_alloc(device, 4, &vo), "alloc valid out") &&
-            check(yuuka_plan_create(device, &plan), "valid plan create")) {
+        if (check_status(yuuka_buffer_alloc(device, 34, &vw), "alloc valid w") &&
+            check_status(yuuka_buffer_alloc(device, 32 * 4, &vx), "alloc valid x") &&
+            check_status(yuuka_buffer_alloc(device, 4, &vo), "alloc valid out") &&
+            check_status(yuuka_plan_create(device, &plan), "valid plan create")) {
             yuuka_op op{};
             op.code = YUUKA_OP_GEMV;
             op.buf[0] = vw;

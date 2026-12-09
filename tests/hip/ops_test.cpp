@@ -1,4 +1,6 @@
 #include "yuuka_hip.h"
+#include "test_harness.h"
+#include "host_ref.h"
 
 #include <algorithm>
 #include <cmath>
@@ -9,71 +11,7 @@
 
 namespace {
 
-bool check(yuuka_status status, const char * what) {
-    if (status == YUUKA_OK) return true;
-    std::fprintf(stderr, "%s: %s\n", what, yuuka_last_error());
-    return false;
-}
-
-float half_to_float(uint16_t h) {
-    const uint32_t sign = uint32_t(h & 0x8000) << 16;
-    uint32_t exp = (h >> 10) & 0x1f;
-    uint32_t mant = h & 0x03ff;
-    uint32_t bits;
-    if (exp == 0) {
-        if (mant == 0) {
-            bits = sign;
-        } else {
-            exp = 127 - 15 + 1;
-            while ((mant & 0x400) == 0) {
-                mant <<= 1;
-                exp--;
-            }
-            mant &= 0x3ff;
-            bits = sign | (exp << 23) | (mant << 13);
-        }
-    } else if (exp == 0x1f) {
-        bits = sign | 0x7f800000u | (mant << 13);
-    } else {
-        bits = sign | ((exp + 112) << 23) | (mant << 13);
-    }
-    float out;
-    std::memcpy(&out, &bits, sizeof(out));
-    return out;
-}
-
-void put_half(uint8_t * dst, float value) {
-    uint32_t bits;
-    std::memcpy(&bits, &value, sizeof(bits));
-    const uint32_t sign = (bits >> 16) & 0x8000;
-    const int32_t exp = int32_t((bits >> 23) & 0xff) - 127;
-    const uint32_t mant = bits & 0x7fffff;
-    uint16_t half = 0;
-    if (exp > 15) {
-        half = uint16_t(sign | 0x7c00);
-    } else if (exp < -24) {
-        half = uint16_t(sign);
-    } else if (exp < -14) {
-        const uint32_t shift = uint32_t(-exp - 14);
-        const uint32_t full = mant | 0x800000;
-        half = uint16_t(sign | ((full + (1u << (shift + 12))) >> (shift + 13)));
-    } else {
-        uint32_t rounded = mant + 0x1000;
-        int32_t e = exp;
-        if (rounded & 0x800000) {
-            rounded = 0;
-            e++;
-            if (e > 15) {
-                half = uint16_t(sign | 0x7c00);
-            }
-        }
-        if (half == 0) {
-            half = uint16_t(sign | ((e + 15) << 10) | (rounded >> 13));
-        }
-    }
-    dst[0] = uint8_t(half & 0xff);
-    dst[1] = uint8_t(half >> 8);
-}
+using namespace yuuka_ref;
 
 float sigmoid(float x) { return 1.0f / (1.0f + std::exp(-x)); }
 float silu(float x) { return x * sigmoid(x); }
@@ -98,8 +36,8 @@ struct Context {
             std::fprintf(stderr, "SKIP: no HIP device: %s\n", yuuka_last_error());
             return false;
         }
-        return check(yuuka_stream_create(device, &stream), "stream") &&
-               check(yuuka_event_create(device, &event), "event");
+        return check_status(yuuka_stream_create(device, &stream), "stream") &&
+               check_status(yuuka_event_create(device, &event), "event");
     }
     void shutdown() {
         yuuka_event_destroy(event);
@@ -108,23 +46,23 @@ struct Context {
     }
     yuuka_buffer * upload(const void * data, uint64_t bytes) {
         yuuka_buffer * buffer = nullptr;
-        if (!check(yuuka_buffer_alloc(device, bytes, &buffer), "alloc") ||
-            !check(yuuka_memcpy_h2d(buffer, data, bytes), "upload")) {
+        if (!check_status(yuuka_buffer_alloc(device, bytes, &buffer), "alloc") ||
+            !check_status(yuuka_memcpy_h2d(buffer, data, bytes), "upload")) {
             return nullptr;
         }
         return buffer;
     }
     yuuka_buffer * alloc(uint64_t bytes) {
         yuuka_buffer * buffer = nullptr;
-        check(yuuka_buffer_alloc(device, bytes, &buffer), "alloc");
+        check_status(yuuka_buffer_alloc(device, bytes, &buffer), "alloc");
         return buffer;
     }
     bool download(yuuka_buffer * buffer, void * dst, uint64_t bytes) {
-        return check(yuuka_memcpy_d2h(dst, buffer, bytes), "download");
+        return check_status(yuuka_memcpy_d2h(dst, buffer, bytes), "download");
     }
     yuuka_buffer * run(yuuka_plan * plan, int32_t token, uint32_t pos, int run_tail = 1) {
-        if (!check(yuuka_plan_execute(plan, stream, token, pos, run_tail, event), "execute") ||
-            !check(yuuka_event_wait(event), "wait")) {
+        if (!check_status(yuuka_plan_execute(plan, stream, token, pos, run_tail, event), "execute") ||
+            !check_status(yuuka_event_wait(event), "wait")) {
             return nullptr;
         }
         return reinterpret_cast<yuuka_buffer *>(plan);
@@ -155,14 +93,14 @@ bool test_norms(Context & ctx, std::mt19937 & rng) {
     auto * weight_buf = ctx.upload(weight.data(), n * 4);
     auto * dst_buf = ctx.alloc(n * 4);
     yuuka_plan * plan = nullptr;
-    check(yuuka_plan_create(ctx.device, &plan), "plan");
+    check_status(yuuka_plan_create(ctx.device, &plan), "plan");
     yuuka_op op = make_op(YUUKA_OP_RMSNORM);
     op.buf[0] = src_buf;
     op.buf[1] = weight_buf;
     op.buf[2] = dst_buf;
     op.n[0] = n;
     op.f[0] = eps;
-    check(yuuka_plan_add(plan, &op), "add rmsnorm");
+    check_status(yuuka_plan_add(plan, &op), "add rmsnorm");
     ctx.run(plan, 0, 0);
     std::vector<float> got(n);
     ctx.download(dst_buf, got.data(), n * 4);
@@ -179,8 +117,8 @@ bool test_norms(Context & ctx, std::mt19937 & rng) {
     op.f[0] = eps;
     op.f[1] = extra;
     yuuka_plan * plan2 = nullptr;
-    check(yuuka_plan_create(ctx.device, &plan2), "plan2");
-    check(yuuka_plan_add(plan2, &op), "add l2");
+    check_status(yuuka_plan_create(ctx.device, &plan2), "plan2");
+    check_status(yuuka_plan_add(plan2, &op), "add l2");
     ctx.run(plan2, 0, 0);
     ctx.download(dst_buf, got.data(), n * 4);
     ok = close(got, want, 1e-4f, "l2norm") && ok;
@@ -212,7 +150,7 @@ bool test_rope(Context & ctx) {
     }
     auto * buf = ctx.upload(data.data(), data.size() * 4);
     yuuka_plan * plan = nullptr;
-    check(yuuka_plan_create(ctx.device, &plan), "plan");
+    check_status(yuuka_plan_create(ctx.device, &plan), "plan");
     yuuka_op op = make_op(YUUKA_OP_ROPE);
     op.buf[0] = buf;
     op.n[0] = heads;
@@ -220,7 +158,7 @@ bool test_rope(Context & ctx) {
     op.n[2] = head_dim;
     op.n[3] = rot;
     op.f[0] = base;
-    check(yuuka_plan_add(plan, &op), "add rope");
+    check_status(yuuka_plan_add(plan, &op), "add rope");
     ctx.run(plan, 0, pos);
     std::vector<float> got(data.size());
     ctx.download(buf, got.data(), got.size() * 4);
@@ -251,7 +189,7 @@ bool test_conv(Context & ctx, std::mt19937 & rng) {
     auto * qkv_buf = ctx.upload(qkv.data(), qkv.size() * 4);
     auto * out_buf = ctx.alloc(channels * 4);
     yuuka_plan * plan = nullptr;
-    check(yuuka_plan_create(ctx.device, &plan), "plan");
+    check_status(yuuka_plan_create(ctx.device, &plan), "plan");
     yuuka_op op = make_op(YUUKA_OP_CONV1D);
     op.buf[0] = state_buf;
     op.buf[1] = weights_buf;
@@ -259,7 +197,7 @@ bool test_conv(Context & ctx, std::mt19937 & rng) {
     op.buf[3] = out_buf;
     op.n[0] = channels;
     op.n[1] = kernel;
-    check(yuuka_plan_add(plan, &op), "add conv");
+    check_status(yuuka_plan_add(plan, &op), "add conv");
     ctx.run(plan, 0, 0);
     std::vector<float> got_out(channels), got_state(state.size());
     ctx.download(out_buf, got_out.data(), channels * 4);
@@ -323,7 +261,7 @@ bool test_gdn(Context & ctx, std::mt19937 & rng) {
     auto * a_buf = ctx.upload(a.data(), a.size() * 4);
     auto * out_buf = ctx.alloc(heads * s * 4);
     yuuka_plan * plan = nullptr;
-    check(yuuka_plan_create(ctx.device, &plan), "plan");
+    check_status(yuuka_plan_create(ctx.device, &plan), "plan");
     yuuka_op op = make_op(YUUKA_OP_GDN);
     op.buf[0] = state_buf;
     op.buf[1] = q_buf;
@@ -337,7 +275,7 @@ bool test_gdn(Context & ctx, std::mt19937 & rng) {
     op.n[0] = groups;
     op.n[1] = heads;
     op.n[2] = s;
-    check(yuuka_plan_add(plan, &op), "add gdn");
+    check_status(yuuka_plan_add(plan, &op), "add gdn");
     ctx.run(plan, 0, 0);
     std::vector<float> got_out(heads * s), got_state(state.size());
     ctx.download(out_buf, got_out.data(), heads * s * 4);
@@ -393,7 +331,7 @@ bool test_attention(Context & ctx, std::mt19937 & rng) {
     auto * out_buf = ctx.alloc(heads * d * 4);
     auto * scores_buf = ctx.alloc(heads * cap * 4);
     yuuka_plan * plan = nullptr;
-    check(yuuka_plan_create(ctx.device, &plan), "plan");
+    check_status(yuuka_plan_create(ctx.device, &plan), "plan");
     yuuka_op op = make_op(YUUKA_OP_ATTENTION);
     op.buf[0] = q_buf;
     op.buf[1] = k_buf;
@@ -406,7 +344,7 @@ bool test_attention(Context & ctx, std::mt19937 & rng) {
     op.n[3] = kv_dim;
     op.u[0] = cap;
     op.f[0] = scale;
-    check(yuuka_plan_add(plan, &op), "add attention");
+    check_status(yuuka_plan_add(plan, &op), "add attention");
     ctx.run(plan, 0, pos);
     std::vector<float> got(heads * d);
     ctx.download(out_buf, got.data(), got.size() * 4);
@@ -432,14 +370,14 @@ bool test_embedding(Context & ctx, std::mt19937 & rng) {
     auto * weight_buf = ctx.upload(weights.data(), weights.size());
     auto * out_buf = ctx.alloc(cols * 4);
     yuuka_plan * plan = nullptr;
-    check(yuuka_plan_create(ctx.device, &plan), "plan");
+    check_status(yuuka_plan_create(ctx.device, &plan), "plan");
     yuuka_op op = make_op(YUUKA_OP_EMBEDDING);
     op.buf[0] = weight_buf;
     op.buf[1] = out_buf;
     op.n[0] = cols;
     op.n[1] = 210;
     op.u[0] = YUUKA_DTYPE_Q6_K;
-    check(yuuka_plan_add(plan, &op), "add embedding");
+    check_status(yuuka_plan_add(plan, &op), "add embedding");
     ctx.run(plan, 0, 0);
     std::vector<float> got(cols);
     ctx.download(out_buf, got.data(), cols * 4);

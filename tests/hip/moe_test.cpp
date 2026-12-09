@@ -1,4 +1,5 @@
 #include "yuuka_hip.h"
+#include "test_harness.h"
 
 #include <algorithm>
 #include "operator_fixture.h"
@@ -14,57 +15,6 @@
 #include <vector>
 
 namespace {
-
-#define CHECK(condition)                                                                 \
-    do {                                                                                 \
-        if (!(condition)) {                                                              \
-            std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #condition);    \
-            return 1;                                                                    \
-        }                                                                                \
-    } while (0)
-
-#define CHECK_STATUS(call)                                                               \
-    do {                                                                                 \
-        const yuuka_status st__ = (call);                                                \
-        if (st__ != YUUKA_OK) {                                                          \
-            std::fprintf(stderr, "FAIL %s:%d: %s -> %d (%s)\n", __FILE__, __LINE__,      \
-                         #call, int(st__), yuuka_last_error());                          \
-            return 1;                                                                    \
-        }                                                                                \
-    } while (0)
-
-struct context {
-    yuuka_device * device = nullptr;
-    yuuka_stream * stream = nullptr;
-    yuuka_event * event = nullptr;
-};
-
-int setup(context & ctx) {
-    if (yuuka_device_open(0, &ctx.device) != YUUKA_OK) {
-        return 77;
-    }
-    CHECK_STATUS(yuuka_stream_create(ctx.device, &ctx.stream));
-    CHECK_STATUS(yuuka_event_create(ctx.device, &ctx.event));
-    return 0;
-}
-
-void teardown(context & ctx) {
-    if (ctx.event != nullptr) yuuka_event_destroy(ctx.event);
-    if (ctx.stream != nullptr) yuuka_stream_destroy(ctx.stream);
-    if (ctx.device != nullptr) yuuka_device_close(ctx.device);
-}
-
-yuuka_buffer * upload(context & ctx, const void * data, uint64_t bytes) {
-    yuuka_buffer * buffer = nullptr;
-    if (yuuka_buffer_alloc(ctx.device, bytes, &buffer) != YUUKA_OK) {
-        return nullptr;
-    }
-    if (data != nullptr && yuuka_memcpy_h2d(buffer, data, bytes) != YUUKA_OK) {
-        yuuka_buffer_free(buffer);
-        return nullptr;
-    }
-    return buffer;
-}
 
 void topk(const std::vector<float> & logits, int used, std::vector<int> & ids,
           std::vector<float> & weights) {

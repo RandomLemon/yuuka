@@ -1,6 +1,6 @@
 # Phase 4 — native hygiene: headers, warnings, host reference, splits, CMake (S19-S21, S24-S27)
 
-Status: **S19 and S20 landed; no other step started.** Split from
+Status: **S19-S21 landed; S24-S27 not started.** Split from
 `yuuka-structure-optimization.md` (revision 4) on 2026-12-08. Q10 was resolved
 on 2026-12-09 in favor of the NaN-preserving `half_to_float` oracle. S19 landed
 on 2026-12-09; its outcome notes record two measured corrections to the plan.
@@ -174,6 +174,53 @@ stale build directories from an older configuration, not current targets).
 - **Risk:** medium — the host oracle is what the kernels are validated against.
   **Effort:** 1-2 days. **GPU:** yes.
 - **Commit subject:** `tests: single-source the native host reference helpers`
+
+**Outcome (2026-12-09):** landed as `tests: single-source the native host
+reference helpers`. Two headers now hold the shared code:
+
+- `tests/hip/host_ref.h` (namespace `yuuka_ref`): `half_to_float`,
+  `float_to_half`, `put_half`, `put_bf16`, `unpack_bf16`, `get_scale_min_k4`,
+  `block_bytes`, `block_values`, `row_bytes`, `dequant_ref_value`,
+  `quantize_q8_1_host`, `fill_packed_kquant`, the seven per-dtype dot
+  references, `from_hex` and `worst_diff`. The dtype layout helpers are a strict
+  superset of the per-test subsets (the F16 MoE, K-quant, IQ and benchmark
+  shapes all keep their existing values).
+- `tests/hip/test_harness.h` (global scope, like the copies it replaces):
+  `CHECK`, `CHECK_STATUS`, `context`, `setup`, `teardown`, `upload`, plus the
+  `add_op` and `dequant_f16_matrix` helpers that were duplicated between the
+  two IQ MoE tests. The raw-ABI failure helper is named `check_status` so it
+  cannot collide with the throwing `yuuka_test::check` that
+  `operator_fixture.h` provides; the 125+ call sites in the plan tests were
+  renamed mechanically.
+- `bench/hip/bench_common.h`: `bf16_tile_offset`, `load_bf16_operand`, the
+  `BF16Operand`/`BF16Accum`/`BF16Words` types, `pack_bf16x8`,
+  `cast_f32_to_bf16_vec4_proto`, `launch_cast_f32_to_bf16_proto`,
+  `resolve_shard_path` and `pread_tensor`, shared by the two BF16 prototype
+  gates.
+
+Measured corrections to the plan:
+
+1. **`float_to_half` had three variants, not two.** Besides the 22-line and
+   26-line forms (both of which round ties away from zero), the F16 MoE tile
+   invariance test carried a round-half-even, NaN-preserving conversion. Unifying
+   on the 22/26-line form broke that test immediately: it compares the kernel's
+   `__float2half` output against the host conversion of the FP32 rows, and the
+   device rounds ties to even. The shared header now uses the IEEE round-half-even
+   form; the other nine tests still pass because their inputs do not hit a tie,
+   and their assertions were not touched.
+2. **The NaN decision (Q10) is pinned by a new host-only test**,
+   `tests/hip/host_ref_test.cpp` (`hip_host_ref` in CTest). It also round-trips
+   all 65,536 FP16 patterns, checks the BF16 round trip, and checks that the
+   layout helpers agree.
+3. Seven test files still include neither header because they never carried a
+   host reference (`abi_smoke`, `argmax_test`, `hc_test`, `plan_validation_test`,
+   `ple_test`, `qsa_test`, `qsa_sparse_f16_test.hip`); `hc_test` and `qsa_test`
+   keep purpose-built normal-range/truncating FP16 helpers that are not the
+   shared oracle. The three bench `.hip` probes keep their exit-on-error
+   `check(hipError_t, const char *)`, which is a device-runtime helper, not a
+   plan-status one.
+4. `tests/hip` and `bench/hip` were added to the include path for the test and
+   benchmark targets.
 
 ### S24 — Split `prefill_test.cpp` and drive rejection coverage from the table
 

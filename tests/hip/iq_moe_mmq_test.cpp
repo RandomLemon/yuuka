@@ -24,6 +24,8 @@
 // tests/hip/iq_moe_test.cpp and tests/hip/moe_test.cpp.
 
 #include "yuuka_hip.h"
+#include "test_harness.h"
+#include "host_ref.h"
 
 #include "iq_fixture.h"
 
@@ -37,86 +39,7 @@
 
 namespace {
 
-#define CHECK(condition)                                                                 \
-    do {                                                                                 \
-        if (!(condition)) {                                                              \
-            std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #condition);    \
-            return 1;                                                                    \
-        }                                                                                \
-    } while (0)
-
-#define CHECK_STATUS(call)                                                               \
-    do {                                                                                 \
-        const yuuka_status st__ = (call);                                                \
-        if (st__ != YUUKA_OK) {                                                          \
-            std::fprintf(stderr, "FAIL %s:%d: %s -> %d (%s)\n", __FILE__, __LINE__,      \
-                         #call, int(st__), yuuka_last_error());                          \
-            return 1;                                                                    \
-        }                                                                                \
-    } while (0)
-
-struct context {
-    yuuka_device * device = nullptr;
-    yuuka_stream * stream = nullptr;
-    yuuka_event * event = nullptr;
-};
-
-int setup(context & ctx) {
-    if (yuuka_device_open(0, &ctx.device) != YUUKA_OK) {
-        return 77;
-    }
-    CHECK_STATUS(yuuka_stream_create(ctx.device, &ctx.stream));
-    CHECK_STATUS(yuuka_event_create(ctx.device, &ctx.event));
-    return 0;
-}
-
-void teardown(context & ctx) {
-    if (ctx.event != nullptr) yuuka_event_destroy(ctx.event);
-    if (ctx.stream != nullptr) yuuka_stream_destroy(ctx.stream);
-    if (ctx.device != nullptr) yuuka_device_close(ctx.device);
-}
-
-yuuka_buffer * upload(context & ctx, const void * data, uint64_t bytes) {
-    yuuka_buffer * buffer = nullptr;
-    if (yuuka_buffer_alloc(ctx.device, bytes, &buffer) != YUUKA_OK) {
-        return nullptr;
-    }
-    if (data != nullptr && yuuka_memcpy_h2d(buffer, data, bytes) != YUUKA_OK) {
-        yuuka_buffer_free(buffer);
-        return nullptr;
-    }
-    return buffer;
-}
-
-float half_to_float(uint16_t h) {
-    const bool negative = (h & 0x8000u) != 0;
-    const int exponent = (h >> 10) & 0x1F;
-    const int mantissa = h & 0x3FF;
-    if (exponent == 0x1F) {
-        return negative ? -INFINITY : INFINITY;
-    }
-    const double value = exponent == 0 ? std::ldexp(double(mantissa), -24)
-                                      : std::ldexp(double(mantissa | 0x400), exponent - 25);
-    return float(negative ? -value : value);
-}
-
-std::vector<uint8_t> from_hex(const char * text) {
-    auto nibble = [](char c) -> uint8_t {
-        if (c >= '0' && c <= '9') return uint8_t(c - '0');
-        return uint8_t((c | 0x20) - 'a' + 10);
-    };
-    std::vector<uint8_t> out;
-    for (const char * p = text; p[0] != '\0' && p[1] != '\0'; p += 2) {
-        out.push_back(uint8_t((nibble(p[0]) << 4) | nibble(p[1])));
-    }
-    return out;
-}
-
-uint64_t block_bytes(uint32_t dtype) {
-    return dtype == YUUKA_DTYPE_IQ2_XXS ? 66u
-         : dtype == YUUKA_DTYPE_IQ2_S   ? 82u
-                                        : 110u;
-}
+using namespace yuuka_ref;
 
 // ref_block returns the first block of each codebook from
 // Qwen3.6-35B-A3B-UD-IQ2_XXS.gguf, the same fixtures tests/hip/iq_moe_test.cpp
@@ -186,63 +109,10 @@ void fill_matrix_wide(std::vector<uint8_t> & packed, uint32_t dtype,
 
 // dequant runs yuuka_dequant_f16 over one packed matrix and returns the decoded
 // values as FP32. An empty result means the call failed.
-std::vector<float> dequant(context & ctx, const std::vector<uint8_t> & packed,
-                           uint64_t n_in, uint64_t n_out, uint32_t dtype) {
-    const uint64_t elements = n_in * n_out;
-    std::vector<float> out;
-    yuuka_buffer * src = upload(ctx, packed.data(), packed.size());
-    yuuka_buffer * dst = upload(ctx, nullptr, elements * 2);
-    if (src == nullptr || dst == nullptr) {
-        if (src != nullptr) yuuka_buffer_free(src);
-        if (dst != nullptr) yuuka_buffer_free(dst);
-        return out;
-    }
-    yuuka_status status =
-        yuuka_dequant_f16(ctx.stream, dst, src, n_in, n_out, dtype, ctx.event);
-    if (status == YUUKA_OK) {
-        status = yuuka_event_wait(ctx.event);
-    }
-    if (status == YUUKA_OK) {
-        std::vector<uint16_t> halves(elements);
-        status = yuuka_memcpy_d2h(halves.data(), dst, elements * 2);
-        if (status == YUUKA_OK) {
-            out.resize(elements);
-            for (uint64_t i = 0; i < elements; ++i) {
-                out[i] = half_to_float(halves[i]);
-            }
-        }
-    }
-    if (status != YUUKA_OK) {
-        std::fprintf(stderr, "dequant dtype %u failed: %s\n", dtype, yuuka_last_error());
-        out.clear();
-    }
-    yuuka_buffer_free(src);
-    yuuka_buffer_free(dst);
-    return out;
-}
-
 // quantize_q8_1_host reproduces the device Q8_1 quantizer for a matrix of whole
 // 32-value blocks: the scale is amax/127 and each value becomes digit * scale.
 // That is the value both routes see; the IQ codebooks do not use the block sum
 // that the K-quant minimum term reads.
-std::vector<float> quantize_q8_1_host(const std::vector<float> & x) {
-    std::vector<float> out(x.size());
-    for (size_t base = 0; base + 32 <= x.size(); base += 32) {
-        float amax = 0.0f;
-        for (int i = 0; i < 32; ++i) {
-            amax = std::fmax(amax, std::fabs(x[base + i]));
-        }
-        const float scale = amax / 127.0f;
-        const float inv = amax > 0.0f ? 127.0f / amax : 0.0f;
-        for (int i = 0; i < 32; ++i) {
-            const float digit =
-                std::fmax(-127.0f, std::fmin(127.0f, std::rint(x[base + i] * inv)));
-            out[base + i] = digit * scale;
-        }
-    }
-    return out;
-}
-
 struct buffers {
     yuuka_buffer * norm = nullptr;
     yuuka_buffer * norm_q8 = nullptr;
@@ -311,12 +181,6 @@ bool alloc_buffers(context & ctx, buffers & b, int rows, int used,
 // Q8_1 dp4a route the former replaces. Both consume the same Q8_1 activation
 // tile and the same routing arrays.
 enum route { kRouteMMQ, kRouteQ8, kRouteFusedMMQ };
-
-yuuka_status add_op(yuuka_plan * plan, yuuka_op & op) {
-    const yuuka_status status = yuuka_plan_add(plan, &op);
-    op = yuuka_op{};
-    return status;
-}
 
 // run_route executes the routed-expert pipeline over a zero residual row and
 // returns the weighted expert output, plus the gate and up tiles when gate_up is
@@ -460,16 +324,6 @@ int run_route(context & ctx, route kind, buffers & b, int rows, int experts, int
 
 // worst_diff returns the largest absolute difference and the largest reference
 // magnitude, so a failure reports the scale the tolerance acts on.
-void worst_diff(const std::vector<float> & got, const std::vector<float> & want,
-                float & worst, float & magnitude) {
-    worst = 0.0f;
-    magnitude = 0.0f;
-    for (size_t i = 0; i < got.size(); ++i) {
-        worst = std::fmax(worst, std::fabs(got[i] - want[i]));
-        magnitude = std::fmax(magnitude, std::fabs(want[i]));
-    }
-}
-
 struct fused_format {
     uint32_t dtype;
     int elements;
@@ -585,7 +439,7 @@ int check_fused_case(context & ctx, fused_format format, int tile_j,
                 sample_weights.insert(sample_weights.end(), first, first + stride);
             }
         }
-        const auto weights = dequant(ctx, sample_weights, width,
+        const auto weights = dequant_f16_matrix(ctx, sample_weights, width,
                                      int(sample_weights.size() / stride), format.dtype);
         CHECK(!weights.empty());
         size_t row_offset = 0;
@@ -647,11 +501,11 @@ int check_case(context & ctx, uint32_t dtype, int tile_j) {
     fill_matrix(packed[1], dtype, fixture, experts * ffn);
     fill_matrix(packed[2], dtype, fixture, experts * hidden);
 
-    const std::vector<float> gate_host = dequant(ctx, packed[0], hidden, experts * ffn,
+    const std::vector<float> gate_host = dequant_f16_matrix(ctx, packed[0], hidden, experts * ffn,
                                                 dtype);
-    const std::vector<float> up_host = dequant(ctx, packed[1], hidden, experts * ffn,
+    const std::vector<float> up_host = dequant_f16_matrix(ctx, packed[1], hidden, experts * ffn,
                                               dtype);
-    const std::vector<float> down_host = dequant(ctx, packed[2], ffn, experts * hidden,
+    const std::vector<float> down_host = dequant_f16_matrix(ctx, packed[2], ffn, experts * hidden,
                                                 dtype);
     CHECK(!gate_host.empty() && !up_host.empty() && !down_host.empty());
 
@@ -825,11 +679,11 @@ int check_direct_case(context & ctx, uint32_t down_dtype) {
                      ffn, 37);
 
     const std::vector<float> gate_host =
-        dequant(ctx, packed[0], hidden, experts * ffn, gate_dtype);
+        dequant_f16_matrix(ctx, packed[0], hidden, experts * ffn, gate_dtype);
     const std::vector<float> up_host =
-        dequant(ctx, packed[1], hidden, experts * ffn, gate_dtype);
+        dequant_f16_matrix(ctx, packed[1], hidden, experts * ffn, gate_dtype);
     const std::vector<float> down_host =
-        dequant(ctx, packed[2], ffn, experts * hidden, down_dtype);
+        dequant_f16_matrix(ctx, packed[2], ffn, experts * hidden, down_dtype);
     CHECK(!gate_host.empty() && !up_host.empty() && !down_host.empty());
 
     std::mt19937 rng(9001u + uint32_t(down_dtype));
@@ -1176,8 +1030,8 @@ int check_iq2s_direct_split_and_descriptors(context & ctx) {
                 sample_up.insert(sample_up.end(), ufirst, ufirst + 82);
             }
         }
-        const auto deq_g = dequant(ctx, sample_gate, hidden, int(sample_gate.size() / 82), YUUKA_DTYPE_IQ2_S);
-        const auto deq_u = dequant(ctx, sample_up, hidden, int(sample_up.size() / 82), YUUKA_DTYPE_IQ2_S);
+        const auto deq_g = dequant_f16_matrix(ctx, sample_gate, hidden, int(sample_gate.size() / 82), YUUKA_DTYPE_IQ2_S);
+        const auto deq_u = dequant_f16_matrix(ctx, sample_up, hidden, int(sample_up.size() / 82), YUUKA_DTYPE_IQ2_S);
         CHECK(!deq_g.empty() && !deq_u.empty());
         float max_iq2s_err = 0.0f;
         size_t wrow = 0;

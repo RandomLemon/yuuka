@@ -14,6 +14,8 @@
 // --diverse-skew synthesizes the active-expert histogram of the diverse corpus.
 
 #include "yuuka_hip.h"
+#include "test_harness.h"
+#include "host_ref.h"
 
 #include <algorithm>
 #include <chrono>
@@ -32,48 +34,7 @@
 
 namespace {
 
-#define CHECK_STATUS(call)                                                               \
-    do {                                                                                 \
-        const yuuka_status st__ = (call);                                                \
-        if (st__ != YUUKA_OK) {                                                          \
-            std::fprintf(stderr, "%s -> %d (%s)\n", #call, int(st__),                    \
-                         yuuka_last_error());                                            \
-            return 1;                                                                    \
-        }                                                                                \
-    } while (0)
-
-void put_half(uint8_t * dst, float value) {
-    const float clamped = value;
-    uint32_t bits;
-    std::memcpy(&bits, &clamped, 4);
-    const uint32_t sign = (bits >> 16) & 0x8000;
-    int32_t exp = int32_t((bits >> 23) & 0xff) - 127;
-    const uint32_t mant = bits & 0x7fffff;
-    uint16_t half = 0;
-    if (exp > 15) {
-        half = uint16_t(sign | 0x7c00);
-    } else if (exp < -24) {
-        half = uint16_t(sign);
-    } else if (exp < -14) {
-        const uint32_t shift = uint32_t(-exp - 14);
-        const uint32_t full = mant | 0x800000;
-        half = uint16_t(sign | ((full + (1u << (shift + 12))) >> (shift + 13)));
-    } else {
-        uint32_t rounded = mant + 0x1000;
-        int32_t e = exp;
-        if (rounded & 0x800000) {
-            rounded = 0;
-            e++;
-            if (e > 15) {
-                half = uint16_t(sign | 0x7c00);
-                *reinterpret_cast<uint16_t *>(dst) = half;
-                return;
-            }
-        }
-        half = uint16_t(sign | ((e + 15) << 10) | (rounded >> 13));
-    }
-    *reinterpret_cast<uint16_t *>(dst) = half;
-}
+using namespace yuuka_ref;
 
 struct PackedFormat {
     std::string_view name;
