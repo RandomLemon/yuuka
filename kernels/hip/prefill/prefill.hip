@@ -92,32 +92,6 @@ __global__ void rope_batch_f32_kernel(float * data, int stride, int rot_dim,
     head_ptr[i + half] = x0 * s + x1 * c;
 }
 
-__global__ void kv_write_batch_f32_kernel(float * k_cache, float * v_cache,
-                                          const float * k, const float * v,
-                                          int rows, int kv_dim, int position) {
-    const int64_t total = static_cast<int64_t>(rows) * kv_dim;
-    for (int64_t idx = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-         idx < total; idx += static_cast<int64_t>(gridDim.x) * blockDim.x) {
-        const int row = static_cast<int>(idx / kv_dim);
-        const int col = static_cast<int>(idx % kv_dim);
-        const int64_t dst = static_cast<int64_t>(position + row) * kv_dim + col;
-        k_cache[dst] = k[idx];
-        v_cache[dst] = v[idx];
-    }
-}
-
-__global__ void embedding_batch_f32_kernel(float * out, const uint8_t * weights,
-                                           const int32_t * tokens, int rows,
-                                           uint64_t row_bytes, int64_t cols,
-                                           uint32_t dtype) {
-    (void)rows;
-    const int row = blockIdx.x;
-    const int32_t token = tokens[row];
-    const uint8_t * src = weights + static_cast<uint64_t>(token) * row_bytes;
-    float * dst = out + static_cast<int64_t>(row) * cols;
-    yuuka_embedding::copy_row_dispatch(dst, src, cols, dtype);
-}
-
 constexpr int kQPerBlock = 16;
 constexpr int kKeysPerBlock = 16;
 constexpr int kMaxHeadVec = 8;
@@ -660,113 +634,10 @@ __global__ void gdn_norm_gate_rows_f32_kernel(float * out, const float * z,
     }
 }
 
-__global__ void cast_f32_to_f16_kernel(__half * dst, const float * src, int64_t n) {
-    for (int64_t i = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-         i < n; i += static_cast<int64_t>(gridDim.x) * blockDim.x) {
-        dst[i] = __float2half(src[i]);
-    }
-}
-
-// cast_f32_to_f16_vec_kernel converts eight values per thread with 16-byte
-// loads and stores. The cached activation cast of the wide dense route moves
-// rows*n_in elements per projection group, so the wide form is the measured
-// path; the scalar kernel stays for unaligned offsets and tails.
-__global__ void cast_f32_to_f16_vec_kernel(__half2 * dst, const float4 * src,
-                                           int64_t groups) {
-    for (int64_t i = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-         i < groups; i += static_cast<int64_t>(gridDim.x) * blockDim.x) {
-        const float4 lo = src[2 * i];
-        const float4 hi = src[2 * i + 1];
-        uint4 packed;
-        packed.x = __builtin_bit_cast(uint32_t, __floats2half2_rn(lo.x, lo.y));
-        packed.y = __builtin_bit_cast(uint32_t, __floats2half2_rn(lo.z, lo.w));
-        packed.z = __builtin_bit_cast(uint32_t, __floats2half2_rn(hi.x, hi.y));
-        packed.w = __builtin_bit_cast(uint32_t, __floats2half2_rn(hi.z, hi.w));
-        reinterpret_cast<uint4 *>(dst)[i] = packed;
-    }
-}
-
-__global__ void cast_f16_to_f32_kernel(float * dst, const __half * src, int64_t n) {
-    for (int64_t i = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-         i < n; i += static_cast<int64_t>(gridDim.x) * blockDim.x) {
-        dst[i] = __half2float(src[i]);
-    }
-}
-
-template <bool Vectorized>
-__global__ void cast_f32_to_bf16_kernel(uint16_t * dst, const float * src, uint64_t count) {
-    for (uint64_t i = uint64_t(blockIdx.x) * blockDim.x + threadIdx.x;
-         i < count; i += uint64_t(gridDim.x) * blockDim.x) {
-        if constexpr (Vectorized) {
-            const float4 v = reinterpret_cast<const float4 *>(src)[i];
-            reinterpret_cast<uint2 *>(dst)[i] = pack_bf16x4(v);
-        } else {
-            dst[i] = bf16_rne(src[i]);
-        }
-    }
-}
-
-__global__ void cast_bf16_to_f32_kernel(float * dst, const uint16_t * src, uint64_t n) {
-    for (uint64_t i = uint64_t(blockIdx.x) * blockDim.x + threadIdx.x;
-         i < n; i += uint64_t(gridDim.x) * blockDim.x) {
-        dst[i] = __uint_as_float(uint32_t(src[i]) << 16);
-    }
-}
 __device__ __forceinline__ int64_t paged_kv_row(const int32_t * block_table,
                                                 int block_size, int pos) {
     const int block = block_table[pos / block_size];
     return static_cast<int64_t>(block) * block_size + (pos % block_size);
-}
-
-__global__ void kv_write_paged_kv_kernel(void * k_pool, void * v_pool,
-                                         const float * k, const float * v,
-                                         int rows, int kv_dim,
-                                         const int32_t * block_table,
-                                         int block_size, int position,
-                                         uint32_t dtype) {
-    const int row = blockIdx.x;
-    if (row >= rows) {
-        return;
-    }
-    const int64_t dst_row = paged_kv_row(block_table, block_size, position + row);
-    const float * k_src = k + static_cast<int64_t>(row) * kv_dim;
-    const float * v_src = v + static_cast<int64_t>(row) * kv_dim;
-    if (dtype == YUUKA_DTYPE_Q8_0) {
-        kv_quantize_q8_row(k_pool, dst_row, k_src, kv_dim, threadIdx.x);
-        __syncthreads();
-        kv_quantize_q8_row(v_pool, dst_row, v_src, kv_dim, threadIdx.x);
-        return;
-    }
-    for (int col = threadIdx.x; col < kv_dim; col += blockDim.x) {
-        kv_store(k_pool, dtype, dst_row, col, kv_dim, k_src[col]);
-        kv_store(v_pool, dtype, dst_row, col, kv_dim, v_src[col]);
-    }
-}
-
-__global__ void kv_write_paged_dynamic_kv_kernel(void * k_pool, void * v_pool,
-                                                 const float * k, const float * v,
-                                                 int rows, int kv_dim,
-                                                 const int32_t * block_table,
-                                                 const int32_t * dynamic,
-                                                 int block_size, uint32_t dtype) {
-    const int position = dynamic[1];
-    const int row = blockIdx.x;
-    if (row >= rows) {
-        return;
-    }
-    const int64_t dst_row = paged_kv_row(block_table, block_size, position + row);
-    const float * k_src = k + static_cast<int64_t>(row) * kv_dim;
-    const float * v_src = v + static_cast<int64_t>(row) * kv_dim;
-    if (dtype == YUUKA_DTYPE_Q8_0) {
-        kv_quantize_q8_row(k_pool, dst_row, k_src, kv_dim, threadIdx.x);
-        __syncthreads();
-        kv_quantize_q8_row(v_pool, dst_row, v_src, kv_dim, threadIdx.x);
-        return;
-    }
-    for (int col = threadIdx.x; col < kv_dim; col += blockDim.x) {
-        kv_store(k_pool, dtype, dst_row, col, kv_dim, k_src[col]);
-        kv_store(v_pool, dtype, dst_row, col, kv_dim, v_src[col]);
-    }
 }
 
 // The FP16 MMA path in attention_wmma.hip replaces the earlier per-group tiled
@@ -916,28 +787,6 @@ void launch_rope_batch_f32(float * data, int rows, int heads, int stride,
         data, stride, rot_dim, pos, base, row_stride);
 }
 
-void launch_kv_write_batch_f32(float * k_cache, float * v_cache, const float * k,
-                               const float * v, int rows, int kv_dim, int position,
-                               hipStream_t stream) {
-    if (rows <= 0 || kv_dim <= 0) {
-        return;
-    }
-    const int64_t total = static_cast<int64_t>(rows) * kv_dim;
-    const int blocks = static_cast<int>((total + kThreads - 1) / kThreads);
-    kv_write_batch_f32_kernel<<<blocks, kThreads, 0, stream>>>(
-        k_cache, v_cache, k, v, rows, kv_dim, position);
-}
-
-void launch_embedding_batch_f32(float * out, const void * weights,
-                                const int32_t * tokens, int rows, uint64_t row_bytes,
-                                int64_t cols, uint32_t dtype, hipStream_t stream) {
-    if (rows <= 0 || cols <= 0) {
-        return;
-    }
-    embedding_batch_f32_kernel<<<rows, kThreads, 0, stream>>>(
-        out, static_cast<const uint8_t *>(weights), tokens, rows, row_bytes, cols, dtype);
-}
-
 void launch_attention_prefill_f32(float * out, const float * q,
                                   const float * k_cache, const float * v_cache,
                                   int kv_heads, int heads, int head_dim, int kv_dim,
@@ -956,30 +805,6 @@ void launch_attention_prefill_f32(float * out, const float * q,
         position, capacity, scale);
 }
 
-
-void launch_kv_write_paged_f32(void * k_pool, void * v_pool, const float * k,
-                               const float * v, int rows, int kv_dim,
-                               const int32_t * block_table, int block_size,
-                               int position, uint32_t dtype, hipStream_t stream) {
-    if (rows <= 0 || kv_dim <= 0 || block_size <= 0 || position < 0) {
-        return;
-    }
-    kv_write_paged_kv_kernel<<<static_cast<unsigned>(rows), kThreads, 0, stream>>>(
-        k_pool, v_pool, k, v, rows, kv_dim, block_table, block_size, position, dtype);
-}
-
-void launch_kv_write_paged_dynamic_f32(void * k_pool, void * v_pool,
-                                       const float * k, const float * v,
-                                       int rows, int kv_dim,
-                                       const int32_t * block_table,
-                                       const int32_t * dynamic, int block_size,
-                                       uint32_t dtype, hipStream_t stream) {
-    if (rows <= 0 || kv_dim <= 0 || block_size <= 0) {
-        return;
-    }
-    kv_write_paged_dynamic_kv_kernel<<<static_cast<unsigned>(rows), kThreads, 0, stream>>>(
-        k_pool, v_pool, k, v, rows, kv_dim, block_table, dynamic, block_size, dtype);
-}
 
 hipError_t launch_attention_prefill_paged_f32(float * out, const float * q,
                                         const void * k_pool, const void * v_pool,
@@ -1118,59 +943,6 @@ void launch_recurrent_chunk_f32(float * conv_state, float * rec_state,
     gdn_chunk_f32_kernel<<<heads, static_cast<unsigned>(state_size), shared, stream>>>(
         rec_state, conv, z, alpha, beta, dt, a, norm, out, rows, groups, heads,
         state_size, conv_dim, inner, eps, q_scale, mode);
-}
-
-void launch_cast_f32_to_f16(void * dst, const float * src, uint64_t n,
-                            hipStream_t stream) {
-    if (n == 0) {
-        return;
-    }
-    const bool vectorized = n % 8 == 0 &&
-                            reinterpret_cast<uintptr_t>(dst) % 16 == 0 &&
-                            reinterpret_cast<uintptr_t>(src) % 16 == 0;
-    if (vectorized) {
-        const uint64_t groups = n / 8;
-        const int blocks = static_cast<int>((groups + kThreads - 1) / kThreads);
-        cast_f32_to_f16_vec_kernel<<<blocks, kThreads, 0, stream>>>(
-            static_cast<__half2 *>(dst), reinterpret_cast<const float4 *>(src),
-            static_cast<int64_t>(groups));
-        return;
-    }
-    const int blocks = static_cast<int>((n + kThreads - 1) / kThreads);
-    cast_f32_to_f16_kernel<<<blocks, kThreads, 0, stream>>>(
-        static_cast<__half *>(dst), src, static_cast<int64_t>(n));
-}
-
-void launch_cast_f16_to_f32(void * dst, const void * src, uint64_t n,
-                            hipStream_t stream) {
-    if (n == 0) {
-        return;
-    }
-    const int blocks = static_cast<int>((n + kThreads - 1) / kThreads);
-    cast_f16_to_f32_kernel<<<blocks, kThreads, 0, stream>>>(
-        static_cast<float *>(dst), static_cast<const __half *>(src),
-        static_cast<int64_t>(n));
-}
-
-void launch_cast_f32_to_bf16(void * dst, const float * src, uint64_t n, hipStream_t stream) {
-    if (n == 0) return;
-    const bool vectorized = n % 4 == 0 && reinterpret_cast<uintptr_t>(src) % alignof(float4) == 0 &&
-                            reinterpret_cast<uintptr_t>(dst) % alignof(uint2) == 0;
-    const uint64_t count = vectorized ? n / 4 : n;
-    const unsigned blocks = static_cast<unsigned>(std::min<uint64_t>((count - 1) / kThreads + 1, 65535));
-    auto * packed = static_cast<uint16_t *>(dst);
-    if (vectorized) {
-        cast_f32_to_bf16_kernel<true><<<blocks, kThreads, 0, stream>>>(packed, src, count);
-    } else {
-        cast_f32_to_bf16_kernel<false><<<blocks, kThreads, 0, stream>>>(packed, src, count);
-    }
-}
-
-void launch_cast_bf16_to_f32(float * dst, const void * src, uint64_t n, hipStream_t stream) {
-    if (n == 0) return;
-    const unsigned blocks = static_cast<unsigned>(std::min<uint64_t>((n - 1) / kThreads + 1, 65535));
-    cast_bf16_to_f32_kernel<<<blocks, kThreads, 0, stream>>>(
-        dst, static_cast<const uint16_t *>(src), n);
 }
 
 } // namespace yuuka

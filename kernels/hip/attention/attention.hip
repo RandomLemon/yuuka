@@ -555,6 +555,72 @@ __global__ void attention_flash_combine_kernel(
     out[head * head_dim + dim] = value;
 }
 
+
+__global__ void kv_write_batch_f32_kernel(float * k_cache, float * v_cache,
+                                          const float * k, const float * v,
+                                          int rows, int kv_dim, int position) {
+    const int64_t total = static_cast<int64_t>(rows) * kv_dim;
+    for (int64_t idx = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+         idx < total; idx += static_cast<int64_t>(gridDim.x) * blockDim.x) {
+        const int row = static_cast<int>(idx / kv_dim);
+        const int col = static_cast<int>(idx % kv_dim);
+        const int64_t dst = static_cast<int64_t>(position + row) * kv_dim + col;
+        k_cache[dst] = k[idx];
+        v_cache[dst] = v[idx];
+    }
+}
+
+__global__ void kv_write_paged_kv_kernel(void * k_pool, void * v_pool,
+                                         const float * k, const float * v,
+                                         int rows, int kv_dim,
+                                         const int32_t * block_table,
+                                         int block_size, int position,
+                                         uint32_t dtype) {
+    const int row = blockIdx.x;
+    if (row >= rows) {
+        return;
+    }
+    const int64_t dst_row = paged_kv_row(block_table, block_size, position + row);
+    const float * k_src = k + static_cast<int64_t>(row) * kv_dim;
+    const float * v_src = v + static_cast<int64_t>(row) * kv_dim;
+    if (dtype == YUUKA_DTYPE_Q8_0) {
+        kv_quantize_q8_row(k_pool, dst_row, k_src, kv_dim, threadIdx.x);
+        __syncthreads();
+        kv_quantize_q8_row(v_pool, dst_row, v_src, kv_dim, threadIdx.x);
+        return;
+    }
+    for (int col = threadIdx.x; col < kv_dim; col += blockDim.x) {
+        kv_store(k_pool, dtype, dst_row, col, kv_dim, k_src[col]);
+        kv_store(v_pool, dtype, dst_row, col, kv_dim, v_src[col]);
+    }
+}
+
+__global__ void kv_write_paged_dynamic_kv_kernel(void * k_pool, void * v_pool,
+                                                 const float * k, const float * v,
+                                                 int rows, int kv_dim,
+                                                 const int32_t * block_table,
+                                                 const int32_t * dynamic,
+                                                 int block_size, uint32_t dtype) {
+    const int position = dynamic[1];
+    const int row = blockIdx.x;
+    if (row >= rows) {
+        return;
+    }
+    const int64_t dst_row = paged_kv_row(block_table, block_size, position + row);
+    const float * k_src = k + static_cast<int64_t>(row) * kv_dim;
+    const float * v_src = v + static_cast<int64_t>(row) * kv_dim;
+    if (dtype == YUUKA_DTYPE_Q8_0) {
+        kv_quantize_q8_row(k_pool, dst_row, k_src, kv_dim, threadIdx.x);
+        __syncthreads();
+        kv_quantize_q8_row(v_pool, dst_row, v_src, kv_dim, threadIdx.x);
+        return;
+    }
+    for (int col = threadIdx.x; col < kv_dim; col += blockDim.x) {
+        kv_store(k_pool, dtype, dst_row, col, kv_dim, k_src[col]);
+        kv_store(v_pool, dtype, dst_row, col, kv_dim, v_src[col]);
+    }
+}
+
 } // namespace
 
 namespace yuuka {
@@ -750,6 +816,43 @@ void launch_attention_f32(float * out, const float * q, const float * k_cache,
     attention_f32_kernel<<<heads, kThreads, 0, stream>>>(
         out, q, k_cache, v_cache, scores, kv_heads, heads, head_dim, kv_dim,
         position, capacity, scale);
+}
+
+
+void launch_kv_write_batch_f32(float * k_cache, float * v_cache, const float * k,
+                               const float * v, int rows, int kv_dim, int position,
+                               hipStream_t stream) {
+    if (rows <= 0 || kv_dim <= 0) {
+        return;
+    }
+    const int64_t total = static_cast<int64_t>(rows) * kv_dim;
+    const int blocks = static_cast<int>((total + kThreads - 1) / kThreads);
+    kv_write_batch_f32_kernel<<<blocks, kThreads, 0, stream>>>(
+        k_cache, v_cache, k, v, rows, kv_dim, position);
+}
+
+void launch_kv_write_paged_f32(void * k_pool, void * v_pool, const float * k,
+                               const float * v, int rows, int kv_dim,
+                               const int32_t * block_table, int block_size,
+                               int position, uint32_t dtype, hipStream_t stream) {
+    if (rows <= 0 || kv_dim <= 0 || block_size <= 0 || position < 0) {
+        return;
+    }
+    kv_write_paged_kv_kernel<<<static_cast<unsigned>(rows), kThreads, 0, stream>>>(
+        k_pool, v_pool, k, v, rows, kv_dim, block_table, block_size, position, dtype);
+}
+
+void launch_kv_write_paged_dynamic_f32(void * k_pool, void * v_pool,
+                                       const float * k, const float * v,
+                                       int rows, int kv_dim,
+                                       const int32_t * block_table,
+                                       const int32_t * dynamic, int block_size,
+                                       uint32_t dtype, hipStream_t stream) {
+    if (rows <= 0 || kv_dim <= 0 || block_size <= 0) {
+        return;
+    }
+    kv_write_paged_dynamic_kv_kernel<<<static_cast<unsigned>(rows), kThreads, 0, stream>>>(
+        k_pool, v_pool, k, v, rows, kv_dim, block_table, dynamic, block_size, dtype);
 }
 
 } // namespace yuuka

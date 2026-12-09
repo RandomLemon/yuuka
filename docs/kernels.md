@@ -142,13 +142,13 @@ deliberately not split per directory.
 | `gemm/lm_head.hip` | LM head | Streaming row-block head over every weight dtype |
 | `gemm/lm_head_ws.hip` | LM head | The 512-row wide-streaming form |
 | `gemm/dequant.hip` | dequantize | `yuuka_dequant_f16` device decode for K-quants and IQ codebooks |
-| `embedding/embedding.hip` | embedding | Token-row gather, single-row and dynamic |
+| `embedding/embedding.hip` | embedding | Token-row gather, single-row, dynamic and batched |
 | `embedding/embedding_row.cuh` | embedding | Shared packed-row expansion |
-| `attention/attention.hip` | decode attention | Per-head and paged decode attention, flash forms |
+| `attention/attention.hip` | decode attention | Dense and paged KV row writers, per-head and paged decode attention, flash forms |
 | `attention/qsa.hip` | sparse QSA | Indexer write, block select, sparse/scalar/packed attention, `gfx1151` compile-time guards |
 | `prefill/attention_wmma.hip` | prefill attention | Dense and 8:1 sparse MMA tiles, split-key passes |
 | `prefill/attention_blas.hip` | prefill attention | Long-prefix rocBLAS attention |
-| `prefill/prefill.hip` | prefill support | Batch cast/norm/RoPE/embedding/KV writers and the chunked recurrence entry points |
+| `prefill/prefill.hip` | prefill support | Batch norm/RoPE, dense attention prefill, and the chunked recurrence entry points |
 | `prefill/gdn_chunk.hip` | recurrent prefill | The chunked gated delta-net recurrence |
 | `ssm/deltanet.hip` | recurrent decode | Fused convolution+L2 norm and the per-token state update |
 | `ssm/ssm.hip` | SSM | `CONV1D` and `GDN` operators |
@@ -157,18 +157,24 @@ deliberately not split per directory.
 | `ops/elementwise.hip` | elementwise | `ADD` and row `ARGMAX` |
 | `ops/hc.hip` | hyper-connections | Replicate, norm, norm-quant, scale-SILU, read-mix, write-combine/norm, up-read-mix |
 | `ops/ple.hip` | PLE | Dequant, gate-mul, and convolution-add |
-| `moe/moe.hip` | MoE | Route, grouped/selected experts, reduce-add, shared add |
+| `moe/moe.hip` | MoE | Route, grouped/selected experts, reduce-add, shared add, and the fused reduce + hyper-connection combine |
 | `moe/moe_mmq.hip` | MoE | Grouped int8 WMMA experts and the fused gate/up+Q8_1 tile |
 | `moe/moe_f16.hip` | MoE | Register-resident F16 experts and their reference route |
 
-Known misplacements, to be corrected by pure file moves (no identifier change):
-the HC kernels that live in `gemm/wmma_gemm.hip` (`launch_hc_up_read_mix_q8`)
-and `gemm/gemm_bf16_wmma.hip` (`launch_hc_down_bf16_packed`,
-`launch_hc_read_mix`, `launch_hc_up_read_mix`); the MoE reduce/combine fusion in
-`ops/hc.hip` (`launch_moe_reduce_hc_combine_q8`); and
-the batch casts, embedding, and KV writers in `prefill/prefill.hip`, which belong
-with their operator families. Until those moves land, the file that defines a
-launcher is the authoritative owner, not the directory name.
+Remaining ownership exceptions:
+
+- The hyper-connection up-read-mix launchers stay in the GEMM family
+  (`launch_hc_up_read_mix_q8` in `gemm/wmma_gemm.hip`; `launch_hc_up_read_mix`
+  and `launch_hc_down_bf16_packed` in `gemm/gemm_bf16_wmma.hip`). Their kernels
+  are built directly on those files' WMMA/BF16 tile templates and packed-weight
+  loader, so a move would first have to extract that tile machinery into a
+  shared header. They are recorded as staying with the GEMM family, not as a
+  pending move.
+- The GDN chunk kernels in `prefill/prefill.hip` are not consolidated with
+  `prefill/gdn_chunk.hip`: the recurrent-chunk entry also owns the SSM
+  convolution, the state update, and the gated norm pass, and splitting those
+  from the recurrence would need a new internal interface. Until then, the file
+  that defines a launcher is the authoritative owner, not the directory name.
 
 ### 4.2 Launcher return types
 

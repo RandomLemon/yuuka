@@ -70,6 +70,12 @@ __host__ __device__ constexpr int64_t hc_packed_input_index(int64_t row, int64_t
     return (row / 16 * (width / 8) + k / 8) * 16 + row % 16;
 }
 
+// aligned16 reports whether a pointer is aligned for a 16-byte vector load or
+// store. Host launchers and device kernels use the same test.
+__host__ __device__ __forceinline__ bool aligned16(const void * ptr) {
+    return reinterpret_cast<uintptr_t>(ptr) % alignof(float4) == 0;
+}
+
 template <int kThreads>
 __device__ __forceinline__ float block_reduce_sum(float value, float * scratch) {
     scratch[threadIdx.x] = value;

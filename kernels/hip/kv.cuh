@@ -17,6 +17,15 @@ __device__ __host__ __forceinline__ int64_t kv_row_bytes(uint32_t dtype, int64_t
     }
 }
 
+// paged_kv_row maps a logical position through the block table to the physical
+// row of the paged pool. The dense writers and the paged attention kernels share
+// this mapping so a table entry means the same row everywhere.
+__device__ __forceinline__ int64_t paged_kv_row(const int32_t * block_table,
+                                                int block_size, int pos) {
+    const int block = block_table[pos / block_size];
+    return static_cast<int64_t>(block) * block_size + (pos % block_size);
+}
+
 // kv_load reads one element from a packed KV pool row.
 __device__ __forceinline__ float kv_load(const void * pool, uint32_t dtype,
                                          int64_t row, int64_t col,
