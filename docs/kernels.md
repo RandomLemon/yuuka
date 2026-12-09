@@ -116,6 +116,60 @@ include the format so blocks are never reused across formats.
 BF16 rocBLAS prefill caches its handle on the submitting stream. A BF16 BLAS
 operation has stream-owned workspace and is excluded from graph capture.
 
+### 4.1 Kernel file ownership
+
+`kernels/hip/` is split by owning operator family. The split is an ownership
+convention for readers and reviewers, **not** a build or dependency boundary:
+every translation unit includes the shared headers, and `yuuka_kernels.h` is the
+single cross-family launcher interface that `bridge.cpp` calls. That header is
+deliberately not split per directory.
+
+| File | Owner | What it owns |
+| --- | --- | --- |
+| `common.cuh` | shared | FP16/BF16 loads, BF16 round-to-nearest, warp reduce, the SSM four-tap convolution value |
+| `quant.cuh` | shared | Packed-block decoders, host/device scale rules, int8 packing |
+| `iq_decode.cuh` | shared | IQ2/IQ3/IQ4 codebooks and the per-codebook span/dot decoders |
+| `kv.cuh` | shared | KV row byte layout and format helpers |
+| `gemv/gemv_quant.hip` | quantized matvec | Per-dtype decode GEMV and the batched form |
+| `gemv/gemv_row.hip` | quantized matvec | Row-oriented forms, pairs, and the int8 row entry points |
+| `gemv/gemv_i8.hip` | int8 matvec | `dp4a` decode forms and the fused quantize-inside-block variant |
+| `gemm/gemm.hip` | dense GEMM | F32/F16/BF16 rocBLAS GEMM |
+| `gemm/gemm_blas.hip` | BLAS GEMM | F16/BF16 BLAS GEMM and the F32↔F16/BF16 casts |
+| `gemm/wmma_gemm.hip` | FP16 WMMA prefill | Wide and clustered tiles, SwiGLU epilogue, SSM-convolution fusion, Q8_0 pair |
+| `gemm/gemm_bf16_wmma.hip` | BF16 WMMA prefill | Direct BF16 WMMA and the packed-input form |
+| `gemm/mmq_gemm.hip` | int8 MMQ | Generic and direct tiles, the Q8_1 quantizer, the SwiGLU+Q8_1 fusion |
+| `gemm/mmq_tile.cuh` | int8 MMQ | Fragment layout and the `stage_weights_with` hook |
+| `gemm/lm_head.hip` | LM head | Streaming row-block head over every weight dtype |
+| `gemm/lm_head_ws.hip` | LM head | The 512-row wide-streaming form |
+| `gemm/dequant.hip` | dequantize | `yuuka_dequant_f16` device decode for K-quants and IQ codebooks |
+| `embedding/embedding.hip` | embedding | Token-row gather, single-row and dynamic |
+| `embedding/embedding_row.cuh` | embedding | Shared packed-row expansion |
+| `attention/attention.hip` | decode attention | Per-head and paged decode attention, flash forms |
+| `attention/qsa.hip` | sparse QSA | Indexer write, block select, sparse/scalar/packed attention, `gfx1151` compile-time guards |
+| `prefill/attention_wmma.hip` | prefill attention | Dense and 8:1 sparse MMA tiles, split-key passes |
+| `prefill/attention_blas.hip` | prefill attention | Long-prefix rocBLAS attention |
+| `prefill/prefill.hip` | prefill support | Batch cast/norm/RoPE/embedding/KV writers and the chunked recurrence entry points |
+| `prefill/gdn_chunk.hip` | recurrent prefill | The chunked gated delta-net recurrence |
+| `ssm/deltanet.hip` | recurrent decode | Fused convolution+L2 norm and the per-token state update |
+| `ssm/ssm.hip` | SSM | `CONV1D` and `GDN` operators |
+| `ops/norm.hip` | norm | RMSNorm, head RMSNorm, L2 norm, gated RMSNorm, copy, scale, SiLU·mul |
+| `ops/rope.hip` | RoPE | Single-row and dynamic-position forms |
+| `ops/elementwise.hip` | elementwise | `ADD` and row `ARGMAX` |
+| `ops/hc.hip` | hyper-connections | Replicate, norm, norm-quant, scale-SILU, read-mix, write-combine/norm, up-read-mix |
+| `ops/ple.hip` | PLE | Dequant, gate-mul, and convolution-add |
+| `moe/moe.hip` | MoE | Route, grouped/selected experts, reduce-add, shared add |
+| `moe/moe_mmq.hip` | MoE | Grouped int8 WMMA experts and the fused gate/up+Q8_1 tile |
+| `moe/moe_f16.hip` | MoE | Register-resident F16 experts and their reference route |
+
+Known misplacements, to be corrected by pure file moves (no identifier change):
+the HC kernels that live in `gemm/wmma_gemm.hip` (`launch_hc_up_read_mix_q8`)
+and `gemm/gemm_bf16_wmma.hip` (`launch_hc_down_bf16_packed`,
+`launch_hc_read_mix`, `launch_hc_up_read_mix`, `launch_reduce`); the MoE
+reduce/combine fusion in `ops/hc.hip` (`launch_moe_reduce_hc_combine_q8`); and
+the batch casts, embedding, and KV writers in `prefill/prefill.hip`, which belong
+with their operator families. Until those moves land, the file that defines a
+launcher is the authoritative owner, not the directory name.
+
 ## 5. Selection rules
 
 ### 5.1 Decode matvec
