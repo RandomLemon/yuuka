@@ -1,6 +1,8 @@
 // Dense prefill GEMM family: rocBLAS, WMMA, MMQ, and the SwiGLU epilogue.
 #include "bridge_internal.h"
 
+#include "mmq_policy.h"
+
 #include "yuuka_kernels.h"
 
 // check_mmq_weights admits the int8 MMQ weight dtypes. Q8_0 has no generic tile:
@@ -362,9 +364,14 @@ yuuka_status launch_gemm_dispatch(yuuka_op const & op, yuuka_stream * owner) {
         return YUUKA_OK;
     }
     if (path == YUUKA_GEMM_PATH_MMQ) {
+        const bool direct = yuuka::mmq_measured_direct_shape(
+            dtype, static_cast<int64_t>(n_in), static_cast<int64_t>(n_out),
+            static_cast<int64_t>(batch));
+        const int tile_j = yuuka::mmq_direct_q8_tile_j(
+            static_cast<int64_t>(n_in), static_cast<int64_t>(n_out));
         yuuka::launch_gemm_mmq_f32out(out, op_ptr<const void>(op, 1),
                                       op_ptr<const void>(op, 3), w, n_in, n_out,
-                                      batch, dtype, stream);
+                                      batch, dtype, direct, tile_j, stream);
         return YUUKA_OK;
     }
     if (path == YUUKA_GEMM_PATH_WMMA ||

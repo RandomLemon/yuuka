@@ -124,6 +124,18 @@ ownership table instead of moved:
   unchanged. **Effort:** 2 days. **GPU:** yes.
 - **Commit subject:** `kernels: move the measured shape policy out of the device sources`
 
+**Status (2026-12-09):** Q11 was resolved in favor of the host-side C++
+translation unit. The measured direct-MMQ table and the Q8_0 token-tile rule
+moved to `backend/hip/bridge/mmq_policy.cpp`/`.h`; the kernel TU receives
+`direct` and `tile_j` from the bridge and keeps only the generic tile
+selection. `launch_hc_norm_packed_input` now takes `hidden`/`streams`/`rows`
+and returns `hipErrorNotSupported` for any other shape. The served-shape set
+was verified unchanged by compiling the pre-move function bodies from `HEAD`
+and the new policy TU into one grid program (10 dtypes × 13×13 widths × 11 row
+counts = 18,590 cells, byte-identical output); `ctest -j4` passed 29/29 and the
+HIP Go tier passed with `-count=1`. The `packed_q6k_shape` predicate named in
+the original evidence no longer exists in the tree.
+
 ## 5. Phase verification
 
 ```bash

@@ -247,7 +247,12 @@ launcher may then upgrade a generic decision to a device-specific tile.
 The native launcher may select a wider device-specific tile for aligned K-quant
 shapes on gfx1151, including a Direct FP16 form for short chunks and a Direct
 MMQ form for measured cells. Every other cell keeps the generic tile. The
-measured cell set is recorded in the model reports.
+measured cell set is recorded in the model reports and encoded in
+`backend/hip/bridge/mmq_policy.cpp`, a host dispatch translation unit: the
+kernel TU keeps only the generic tile selection and receives the direct flag and
+the Q8_0 token tile as launcher arguments. The table was measured on gfx1151
+(Radeon 8060S) with ROCm 10.1.0 / HIP 7.16.26385; changing it is a dispatch
+change and needs fresh measurements with that environment recorded.
 
 On gfx1151, Q4_K, Q5_K, and Q6_K use Direct MMQ for the measured attention
 and recurrent projections `2560 → 6144/10240/12288` and `6144 → 2560`

@@ -163,8 +163,8 @@ void launch_cast_bf16_to_f32(float * dst, const void * src, uint64_t n, hipStrea
  * the Q8_1 activations above, int8-decoded Q4_K/Q5_K/Q6_K/Q8_0 weights, exact
  * int32 WMMA accumulation, and FP32 scale application. n_in must be a multiple
  * of 256 for the K-quant row layouts and of 128 for Q8_0. Q8_0 has no generic
- * tile: mmq_direct_serves is its admission rule, so every other shape must stay
- * on the WMMA route. */
+ * tile; its admission rule and the measured direct-shape table live in
+ * bridge/mmq_policy.h (host dispatch), and the bridge passes direct/tile_j. */
 void launch_quantize_q8_1(void * qs, void * ds, const float * x, uint64_t n,
                           uint64_t batch, hipStream_t stream);
 void launch_silu_mul_quantize_q8_1(void * qs, void * ds, const float * gate,
@@ -172,12 +172,8 @@ void launch_silu_mul_quantize_q8_1(void * qs, void * ds, const float * gate,
                                   hipStream_t stream);
 void launch_gemm_mmq_f32out(float * out, const void * qs, const void * ds,
                             const void * w, uint64_t n_in, uint64_t n_out,
-                            uint64_t batch, uint32_t dtype, hipStream_t stream);
-
-// mmq_direct_serves reports whether the int8 MMQ route serves one weight dtype
-// and shape. Every dtype except Q8_0 has a generic tile; Q8_0 is limited to the
-// measured direct layout, so the bridge must reject the shapes this rejects.
-bool mmq_direct_serves(uint32_t dtype, uint64_t n_in, uint64_t n_out, uint64_t batch);
+                            uint64_t batch, uint32_t dtype, bool direct, int tile_j,
+                            hipStream_t stream);
 
 /* Streaming LM head for the prefill graph.
  *
@@ -305,8 +301,8 @@ void launch_hc_replicate(float * dst, const float * src, uint64_t hidden,
                           uint64_t streams, uint64_t rows, hipStream_t stream);
 hipError_t launch_hc_norm_packed_input(float * residual, const float * sub_out, const float * inject,
     const float * weight, float * dst, uint16_t * bf16, const uint16_t * inject_w,
-    float * inject_out, float * scales, float eps, hipStream_t stream,
-    bool inject_q8 = false);
+    float * inject_out, float * scales, uint64_t hidden, uint64_t streams, uint64_t rows,
+    float eps, hipStream_t stream, bool inject_q8 = false);
 hipError_t launch_hc_norm(float * dst, const float * src, const float * weight,
                           uint64_t hidden, uint64_t streams, uint64_t rows, float eps,
                           hipStream_t stream, uint16_t * bf16 = nullptr,

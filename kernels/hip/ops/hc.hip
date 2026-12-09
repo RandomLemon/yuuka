@@ -527,12 +527,18 @@ namespace yuuka {
 
 hipError_t launch_hc_norm_packed_input(float * residual, const float * sub_out, const float * inject,
     const float * weight, float * dst, uint16_t * bf16, const uint16_t * inject_w,
-    float * inject_out, float * scales, float eps, hipStream_t stream, bool inject_q8) {
-    // The plan validates the fixed shape and adjacent consuming projection.
-    constexpr unsigned rows = 512, width = 2560 / 4;
+    float * inject_out, float * scales, uint64_t hidden, uint64_t streams, uint64_t rows,
+    float eps, hipStream_t stream, bool inject_q8) {
+    // The packed input layout is the four-stream 2560-wide activation of 512
+    // rows the fused projection consumes. Reject every other shape here rather
+    // than relying on the plan's producer check alone.
+    if (hidden != 4 * kHCMixWidth || streams != kStreamsPerRow || rows != 512) {
+        return hipErrorNotSupported;
+    }
+    const unsigned width = static_cast<unsigned>(hidden / 4);
     const auto launch = [&](auto update, auto write_scales, auto q8_tag) {
         norm_vec4_row<true, decltype(update)::value, true, decltype(write_scales)::value, true,
-                      decltype(q8_tag)::value><<<rows, kThreads, 0, stream>>>(
+                      decltype(q8_tag)::value><<<static_cast<unsigned>(rows), kThreads, 0, stream>>>(
                 reinterpret_cast<float4 *>(dst), reinterpret_cast<uint2 *>(bf16),
                 reinterpret_cast<const float4 *>(residual), reinterpret_cast<const float4 *>(weight),
                 width, kStreamsPerRow, eps, reinterpret_cast<float4 *>(residual),

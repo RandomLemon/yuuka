@@ -6,7 +6,6 @@
 
 #include <rocwmma/rocwmma.hpp>
 
-#include <cstdlib>
 
 // Int8 MMQ prefill GEMM and its Q8_1 activation quantizer.
 //
@@ -765,83 +764,6 @@ void launch_mmq_tile(float * out, const int8_t * xs, const float2 * xds,
             out, xs, xds, w, n_in, n_out, rows, row_bytes);
 }
 
-// The vectorized direct path was measured for these model projections on
-// gfx1151. All cells fill the channel tile; partial token tiles are masked.
-bool measured_direct_shape(uint32_t dtype, int64_t n_in, int64_t n_out, int64_t rows) {
-    if (rows < 64) {
-        return false;
-    }
-    // Q8_0 exists only in the direct layout, which serves every shape that
-    // fills a channel tile and a 128-value K step. Rows below the tile height
-    // stay on the WMMA route, where the activation tile is amortized better.
-    if (dtype == YUUKA_DTYPE_Q8_0) {
-        return n_in % kStepK == 0 && n_out % kDirectTileI == 0;
-    }
-    // Qwen4 attention and GDN projections screened at 128, 347, 512, and
-    // 1024 rows on gfx1151. All three K-quant types fill the channel tiles.
-    if (rows <= 1024 &&
-        (dtype == YUUKA_DTYPE_Q4_K || dtype == YUUKA_DTYPE_Q5_K || dtype == YUUKA_DTYPE_Q6_K) &&
-        ((n_in == 2560 && (n_out == 6144 || n_out == 10240 || n_out == 12288)) ||
-         (n_in == 6144 && n_out == 2560))) {
-        return true;
-    }
-    if (dtype == YUUKA_DTYPE_Q4_K) {
-        if (n_in == 2560) {
-            return n_out == 1024 || n_out == 4096 || n_out == 8192 || n_out == 9216;
-        }
-        return n_out == 2560 && (n_in == 4096 || n_in == 9216);
-    }
-    if (dtype == YUUKA_DTYPE_Q6_K) {
-        return (n_in == 9216 && n_out == 2560) || (n_in == 2560 && n_out == 1024);
-    }
-    if (dtype == YUUKA_DTYPE_Q5_K) {
-        // The qwen35moe prompt GEMMs, screened at the release chunk size:
-        // Q/QKV and the recurrent gate, K/V plus the shared expert gate/up,
-        // and the attention output. Other row counts keep the generic tile.
-        if (rows == 512) {
-            if (n_in == 2048 && (n_out == 8192 || n_out == 4096 || n_out == 512)) {
-                return true;
-            }
-            if (n_in == 4096 && n_out == 2048) {
-                return true;
-            }
-        }
-        return (n_in == 2560 && n_out == 8192) || (n_in == 4096 && n_out == 2560);
-    }
-    // Dense Qwen4 FFN projections screened at the release chunk sizes. IQ4_NL
-    // stages one 32-value group per thread and IQ4_XS one 256-value group.
-    if (dtype == YUUKA_DTYPE_IQ4_NL) {
-        return n_in == 640 && n_out == 2560;
-    }
-    if (dtype == YUUKA_DTYPE_IQ4_XS) {
-        return n_in == 2560 &&
-               (n_out == 640 || n_out == 6144 || n_out == 10240 || n_out == 12288);
-    }
-    return false;
-}
-
-// direct_q8_tile_j selects the token tile of a direct Q8_0 GEMM. The measured
-// 8192->256 cell (the hyper-connection down projection) is 1.47x faster with
-// the 32-token tile at 512 rows; every other measured direct cell keeps the
-// 64-token tile. YUUKA_MMQ_DIRECT_J overrides the choice for A/B runs.
-int direct_q8_tile_j(int64_t n_in, int64_t n_out) {
-    static const int override = [] {
-        const char * value = std::getenv("YUUKA_MMQ_DIRECT_J");
-        if (value == nullptr) {
-            return 0;
-        }
-        const int tile_j = std::atoi(value);
-        return tile_j == 32 || tile_j == 64 ? tile_j : 0;
-    }();
-    if (override != 0) {
-        return override;
-    }
-    if (n_in >= 8192 && n_out <= 256) {
-        return 32;
-    }
-    return kDirectTileJ;
-}
-
 template <uint32_t DType, bool PackedW = false>
 void launch_direct_mmq(float * out, const int8_t * xs, const float2 * xds,
                        const uint8_t * w, int64_t n_in, int64_t n_out, int64_t rows,
@@ -895,7 +817,8 @@ void launch_silu_mul_quantize_q8_1(void * qs, void * ds, const float * gate,
 
 void launch_gemm_mmq_f32out(float * out, const void * qs, const void * ds,
                             const void * w, uint64_t n_in, uint64_t n_out,
-                            uint64_t batch, uint32_t dtype, hipStream_t stream) {
+                            uint64_t batch, uint32_t dtype, bool direct, int tile_j,
+                            hipStream_t stream) {
     if (n_in == 0 || n_out == 0 || batch == 0 || n_in % kStepK != 0) {
         return;
     }
@@ -919,17 +842,17 @@ void launch_gemm_mmq_f32out(float * out, const void * qs, const void * ds,
     const int64_t in = static_cast<int64_t>(n_in);
     const int64_t on = static_cast<int64_t>(n_out);
     const int64_t m = static_cast<int64_t>(batch);
-    const bool direct = measured_direct_shape(dtype, in, on, m) &&
-                        reinterpret_cast<uintptr_t>(qs) % alignof(uint4) == 0 &&
-                        reinterpret_cast<uintptr_t>(w) % alignof(uint4) == 0;
+    const bool use_direct = direct &&
+                            reinterpret_cast<uintptr_t>(qs) % alignof(uint4) == 0 &&
+                            reinterpret_cast<uintptr_t>(w) % alignof(uint4) == 0;
     switch (dtype) {
         case YUUKA_DTYPE_Q4_K:
-            if (direct && in == kDirectInput && on == kDirectOutput && m == kDirectRows) {
+            if (use_direct && in == kDirectInput && on == kDirectOutput && m == kDirectRows) {
                 launch_mmq_tile<YUUKA_DTYPE_Q4_K, true>(
                     out, activations, scales, weights, in, on, m, row_bytes, stream);
                 break;
             }
-            if (direct) {
+            if (use_direct) {
                 launch_direct_mmq<YUUKA_DTYPE_Q4_K>(
                     out, activations, scales, weights, in, on, m, row_bytes, kDirectTileJ, stream);
                 break;
@@ -938,7 +861,7 @@ void launch_gemm_mmq_f32out(float * out, const void * qs, const void * ds,
                                              on, m, row_bytes, stream);
             break;
         case YUUKA_DTYPE_Q5_K:
-            if (direct) {
+            if (use_direct) {
                 launch_direct_mmq<YUUKA_DTYPE_Q5_K>(
                     out, activations, scales, weights, in, on, m, row_bytes, kDirectTileJ, stream);
                 break;
@@ -947,7 +870,7 @@ void launch_gemm_mmq_f32out(float * out, const void * qs, const void * ds,
                                              on, m, row_bytes, stream);
             break;
         case YUUKA_DTYPE_Q6_K:
-            if (direct) {
+            if (use_direct) {
                 launch_direct_mmq<YUUKA_DTYPE_Q6_K>(
                     out, activations, scales, weights, in, on, m, row_bytes, kDirectTileJ, stream);
                 break;
@@ -956,7 +879,7 @@ void launch_gemm_mmq_f32out(float * out, const void * qs, const void * ds,
                                              on, m, row_bytes, stream);
             break;
         case YUUKA_DTYPE_IQ4_NL:
-            if (direct) {
+            if (use_direct) {
                 launch_direct_mmq<YUUKA_DTYPE_IQ4_NL>(
                     out, activations, scales, weights, in, on, m, row_bytes, kDirectTileJ, stream);
                 break;
@@ -965,7 +888,7 @@ void launch_gemm_mmq_f32out(float * out, const void * qs, const void * ds,
                                                on, m, row_bytes, stream);
             break;
         case YUUKA_DTYPE_IQ4_XS:
-            if (direct) {
+            if (use_direct) {
                 launch_direct_mmq<YUUKA_DTYPE_IQ4_XS>(
                     out, activations, scales, weights, in, on, m, row_bytes, kDirectTileJ, stream);
                 break;
@@ -974,25 +897,16 @@ void launch_gemm_mmq_f32out(float * out, const void * qs, const void * ds,
                                                on, m, row_bytes, stream);
             break;
         case YUUKA_DTYPE_Q8_0:
-            // Q8_0 is served only by the direct layout, so measured_direct_shape
-            // is the admission rule and the bridge rejects every other shape.
-            if (direct) {
+            // Q8_0 is served only by the direct layout; the bridge admitted
+            // the shape through mmq_direct_serves in mmq_policy.h.
+            if (use_direct) {
                 launch_direct_mmq<YUUKA_DTYPE_Q8_0>(
-                    out, activations, scales, weights, in, on, m, row_bytes, direct_q8_tile_j(in, on), stream);
+                    out, activations, scales, weights, in, on, m, row_bytes, tile_j, stream);
             }
             break;
         default:
             break;
     }
-}
-
-bool mmq_direct_serves(uint32_t dtype, uint64_t n_in, uint64_t n_out, uint64_t batch) {
-    if (dtype != YUUKA_DTYPE_Q8_0) {
-        return true;
-    }
-    return n_in % kStepK == 0 && measured_direct_shape(dtype, static_cast<int64_t>(n_in),
-                                                       static_cast<int64_t>(n_out),
-                                                       static_cast<int64_t>(batch));
 }
 
 

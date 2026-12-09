@@ -593,7 +593,7 @@ yuuka_status dispatch_hc_norm(const yuuka_op & op, const OpContext & ctx) {
         ? yuuka::launch_hc_norm_packed_input(op_ptr<float>(op, 0), nullptr, nullptr,
             op_ptr<const float>(op, 1), op_ptr<float>(op, 2), op_ptr<uint16_t>(op, 3),
             op_ptr<const uint16_t>(op, 4), op_ptr<float>(op, 5), op_ptr<float>(op, 8),
-            op.f[0], stream, inject_q8)
+            op.n[0], op.n[1], op.n[2], op.f[0], stream, inject_q8)
         : yuuka::launch_hc_norm(
             op_ptr<float>(op, 2), op_ptr<const float>(op, 0), op_ptr<const float>(op, 1),
             op.n[0], op.n[1], op.n[2], op.f[0], stream, op_ptr<uint16_t>(op, 3),
@@ -620,7 +620,8 @@ yuuka_status dispatch_hc_write_norm(const yuuka_op & op, const OpContext & ctx) 
         ? yuuka::launch_hc_norm_packed_input(op_ptr<float>(op, 0),
             op_ptr<const float>(op, 1), op_ptr<const float>(op, 2), op_ptr<const float>(op, 3),
             op_ptr<float>(op, 4), op_ptr<uint16_t>(op, 5), op_ptr<const uint16_t>(op, 6),
-            op_ptr<float>(op, 7), op_ptr<float>(op, 8), op.f[0], stream, inject_q8)
+            op_ptr<float>(op, 7), op_ptr<float>(op, 8), op.n[0], op.n[1], op.n[2],
+            op.f[0], stream, inject_q8)
         : yuuka::launch_hc_write_norm(op_ptr<float>(op, 0),
             op_ptr<const float>(op, 1), op_ptr<const float>(op, 2), op_ptr<const float>(op, 3),
             op_ptr<float>(op, 4), op_ptr<uint16_t>(op, 5), op.n[0], op.n[1], op.n[2],
