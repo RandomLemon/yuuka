@@ -1,6 +1,7 @@
 # Phase 4 — native hygiene: headers, warnings, host reference, splits, CMake (S19-S21, S24-S27)
 
-Status: **S19-S21, S24 and S26 landed; S25 (bridge.cpp) and S27 remain.** Split from
+Status: **S19-S21, S24, S26 landed; S25 partly (three Go/C++ splits) and S27
+partly (items 1, 2, 4a).** Split from
 `yuuka-structure-optimization.md` (revision 4) on 2026-12-08. Q10 was resolved
 on 2026-12-09 in favor of the NaN-preserving `half_to_float` oracle. S19 landed
 on 2026-12-09; its outcome notes record two measured corrections to the plan.
@@ -287,6 +288,29 @@ every opcode rejection`.
 - **Commit subject:** `hip: split the bridge bindings by operator family` (one
   subject per file)
 
+**Partial outcome (2026-12-09):** three of the five splits landed, each as its
+own commit:
+
+- `backend/hip/hip.go` (3,554 lines) → `hip_device.go`, `hip_plan.go`,
+  `hip_plan_gemv.go`, `hip_plan_norm.go`, `hip_plan_attention.go`,
+  `hip_plan_moe.go`, `hip_plan_hc.go`, `hip_plan_ple_qsa.go`. The package and
+  every body are unchanged; a line-multiset check of the old file against the
+  new ones reports no missing line, and `tests/opbindings` was updated to scan
+  the package instead of the one file.
+- `engine/gpu/plan.go` (1,278) → `plan_matmul.go`, `plan_decode.go`,
+  `plan_prefill.go`.
+- `engine/gpu/plan_qwen4exp_prefill.go` (1,539) → itself (core, 641) plus
+  `plan_qwen4exp_prefill_hc.go` (447) and `plan_qwen4exp_prefill_ffn.go` (474).
+  The same line-multiset check reports no missing line.
+
+Remaining, not started: the `bridge.cpp` split and the MoE
+`addWithBuffers`/`addHC` generalization. The first needs an internal bridge
+header that declares the anonymous-namespace types, the shared error helpers and
+every validator/dispatcher referenced by the `OpDesc` table, so it is a
+different kind of change from the Go splits and was left for a separate
+session; the MoE helper change is cosmetic (about 150 lines) and was
+deliberately not mixed into a session that already touched the dispatch path.
+
 ### S26 — CMake hygiene
 
 - **Changes:**
@@ -362,6 +386,23 @@ on disabled feature paths`, with these measured notes:
 - **Risk:** low. **Effort:** one day total. **GPU:** yes.
 - **Commit subject:** one per item, e.g.
   `bridge: check launch errors on the profiled execute path`
+
+**Partial outcome (2026-12-09):**
+
+- Item 1 landed as `bridge: run the plain and profiled execute paths through one
+  loop`: one `run_plan_ops` helper with before/after hooks, used by both entry
+  points, plus the missing trailing `hipGetLastError()` on the profiled path.
+- Item 2 landed as `bridge: keep destructor error stores from throwing`: a
+  `noexcept set_error` that formats into a fixed buffer and drops the message if
+  the assignment fails; the five destructors use it.
+- Item 4's `pack4` fold landed as `kernels: share one int8 pack helper`. The
+  Q6_K slice ladder is **not** done: the five sites want different outputs (a
+  value and a scale index, a base-pointer and shift tuple, a scale index only),
+  and folding them would touch the hot PREFILL and GEMV decode loops for no
+  measured gain. It is recorded as deliberately deferred, not done.
+- Item 3 (`yuuka_kernels.h` return-type normalization, ~90 `void` launchers) is
+  **not** done; it is churn across every kernel translation unit with no
+  behavioral effect, and the header's `void` convention still needs its comment.
 
 ## 5. Phase verification
 
