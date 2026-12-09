@@ -6178,6 +6178,39 @@ yuuka_status submit_direct(const yuuka_op & op, yuuka_stream * stream,
     }
     return finish_direct(stream, completion);
 }
+
+// run_plan_ops walks the plan in order, skipping tail operations when run_tail
+// is zero, rejecting an operation whose buffer was already released, and
+// dispatching the rest. before/after bracket one operation and both return a
+// status; the profiled entry point records HIP events there and the plain one
+// passes no-ops, so the two paths share the skip, check, and dispatch rules.
+template <typename Before, typename After>
+yuuka_status run_plan_ops(yuuka_plan * plan, yuuka_stream * stream, int32_t token,
+                          uint32_t position, int run_tail, Before before, After after) {
+    for (const yuuka_op & op : plan->ops) {
+        if ((op.flags & YUUKA_OP_FLAG_TAIL) != 0 && run_tail == 0) {
+            continue;
+        }
+        for (int i = 0; i < YUUKA_OP_BUF_SLOTS; ++i) {
+            if (op.buf[i] != nullptr && op.buf[i]->ptr == nullptr) {
+                return fail(YUUKA_ERR_INVALID_ARGUMENT, "plan op %u has a null buffer", op.code);
+            }
+        }
+        const yuuka_status before_status = before(op);
+        if (before_status != YUUKA_OK) {
+            return before_status;
+        }
+        const yuuka_status executed = execute_op(op, token, position, stream);
+        if (executed != YUUKA_OK) {
+            return executed;
+        }
+        const yuuka_status after_status = after(op);
+        if (after_status != YUUKA_OK) {
+            return after_status;
+        }
+    }
+    return YUUKA_OK;
+}
 } // namespace
 
 extern "C" {
@@ -7072,48 +7105,47 @@ YUUKA_API yuuka_status yuuka_plan_execute_profiled(
                 (void)cleanup_err;
             }
         };
-        for (const yuuka_op & op : plan->ops) {
-            if ((op.flags & YUUKA_OP_FLAG_TAIL) != 0 && run_tail == 0) {
-                continue;
-            }
-            for (int i = 0; i < YUUKA_OP_BUF_SLOTS; ++i) {
-                if (op.buf[i] != nullptr && op.buf[i]->ptr == nullptr) {
-                    cleanup();
-                    return fail(YUUKA_ERR_INVALID_ARGUMENT, "plan op %u has a null buffer", op.code);
-                }
-            }
-            hipEvent_t start = nullptr;
-            hipEvent_t stop = nullptr;
-            hipError_t err = hipEventCreate(&start);
+        auto before = [&](const yuuka_op & op) -> yuuka_status {
+            hipEvent_t start_event = nullptr;
+            hipEvent_t stop_event = nullptr;
+            hipError_t err = hipEventCreate(&start_event);
             if (err != hipSuccess) {
-                cleanup();
                 return fail(YUUKA_ERR_DEVICE, "profile event create: %s", hip_error(err));
             }
-            starts.push_back(start);
-            err = hipEventCreate(&stop);
+            starts.push_back(start_event);
+            err = hipEventCreate(&stop_event);
             if (err != hipSuccess) {
-                cleanup();
                 return fail(YUUKA_ERR_DEVICE, "profile event create: %s", hip_error(err));
             }
-            stops.push_back(stop);
+            stops.push_back(stop_event);
             ops.push_back(&op);
-            err = hipEventRecord(start, stream->stream);
+            err = hipEventRecord(start_event, stream->stream);
             if (err != hipSuccess) {
-                cleanup();
                 return fail(YUUKA_ERR_DEVICE, "profile event record: %s", hip_error(err));
             }
-            yuuka_status status = execute_op(op, token, position, stream);
-            if (status != YUUKA_OK) {
-                cleanup();
-                return status;
-            }
-            err = hipEventRecord(stop, stream->stream);
+            return YUUKA_OK;
+        };
+        auto after = [&](const yuuka_op &) -> yuuka_status {
+            const hipError_t err = hipEventRecord(stops.back(), stream->stream);
             if (err != hipSuccess) {
-                cleanup();
                 return fail(YUUKA_ERR_DEVICE, "profile event record: %s", hip_error(err));
             }
+            return YUUKA_OK;
+        };
+        const yuuka_status loop_status =
+            run_plan_ops(plan, stream, token, position, run_tail, before, after);
+        if (loop_status != YUUKA_OK) {
+            cleanup();
+            return loop_status;
         }
-        hipError_t err = hipStreamSynchronize(stream->stream);
+        // The plain path reports a launch-configuration error here; do the same
+        // before waiting on the events so both entry points fail identically.
+        hipError_t err = hipGetLastError();
+        if (err != hipSuccess) {
+            cleanup();
+            return fail(YUUKA_ERR_DEVICE, "plan execute: %s", hip_error(err));
+        }
+        err = hipStreamSynchronize(stream->stream);
         if (err != hipSuccess) {
             cleanup();
             return fail(YUUKA_ERR_DEVICE, "profile synchronize: %s", hip_error(err));
@@ -7147,19 +7179,11 @@ YUUKA_API yuuka_status yuuka_plan_execute(yuuka_plan * plan, yuuka_stream * stre
         if (plan == nullptr || stream == nullptr) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT, "plan or stream is null");
         }
-        for (const yuuka_op & op : plan->ops) {
-            if ((op.flags & YUUKA_OP_FLAG_TAIL) != 0 && run_tail == 0) {
-                continue;
-            }
-            for (int i = 0; i < YUUKA_OP_BUF_SLOTS; ++i) {
-                if (op.buf[i] != nullptr && op.buf[i]->ptr == nullptr) {
-                    return fail(YUUKA_ERR_INVALID_ARGUMENT, "plan op %u has a null buffer", op.code);
-                }
-            }
-            yuuka_status status = execute_op(op, token, position, stream);
-            if (status != YUUKA_OK) {
-                return status;
-            }
+        const auto noop = [](const yuuka_op &) { return YUUKA_OK; };
+        const yuuka_status loop_status =
+            run_plan_ops(plan, stream, token, position, run_tail, noop, noop);
+        if (loop_status != YUUKA_OK) {
+            return loop_status;
         }
         hipError_t err = hipGetLastError();
         if (err != hipSuccess) {
