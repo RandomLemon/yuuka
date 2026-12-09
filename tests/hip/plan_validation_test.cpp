@@ -410,6 +410,106 @@ bool test_plan_path_guards(yuuka_device * device, yuuka_buffer * roomy) {
     return ok;
 }
 
+// test_every_opcode_rejection sweeps the full opcode range so no opcode can
+// enter a plan with a null buffer, an undersized buffer or an out-of-range
+// dtype field. The generic probe cannot be a valid shape for every opcode
+// (each op needs its own dims and offsets), so the probe asserts what the
+// bridge promises for any shape: a missing buffer, a four-byte buffer and an
+// unknown dtype are never accepted. The opcodes whose validators never read a
+// dtype field are listed instead of being skipped: their probe is accepted
+// with an unknown dtype, and this test fails if one of them starts reading the
+// field without updating the list.
+bool test_every_opcode_rejection(yuuka_device * device) {
+    // Opcodes whose validator ignores u[0..2]: RMSNORM, GDN, SILU_MUL, ADD,
+    // COPY, SCALE, KV_WRITE, CAST_F16, HC_SCALE_SILU and CAST_BF16.
+    const uint32_t dtype_free[] = {2, 8, 9, 10, 11, 12, 14, 25, 55, 64};
+    yuuka_buffer * tiny = nullptr;
+    yuuka_buffer * roomy = nullptr;
+    bool ok = yuuka_buffer_alloc(device, 4, &tiny) == YUUKA_OK &&
+              yuuka_buffer_alloc(device, 1u << 16, &roomy) == YUUKA_OK;
+    if (!ok) {
+        std::fprintf(stderr, "per-opcode rejection setup: %s\n", yuuka_last_error());
+        return false;
+    }
+    int rejected_null = 0;
+    int rejected_short = 0;
+    int rejected_dtype = 0;
+    for (uint32_t code = YUUKA_OP_GEMV; code <= YUUKA_OP_MOE_REDUCE_HC_COMBINE_Q8; ++code) {
+        bool free_dtype = false;
+        for (uint32_t listed : dtype_free) free_dtype = free_dtype || listed == code;
+        yuuka_op op{};
+        op.code = code;
+        op.n[0] = 256;
+        op.n[1] = 256;
+        op.n[2] = 1;
+        op.n[3] = 1;
+        op.n[4] = 1;
+        op.n[5] = 1;
+        op.u[0] = YUUKA_DTYPE_Q8_0;
+        op.u[1] = YUUKA_DTYPE_Q8_0;
+        op.u[2] = YUUKA_DTYPE_Q8_0;
+        op.f[0] = 1.0f;
+
+        yuuka_plan * plan = nullptr;
+        if (yuuka_plan_create(device, &plan) != YUUKA_OK) return false;
+        if (yuuka_plan_add(plan, &op) == YUUKA_OK) {
+            std::fprintf(stderr, "opcode %u accepted null buffers\n", code);
+            ok = false;
+        } else {
+            ++rejected_null;
+        }
+        yuuka_plan_destroy(plan);
+
+        for (int i = 0; i < YUUKA_OP_BUF_SLOTS; ++i) {
+            op.buf[i] = tiny;
+            op.off[i] = 0;
+        }
+        plan = nullptr;
+        if (yuuka_plan_create(device, &plan) != YUUKA_OK) return false;
+        if (yuuka_plan_add(plan, &op) == YUUKA_OK) {
+            std::fprintf(stderr, "opcode %u accepted undersized buffers\n", code);
+            ok = false;
+        } else {
+            ++rejected_short;
+        }
+        yuuka_plan_destroy(plan);
+
+        // Disjoint slots, so an overlap check cannot mask the dtype decision.
+        for (int i = 0; i < YUUKA_OP_BUF_SLOTS; ++i) {
+            op.buf[i] = roomy;
+            op.off[i] = uint64_t(i) * 4096;
+        }
+        op.u[0] = 0xFFFFu;
+        op.u[1] = 0xFFFFu;
+        op.u[2] = 0xFFFFu;
+        plan = nullptr;
+        if (yuuka_plan_create(device, &plan) != YUUKA_OK) return false;
+        const yuuka_status dtype_status = yuuka_plan_add(plan, &op);
+        yuuka_plan_destroy(plan);
+        if (free_dtype) {
+            if (dtype_status != YUUKA_OK) {
+                std::fprintf(stderr, "opcode %u now reads a dtype field (status %d)\n",
+                             code, int(dtype_status));
+                ok = false;
+            }
+        } else if (dtype_status == YUUKA_OK) {
+            std::fprintf(stderr, "opcode %u accepted an unknown dtype\n", code);
+            ok = false;
+        } else {
+            ++rejected_dtype;
+        }
+    }
+    std::printf("every-opcode rejection: %d null, %d undersized, %d bad-dtype "
+                "(%zu dtype-free)\n",
+                rejected_null, rejected_short, rejected_dtype,
+                sizeof(dtype_free) / sizeof(dtype_free[0]));
+    const int total = YUUKA_OP_MOE_REDUCE_HC_COMBINE_Q8 - YUUKA_OP_GEMV + 1;
+    ok = ok && rejected_null == total && rejected_short == total;
+    yuuka_buffer_free(tiny);
+    yuuka_buffer_free(roomy);
+    return ok;
+}
+
 int main() {
     yuuka_device * device = nullptr;
     if (yuuka_device_open(0, &device) != YUUKA_OK) {
@@ -428,6 +528,7 @@ int main() {
     }
 
     ok = test_plan_path_guards(device, roomy) && ok;
+    ok = test_every_opcode_rejection(device) && ok;
     if (yuuka_buffer_ptr(roomy) == nullptr) {
         std::fprintf(stderr, "yuuka_buffer_ptr returned null for a live buffer\n");
         ok = false;

@@ -118,7 +118,12 @@ inputs.
 Plan submission is also tested: unsupported dtypes, widths that violate the
 block layout, batches above the measured limit, null buffers, and undersized
 buffers must be rejected when the operation is added, not ignored at execution
-time.
+time. `tests/hip/plan_validation_test.cpp` sweeps the whole `yuuka_op_code`
+range: a null buffer set, a four-byte buffer set, and an out-of-range dtype
+value must each be rejected for every opcode. The opcodes whose validators
+never read a dtype field are listed explicitly in the test and their
+out-of-range probe is accepted, so an opcode that starts reading the field
+fails the test until the list is updated.
 
 Each stage compares against an independent implementation and records its
 tolerance in the test.

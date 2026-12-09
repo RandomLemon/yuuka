@@ -208,22 +208,32 @@ if(YUUKA_ENABLE_HIP)
         add_test(NAME hip_ssm_conv_f16_exact COMMAND yuuka_hip_ssm_conv_f16_test)
         set_tests_properties(hip_ssm_conv_f16_exact PROPERTIES SKIP_RETURN_CODE 77)
 
-        add_executable(yuuka_hip_prefill_test tests/hip/prefill_test.cpp)
-        target_link_libraries(yuuka_hip_prefill_test PRIVATE yuuka_hip)
+        add_executable(yuuka_hip_prefill_wmma_test tests/hip/prefill_wmma_test.cpp)
+        target_link_libraries(yuuka_hip_prefill_wmma_test PRIVATE yuuka_hip)
+        add_test(NAME hip_prefill_wmma COMMAND yuuka_hip_prefill_wmma_test)
+        set_tests_properties(hip_prefill_wmma PROPERTIES SKIP_RETURN_CODE 77)
+
+        add_executable(yuuka_hip_prefill_mmq_test tests/hip/prefill_mmq_test.cpp)
+        target_link_libraries(yuuka_hip_prefill_mmq_test PRIVATE yuuka_hip)
+        add_test(NAME hip_prefill_mmq COMMAND yuuka_hip_prefill_mmq_test)
+        set_tests_properties(hip_prefill_mmq PROPERTIES SKIP_RETURN_CODE 77)
+
+        add_executable(yuuka_hip_prefill_blas_bf16_test
+            tests/hip/prefill_blas_bf16_test.cpp)
+        target_link_libraries(yuuka_hip_prefill_blas_bf16_test PRIVATE yuuka_hip)
         if(CMAKE_HIP_ARCHITECTURES STREQUAL "gfx1151")
-            target_compile_definitions(yuuka_hip_prefill_test PRIVATE YUUKA_DIRECT_BF16_WMMA)
+            target_compile_definitions(yuuka_hip_prefill_blas_bf16_test PRIVATE
+                                       YUUKA_DIRECT_BF16_WMMA)
         endif()
-        add_test(NAME hip_prefill_wmma COMMAND yuuka_hip_prefill_test --suite wmma)
-        add_test(NAME hip_prefill_mmq COMMAND yuuka_hip_prefill_test --suite mmq)
-        add_test(NAME hip_prefill_blas_bf16 COMMAND yuuka_hip_prefill_test --suite blas_bf16)
-        add_test(NAME hip_prefill_attention_recurrent COMMAND yuuka_hip_prefill_test --suite attention_recurrent)
-        set_tests_properties(
-            hip_prefill_wmma
-            hip_prefill_mmq
-            hip_prefill_blas_bf16
-            hip_prefill_attention_recurrent
-            PROPERTIES SKIP_RETURN_CODE 77
-        )
+        add_test(NAME hip_prefill_blas_bf16 COMMAND yuuka_hip_prefill_blas_bf16_test)
+        set_tests_properties(hip_prefill_blas_bf16 PROPERTIES SKIP_RETURN_CODE 77)
+
+        add_executable(yuuka_hip_prefill_attention_recurrent_test
+            tests/hip/prefill_attention_recurrent_test.cpp)
+        target_link_libraries(yuuka_hip_prefill_attention_recurrent_test PRIVATE yuuka_hip)
+        add_test(NAME hip_prefill_attention_recurrent
+                 COMMAND yuuka_hip_prefill_attention_recurrent_test)
+        set_tests_properties(hip_prefill_attention_recurrent PROPERTIES SKIP_RETURN_CODE 77)
 
         add_executable(yuuka_hip_lm_head_ws_test tests/hip/lm_head_ws_test.cpp)
         target_link_libraries(yuuka_hip_lm_head_ws_test PRIVATE yuuka_hip)

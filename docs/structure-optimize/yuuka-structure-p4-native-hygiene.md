@@ -1,6 +1,6 @@
 # Phase 4 — native hygiene: headers, warnings, host reference, splits, CMake (S19-S21, S24-S27)
 
-Status: **S19-S21 landed; S24-S27 not started.** Split from
+Status: **S19-S21 and S24 landed; S25-S27 not started.** Split from
 `yuuka-structure-optimization.md` (revision 4) on 2026-12-08. Q10 was resolved
 on 2026-12-09 in favor of the NaN-preserving `half_to_float` oracle. S19 landed
 on 2026-12-09; its outcome notes record two measured corrections to the plan.
@@ -239,6 +239,28 @@ Measured corrections to the plan:
   75 opcodes; `ctest -j4` passes.
 - **Risk:** low-medium. **Effort:** 1-2 days. **GPU:** yes.
 - **Commit subject:** `tests: split the prefill suites and cover every opcode rejection`
+
+**Outcome (2026-12-09):** landed as `tests: split the prefill suites and cover
+every opcode rejection`.
+
+- `tests/hip/prefill_test.cpp` is gone. It is now `prefill_fixture.h` (416
+  lines: the buffer helpers, weight generator, the shared GEMM and MMQ cases,
+  and the Q8_1 checker) plus `prefill_wmma_test.cpp` (231),
+  `prefill_mmq_test.cpp` (407), `prefill_blas_bf16_test.cpp` (1,025) and
+  `prefill_attention_recurrent_test.cpp` (1,144). Each file has its own `main`,
+  and CMake registers one test per binary; the `--suite` string dispatch and
+  the `YUUKA_DIRECT_BF16_WMMA` define move to the one binary whose cases read
+  it.
+- `plan_validation_test` now sweeps all 75 opcodes: 75 rejected the null-buffer
+  probe, 75 rejected the four-byte probe, and 65 rejected the out-of-range
+  dtype probe. The 10 opcodes whose validators never read `u[0..2]` (RMSNORM,
+  GDN, SILU_MUL, ADD, COPY, SCALE, KV_WRITE, CAST_F16, HC_SCALE_SILU,
+  CAST_BF16) are listed in the test and are asserted to accept it, so a
+  validator that starts reading the dtype field fails the test.
+- Limitation recorded: the generic probe cannot carry a valid shape for every
+  opcode, so for most opcodes the bad-dtype case proves "never accepted with an
+  unknown dtype" rather than isolating the dtype check. The detailed
+  per-validator cases stay in the same test and cover the acceptance side.
 
 ### S25 — Mechanically split the oversized files and close the MoE helper gap
 
