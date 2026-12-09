@@ -7,7 +7,7 @@
 
 #include "quant.cuh"
 
-namespace {
+namespace yuuka_iq {
 
 // The sign table is constexpr because the IQ2_XXS sign masks below are derived
 // from it at compile time; device code that decodes value by value still reads
@@ -47,7 +47,12 @@ constexpr uint8_t k_ksigns_iq2xs[128] = {
     252, 125, 126, 255,
 };
 
-__device__ __constant__ uint64_t k_iq2xxs_grid[256] = {
+// The codebook tables below are internal to each translation unit. The build
+// has no relocatable device code, so every TU that includes this header gets
+// its own device copy either way (16,384 bytes of .rodata per consuming TU at
+// the time of writing); external linkage at most adds load-time fixups. The
+// named namespace still gives the copies stable, readable symbols.
+__device__ static __constant__ uint64_t k_iq2xxs_grid[256] = {
     0x0808080808080808ull, 0x080808080808082bull, 0x0808080808081919ull, 0x0808080808082b08ull,
     0x0808080808082b2bull, 0x0808080808190819ull, 0x0808080808191908ull, 0x08080808082b0808ull,
     0x08080808082b082bull, 0x08080808082b2b08ull, 0x08080808082b2b2bull, 0x0808080819080819ull,
@@ -114,7 +119,7 @@ __device__ __constant__ uint64_t k_iq2xxs_grid[256] = {
     0x2b2b082b08080808ull, 0x2b2b190808192b08ull, 0x2b2b2b0819190808ull, 0x2b2b2b1908081908ull,
 };
 
-__device__ __constant__ uint64_t k_iq2s_grid[1024] = {
+__device__ static __constant__ uint64_t k_iq2s_grid[1024] = {
     0x0808080808080808ull, 0x080808080808082bull, 0x0808080808081919ull, 0x0808080808082b08ull,
     0x0808080808082b2bull, 0x0808080808190819ull, 0x0808080808191908ull, 0x080808080819192bull,
     0x0808080808192b19ull, 0x08080808082b0808ull, 0x08080808082b082bull, 0x08080808082b1919ull,
@@ -373,7 +378,7 @@ __device__ __constant__ uint64_t k_iq2s_grid[1024] = {
     0x2b2b2b2b082b082bull, 0x2b2b2b2b082b2b08ull, 0x2b2b2b2b2b082b08ull, 0x2b2b2b2b2b2b2b2bull,
 };
 
-__device__ __constant__ uint32_t k_iq3s_grid[512] = {
+__device__ static __constant__ uint32_t k_iq3s_grid[512] = {
     0x01010101u, 0x01010103u, 0x01010105u, 0x0101010bu,
     0x0101010fu, 0x01010301u, 0x01010303u, 0x01010305u,
     0x01010309u, 0x0101030du, 0x01010501u, 0x01010503u,
@@ -673,7 +678,7 @@ struct SignMasks {
     }
 };
 
-__device__ const SignMasks k_sign_masks{};
+__device__ static const SignMasks k_sign_masks{};
 
 // iq_sign_bytes applies a sign mask to the four digits packed in one word. The
 // two's-complement negate of a byte is (v ^ 0xFF) + 1, so the whole word is
@@ -846,7 +851,7 @@ __device__ __forceinline__ void iq3s_span8(const uint8_t * blk, int j, float * o
     }
 }
 
-__device__ __constant__ uint32_t k_iq3xxs_grid[256] = {
+__device__ static __constant__ uint32_t k_iq3xxs_grid[256] = {
     0x04040404, 0x04040414, 0x04040424, 0x04040c0c, 0x04040c1c, 0x04040c3e, 0x04041404, 0x04041414,
     0x04041c0c, 0x04042414, 0x04043e1c, 0x04043e2c, 0x040c040c, 0x040c041c, 0x040c0c04, 0x040c0c14,
     0x040c140c, 0x040c142c, 0x040c1c04, 0x040c1c14, 0x040c240c, 0x040c2c24, 0x040c3e04, 0x04140404,
@@ -1047,4 +1052,4 @@ __device__ __forceinline__ void flash_span8(const uint8_t * blk, int j, float * 
     }
 }
 
-} // namespace
+} // namespace yuuka_iq

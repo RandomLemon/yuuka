@@ -4,7 +4,7 @@
 #include <hip/hip_runtime.h>
 #include <stdint.h>
 
-#include "yuuka_hip.h"
+#include "yuuka_types.h"
 
 __device__ __forceinline__ float gate_activation(float value, uint32_t mode) {
     return (mode == YUUKA_GATE_SIGMOID ? 1.0f : value) / (1.0f + expf(-value));

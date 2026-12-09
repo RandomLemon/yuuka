@@ -147,7 +147,10 @@ execution resources.
 `backend/hip/bridge/yuuka_hip.h`, wrapped by
 `backend/hip`. It exports opaque `yuuka_device`, `yuuka_buffer`, `yuuka_stream`,
 `yuuka_event`, `yuuka_plan`, and `yuuka_graph` handles, explicit status codes,
-and one fixed operator record:
+and one fixed operator record. The ABI constants the device code also needs
+(status codes, dtypes, gate modes, operator flags) live in
+`backend/hip/bridge/yuuka_types.h`, which `yuuka_hip.h` includes and the kernel
+translation units include instead of the full ABI header:
 
 ```c
 typedef struct yuuka_op {

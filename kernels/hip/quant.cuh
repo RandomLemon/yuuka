@@ -2,8 +2,6 @@
 
 #include "common.cuh"
 
-#include "yuuka_hip.h"
-
 __device__ __forceinline__ void get_scale_min_k4(int j, const uint8_t * q,
                                                  uint8_t & d, uint8_t & m) {
     if (j < 4) {

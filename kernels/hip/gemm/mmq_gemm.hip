@@ -88,7 +88,7 @@ __device__ __forceinline__ void stage_iq4_weights(
     if (n0 + row < n_out) {
         const int64_t k = k0 + int64_t(pair) * 32;
         const uint8_t * block = w + (n0 + row) * row_bytes + (k / block_values) * block_bytes;
-        flash_dot32<DType>(block, int(k % block_values), words, lo, hi, iq4_lut);
+        yuuka_iq::flash_dot32<DType>(block, int(k % block_values), words, lo, hi, iq4_lut);
     }
     auto * first = reinterpret_cast<int4 *>(tile + fragment_offset<false, kPairsPerStep>(
         group, pair, lane, 0));
@@ -120,7 +120,7 @@ __device__ __forceinline__ void stage_direct_iq4_weights(
                                 (k / block_values) * block_bytes;
         int32_t words[8];
         float lo = 0.0f, hi = 0.0f;
-        flash_dot32<DType>(block, int(k % block_values), words, lo, hi, iq4_lut);
+        yuuka_iq::flash_dot32<DType>(block, int(k % block_values), words, lo, hi, iq4_lut);
         auto * dst = reinterpret_cast<int4 *>(
             tile_a + fragment_offset<true, kPairsPerStep>(
                          channel / kFragRows, pair, channel % kFragRows, 0));

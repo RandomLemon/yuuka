@@ -1,8 +1,9 @@
 # Phase 4 — native hygiene: headers, warnings, host reference, splits, CMake (S19-S21, S24-S27)
 
-Status: **Q10 resolved; no step started.** Split from
+Status: **S19 landed; no other step started.** Split from
 `yuuka-structure-optimization.md` (revision 4) on 2026-12-08. Q10 was resolved
-on 2026-12-09 in favor of the NaN-preserving `half_to_float` oracle.
+on 2026-12-09 in favor of the NaN-preserving `half_to_float` oracle. S19 landed
+on 2026-12-09; its outcome notes record two measured corrections to the plan.
 Target tree: this repository at `7189871`.
 
 Read the index file first for the execution protocol (section 3), the canonical
@@ -76,19 +77,42 @@ independent and can land in any order.
 
 - **Changes:**
   1. `kernels/hip/iq_decode.cuh:10` — change the never-closed `namespace {` to a
-     named namespace (for example `namespace yuuka_iq {`) and qualify the call
-     sites (or add `using namespace yuuka_iq;` inside each consuming `.hip`'s
-     anonymous namespace). Zero behavior change; it stops four TUs from each
-     allocating ~13 KB of `__constant__` tables.
-  2. Add `kernels/hip/yuuka_types.h` holding just the `YUUKA_DTYPE_*`,
-     `YUUKA_GATE_*` and op-flag constants the kernels need; have `yuuka_hip.h`
-     include it; drop the `#include "yuuka_hip.h"` from `common.cuh:7`,
-     `quant.cuh:5`, `kv.cuh:4` (redundant) and `embedding/embedding.hip:3`.
+     named namespace (`namespace yuuka_iq`) and qualify the call sites in the
+     consumers (`dequant.hip`, `mmq_gemm.hip`, `moe.hip`, `moe_mmq.hip`,
+     `bench/hip/moe_bf16_proto_gate.hip`). The tables stay internally linked, so
+     the generated device code is unchanged; the symbols are now readable and
+     nameable instead of one anonymous `k_iq2xxs_grid` per TU.
+  2. Add `backend/hip/bridge/yuuka_types.h` holding the `yuuka_status`,
+     `YUUKA_DTYPE_*`, `YUUKA_GATE_*` and op-flag constants the kernels need;
+     have `yuuka_hip.h` include it; drop the `#include "yuuka_hip.h"` from
+     `common.cuh:7`, `quant.cuh:5`, `kv.cuh:4` (redundant) and
+     `embedding/embedding.hip:3`. `moe.hip` and `moe_mmq.hip` keep an explicit
+     ABI include because they use the host-side work-tile layout helper.
 - **Acceptance:** identical generated device code for the affected TUs
   (spot-check one MoE TU and compare the symbol table); `ctest` passes; `git diff`
   shows includes and namespace only.
 - **Risk:** low. **Effort:** half a day. **GPU:** yes.
 - **Commit subject:** `kernels: give the IQ tables a named namespace and a device types header`
+
+**Outcome (2026-12-09):** landed as `kernels: give the IQ tables a named
+namespace and a device types header`. Two plan corrections are recorded here
+rather than claimed in the commit:
+
+1. **The named namespace does not remove the per-TU table copies.** This build
+   uses `--offload-arch=gfx1151` without `-fgpu-rdc`, so every translation unit
+   is its own device code object and no device symbol is shared across them. The
+   five tables total 16,384 bytes of `.rodata` (not ~13 KB) and are emitted in
+   each of the four consuming TUs. Giving them external linkage only shifted the
+   code-object layout by 256 bytes and left the copies in place, so the tables
+   are kept `static` and the `.text`/`.rodata` section hashes of the `moe.hip`
+   code object are byte-identical before and after (541,636 instruction lines
+   equal after immediate normalization). Sharing them needs `-fgpu-rdc` plus one
+   owning TU, which is a build-policy and performance change outside this
+   step's scope.
+2. **`yuuka_types.h` lives next to the ABI header, not in `kernels/hip/`.**
+   `yuuka_hip.h` must include it, and the cgo build of `backend/hip` only has
+   `backend/hip/bridge` on its include path; a copy under `kernels/hip/` would
+   make the public header non-self-contained.
 
 ### S20 — Enable warnings on every test and bench target
 

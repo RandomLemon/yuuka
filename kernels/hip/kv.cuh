@@ -1,7 +1,6 @@
 #pragma once
 
 #include "common.cuh"
-#include "yuuka_hip.h"
 
 // kv_row_bytes returns the stored byte size of one KV row. It mirrors the host
 // validation in the C ABI and the Go planner.

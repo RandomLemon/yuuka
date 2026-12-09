@@ -2,6 +2,9 @@
 #include "../iq_decode.cuh"
 #include "../quant.cuh"
 #include "../yuuka_kernels.h"
+// The MoE work-tile layout helper and its descriptor types are part of
+// the public C ABI, so this TU needs the ABI header as well.
+#include "yuuka_hip.h"
 
 #include <type_traits>
 
@@ -38,15 +41,15 @@ __device__ __forceinline__ float moe_packed_value(uint32_t dtype,
                                                   int64_t index) {
     switch (dtype) {
     case YUUKA_DTYPE_IQ2_XXS:
-        return iq2xxs_value(row + (index / 256) * 66, static_cast<int>(index % 256));
+        return yuuka_iq::iq2xxs_value(row + (index / 256) * 66, static_cast<int>(index % 256));
     case YUUKA_DTYPE_IQ2_S:
-        return iq2s_value(row + (index / 256) * 82, static_cast<int>(index % 256));
+        return yuuka_iq::iq2s_value(row + (index / 256) * 82, static_cast<int>(index % 256));
     case YUUKA_DTYPE_IQ3_S:
-        return iq3s_value(row + (index / 256) * 110, static_cast<int>(index % 256));
+        return yuuka_iq::iq3s_value(row + (index / 256) * 110, static_cast<int>(index % 256));
     case YUUKA_DTYPE_IQ3_XXS:
-        return iq3xxs_value(row + (index / 256) * 98, static_cast<int>(index % 256));
+        return yuuka_iq::iq3xxs_value(row + (index / 256) * 98, static_cast<int>(index % 256));
     case YUUKA_DTYPE_Q2_0:
-        return q2_0_value(row + (index / 64) * 18, static_cast<int>(index % 64));
+        return yuuka_iq::q2_0_value(row + (index / 64) * 18, static_cast<int>(index % 64));
     default:
         return packed_value(dtype, row, index);
     }
@@ -64,19 +67,19 @@ template <MoeCodebook kCodebook>
 __device__ __forceinline__ void moe_span8(uint32_t dtype, const uint8_t * row,
                                           int64_t base, float (&out)[kLaneValues]) {
     if constexpr (kCodebook == MoeCodebook::IQ2XXS) {
-        iq2xxs_span8(row + (base / 256) * 66, static_cast<int>(base % 256), out);
+        yuuka_iq::iq2xxs_span8(row + (base / 256) * 66, static_cast<int>(base % 256), out);
     } else if constexpr (kCodebook == MoeCodebook::IQ2S) {
-        iq2s_span8(row + (base / 256) * 82, static_cast<int>(base % 256), out);
+        yuuka_iq::iq2s_span8(row + (base / 256) * 82, static_cast<int>(base % 256), out);
     } else if constexpr (kCodebook == MoeCodebook::IQ3S) {
-        iq3s_span8(row + (base / 256) * 110, static_cast<int>(base % 256), out);
+        yuuka_iq::iq3s_span8(row + (base / 256) * 110, static_cast<int>(base % 256), out);
     } else if constexpr (kCodebook == MoeCodebook::IQ3XXS) {
-        flash_span8<YUUKA_DTYPE_IQ3_XXS>(row + (base / 256) * 98, base % 256, out);
+        yuuka_iq::flash_span8<YUUKA_DTYPE_IQ3_XXS>(row + (base / 256) * 98, base % 256, out);
     } else if constexpr (kCodebook == MoeCodebook::IQ4NL) {
-        flash_span8<YUUKA_DTYPE_IQ4_NL>(row + (base / 32) * 18, base % 32, out);
+        yuuka_iq::flash_span8<YUUKA_DTYPE_IQ4_NL>(row + (base / 32) * 18, base % 32, out);
     } else if constexpr (kCodebook == MoeCodebook::IQ4XS) {
-        flash_span8<YUUKA_DTYPE_IQ4_XS>(row + (base / 256) * 136, base % 256, out);
+        yuuka_iq::flash_span8<YUUKA_DTYPE_IQ4_XS>(row + (base / 256) * 136, base % 256, out);
     } else if constexpr (kCodebook == MoeCodebook::Q2_0) {
-        flash_span8<YUUKA_DTYPE_Q2_0>(row + (base / 64) * 18, base % 64, out);
+        yuuka_iq::flash_span8<YUUKA_DTYPE_Q2_0>(row + (base / 64) * 18, base % 64, out);
     } else {
         #pragma unroll
         for (int k = 0; k < kLaneValues; ++k) {
@@ -827,13 +830,13 @@ template <MoeCodebook kCodebook>
 __device__ __forceinline__ void moe_dot8(const uint8_t * row, int64_t base,
                                          int32_t (&w)[2], float & scale) {
     if constexpr (kCodebook == MoeCodebook::IQ2XXS) {
-        iq2xxs_dot8(row + (base / 256) * 66, static_cast<int>(base % 256), w, scale);
+        yuuka_iq::iq2xxs_dot8(row + (base / 256) * 66, static_cast<int>(base % 256), w, scale);
     } else if constexpr (kCodebook == MoeCodebook::IQ2S) {
-        iq2s_dot8(row + (base / 256) * 82, static_cast<int>(base % 256), w, scale);
+        yuuka_iq::iq2s_dot8(row + (base / 256) * 82, static_cast<int>(base % 256), w, scale);
     } else {
         static_assert(kCodebook == MoeCodebook::IQ3S,
                       "the Q8_1 expert route serves the IQ codebooks only");
-        iq3s_dot8(row + (base / 256) * 110, static_cast<int>(base % 256), w, scale);
+        yuuka_iq::iq3s_dot8(row + (base / 256) * 110, static_cast<int>(base % 256), w, scale);
     }
 }
 

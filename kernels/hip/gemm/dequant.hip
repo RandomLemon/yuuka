@@ -67,9 +67,9 @@ __global__ void dequant_span_kernel(__half * dst, const uint8_t * w, int64_t n_i
                 const int64_t k = col + j;
                 float value;
                 if (dtype == YUUKA_DTYPE_IQ3_XXS) {
-                    value = iq3xxs_value(rowp + (k / 256) * 98, k % 256);
+                    value = yuuka_iq::iq3xxs_value(rowp + (k / 256) * 98, k % 256);
                 } else if (dtype == YUUKA_DTYPE_Q2_0) {
-                    value = q2_0_value(rowp + (k / 64) * 18, k % 64);
+                    value = yuuka_iq::q2_0_value(rowp + (k / 64) * 18, k % 64);
                 } else {
                     value = packed_value(dtype, rowp, k);
                 }
@@ -87,11 +87,11 @@ __global__ void dequant_span_kernel(__half * dst, const uint8_t * w, int64_t n_i
             for (int j = 0; j < kSpan; ++j) {
                 const int jj = j0 + j;
                 if (dtype == YUUKA_DTYPE_IQ2_XXS) {
-                    out[j] = __float2half(iq2xxs_value(blk, jj));
+                    out[j] = __float2half(yuuka_iq::iq2xxs_value(blk, jj));
                 } else if (dtype == YUUKA_DTYPE_IQ2_S) {
-                    out[j] = __float2half(iq2s_value(blk, jj));
+                    out[j] = __float2half(yuuka_iq::iq2s_value(blk, jj));
                 } else {
-                    out[j] = __float2half(iq3s_value(blk, jj));
+                    out[j] = __float2half(yuuka_iq::iq3s_value(blk, jj));
                 }
             }
             continue;

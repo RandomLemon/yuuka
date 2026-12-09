@@ -576,8 +576,8 @@ __global__ void check_iq4_perm_lookup(int * failures) {
         refs[0] |= uint32_t(uint8_t(k_values_iq4nl[(packed >> (8 * i)) & 15u])) << (8 * i);
         refs[1] |= uint32_t(uint8_t(k_values_iq4nl[(packed >> (8 * i + 4)) & 15u])) << (8 * i);
     }
-    failures[byte] = iq4nl_perm_lookup4(packed) != refs[0] ||
-                     iq4nl_perm_lookup4(packed >> 4) != refs[1];
+    failures[byte] = yuuka_iq::iq4nl_perm_lookup4(packed) != refs[0] ||
+                     yuuka_iq::iq4nl_perm_lookup4(packed >> 4) != refs[1];
 #else
     failures[threadIdx.x] = 1;
 #endif

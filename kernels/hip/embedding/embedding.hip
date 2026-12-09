@@ -1,6 +1,5 @@
 #include "../common.cuh"
 #include "../quant.cuh"
-#include "yuuka_hip.h"
 #include "../yuuka_kernels.h"
 #include "embedding_row.cuh"
 

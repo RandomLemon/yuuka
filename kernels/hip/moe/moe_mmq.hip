@@ -3,6 +3,9 @@
 #include "../iq_decode.cuh"
 #include "../quant.cuh"
 #include "../yuuka_kernels.h"
+// The MoE work-tile layout helper and its descriptor types are part of
+// the public C ABI, so this TU needs the ABI header as well.
+#include "yuuka_hip.h"
 
 #include <algorithm>
 #include <type_traits>
@@ -122,13 +125,13 @@ __device__ __forceinline__ void stage_iq_weights(int8_t * tile_a, float * scale_
         float scale_lo = 0.0f;
         float scale_hi = 0.0f;
         if constexpr (DType == YUUKA_DTYPE_IQ2_XXS) {
-            iq2xxs_dot32(blk, j, w8, scale_lo, scale_hi);
+            yuuka_iq::iq2xxs_dot32(blk, j, w8, scale_lo, scale_hi);
         } else if constexpr (DType == YUUKA_DTYPE_IQ2_S) {
-            iq2s_dot32(blk, j, w8, scale_lo, scale_hi);
+            yuuka_iq::iq2s_dot32(blk, j, w8, scale_lo, scale_hi);
         } else if constexpr (DType == YUUKA_DTYPE_IQ3_S) {
-            iq3s_dot32(blk, j, w8, scale_lo, scale_hi);
+            yuuka_iq::iq3s_dot32(blk, j, w8, scale_lo, scale_hi);
         } else {
-            flash_dot32<DType>(blk, j, w8, scale_lo, scale_hi, iq4_lut);
+            yuuka_iq::flash_dot32<DType>(blk, j, w8, scale_lo, scale_hi, iq4_lut);
         }
         // Runs 0 and 2 fill the first WMMA half's lane slot (values 0..7 and
         // 16..23) and runs 1 and 3 the second (values 8..15 and 24..31).
@@ -190,17 +193,17 @@ __device__ __forceinline__ void stage_iq_direct_weights(
 #if defined(__gfx1151__)
         if constexpr (kPermIQ4) {
             static_assert(DType == YUUKA_DTYPE_IQ4_NL);
-            iq4nl_dot32_perm(blk, w8, scale_lo, scale_hi);
+            yuuka_iq::iq4nl_dot32_perm(blk, w8, scale_lo, scale_hi);
         } else
 #endif
         if constexpr (DType == YUUKA_DTYPE_IQ2_XXS) {
-            iq2xxs_dot32(blk, j, w8, scale_lo, scale_hi);
+            yuuka_iq::iq2xxs_dot32(blk, j, w8, scale_lo, scale_hi);
         } else if constexpr (DType == YUUKA_DTYPE_IQ2_S) {
-            iq2s_dot32(blk, j, w8, scale_lo, scale_hi);
+            yuuka_iq::iq2s_dot32(blk, j, w8, scale_lo, scale_hi);
         } else if constexpr (DType == YUUKA_DTYPE_IQ3_S) {
-            iq3s_dot32(blk, j, w8, scale_lo, scale_hi);
+            yuuka_iq::iq3s_dot32(blk, j, w8, scale_lo, scale_hi);
         } else {
-            flash_dot32<DType>(blk, j, w8, scale_lo, scale_hi, iq4_lut);
+            yuuka_iq::flash_dot32<DType>(blk, j, w8, scale_lo, scale_hi, iq4_lut);
         }
         *reinterpret_cast<int4 *>(dst) =
             make_int4(w8[0], w8[1], w8[2], w8[3]);
