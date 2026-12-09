@@ -1,7 +1,7 @@
 # Phase 6 — verification gate and optional contract-level changes (S28-S30)
 
-Status: **proposed, not started.** Split from `yuuka-structure-optimization.md`
-(revision 4) on 2026-12-08.
+Status: **S28 landed; S29 and S30 not started.** Split from
+`yuuka-structure-optimization.md` (revision 4) on 2026-12-08.
 Target tree: this repository at `7189871`.
 
 Read the index file first for the execution protocol (section 3), the canonical
@@ -73,6 +73,25 @@ whole plan.
   run passes on the gfx1151 host with `YUUKA_TEST_MODEL` set; no gate is lowered.
 - **Risk:** medium. **Effort:** half a day. **GPU:** yes.
 - **Commit subject:** `ci: single-source the verification gate in check_clean_build.sh`
+
+**Outcome (2026-12-09):** landed as `ci: single-source the verification gate in
+check_clean_build.sh`. The script now is the only place the command list lives:
+
+- CPU tier: `gofmt -l`, `go vet ./...`, `go vet -tags hip ./...`,
+  `go build ./...`, `go test -race ./...` (the HIP-tagged vet that used to live
+  only in `ci.yml` moved into the script).
+- `--hip` tier: CMake configure and build, `ctest --test-dir build -j4
+  --output-on-failure`, `go build -tags hip ./...`, `go test -race -short -tags
+  hip ./...`, and `go test -race -tags hip ./engine/gpu -run
+  'TestRealQwen4ExpGPU'` when `YUUKA_TEST_MODEL` is set (otherwise it prints the
+  skip).
+- `ci.yml` and `hip.yml` are now one step each that calls the script;
+  `docs/testing.md` quotes the same list and points at the script as the single
+  source.
+- Verified: the CPU tier and the `--hip` tier both run to completion on the
+  gfx1151 host in this session. The `-short` HIP Go tier replaced the old
+  four-package `go test -tags hip` list, so the gate is wider, not narrower; the
+  real-model step is unchanged in intent and still opt-in.
 
 ### S29 — Route enums instead of variant opcodes (ABI change, optional)
 

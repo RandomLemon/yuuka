@@ -524,9 +524,24 @@ percentage before measurement.
 | **Compatibility** | gfx1151 runner | llama.cpp HIP/Vulkan comparison on the same GGUF |
 
 The canonical build, test, and formatting commands are defined in
-[AGENTS.md](../AGENTS.md) section 11 and must stay working. The `hip` build tag
-is required for the HIP executor and its Go binding; the default build does not
-require the native shared library.
+[AGENTS.md](../AGENTS.md) section 11 and must stay working. They are executed by
+one script, `scripts/check_clean_build.sh`, which is the single source of the
+gate: the CI workflows call it and the command list below mirrors it. The `hip`
+build tag is required for the HIP executor and its Go binding; the default build
+does not require the native shared library.
+
+```bash
+scripts/check_clean_build.sh          # Go/CPU tiers
+scripts/check_clean_build.sh --hip    # + CMake build, CTest, HIP Go tier
+```
+
+The CPU tier runs `gofmt -l` over the tracked Go files, `go vet ./...`,
+`go vet -tags hip ./...`, `go build ./...`, and `go test -race ./...`. The
+`--hip` tier additionally runs `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release`,
+`cmake --build build -j"$(nproc)"`, `ctest --test-dir build -j4
+--output-on-failure`, `go build -tags hip ./...`, `go test -race -short -tags
+hip ./...`, and, when `YUUKA_TEST_MODEL` is set, `go test -race -tags hip
+./engine/gpu -run 'TestRealQwen4ExpGPU'`.
 
 Tests that require a real model or a GPU are opt-in. They skip with a clear
 message when the prerequisite is absent and must never silently pass. Large

@@ -23,13 +23,8 @@ jobs:
         with:
           go-version: "1.24.x"
           cache: true
-      - name: Configure native library
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-      - name: Build native library and tests
-        run: cmake --build build -j"$(nproc)"
-      - name: Run native tests
-        run: ctest --test-dir build --output-on-failure
-      - name: Build HIP-tagged Go packages
-        run: go build -tags hip ./...
-      - name: Run HIP-tagged Go tests
-        run: go test -tags hip -count=1 ./backend/hip ./engine/gpu ./serving ./cmd/yuuka-server
+      # The --hip tier of the single-source gate: CMake build, parallel CTest,
+      # the HIP-tagged Go tests, and the real-model run when YUUKA_TEST_MODEL
+      # is set.
+      - name: Verification gate (HIP)
+        run: scripts/check_clean_build.sh --hip

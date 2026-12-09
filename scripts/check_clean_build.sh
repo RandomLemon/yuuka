@@ -1,9 +1,16 @@
 #!/usr/bin/env bash
-# Verify that the tracked tree builds and tests from a clean export.
+# The verification gate: this script is the single source of the command list.
+# CI calls it, the GPU workflow calls it with --hip, and docs/testing.md quotes
+# it. Change the gate here, not in the workflows.
 #
 # Usage:
 #   scripts/check_clean_build.sh          # Go/CPU tiers
 #   scripts/check_clean_build.sh --hip    # also CMake, CTest, and HIP Go tests
+#
+# Tiers (docs/testing.md section 10.1):
+#   1. fast loop: gofmt, go vet (both tag sets), build, race tests
+#   2. phase-end gate (--hip): CMake build, parallel CTest, HIP Go tests,
+#      and the opt-in real-model run when YUUKA_TEST_MODEL points at a model
 set -euo pipefail
 
 root="$(git rev-parse --show-toplevel)"
@@ -20,15 +27,21 @@ if [ -n "$unformatted" ]; then
     exit 1
 fi
 go vet ./...
+go vet -tags hip ./...
 go build ./...
 go test -race ./...
 
 if [ "${1:-}" = "--hip" ]; then
     cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
     cmake --build build -j"$(nproc)"
-    ctest --test-dir build --output-on-failure
+    ctest --test-dir build -j4 --output-on-failure
     go build -tags hip ./...
-    go test -tags hip -count=1 ./backend/hip ./engine/gpu ./serving ./cmd/yuuka-server
+    go test -race -short -tags hip ./...
+    if [ -n "${YUUKA_TEST_MODEL:-}" ]; then
+        go test -race -tags hip -v ./engine/gpu -run 'TestRealQwen4ExpGPU'
+    else
+        echo "YUUKA_TEST_MODEL is unset: skipping the real-model GPU run"
+    fi
 fi
 
 echo "clean build checks passed"

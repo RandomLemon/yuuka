@@ -18,18 +18,7 @@ jobs:
         with:
           go-version: "1.24.x"
           cache: true
-      - name: Check formatting
-        run: |
-          unformatted="$(gofmt -l $(git ls-files '*.go'))"
-          if [ -n "$unformatted" ]; then
-            printf 'gofmt required for:\n%s\n' "$unformatted"
-            exit 1
-          fi
-      - name: Vet
-        run: go vet ./...
-      - name: Vet HIP-tagged packages
-        run: go vet -tags hip ./...
-      - name: Build
-        run: go build ./...
-      - name: Test with race detector
-        run: go test -race ./...
+      # The gate itself lives in scripts/check_clean_build.sh, the single
+      # source of the command list. This job runs its Go/CPU tiers.
+      - name: Verification gate
+        run: scripts/check_clean_build.sh
