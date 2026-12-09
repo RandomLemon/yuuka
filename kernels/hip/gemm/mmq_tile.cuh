@@ -53,12 +53,6 @@ __device__ __forceinline__ void set_fragment(FragT & frag, int lo, int hi) {
     __builtin_memcpy(&frag.x, &value, sizeof(value));
 }
 
-// pack4 packs four values in [-128, 127] into one 32-bit word in little-endian
-// byte order, which is the int8 order of the staged operand tile.
-__device__ __forceinline__ int32_t pack4(int a, int b, int c, int d) {
-    return (a & 0xFF) | ((b & 0xFF) << 8) | ((c & 0xFF) << 16) | ((d & 0xFF) << 24);
-}
-
 // q6k_span8 decodes eight consecutive Q6_K values starting at a multiple of 8
 // inside one 256-value block. The eight values lie inside one 32-value region,
 // so the ql nibble and qh bit positions are hoisted once per span and each
@@ -103,7 +97,7 @@ __device__ __forceinline__ int2 q6k_span8(const uint8_t * blk, int j) {
                        (static_cast<int>((qh_word >> qh_shift) & 3) << 4);
         const int q1 = static_cast<int>((ql_word >> (8 + ql_shift)) & 0xF) |
                        (static_cast<int>((qh_word >> (8 + qh_shift)) & 3) << 4);
-        const int32_t word = pack4(q0 - 32, q1 - 32, 0, 0);
+        const int32_t word = pack4_i8(q0 - 32, q1 - 32, 0, 0);
         if (i < 2) {
             lo |= word << (16 * i);
         } else {

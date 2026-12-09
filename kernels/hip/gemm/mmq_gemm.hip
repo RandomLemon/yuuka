@@ -64,7 +64,6 @@ using yuuka_mmq::kFragRows;
 using yuuka_mmq::kLaneBytes;
 using yuuka_mmq::kPairBytes;
 using yuuka_mmq::kSpan;
-using yuuka_mmq::pack4;
 using yuuka_mmq::set_fragment;
 using yuuka_mmq::stage_weights;
 constexpr int kRowGroupsI = kTileI / kFragRows;  // 4
@@ -411,7 +410,7 @@ __global__ void quantize_q8_1_kernel(int8_t * qs, float2 * ds, const float * x,
     const int q1 = static_cast<int>(fmaxf(-127.0f, fminf(127.0f, rintf(value.y * inv))));
     const int q2 = static_cast<int>(fmaxf(-127.0f, fminf(127.0f, rintf(value.z * inv))));
     const int q3 = static_cast<int>(fmaxf(-127.0f, fminf(127.0f, rintf(value.w * inv))));
-    *reinterpret_cast<int32_t *>(qs + index) = pack4(q0, q1, q2, q3);
+    *reinterpret_cast<int32_t *>(qs + index) = pack4_i8(q0, q1, q2, q3);
     float sum = static_cast<float>(q0 + q1 + q2 + q3);
     #pragma unroll
     for (int offset = 1; offset < 8; offset <<= 1) {
