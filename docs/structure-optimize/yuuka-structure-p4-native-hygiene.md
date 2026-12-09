@@ -1,6 +1,6 @@
 # Phase 4 — native hygiene: headers, warnings, host reference, splits, CMake (S19-S21, S24-S27)
 
-Status: **S19-S21 and S24 landed; S25-S27 not started.** Split from
+Status: **S19-S21, S24 and S26 landed; S25 (bridge.cpp) and S27 remain.** Split from
 `yuuka-structure-optimization.md` (revision 4) on 2026-12-08. Q10 was resolved
 on 2026-12-09 in favor of the NaN-preserving `half_to_float` oracle. S19 landed
 on 2026-12-09; its outcome notes record two measured corrections to the plan.
@@ -314,6 +314,30 @@ every opcode rejection`.
 - **Risk:** low-medium (option defaults change what CI builds).
   **Effort:** one day. **GPU:** yes.
 - **Commit subject:** `cmake: gate the bench prototypes and warn on disabled feature paths`
+
+**Outcome (2026-12-09):** landed as `cmake: gate the bench prototypes and warn
+on disabled feature paths`, with these measured notes:
+
+- `YUUKA_BUILD_PROTOTYPES` (default OFF) gates the two BF16 prototype gates that
+  compile production kernel sources again; the tree has two such gates, not
+  three (the third, `q6k_prepack.hip`, no longer exists). A default configure now
+  builds 22 library/test/bench targets instead of compiling those prototypes.
+- `YUUKA_BENCH_IQ4_LDS_CONTROL` is now `YUUKA_MOE_MMQ_IQ4_LUT_OFF`: the option
+  and the kernel macro describe the kernel's A/B arm instead of a bench flag, and
+  the comment in `moe_mmq.hip` says the library never sets it. The gate always
+  compiled that kernel with the macro; the default library build still does not.
+- The five gfx1151 source-file gates now test list membership
+  (`(^|;)gfx1151(;|$)`) and emit one warning naming every compiled-out feature
+  path. Verified with `-DCMAKE_HIP_ARCHITECTURES=gfx1150`: the warning lists the
+  packed HC down, direct FP16/BF16 WMMA, the QSA packed tile, the GDN K4 row
+  tile, and the MoE J16 split waves; a `gfx1151;gfx1150` list keeps the paths on
+  and prints no warning.
+- `yuuka_add_hip_test(<target> <test> <source>...)` replaced 27 repeated blocks;
+  the two targets with a gfx1151 compile definition keep it at the call site.
+- `install(FILES yuuka_hip.h yuuka_types.h DESTINATION include)`; verified with
+  `cmake --install --prefix /tmp/...` that both headers and the library land.
+- Comments added for the `LANGUAGE HIP` compile of `bridge.cpp` and for the
+  directory scope of the per-file definitions.
 
 ### S27 — Bridge and kernel-header small fixes (as capacity allows)
 

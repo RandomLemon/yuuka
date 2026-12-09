@@ -7,8 +7,9 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(YUUKA_BUILD_TESTS "Build native tests" ON)
 option(YUUKA_BUILD_BENCH "Build native hardware benchmarks" ON)
+option(YUUKA_BUILD_PROTOTYPES "Build the one-shot prototype gates" OFF)
 option(YUUKA_ENABLE_HIP "Build the HIP backend" ON)
-option(YUUKA_BENCH_IQ4_LDS_CONTROL "Use the LDS IQ4_NL LUT in the frozen MoE benchmark" OFF)
+option(YUUKA_MOE_MMQ_IQ4_LUT_OFF "Compile the plain IQ4_NL decode instead of the permuted LUT arm" OFF)
 
 if(YUUKA_ENABLE_HIP)
     if(DEFINED ENV{ROCM_PATH})
@@ -30,8 +31,27 @@ if(YUUKA_ENABLE_HIP)
     # Every target in this tree compiles with warnings as errors, including the
     # tests and benchmarks, so a warning in a touched file cannot accumulate.
     add_compile_options(-Wall -Wextra -Werror)
+    # bridge.cpp is host code (it only calls the HIP runtime API), but it is
+    # compiled as HIP so every translation unit of the library uses the same
+    # compiler driver and the same include paths as the kernels it launches.
     set_source_files_properties(backend/hip/bridge/bridge.cpp PROPERTIES LANGUAGE HIP)
-    if(CMAKE_HIP_ARCHITECTURES STREQUAL "gfx1151")
+
+    # The five measured feature paths below are gfx1151-only. The architecture
+    # list may be a list, `native`, or unset, so test membership instead of
+    # equality and say which paths are compiled out.
+    set(_yuuka_gfx1151 OFF)
+    if(CMAKE_HIP_ARCHITECTURES MATCHES "(^|;)gfx1151(;|$)")
+        set(_yuuka_gfx1151 ON)
+    endif()
+    if(NOT _yuuka_gfx1151)
+        message(WARNING "yuuka: gfx1151 is not in CMAKE_HIP_ARCHITECTURES='${CMAKE_HIP_ARCHITECTURES}'; "
+                        "compiled out: packed HC down, direct FP16 WMMA, direct BF16 WMMA, "
+                        "the QSA packed tile, the GDN K4 row tile, and the MoE J16 split waves")
+    endif()
+    if(_yuuka_gfx1151)
+        # These definitions are directory-scoped on the source files so the
+        # library, the tests, and the benchmarks that compile the same kernel
+        # sources always agree on the feature set.
         set_source_files_properties(kernels/hip/moe/moe_mmq.hip PROPERTIES
                                     COMPILE_DEFINITIONS YUUKA_MOE_J16_SPLIT_WAVES)
         set_source_files_properties(kernels/hip/attention/qsa.hip PROPERTIES
@@ -84,6 +104,9 @@ if(YUUKA_ENABLE_HIP)
         VISIBILITY_INLINES_HIDDEN ON
     )
     install(TARGETS yuuka_hip LIBRARY DESTINATION lib)
+    # yuuka_hip.h includes yuuka_types.h, so both are installed together.
+    install(FILES backend/hip/bridge/yuuka_hip.h backend/hip/bridge/yuuka_types.h
+            DESTINATION include)
 
     # The native benchmarks and tests share the host reference and harness
     # headers under tests/hip.
@@ -131,181 +154,120 @@ if(YUUKA_ENABLE_HIP)
             ${CMAKE_CURRENT_SOURCE_DIR}/kernels/hip
         )
         target_link_libraries(yuuka_hc_down_isolation PRIVATE hip::device)
-        if(CMAKE_HIP_ARCHITECTURES STREQUAL "gfx1151")
+        if(_yuuka_gfx1151)
             target_compile_definitions(yuuka_hc_down_isolation PRIVATE YUUKA_BENCH_HC_DOWN_PACKED)
         endif()
 
-        add_executable(yuuka_moe_bf16_proto_gate
-            bench/hip/moe_bf16_proto_gate.hip
-            kernels/hip/moe/moe_mmq.hip
-            kernels/hip/gemm/mmq_gemm.hip
-        )
-        target_include_directories(yuuka_moe_bf16_proto_gate PRIVATE
-            ${CMAKE_CURRENT_SOURCE_DIR}/backend/hip/bridge
-            ${CMAKE_CURRENT_SOURCE_DIR}/kernels/hip
-        )
-        target_link_libraries(yuuka_moe_bf16_proto_gate PRIVATE hip::device roc::rocwmma)
-        if(YUUKA_BENCH_IQ4_LDS_CONTROL OR NOT CMAKE_HIP_ARCHITECTURES STREQUAL "gfx1151")
-            target_compile_definitions(yuuka_moe_bf16_proto_gate PRIVATE YUUKA_BENCH_IQ4_LDS_CONTROL)
-        endif()
+        # The two BF16 prototype gates compile the production MoE kernel sources
+        # a second time to compare a candidate route on a frozen layer. They are
+        # measurement gates, not part of the runtime, so a default configure does
+        # not build them; pass -DYUUKA_BUILD_PROTOTYPES=ON to get them.
+        if(YUUKA_BUILD_PROTOTYPES)
+            add_executable(yuuka_moe_bf16_proto_gate
+                bench/hip/moe_bf16_proto_gate.hip
+                kernels/hip/moe/moe_mmq.hip
+                kernels/hip/gemm/mmq_gemm.hip
+            )
+            target_include_directories(yuuka_moe_bf16_proto_gate PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/backend/hip/bridge
+                ${CMAKE_CURRENT_SOURCE_DIR}/kernels/hip
+            )
+            target_link_libraries(yuuka_moe_bf16_proto_gate PRIVATE hip::device roc::rocwmma)
+            # The gate compares the permuted IQ4_NL LUT arm with the plain decode,
+            # so this target compiles the production kernel with the LUT arm off.
+            if(YUUKA_MOE_MMQ_IQ4_LUT_OFF OR NOT _yuuka_gfx1151)
+                target_compile_definitions(yuuka_moe_bf16_proto_gate PRIVATE YUUKA_MOE_MMQ_IQ4_LUT_OFF)
+            endif()
 
-        add_executable(yuuka_moe_bf16_gateup_proto
-            bench/hip/moe_bf16_gateup_proto.hip
-            kernels/hip/moe/moe_mmq.hip
-            kernels/hip/gemm/mmq_gemm.hip
-        )
-        target_include_directories(yuuka_moe_bf16_gateup_proto PRIVATE
-            ${CMAKE_CURRENT_SOURCE_DIR}/backend/hip/bridge
-            ${CMAKE_CURRENT_SOURCE_DIR}/kernels/hip
-        )
-        target_link_libraries(yuuka_moe_bf16_gateup_proto PRIVATE hip::device roc::rocwmma)
+            add_executable(yuuka_moe_bf16_gateup_proto
+                bench/hip/moe_bf16_gateup_proto.hip
+                kernels/hip/moe/moe_mmq.hip
+                kernels/hip/gemm/mmq_gemm.hip
+            )
+            target_include_directories(yuuka_moe_bf16_gateup_proto PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/backend/hip/bridge
+                ${CMAKE_CURRENT_SOURCE_DIR}/kernels/hip
+            )
+            target_link_libraries(yuuka_moe_bf16_gateup_proto PRIVATE hip::device roc::rocwmma)
+        endif()
     endif()
 
     if(YUUKA_BUILD_TESTS)
         enable_testing()
-        add_executable(yuuka_hip_abi_test tests/hip/abi_smoke.cpp)
-        target_link_libraries(yuuka_hip_abi_test PRIVATE yuuka_hip)
-        if(CMAKE_HIP_ARCHITECTURES STREQUAL "gfx1151")
+
+        # yuuka_add_hip_test(<target> <test-name> <source>...) builds one native
+        # ABI test binary, links it against the shared library, registers the
+        # CTest entry, and applies the shared skip code. Per-target compile
+        # definitions stay at the call site.
+        function(yuuka_add_hip_test target test_name)
+            add_executable(${target} ${ARGN})
+            target_link_libraries(${target} PRIVATE yuuka_hip)
+            add_test(NAME ${test_name} COMMAND ${target})
+            set_tests_properties(${test_name} PROPERTIES SKIP_RETURN_CODE 77)
+        endfunction()
+        yuuka_add_hip_test(yuuka_hip_abi_test hip_abi_smoke tests/hip/abi_smoke.cpp)
+        if(_yuuka_gfx1151)
             target_compile_definitions(yuuka_hip_abi_test PRIVATE YUUKA_TEST_PACKED_HC_DOWN)
         endif()
-        add_test(NAME hip_abi_smoke COMMAND yuuka_hip_abi_test)
-        set_tests_properties(hip_abi_smoke PROPERTIES SKIP_RETURN_CODE 77)
 
-        add_executable(yuuka_hip_gemv_test tests/hip/gemv_test.cpp)
-        target_link_libraries(yuuka_hip_gemv_test PRIVATE yuuka_hip)
-        add_test(NAME hip_gemv_correctness COMMAND yuuka_hip_gemv_test)
-        set_tests_properties(hip_gemv_correctness PROPERTIES SKIP_RETURN_CODE 77)
+        yuuka_add_hip_test(yuuka_hip_gemv_test hip_gemv_correctness tests/hip/gemv_test.cpp)
 
-        add_executable(yuuka_hip_ops_test tests/hip/ops_test.cpp)
-        target_link_libraries(yuuka_hip_ops_test PRIVATE yuuka_hip)
-        add_test(NAME hip_ops_correctness COMMAND yuuka_hip_ops_test)
-        set_tests_properties(hip_ops_correctness PROPERTIES SKIP_RETURN_CODE 77)
+        yuuka_add_hip_test(yuuka_hip_ops_test hip_ops_correctness tests/hip/ops_test.cpp)
 
-        add_executable(yuuka_hip_argmax_test tests/hip/argmax_test.cpp)
-        target_link_libraries(yuuka_hip_argmax_test PRIVATE yuuka_hip)
-        add_test(NAME hip_argmax_correctness COMMAND yuuka_hip_argmax_test)
-        set_tests_properties(hip_argmax_correctness PROPERTIES SKIP_RETURN_CODE 77)
+        yuuka_add_hip_test(yuuka_hip_argmax_test hip_argmax_correctness tests/hip/argmax_test.cpp)
 
-        add_executable(yuuka_hip_gemm_test tests/hip/gemm_test.cpp)
-        target_link_libraries(yuuka_hip_gemm_test PRIVATE yuuka_hip)
-        add_test(NAME hip_gemm_correctness COMMAND yuuka_hip_gemm_test)
-        set_tests_properties(hip_gemm_correctness PROPERTIES SKIP_RETURN_CODE 77)
+        yuuka_add_hip_test(yuuka_hip_gemm_test hip_gemm_correctness tests/hip/gemm_test.cpp)
 
-        add_executable(yuuka_hip_gemm_f16_test tests/hip/gemm_f16_test.cpp)
-        target_link_libraries(yuuka_hip_gemm_f16_test PRIVATE yuuka_hip)
-        add_test(NAME hip_gemm_f16_correctness COMMAND yuuka_hip_gemm_f16_test)
-        set_tests_properties(hip_gemm_f16_correctness PROPERTIES SKIP_RETURN_CODE 77)
+        yuuka_add_hip_test(yuuka_hip_gemm_f16_test hip_gemm_f16_correctness tests/hip/gemm_f16_test.cpp)
 
-        add_executable(yuuka_hip_gemm_f16_tile_invariance_test
-            tests/hip/gemm_f16_tile_invariance_test.cpp)
-        target_link_libraries(yuuka_hip_gemm_f16_tile_invariance_test PRIVATE yuuka_hip)
-        add_test(NAME hip_gemm_f16_tile_invariance
-            COMMAND yuuka_hip_gemm_f16_tile_invariance_test)
-        set_tests_properties(hip_gemm_f16_tile_invariance PROPERTIES SKIP_RETURN_CODE 77)
+        yuuka_add_hip_test(yuuka_hip_gemm_f16_tile_invariance_test
+            hip_gemm_f16_tile_invariance tests/hip/gemm_f16_tile_invariance_test.cpp)
 
-        add_executable(yuuka_hip_ssm_conv_f16_test tests/hip/ssm_conv_f16_test.cpp)
-        target_link_libraries(yuuka_hip_ssm_conv_f16_test PRIVATE yuuka_hip)
-        add_test(NAME hip_ssm_conv_f16_exact COMMAND yuuka_hip_ssm_conv_f16_test)
-        set_tests_properties(hip_ssm_conv_f16_exact PROPERTIES SKIP_RETURN_CODE 77)
+        yuuka_add_hip_test(yuuka_hip_ssm_conv_f16_test hip_ssm_conv_f16_exact tests/hip/ssm_conv_f16_test.cpp)
 
-        add_executable(yuuka_hip_prefill_wmma_test tests/hip/prefill_wmma_test.cpp)
-        target_link_libraries(yuuka_hip_prefill_wmma_test PRIVATE yuuka_hip)
-        add_test(NAME hip_prefill_wmma COMMAND yuuka_hip_prefill_wmma_test)
-        set_tests_properties(hip_prefill_wmma PROPERTIES SKIP_RETURN_CODE 77)
+        yuuka_add_hip_test(yuuka_hip_prefill_wmma_test hip_prefill_wmma tests/hip/prefill_wmma_test.cpp)
 
-        add_executable(yuuka_hip_prefill_mmq_test tests/hip/prefill_mmq_test.cpp)
-        target_link_libraries(yuuka_hip_prefill_mmq_test PRIVATE yuuka_hip)
-        add_test(NAME hip_prefill_mmq COMMAND yuuka_hip_prefill_mmq_test)
-        set_tests_properties(hip_prefill_mmq PROPERTIES SKIP_RETURN_CODE 77)
+        yuuka_add_hip_test(yuuka_hip_prefill_mmq_test hip_prefill_mmq tests/hip/prefill_mmq_test.cpp)
 
-        add_executable(yuuka_hip_prefill_blas_bf16_test
-            tests/hip/prefill_blas_bf16_test.cpp)
-        target_link_libraries(yuuka_hip_prefill_blas_bf16_test PRIVATE yuuka_hip)
-        if(CMAKE_HIP_ARCHITECTURES STREQUAL "gfx1151")
-            target_compile_definitions(yuuka_hip_prefill_blas_bf16_test PRIVATE
-                                       YUUKA_DIRECT_BF16_WMMA)
+        yuuka_add_hip_test(yuuka_hip_prefill_blas_bf16_test hip_prefill_blas_bf16 tests/hip/prefill_blas_bf16_test.cpp)
+        if(_yuuka_gfx1151)
+            target_compile_definitions(yuuka_hip_prefill_blas_bf16_test PRIVATE YUUKA_DIRECT_BF16_WMMA)
         endif()
-        add_test(NAME hip_prefill_blas_bf16 COMMAND yuuka_hip_prefill_blas_bf16_test)
-        set_tests_properties(hip_prefill_blas_bf16 PROPERTIES SKIP_RETURN_CODE 77)
 
-        add_executable(yuuka_hip_prefill_attention_recurrent_test
-            tests/hip/prefill_attention_recurrent_test.cpp)
-        target_link_libraries(yuuka_hip_prefill_attention_recurrent_test PRIVATE yuuka_hip)
-        add_test(NAME hip_prefill_attention_recurrent
-                 COMMAND yuuka_hip_prefill_attention_recurrent_test)
-        set_tests_properties(hip_prefill_attention_recurrent PROPERTIES SKIP_RETURN_CODE 77)
+        yuuka_add_hip_test(yuuka_hip_prefill_attention_recurrent_test
+            hip_prefill_attention_recurrent tests/hip/prefill_attention_recurrent_test.cpp)
 
-        add_executable(yuuka_hip_lm_head_ws_test tests/hip/lm_head_ws_test.cpp)
-        target_link_libraries(yuuka_hip_lm_head_ws_test PRIVATE yuuka_hip)
-        add_test(NAME hip_lm_head_ws_correctness COMMAND yuuka_hip_lm_head_ws_test)
-        set_tests_properties(hip_lm_head_ws_correctness PROPERTIES SKIP_RETURN_CODE 77)
+        yuuka_add_hip_test(yuuka_hip_lm_head_ws_test hip_lm_head_ws_correctness tests/hip/lm_head_ws_test.cpp)
 
-        add_executable(yuuka_hip_moe_grouped_ws_test tests/hip/moe_grouped_ws_test.cpp)
-        target_link_libraries(yuuka_hip_moe_grouped_ws_test PRIVATE yuuka_hip)
-        add_test(NAME hip_moe_grouped_ws_correctness COMMAND yuuka_hip_moe_grouped_ws_test)
-        set_tests_properties(hip_moe_grouped_ws_correctness PROPERTIES SKIP_RETURN_CODE 77)
+        yuuka_add_hip_test(yuuka_hip_moe_grouped_ws_test hip_moe_grouped_ws_correctness tests/hip/moe_grouped_ws_test.cpp)
 
-        add_executable(yuuka_hip_paged_test tests/hip/paged_test.cpp)
-        target_link_libraries(yuuka_hip_paged_test PRIVATE yuuka_hip)
-        add_test(NAME hip_paged_graph_correctness COMMAND yuuka_hip_paged_test)
-        set_tests_properties(hip_paged_graph_correctness PROPERTIES SKIP_RETURN_CODE 77)
+        yuuka_add_hip_test(yuuka_hip_paged_test hip_paged_graph_correctness tests/hip/paged_test.cpp)
 
-        add_executable(yuuka_hip_embedding_test tests/hip/embedding_test.cpp)
-        target_link_libraries(yuuka_hip_embedding_test PRIVATE yuuka_hip)
-        add_test(NAME hip_embedding_correctness COMMAND yuuka_hip_embedding_test)
-        set_tests_properties(hip_embedding_correctness PROPERTIES SKIP_RETURN_CODE 77)
+        yuuka_add_hip_test(yuuka_hip_embedding_test hip_embedding_correctness tests/hip/embedding_test.cpp)
 
-        add_executable(yuuka_hip_moe_test tests/hip/moe_test.cpp)
-        target_link_libraries(yuuka_hip_moe_test PRIVATE yuuka_hip)
-        add_test(NAME hip_moe_correctness COMMAND yuuka_hip_moe_test)
-        set_tests_properties(hip_moe_correctness PROPERTIES SKIP_RETURN_CODE 77)
+        yuuka_add_hip_test(yuuka_hip_moe_test hip_moe_correctness tests/hip/moe_test.cpp)
 
-        add_executable(yuuka_hip_iq_moe_test tests/hip/iq_moe_test.cpp)
-        target_link_libraries(yuuka_hip_iq_moe_test PRIVATE yuuka_hip)
-        add_test(NAME hip_iq_moe_correctness COMMAND yuuka_hip_iq_moe_test)
-        set_tests_properties(hip_iq_moe_correctness PROPERTIES SKIP_RETURN_CODE 77)
+        yuuka_add_hip_test(yuuka_hip_iq_moe_test hip_iq_moe_correctness tests/hip/iq_moe_test.cpp)
 
-        add_executable(yuuka_hip_moe_mmq_test tests/hip/moe_mmq_test.cpp)
-        target_link_libraries(yuuka_hip_moe_mmq_test PRIVATE yuuka_hip)
-        add_test(NAME hip_moe_mmq_correctness COMMAND yuuka_hip_moe_mmq_test)
-        set_tests_properties(hip_moe_mmq_correctness PROPERTIES SKIP_RETURN_CODE 77)
+        yuuka_add_hip_test(yuuka_hip_moe_mmq_test hip_moe_mmq_correctness tests/hip/moe_mmq_test.cpp)
 
-        add_executable(yuuka_hip_moe_f16_test tests/hip/moe_f16_test.cpp)
-        target_link_libraries(yuuka_hip_moe_f16_test PRIVATE yuuka_hip)
-        add_test(NAME hip_moe_f16_correctness COMMAND yuuka_hip_moe_f16_test)
-        set_tests_properties(hip_moe_f16_correctness PROPERTIES SKIP_RETURN_CODE 77)
+        yuuka_add_hip_test(yuuka_hip_moe_f16_test hip_moe_f16_correctness tests/hip/moe_f16_test.cpp)
 
-        add_executable(yuuka_hip_moe_f16_tile_invariance_test
-            tests/hip/moe_f16_tile_invariance_test.cpp)
-        target_link_libraries(yuuka_hip_moe_f16_tile_invariance_test PRIVATE yuuka_hip)
-        add_test(NAME hip_moe_f16_tile_invariance
-            COMMAND yuuka_hip_moe_f16_tile_invariance_test)
-        set_tests_properties(hip_moe_f16_tile_invariance PROPERTIES SKIP_RETURN_CODE 77)
+        yuuka_add_hip_test(yuuka_hip_moe_f16_tile_invariance_test
+            hip_moe_f16_tile_invariance tests/hip/moe_f16_tile_invariance_test.cpp)
 
-        add_executable(yuuka_hip_iq_moe_mmq_test tests/hip/iq_moe_mmq_test.cpp)
-        target_link_libraries(yuuka_hip_iq_moe_mmq_test PRIVATE yuuka_hip)
-        add_test(NAME hip_iq_moe_mmq_correctness COMMAND yuuka_hip_iq_moe_mmq_test)
-        set_tests_properties(hip_iq_moe_mmq_correctness PROPERTIES SKIP_RETURN_CODE 77)
+        yuuka_add_hip_test(yuuka_hip_iq_moe_mmq_test hip_iq_moe_mmq_correctness tests/hip/iq_moe_mmq_test.cpp)
 
-        add_executable(yuuka_hip_deltanet_test tests/hip/deltanet_test.cpp)
-        target_link_libraries(yuuka_hip_deltanet_test PRIVATE yuuka_hip)
-        add_test(NAME hip_deltanet_correctness COMMAND yuuka_hip_deltanet_test)
-        set_tests_properties(hip_deltanet_correctness PROPERTIES SKIP_RETURN_CODE 77)
+        yuuka_add_hip_test(yuuka_hip_deltanet_test hip_deltanet_correctness tests/hip/deltanet_test.cpp)
 
-        add_executable(yuuka_hip_hc_test tests/hip/hc_test.cpp)
-        target_link_libraries(yuuka_hip_hc_test PRIVATE yuuka_hip)
-        if(CMAKE_HIP_ARCHITECTURES STREQUAL "gfx1151")
+        yuuka_add_hip_test(yuuka_hip_hc_test hip_hc_correctness tests/hip/hc_test.cpp)
+        if(_yuuka_gfx1151)
             target_compile_definitions(yuuka_hip_hc_test PRIVATE YUUKA_DIRECT_BF16_WMMA)
         endif()
-        add_test(NAME hip_hc_correctness COMMAND yuuka_hip_hc_test)
-        set_tests_properties(hip_hc_correctness PROPERTIES SKIP_RETURN_CODE 77)
 
-        add_executable(yuuka_hip_qsa_test tests/hip/qsa_test.cpp)
-        target_link_libraries(yuuka_hip_qsa_test PRIVATE yuuka_hip)
-        add_test(NAME hip_qsa_correctness COMMAND yuuka_hip_qsa_test)
-        set_tests_properties(hip_qsa_correctness PROPERTIES SKIP_RETURN_CODE 77)
+        yuuka_add_hip_test(yuuka_hip_qsa_test hip_qsa_correctness tests/hip/qsa_test.cpp)
 
-        if(CMAKE_HIP_ARCHITECTURES STREQUAL "gfx1151")
+        if(_yuuka_gfx1151)
             add_executable(yuuka_hip_qsa_sparse_f16_test
                 tests/hip/qsa_sparse_f16_test.hip
                 kernels/hip/attention/qsa.hip
@@ -322,18 +284,10 @@ if(YUUKA_ENABLE_HIP)
             set_tests_properties(hip_qsa_sparse_f16_exact PROPERTIES SKIP_RETURN_CODE 77)
         endif()
 
-        add_executable(yuuka_hip_ple_test tests/hip/ple_test.cpp)
-        target_link_libraries(yuuka_hip_ple_test PRIVATE yuuka_hip)
-        add_test(NAME hip_ple_correctness COMMAND yuuka_hip_ple_test)
-        set_tests_properties(hip_ple_correctness PROPERTIES SKIP_RETURN_CODE 77)
+        yuuka_add_hip_test(yuuka_hip_ple_test hip_ple_correctness tests/hip/ple_test.cpp)
 
-        add_executable(yuuka_hip_host_ref_test tests/hip/host_ref_test.cpp)
-        target_link_libraries(yuuka_hip_host_ref_test PRIVATE yuuka_hip)
-        add_test(NAME hip_host_ref COMMAND yuuka_hip_host_ref_test)
+        yuuka_add_hip_test(yuuka_hip_host_ref_test hip_host_ref tests/hip/host_ref_test.cpp)
 
-        add_executable(yuuka_hip_plan_validation_test tests/hip/plan_validation_test.cpp)
-        target_link_libraries(yuuka_hip_plan_validation_test PRIVATE yuuka_hip)
-        add_test(NAME hip_plan_validation COMMAND yuuka_hip_plan_validation_test)
-        set_tests_properties(hip_plan_validation PROPERTIES SKIP_RETURN_CODE 77)
+        yuuka_add_hip_test(yuuka_hip_plan_validation_test hip_plan_validation tests/hip/plan_validation_test.cpp)
     endif()
 endif()

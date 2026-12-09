@@ -850,7 +850,10 @@ __global__ void moe_gemm_mmq_kernel(
 #else
     constexpr bool kDirectIQ = false;
 #endif
-#if defined(__gfx1151__) && !defined(YUUKA_BENCH_IQ4_LDS_CONTROL)
+// kPermIQ4 is the measured permuted-LUT arm of the IQ4_NL decode. The frozen
+// BF16 prototype gate compiles this file with YUUKA_MOE_MMQ_IQ4_LUT_OFF to
+// compare the two arms; the library never sets it.
+#if defined(__gfx1151__) && !defined(YUUKA_MOE_MMQ_IQ4_LUT_OFF)
     constexpr bool kPermIQ4 = kDirectIQ && kDesc && kActivationBySlot && !kOutBF16 &&
                               DType == YUUKA_DTYPE_IQ4_NL;
 #else

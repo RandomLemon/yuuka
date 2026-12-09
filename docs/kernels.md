@@ -666,8 +666,10 @@ operands can use native gfx1151 int8 WMMA for down projections. The
 descriptor-based IQ4_NL down path with FP32 output decodes the unchanged
 codebook with lane-local byte permutations and retains the existing LDS
 operand staging. Dense IQ4, IQ4_XS and the other MoE paths keep their
-existing decoders. The frozen replay can build the LDS lookup control with
-`YUUKA_BENCH_IQ4_LDS_CONTROL=ON`.
+existing decoders. The frozen replay can build the plain (non-LUT) decode
+with `-DYUUKA_MOE_MMQ_IQ4_LUT_OFF=ON`, which defines
+`YUUKA_MOE_MMQ_IQ4_LUT_OFF` for the prototype gate only; the library never
+sets it.
 Wider planner-selected assignment tiles use split gate/up projections and a
 standalone quantization pass. Aligned multi-row expert reduction and
 shared-expert output use `float4` accesses. The gate/up opcode uses

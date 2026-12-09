@@ -10,7 +10,7 @@
 
 #include "common.cuh"
 #include "bench_common.h"
-#if !defined(YUUKA_BENCH_IQ4_LDS_CONTROL)
+#if !defined(YUUKA_MOE_MMQ_IQ4_LUT_OFF)
 #include "iq_decode.cuh"
 #endif
 #include "quant.cuh"
@@ -494,7 +494,7 @@ bool bytes_equal(const void * a, const void * b, size_t n, size_t * first) {
     return true;
 }
 
-#if !defined(YUUKA_BENCH_IQ4_LDS_CONTROL)
+#if !defined(YUUKA_MOE_MMQ_IQ4_LUT_OFF)
 __global__ void check_iq4_perm_lookup(int * failures) {
 #if defined(__gfx1151__)
     const uint32_t byte = threadIdx.x;
@@ -566,7 +566,7 @@ int run_iq4_down(const std::string & dump_dir, const SnapshotMeta & meta, int wa
     }
     hipStream_t stream = nullptr;
     HIP_CHECK(hipStreamCreate(&stream));
-#if !defined(YUUKA_BENCH_IQ4_LDS_CONTROL)
+#if !defined(YUUKA_MOE_MMQ_IQ4_LUT_OFF)
     constexpr const char * variant = "perm";
     if (!verify_iq4_perm_lookup(stream)) {
         HIP_CHECK(hipStreamDestroy(stream));
