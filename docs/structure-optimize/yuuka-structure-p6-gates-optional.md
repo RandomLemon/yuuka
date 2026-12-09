@@ -1,6 +1,7 @@
 # Phase 6 — verification gate and optional contract-level changes (S28-S30)
 
-Status: **S28 landed; S29 and S30 not started.** Split from
+Status: **S28 landed; S29 accepted (ABI bump approved) and not started; S30
+deferred by decision.** Split from
 `yuuka-structure-optimization.md` (revision 4) on 2026-12-08.
 Target tree: this repository at `7189871`.
 
@@ -110,8 +111,8 @@ check_clean_build.sh`. The script now is the only place the command list lives:
   - Deprecate the variant opcodes; bump `YUUKA_HIP_ABI_VERSION`.
   - Update `backend/hip/hip.go`, `opinfo.go`, `dispatch.go`, the planner and the
     native tests.
-- **Blocking question (Q3):** is an ABI bump acceptable? If not, this step stays
-  out of scope.
+- **Blocking question (Q3):** is an ABI bump acceptable? **Resolved
+  2026-12-09: yes; execute S29 with an explicit ABI bump and changelog.**
 - **Acceptance:** a documented ABI transition in `docs/kernels.md` and
   `docs/architecture.md` section 6.1; old opcodes either removed with a version
   bump or kept behind an explicit deprecation; `ctest` and the HIP Go tests pass.

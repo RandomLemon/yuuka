@@ -1,8 +1,7 @@
 # yuuka structural optimization — index and shared reference
 
-Status: **Phases 1-4 complete; phase 5 S22 landed with two recorded ownership
-exceptions and S23 is blocked on Q11; phase 6 S28 landed, S29 is blocked on Q3,
-S30 not started.** Revision 4,
+Status: **Phases 1-5 complete; phase 6 S28 landed, S29 is decided (ABI bump
+accepted) and not started, S30 deferred by decision.** Revision 4,
 split from the single-file revision 3 plan on 2026-12-08. Phase 1 landed on
 2026-12-08 in commits `7d5585f`..`4976261`; phase 2 landed on 2026-12-08 in
 commits `a485c6d`..`3d15db7`; phase 3 landed on 2026-12-09 in commits
@@ -11,7 +10,7 @@ three measured claims (the IQ tables are 16,384 bytes per TU and stay per-TU
 without `-fgpu-rdc`; `float_to_half` had three variants, not two); phase 4 S25,
 S26, S27 landed on 2026-12-09 (S27 item 3 documents the launcher convention and
 declines the return-type normalization, see the phase file); phase 5 S22 landed
-on 2026-12-09 in `fdbb513`.
+on 2026-12-09 in `fdbb513`; phase 5 S23 landed on 2026-12-09 in `dbcb800`.
 Scope: repository structure only — layering, abstraction boundaries, file and
 document organization, build and CI gates, and cross-language duplication.
 Target tree: this repository at `7189871`.
@@ -247,7 +246,7 @@ pair, `runtime.go` ↔ `qwen4_runtime.go`, the `kv_pool.go` pair, the four
 | --- | --- | --- |
 | 1 | Does any external consumer import `github.com/yuuka-ai/yuuka/backend`? The plan assumes no. **Resolved 2026-12-08: no external consumer; the package was deleted in S3.** | P1 S3 |
 | 2 | Is turning 26 silently-ignored `Options` fields into hard errors acceptable? It will break callers that set a qwen4exp-only option on the qwen35 path or pass options through `newRuntime`. **Resolved 2026-12-08: yes; take the full split with compile-time rejection.** | P2 S8 |
-| 3 | Is an ABI bump acceptable? If not, route enums stay out of scope and the opcode count keeps growing with each fused route. | P6 S29 |
+| 3 | Is an ABI bump acceptable? **Resolved 2026-12-09: yes; S29 is accepted and still to execute.** | P6 S29 |
 | 4 | Which package owns the YQ4S format: `model/qwen4exp` or `memory`? **Resolved 2026-12-08: `model/qwen4exp`; the GPU path already imports that package and the format encodes its state.** | P2 S10 |
 | 5 | Should the CPU reference runtime live in `backend/cpu` (matching AGENTS.md section 7) or in a new `engine/cpu`? **Resolved 2026-12-08: `engine/cpu`. A direct placement in `backend/cpu` would import the model packages while `model/qwen35` and `model/qwen4exp` already import `backend/cpu`, forming an import cycle.** | P2 S12 |
 | 6 | Build tag (`profile`, proposed) or move the profiling harnesses to `bench/`? `bench/` cannot see `engine/gpu`'s unexported internals, so a tag is the only option that preserves them. **Resolved 2026-12-08: `profile` build tag, landed in S5.** | P1 S5 |
@@ -255,7 +254,7 @@ pair, `runtime.go` ↔ `qwen4_runtime.go`, the `kv_pool.go` pair, the four
 | 8 | Is unifying the loader mechanism worth the cross-package dependency on `gguf`, given the two loaders deliberately differ in policy? **Resolved 2026-12-08: yes; both model packages already import `gguf`, and the narrow `readMetadata` move preserves each loader's policy.** | P2 S15.6 |
 | 9 | Collapse the 14 direct entry points onto the plan path (no ABI change), fence them behind a define, or delete them (ABI break)? And is `yuuka_gemm_mmq_packed` deleted or marked bench-only? | P3 S18 |
 | 10 | Is the `half_to_float` NaN divergence intentional? If yes, keep both under distinct names with a pinning test; if no, pick one. **Resolved 2026-12-09: not intentional; unify on the NaN-preserving oracle and pin its behavior with a test.** | P4 S21 |
-| 11 | Should the measured-shape table live in a host-side C++ TU or in the Go planner? The planner is the AGENTS.md-consistent answer, but it moves the table across the cgo boundary. | P5 S23 |
+| 11 | Should the measured-shape table live in a host-side C++ TU or in the Go planner? **Resolved 2026-12-09: host-side C++ TU.** The bridge passes the decision to the launcher, so the cgo boundary and the ABI stay unchanged; landed in S23. | P5 S23 |
 
 ## 9. Global definition of done
 

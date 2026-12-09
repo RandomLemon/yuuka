@@ -1,7 +1,6 @@
 # Phase 5 — kernel ownership and measured-shape policy (S22-S23)
 
-Status: **S22 landed with two recorded ownership exceptions; S23 blocked on
-Q11.** Split from `yuuka-structure-optimization.md`
+Status: **S22 landed with two recorded ownership exceptions; S23 landed.** Split from `yuuka-structure-optimization.md`
 (revision 4) on 2026-12-08.
 Target tree: this repository at `7189871`.
 
@@ -124,7 +123,7 @@ ownership table instead of moved:
   unchanged. **Effort:** 2 days. **GPU:** yes.
 - **Commit subject:** `kernels: move the measured shape policy out of the device sources`
 
-**Status (2026-12-09):** Q11 was resolved in favor of the host-side C++
+**Outcome (2026-12-09):** Q11 was resolved in favor of the host-side C++
 translation unit. The measured direct-MMQ table and the Q8_0 token-tile rule
 moved to `backend/hip/bridge/mmq_policy.cpp`/`.h`; the kernel TU receives
 `direct` and `tile_j` from the bridge and keeps only the generic tile
