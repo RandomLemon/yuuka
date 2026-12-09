@@ -1,0 +1,263 @@
+// Internal contract between the bridge translation units.
+//
+// The public boundary is yuuka_hip.h. Everything declared here has internal
+// linkage in practice: the library is built with hidden visibility, so these
+// symbols never leave libyuuka_hip.so. The header exists because the plan
+// validator/dispatcher table lives in bridge.cpp while the per-family
+// validators and launchers live in the bridge_*.cpp translation units.
+#ifndef YUUKA_BRIDGE_INTERNAL_H
+#define YUUKA_BRIDGE_INTERNAL_H
+
+#include "yuuka_hip.h"
+
+#include <hip/hip_runtime.h>
+
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <initializer_list>
+#include <mutex>
+#include <new>
+#include <string>
+#include <vector>
+
+struct yuuka_device {
+    hipDeviceProp_t prop;
+    int index;
+};
+
+struct yuuka_buffer {
+    void * ptr;
+    uint64_t bytes;
+};
+
+struct yuuka_stream {
+    hipStream_t stream;
+    // Pinned staging for the two-int32 dynamic parameter update. Reused after
+    // the previous replay has completed; calls are serialized per stream.
+    int32_t * dynamic_staging;
+    void * bf16_blas = nullptr;
+    std::mutex bf16_blas_mutex{};
+};
+
+struct yuuka_event {
+    hipEvent_t event;
+};
+
+struct yuuka_plan {
+    std::vector<yuuka_op> ops;
+    bool gfx1151;
+};
+
+struct yuuka_graph {
+    hipGraph_t graph;
+    hipGraphExec_t exec;
+};
+
+extern thread_local std::string g_last_error;
+
+yuuka_status fail(yuuka_status status, const char * format, ...);
+void set_error(const char * format, ...) noexcept;
+const char * hip_error(hipError_t err);
+bool is_gfx1151(const char * arch);
+
+struct plan_span {
+    uint64_t bytes;
+    uint64_t alignment;
+    bool writable = false;
+    bool optional = false;
+};
+
+struct qsa_extent {
+    uint64_t rows;
+    uint64_t ratio;
+    uint64_t displacement;
+};
+
+// One descriptor row per opcode. The validator, dispatch, and graph-capture
+// policy are registered together so a new opcode cannot be half-wired.
+struct OpContext {
+    int32_t token;
+    uint32_t position;
+    yuuka_stream * owner;
+    const int32_t * dynamic;
+};
+
+enum class CapturePolicy { Replay, Never, QSARow1 };
+
+struct OpDesc {
+    yuuka_status (*validate)(const yuuka_op *, bool gfx1151);
+    yuuka_status (*dispatch)(const yuuka_op &, const OpContext &);
+    CapturePolicy capture;
+};
+
+// op_ptr resolves a slot of the op to a device pointer. Optional slots that the
+// op leaves null resolve to null so a launcher can select a fallback path.
+template <typename T>
+T * op_ptr(yuuka_op const & op, int index) {
+    if (op.buf[index] == nullptr) {
+        return nullptr;
+    }
+    return reinterpret_cast<T *>(static_cast<uint8_t *>(op.buf[index]->ptr) + op.off[index]);
+}
+
+// Shared shape and range checks used by more than one family.
+bool check_gemv_shapes(uint64_t n_in, uint32_t dtype);
+bool checked_row_bytes(uint64_t n_in, uint32_t dtype, uint64_t * out);
+bool check_moe_iq_dtype(uint64_t n_in, uint32_t dtype);
+bool check_moe_dtype(uint64_t n_in, uint32_t dtype);
+bool moe_row_bytes(uint64_t n_in, uint32_t dtype, uint64_t * out);
+bool kv_dtype_ok(uint32_t dtype);
+bool kv_row_bytes(uint32_t dtype, uint64_t kv_dim, uint64_t * out);
+bool kv_pool_bytes(uint32_t dtype, uint64_t blocks, uint64_t block_size,
+                   uint64_t kv_dim, uint64_t * out);
+bool checked_float_bytes(uint64_t elements, uint64_t * out);
+bool buffer_range_ok(const yuuka_buffer * buf, uint64_t offset, uint64_t bytes);
+bool aligned_op_range(const yuuka_op & op, int slot, uint64_t bytes, uint64_t alignment);
+yuuka_status check_q8_1_layout(uint64_t n, uint64_t batch, const yuuka_buffer * qs,
+                               uint64_t qs_offset, const yuuka_buffer * ds,
+                               uint64_t ds_offset);
+bool range_elements(const yuuka_buffer * buf, uint64_t offset, uint64_t rows,
+                    uint64_t stride, uint64_t width);
+uint64_t paged_blocks(uint64_t capacity, uint64_t block_size);
+yuuka_status validate_plan_spans(const yuuka_op & op, std::initializer_list<plan_span> spans);
+qsa_extent qsa_dimensions(const yuuka_op & op);
+
+// One validator and one dispatcher per opcode, referenced by the table in bridge.cpp.
+yuuka_status dispatch_add(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_argmax(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_attention(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_attention_paged(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_attention_prefill(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_attention_prefill_paged(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_cast_bf16(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_cast_f16(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_conv1d(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_conv_l2norm(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_copy(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_dequant_f16(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_embedding(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_embedding_batch(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_gated_rmsnorm(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_gdn(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_gemm(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_gemm_swiglu(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_gemv(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_gemv_batch(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_gemv_pair(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_gemv_q8_1(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_gemv_residual(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_hc_norm(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_hc_norm_quant_q8(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_hc_read_mix(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_hc_replicate(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_hc_scale_silu(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_hc_up_read_mix(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_hc_up_read_mix_q8(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_hc_write_combine(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_hc_write_norm(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_kv_write(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_kv_write_batch(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_kv_write_paged(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_l2norm(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_lm_head(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_lm_head_ws(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_moe_down(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_moe_down_f16(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_moe_down_grouped_ws(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_moe_down_mmq(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_moe_down_q8(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_moe_down_selected(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_moe_gate_up(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_moe_gate_up_f16(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_moe_gate_up_grouped_ws(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_moe_gate_up_mmq(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_moe_gate_up_q8(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_moe_gate_up_selected(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_moe_reduce_add(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_moe_reduce_hc_combine_q8(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_moe_route(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_moe_route_selected(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_moe_shared_add(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_ple_conv_add(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_ple_dequant(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_ple_gate_mul(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_prefill_q8_0_pair(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_qsa_indexer_write(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_quant_q8_1(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_recurrent_chunk(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_recurrent_token(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_rmsnorm(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_rmsnorm_batch(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_rmsnorm_heads(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_rmsnorm_heads_batch(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_rope(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_rope_batch(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_scale(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_silu_mul(const yuuka_op & op, const OpContext & ctx);
+yuuka_status dispatch_silu_mul_quant_q8_1(const yuuka_op & op, const OpContext & ctx);
+yuuka_status validate_add(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_argmax(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_attention(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_attention_paged(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_attention_prefill(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_attention_prefill_paged(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_cast_bf16(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_cast_f16(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_conv1d(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_conv_l2norm(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_dequant_f16(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_embedding(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_embedding_batch(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_gated_rmsnorm(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_gdn(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_gemm(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_gemm_swiglu(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_gemv(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_gemv_batch(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_gemv_pair(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_gemv_q8_1(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_gemv_residual(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_hc_replicate(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_kv_write(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_kv_write_batch(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_kv_write_batch_paged(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_kv_write_paged(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_l2norm(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_lm_head(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_lm_head_ws(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_moe_down(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_moe_down_f16(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_moe_down_grouped_ws(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_moe_down_mmq(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_moe_down_q8(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_moe_down_selected(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_moe_gate_up(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_moe_gate_up_f16(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_moe_gate_up_grouped_ws(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_moe_gate_up_mmq(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_moe_gate_up_q8(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_moe_gate_up_selected(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_moe_reduce_add(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_moe_reduce_hc_combine_q8(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_moe_route(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_moe_route_selected(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_moe_shared_add(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_ple_dequant(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_prefill_q8_0_pair(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_qsa_indexer_write(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_quant_q8_1(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_recurrent_chunk(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_recurrent_token(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_rmsnorm(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_rmsnorm_batch(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_rmsnorm_heads(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_rmsnorm_heads_batch(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_rope(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_rope_batch(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_scale(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_silu_mul(const yuuka_op * op, bool gfx1151);
+yuuka_status validate_silu_mul_quant_q8_1(const yuuka_op * op, bool gfx1151);
+
+#endif // YUUKA_BRIDGE_INTERNAL_H

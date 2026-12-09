@@ -31,10 +31,26 @@ if(YUUKA_ENABLE_HIP)
     # Every target in this tree compiles with warnings as errors, including the
     # tests and benchmarks, so a warning in a touched file cannot accumulate.
     add_compile_options(-Wall -Wextra -Werror)
-    # bridge.cpp is host code (it only calls the HIP runtime API), but it is
+    # The bridge is host code (it only calls the HIP runtime API), but it is
     # compiled as HIP so every translation unit of the library uses the same
     # compiler driver and the same include paths as the kernels it launches.
-    set_source_files_properties(backend/hip/bridge/bridge.cpp PROPERTIES LANGUAGE HIP)
+    # The bridge is split per operator family behind bridge_internal.h; the
+    # plan validator/dispatcher table and the device/plan C ABI stay in
+    # bridge.cpp.
+    set(_yuuka_bridge_sources
+        backend/hip/bridge/bridge.cpp
+        backend/hip/bridge/bridge_common.cpp
+        backend/hip/bridge/bridge_gemv.cpp
+        backend/hip/bridge/bridge_gemm.cpp
+        backend/hip/bridge/bridge_batch.cpp
+        backend/hip/bridge/bridge_ops.cpp
+        backend/hip/bridge/bridge_attention.cpp
+        backend/hip/bridge/bridge_moe.cpp
+        backend/hip/bridge/bridge_hc.cpp
+    )
+    set_source_files_properties(${_yuuka_bridge_sources} PROPERTIES
+                                LANGUAGE HIP
+                                COMPILE_OPTIONS "-fvisibility=hidden;-fvisibility-inlines-hidden")
 
     # The five measured feature paths below are gfx1151-only. The architecture
     # list may be a list, `native`, or unset, so test membership instead of
@@ -64,7 +80,7 @@ if(YUUKA_ENABLE_HIP)
                                     COMPILE_DEFINITIONS YUUKA_GDN_K4_ROW_TILE)
     endif()
     add_library(yuuka_hip SHARED
-        backend/hip/bridge/bridge.cpp
+        ${_yuuka_bridge_sources}
         kernels/hip/attention/qsa.hip
         kernels/hip/attention/attention.hip
         kernels/hip/embedding/embedding.hip

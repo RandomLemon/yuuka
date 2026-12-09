@@ -1,0 +1,656 @@
+// Single-row operator family: norm, RoPE, elementwise, embedding, cast, and
+// dequantize.
+#include "bridge_internal.h"
+
+#include "yuuka_kernels.h"
+
+yuuka_status validate_embedding_plan_op(const yuuka_op & op) {
+    const uint64_t cols = op.n[0];
+    const uint64_t row_bytes = op.n[1];
+    const uint32_t dtype = op.u[0];
+    if (cols == 0 || row_bytes == 0 || op.buf[0] == nullptr || op.buf[1] == nullptr) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid embedding arguments");
+    }
+    if (!check_gemv_shapes(cols, dtype)) {
+        return fail(YUUKA_ERR_UNSUPPORTED, "unsupported embedding dtype %u", dtype);
+    }
+    uint64_t expected_row = 0;
+    if (!checked_row_bytes(cols, dtype, &expected_row) || expected_row != row_bytes) {
+        return fail(YUUKA_ERR_UNSUPPORTED,
+                    "embedding dtype %u does not match row layout", dtype);
+    }
+    uint64_t out_bytes = 0;
+    if (__builtin_mul_overflow(cols, uint64_t(sizeof(float)), &out_bytes)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "embedding output size overflows");
+    }
+    if (!buffer_range_ok(op.buf[1], op.off[1], out_bytes) ||
+        !buffer_range_ok(op.buf[0], op.off[0], row_bytes)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "embedding buffer is too small");
+    }
+    return YUUKA_OK;
+}
+
+yuuka_status validate_cast_plan_op(const yuuka_op & op) {
+    if (op.buf[0] == nullptr || op.buf[1] == nullptr || op.n[0] == 0) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid cast arguments");
+    }
+    uint64_t src_bytes = 0;
+    uint64_t dst_bytes = 0;
+    if (__builtin_mul_overflow(op.n[0], uint64_t(4), &src_bytes) ||
+        __builtin_mul_overflow(op.n[0], uint64_t(2), &dst_bytes)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "cast dimensions overflow");
+    }
+    if (!buffer_range_ok(op.buf[0], op.off[0], src_bytes) ||
+        !buffer_range_ok(op.buf[1], op.off[1], dst_bytes)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "cast buffer is too small");
+    }
+    return YUUKA_OK;
+}
+
+// validate_dequant_plan_op checks an FP16 weight dequantization. Only the
+// K-quant and IQ2/IQ3 dtypes with a dequant kernel are accepted; the
+// destination is an FP16 scratch sized from the unpacked shape.
+yuuka_status validate_dequant_plan_op(const yuuka_op & op) {
+    if (op.buf[0] == nullptr || op.buf[1] == nullptr) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "dequant op buffers are null");
+    }
+    const uint64_t n_in = op.n[0];
+    const uint64_t n_out = op.n[1];
+    const uint32_t dtype = op.u[0];
+    const bool iq = dtype == YUUKA_DTYPE_IQ2_XXS || dtype == YUUKA_DTYPE_IQ2_S ||
+                    dtype == YUUKA_DTYPE_IQ3_S || dtype == YUUKA_DTYPE_IQ3_XXS ||
+                    dtype == YUUKA_DTYPE_IQ4_NL || dtype == YUUKA_DTYPE_IQ4_XS ||
+                    dtype == YUUKA_DTYPE_Q2_0;
+    if (!iq && dtype != YUUKA_DTYPE_Q4_K && dtype != YUUKA_DTYPE_Q5_K &&
+        dtype != YUUKA_DTYPE_Q6_K) {
+        return fail(YUUKA_ERR_UNSUPPORTED,
+                    "unsupported dequant dtype, got %u", dtype);
+    }
+    if (n_in == 0 || n_out == 0) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "dequant dimensions must be positive");
+    }
+    if (!check_moe_dtype(n_in, dtype)) {
+        return fail(YUUKA_ERR_UNSUPPORTED,
+                    "invalid dequant input width %llu for dtype %u",
+                    static_cast<unsigned long long>(n_in), dtype);
+    }
+    uint64_t row_bytes = 0;
+    uint64_t src_bytes = 0;
+    uint64_t elements = 0;
+    uint64_t dst_bytes = 0;
+    if (!moe_row_bytes(n_in, dtype, &row_bytes) ||
+        __builtin_mul_overflow(row_bytes, n_out, &src_bytes) ||
+        __builtin_mul_overflow(n_in, n_out, &elements) ||
+        __builtin_mul_overflow(elements, uint64_t(2), &dst_bytes)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "dequant dimensions overflow");
+    }
+    if (!buffer_range_ok(op.buf[0], op.off[0], src_bytes)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "dequant source buffer is too small");
+    }
+    if (!buffer_range_ok(op.buf[1], op.off[1], dst_bytes)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "dequant destination is too small");
+    }
+    return YUUKA_OK;
+}
+
+// Legacy single-token operators share the plan ABI with the chunked and paged
+// families. Validate their dimensions and buffer ranges before append so an
+// undersized plan cannot reach execution.
+yuuka_status validate_rmsnorm_plan_op(const yuuka_op & op) {
+    const uint64_t count = op.n[0];
+    if (count == 0) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid RMSNorm size");
+    }
+    for (int i = 0; i < 3; ++i) {
+        if (op.buf[i] == nullptr) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "RMSNorm buffer %d is null", i);
+        }
+    }
+    uint64_t bytes = 0;
+    if (!checked_float_bytes(count, &bytes) ||
+        !buffer_range_ok(op.buf[0], op.off[0], bytes) ||
+        !buffer_range_ok(op.buf[1], 0, bytes) ||
+        !buffer_range_ok(op.buf[2], op.off[2], bytes)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "RMSNorm buffer is too small");
+    }
+    return YUUKA_OK;
+}
+
+yuuka_status validate_l2norm_plan_op(const yuuka_op & op) {
+    const uint64_t heads = op.n[0];
+    const uint64_t size = op.n[1];
+    if (heads == 0 || size == 0) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid L2Norm dimensions");
+    }
+    if (op.buf[0] == nullptr || op.buf[2] == nullptr) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "L2Norm buffer is null");
+    }
+    uint64_t elements = 0;
+    uint64_t bytes = 0;
+    if (__builtin_mul_overflow(heads, size, &elements) ||
+        !checked_float_bytes(elements, &bytes) ||
+        !buffer_range_ok(op.buf[0], op.off[0], bytes) ||
+        !buffer_range_ok(op.buf[2], op.off[2], bytes)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "L2Norm buffer is too small");
+    }
+    return YUUKA_OK;
+}
+
+yuuka_status validate_gated_rmsnorm_plan_op(const yuuka_op & op) {
+    if (op.u[0] > YUUKA_GATE_SIGMOID) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid gated rmsnorm gate mode");
+    }
+    const uint64_t size = op.n[0];
+    const uint64_t heads = op.n[1];
+    const uint64_t stride = heads == 1 ? size : op.n[2];
+    if (size == 0 || heads == 0 || stride < size) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid gated RMSNorm dimensions");
+    }
+    uint64_t weight_bytes = 0;
+    if (!checked_float_bytes(size, &weight_bytes) ||
+        !aligned_op_range(op, 1, weight_bytes, alignof(float))) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid gated RMSNorm weight range");
+    }
+    for (int slot : {0, 2, 3}) {
+        if (op.off[slot] % alignof(float) != 0 ||
+            !range_elements(op.buf[slot], op.off[slot], heads, stride, size)) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid gated RMSNorm buffer %d", slot);
+        }
+    }
+    return YUUKA_OK;
+}
+
+yuuka_status validate_rmsnorm_heads_plan_op(const yuuka_op & op) {
+    const uint64_t size = op.n[0];
+    const uint64_t heads = op.n[1];
+    const uint64_t stride = op.n[2];
+    if (size == 0 || heads == 0 || stride < size) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid head RMSNorm dimensions");
+    }
+    for (int i = 0; i < 3; ++i) {
+        if (op.buf[i] == nullptr) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "head RMSNorm buffer %d is null", i);
+        }
+    }
+    uint64_t elements = 0;
+    uint64_t bytes = 0;
+    uint64_t weight_bytes = 0;
+    if (__builtin_mul_overflow(heads, stride, &elements) ||
+        !checked_float_bytes(elements, &bytes) ||
+        !checked_float_bytes(size, &weight_bytes) ||
+        !buffer_range_ok(op.buf[0], op.off[0], bytes) ||
+        !buffer_range_ok(op.buf[1], 0, weight_bytes) ||
+        !buffer_range_ok(op.buf[2], op.off[2], bytes)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "head RMSNorm buffer is too small");
+    }
+    return YUUKA_OK;
+}
+
+yuuka_status validate_rope_plan_op(const yuuka_op & op) {
+    const uint64_t heads = op.n[0];
+    const uint64_t stride = op.n[1];
+    const uint64_t head_dim = op.n[2];
+    const uint64_t rot_dim = op.n[3];
+    if (heads == 0 || rot_dim == 0 || rot_dim % 2 != 0 || rot_dim > head_dim ||
+        stride < head_dim) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid RoPE dimensions");
+    }
+    if (rot_dim / 2 > 1024) {
+        return fail(YUUKA_ERR_UNSUPPORTED, "RoPE rotation dimension is too large");
+    }
+    if (op.buf[0] == nullptr) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "RoPE buffer is null");
+    }
+    uint64_t elements = 0;
+    uint64_t bytes = 0;
+    if (__builtin_mul_overflow(heads, stride, &elements) ||
+        !checked_float_bytes(elements, &bytes) ||
+        !buffer_range_ok(op.buf[0], op.off[0], bytes)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "RoPE buffer is too small");
+    }
+    return YUUKA_OK;
+}
+
+yuuka_status validate_elementwise_plan_op(const yuuka_op & op, int buffers) {
+    const uint64_t count = op.n[0];
+    if (count == 0) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid elementwise size");
+    }
+    for (int i = 0; i < buffers; ++i) {
+        if (op.buf[i] == nullptr) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "elementwise buffer %d is null", i);
+        }
+    }
+    uint64_t bytes = 0;
+    if (!checked_float_bytes(count, &bytes)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "elementwise dimensions overflow");
+    }
+    for (int i = 0; i < buffers; ++i) {
+        if (!buffer_range_ok(op.buf[i], op.off[i], bytes)) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "elementwise buffer %d is too small", i);
+        }
+    }
+    return YUUKA_OK;
+}
+
+// validate_argmax_plan_op checks a row-wise argmax over logits [rows, vocab].
+// buf[0] is the FP32 logit matrix, buf[1] the int32 token output, and buf[2] an
+// optional FP32 maximum-value output. Only the plan tail flag is accepted.
+yuuka_status validate_argmax_plan_op(const yuuka_op & op) {
+    const uint64_t rows = op.n[0];
+    const uint64_t vocab = op.n[1];
+    if (rows == 0 || vocab == 0) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid argmax dimensions");
+    }
+    if (op.buf[0] == nullptr || op.buf[1] == nullptr) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "argmax logits or tokens buffer is null");
+    }
+    if ((op.flags & ~YUUKA_OP_FLAG_TAIL) != 0) {
+        return fail(YUUKA_ERR_UNSUPPORTED, "argmax plan flags are not supported");
+    }
+    uint64_t logits_elements = 0;
+    uint64_t logits_bytes = 0;
+    uint64_t row_bytes = 0;
+    if (__builtin_mul_overflow(rows, vocab, &logits_elements) ||
+        !checked_float_bytes(logits_elements, &logits_bytes) ||
+        !checked_float_bytes(rows, &row_bytes)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "argmax dimensions overflow");
+    }
+    if (op.off[0] % 4 != 0 || op.off[1] % 4 != 0 ||
+        !buffer_range_ok(op.buf[0], op.off[0], logits_bytes) ||
+        !buffer_range_ok(op.buf[1], op.off[1], row_bytes)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "argmax buffer is too small or misaligned");
+    }
+    if (op.buf[2] != nullptr &&
+        (op.off[2] % 4 != 0 || !buffer_range_ok(op.buf[2], op.off[2], row_bytes))) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "argmax value buffer is too small or misaligned");
+    }
+    return YUUKA_OK;
+}
+
+yuuka_status dispatch_cast_f16(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_cast_f32_to_f16(
+        op_ptr<void>(op, 1), op_ptr<const float>(op, 0), op.n[0], stream);
+    return YUUKA_OK;
+}
+
+yuuka_status dispatch_cast_bf16(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_cast_f32_to_bf16(
+                    op_ptr<void>(op, 1), op_ptr<const float>(op, 0), op.n[0], stream);
+                return YUUKA_OK;
+}
+
+yuuka_status dispatch_dequant_f16(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_dequant_f16(op_ptr<void>(op, 1), op_ptr<const void>(op, 0),
+                              op.n[0], op.n[1], op.u[0], stream);
+    return YUUKA_OK;
+}
+
+yuuka_status dispatch_rmsnorm(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    auto * dst = op_ptr<float>(op, 2);
+    const auto * src = op_ptr<const float>(op, 0);
+    const auto * weight = op_ptr<const float>(op, 1);
+    yuuka::launch_rmsnorm_f32(dst, src, weight, int64_t(op.n[0]), op.f[0], stream);
+    return YUUKA_OK;
+}
+
+yuuka_status dispatch_l2norm(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_l2norm_heads_f32(
+        op_ptr<float>(op, 2), op_ptr<const float>(op, 0),
+        int(op.n[0]), int64_t(op.n[1]), int64_t(op.n[2]),
+        op.f[0], op.f[1], stream);
+    return YUUKA_OK;
+}
+
+yuuka_status dispatch_gated_rmsnorm(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_gated_rmsnorm_heads_f32(
+        op_ptr<float>(op, 3), op_ptr<const float>(op, 0),
+        op_ptr<const float>(op, 1), op_ptr<const float>(op, 2),
+        int(op.n[1]), int64_t(op.n[0]), int64_t(op.n[2]),
+        op.f[0], op.u[0], stream);
+    return YUUKA_OK;
+}
+
+yuuka_status dispatch_rmsnorm_heads(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_rmsnorm_heads_f32(
+        op_ptr<float>(op, 2), op_ptr<const float>(op, 0),
+        op_ptr<const float>(op, 1), int(op.n[1]), int64_t(op.n[0]),
+        int64_t(op.n[2]), op.f[0], stream);
+    return YUUKA_OK;
+}
+
+yuuka_status dispatch_rope(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    if (dynamic != nullptr) {
+                    yuuka::launch_rope_dynamic_f32(op_ptr<float>(op, 0),
+                                                   int(op.n[0]), int(op.n[1]), int(op.n[2]),
+                                                   int(op.n[3]), dynamic, op.f[0], stream);
+                } else {
+                    yuuka::launch_rope_f32(op_ptr<float>(op, 0),
+                                           int(op.n[0]), int(op.n[1]), int(op.n[2]), int(op.n[3]),
+                                           int(position), op.f[0], stream);
+                }
+                return YUUKA_OK;
+}
+
+yuuka_status dispatch_silu_mul(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_silu_mul_f32(op_ptr<float>(op, 2),
+                                           op_ptr<const float>(op, 0),
+                                           op_ptr<const float>(op, 1),
+                                           int64_t(op.n[0]), stream);
+                return YUUKA_OK;
+}
+
+yuuka_status dispatch_add(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_add_f32_buffers(op_ptr<float>(op, 0),
+                                              op_ptr<const float>(op, 1),
+                                              int64_t(op.n[0]), stream);
+                return YUUKA_OK;
+}
+
+yuuka_status dispatch_copy(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_copy_f32(op_ptr<float>(op, 0),
+                                       op_ptr<const float>(op, 1),
+                                       int64_t(op.n[0]), stream);
+                return YUUKA_OK;
+}
+
+yuuka_status dispatch_scale(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_scale_f32(op_ptr<float>(op, 0),
+                                        int64_t(op.n[0]), op.f[0], stream);
+                return YUUKA_OK;
+}
+
+yuuka_status dispatch_argmax(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_argmax_f32(op_ptr<const float>(op, 0), op_ptr<int32_t>(op, 1),
+                                         op_ptr<float>(op, 2), int(op.n[0]), int(op.n[1]),
+                                         stream);
+                return YUUKA_OK;
+}
+
+yuuka_status dispatch_embedding(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    if (dynamic != nullptr) {
+                    yuuka::launch_embedding_dynamic_f32(op_ptr<float>(op, 1),
+                                                        op_ptr<const void>(op, 0), dynamic,
+                                                        op.n[1], int64_t(op.n[0]), op.u[0], stream);
+                } else {
+                    yuuka::launch_embedding_f32(op_ptr<float>(op, 1),
+                                                op_ptr<const void>(op, 0), token, op.n[1],
+                                                int64_t(op.n[0]), op.u[0], stream);
+                }
+                return YUUKA_OK;
+}
+
+yuuka_status validate_embedding(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_embedding_plan_op(*op);
+                    return status;
+}
+
+yuuka_status validate_cast_f16(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_cast_plan_op(*op);
+                    return status;
+}
+
+yuuka_status validate_cast_bf16(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_cast_plan_op(*op);
+                    if (status == YUUKA_OK) {
+                        status = validate_plan_spans(*op, {{op->n[0] * 4, 4}, {op->n[0] * 2, 2, true}});
+                    }
+                    return status;
+}
+
+yuuka_status validate_dequant_f16(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_dequant_plan_op(*op);
+                    return status;
+}
+
+yuuka_status validate_rmsnorm(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_rmsnorm_plan_op(*op);
+                    return status;
+}
+
+yuuka_status validate_l2norm(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_l2norm_plan_op(*op);
+                    return status;
+}
+
+yuuka_status validate_gated_rmsnorm(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_gated_rmsnorm_plan_op(*op);
+                    return status;
+}
+
+yuuka_status validate_rmsnorm_heads(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_rmsnorm_heads_plan_op(*op);
+                    return status;
+}
+
+yuuka_status validate_rope(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_rope_plan_op(*op);
+                    return status;
+}
+
+yuuka_status validate_silu_mul(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_elementwise_plan_op(*op, 3);
+                    return status;
+}
+
+yuuka_status validate_add(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_elementwise_plan_op(*op, 2);
+                    return status;
+}
+
+yuuka_status validate_scale(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_elementwise_plan_op(*op, 1);
+                    return status;
+}
+
+yuuka_status validate_argmax(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_argmax_plan_op(*op);
+                    return status;
+}
+
