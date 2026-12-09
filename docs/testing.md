@@ -540,7 +540,7 @@ The CPU tier runs `gofmt -l` over the tracked Go files, `go vet ./...`,
 `--hip` tier additionally runs `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release`,
 `cmake --build build -j"$(nproc)"`, `ctest --test-dir build -j4
 --output-on-failure`, `go build -tags hip ./...`, `go test -race -short -tags
-hip ./...`, and, when `YUUKA_TEST_MODEL` is set, `go test -race -tags hip
+hip ./...`, and, when `YUUKA_TEST_QWEN4_MODEL` is set, `go test -race -tags hip
 ./engine/gpu -run 'TestRealQwen4ExpGPU'`.
 
 Tests that require a real model or a GPU are opt-in. They skip with a clear

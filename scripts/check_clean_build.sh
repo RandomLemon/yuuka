@@ -10,7 +10,8 @@
 # Tiers (docs/testing.md section 10.1):
 #   1. fast loop: gofmt, go vet (both tag sets), build, race tests
 #   2. phase-end gate (--hip): CMake build, parallel CTest, HIP Go tests,
-#      and the opt-in real-model run when YUUKA_TEST_MODEL points at a model
+#      and the opt-in real-model run when YUUKA_TEST_QWEN4_MODEL points at a
+#      model shard
 set -euo pipefail
 
 root="$(git rev-parse --show-toplevel)"
@@ -37,10 +38,10 @@ if [ "${1:-}" = "--hip" ]; then
     ctest --test-dir build -j4 --output-on-failure
     go build -tags hip ./...
     go test -race -short -tags hip ./...
-    if [ -n "${YUUKA_TEST_MODEL:-}" ]; then
+    if [ -n "${YUUKA_TEST_QWEN4_MODEL:-}" ]; then
         go test -race -tags hip -v ./engine/gpu -run 'TestRealQwen4ExpGPU'
     else
-        echo "YUUKA_TEST_MODEL is unset: skipping the real-model GPU run"
+        echo "YUUKA_TEST_QWEN4_MODEL is unset: skipping the real-model GPU run"
     fi
 fi
 

@@ -89,9 +89,16 @@ check_clean_build.sh`. The script now is the only place the command list lives:
   `docs/testing.md` quotes the same list and points at the script as the single
   source.
 - Verified: the CPU tier and the `--hip` tier both run to completion on the
-  gfx1151 host in this session. The `-short` HIP Go tier replaced the old
-  four-package `go test -tags hip` list, so the gate is wider, not narrower; the
-  real-model step is unchanged in intent and still opt-in.
+  gfx1151 host in this session (`clean build checks passed`). The `-short` HIP Go
+  tier replaced the old four-package `go test -tags hip` list, so the gate is
+  wider, not narrower; the real-model step is unchanged in intent and still
+  opt-in, and it keys on `YUUKA_TEST_QWEN4_MODEL` (the variable the real-model
+  tests actually read), not on the older `YUUKA_TEST_MODEL`.
+- Not verified here: the real-model step itself. This host has no qwen4exp GGUF
+  (the Flash-Next test model is a different architecture and its first unsupported
+  tensor stops the loader) and no built `strix-llama.cpp` oracle, so the run
+  either skips or fails in test setup, not in the gate. It stays part of the CI
+  GPU job with the secret-provided model and oracle.
 
 ### S29 — Route enums instead of variant opcodes (ABI change, optional)
 
