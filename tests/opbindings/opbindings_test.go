@@ -40,23 +40,38 @@ func TestEveryOpcodeHasGoBinding(t *testing.T) {
 		declared[match[1]] = true
 	}
 
-	bindingPath := filepath.Join(root, "backend", "hip", "hip.go")
-	file, err := parser.ParseFile(token.NewFileSet(), bindingPath, nil, 0)
+	// The bridge is split across several files by operator family, so scan the
+	// whole package. opinfo.go is a name table that mentions every constant
+	// without binding it, so it is excluded.
+	bindingPaths, err := filepath.Glob(filepath.Join(root, "backend", "hip", "*.go"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(bindingPaths) == 0 {
+		t.Fatalf("no Go files under backend/hip")
+	}
 	bound := make(map[string]bool)
-	ast.Inspect(file, func(node ast.Node) bool {
-		sel, ok := node.(*ast.SelectorExpr)
-		if !ok {
+	for _, bindingPath := range bindingPaths {
+		base := filepath.Base(bindingPath)
+		if strings.HasSuffix(base, "_test.go") || base == "opinfo.go" {
+			continue
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), bindingPath, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(file, func(node ast.Node) bool {
+			sel, ok := node.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			pkg, ok := sel.X.(*ast.Ident)
+			if ok && pkg.Name == "C" && strings.HasPrefix(sel.Sel.Name, "YUUKA_OP_") {
+				bound[sel.Sel.Name] = true
+			}
 			return true
-		}
-		pkg, ok := sel.X.(*ast.Ident)
-		if ok && pkg.Name == "C" && strings.HasPrefix(sel.Sel.Name, "YUUKA_OP_") {
-			bound[sel.Sel.Name] = true
-		}
-		return true
-	})
+		})
+	}
 
 	for op := range nativeOnly {
 		if !declared[op] {
@@ -71,12 +86,12 @@ func TestEveryOpcodeHasGoBinding(t *testing.T) {
 				t.Errorf("%s is allow-listed without a reason", op)
 			}
 			if bound[op] {
-				t.Errorf("%s is allow-listed as native-only but %s binds it; drop the exception", op, bindingPath)
+				t.Errorf("%s is allow-listed as native-only but backend/hip binds it; drop the exception", op)
 			}
 			continue
 		}
 		if !bound[op] {
-			t.Errorf("%s has no Go binding in %s", op, bindingPath)
+			t.Errorf("%s has no Go binding in backend/hip", op)
 		}
 	}
 }
