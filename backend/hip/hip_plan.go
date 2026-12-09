@@ -67,6 +67,12 @@ func (p *Plan) add(op C.yuuka_op) error {
 			info.Bufs[i] = uintptr(unsafe.Pointer(op.buf[i]))
 		}
 	}
+	for i := range info.Slots {
+		if op.buf[i] != nil {
+			info.Slots[i] = uintptr(unsafe.Pointer(op.buf[i]))
+			info.Offsets[i] = uint64(op.off[i])
+		}
+	}
 	p.ops = append(p.ops, info)
 	return nil
 }
@@ -262,13 +268,37 @@ func (p *Plan) Ops() []OpInfo {
 // OpCount returns the number of operations in the plan.
 func (p *Plan) OpCount() int { return len(p.ops) }
 
+// setOpFields writes the fixed fields of one plan operation: n, u, and f fill
+// their arrays from index zero, and buffers fill the buf slots in order. A nil
+// buffer leaves an optional slot unset, so a caller that has an optional slot
+// before a required one passes a nil placeholder. A nil offsets slice leaves
+// every slot at offset zero; otherwise offsets[i] is stored for every set
+// buffer. Validation stays with the caller, matching the add helpers below.
+func setOpFields(op *C.yuuka_op, n []uint64, u []uint32, f []float32, offsets []uint64, buffers ...*Buffer) {
+	for i, value := range n {
+		op.n[i] = C.uint64_t(value)
+	}
+	for i, value := range u {
+		op.u[i] = C.uint32_t(value)
+	}
+	for i, value := range f {
+		op.f[i] = C.float(value)
+	}
+	for i, buf := range buffers {
+		if buf == nil {
+			continue
+		}
+		op.buf[i] = buf.ptr
+		if offsets != nil {
+			op.off[i] = C.uint64_t(offsets[i])
+		}
+	}
+}
+
 func (p *Plan) addWithBuffers(op C.yuuka_op, offsets []uint64, buffers ...*Buffer) error {
 	if err := p.check(buffers...); err != nil {
 		return err
 	}
-	for i, buf := range buffers {
-		op.buf[i] = buf.ptr
-		op.off[i] = C.uint64_t(offsets[i])
-	}
+	setOpFields(&op, nil, nil, nil, offsets, buffers...)
 	return p.add(op)
 }

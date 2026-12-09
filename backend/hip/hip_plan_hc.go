@@ -244,10 +244,13 @@ func (p *Plan) addHC(code C.uint32_t, hidden, streams, rows int64, value float32
 	if hidden <= 0 || streams <= 0 || rows <= 0 {
 		return errors.New("hip: invalid hyper-connection dimensions")
 	}
+	if err := p.check(buffers...); err != nil {
+		return err
+	}
 	op := C.yuuka_op{code: code}
-	op.n[0], op.n[1], op.n[2] = C.uint64_t(hidden), C.uint64_t(streams), C.uint64_t(rows)
-	op.f[0] = C.float(value)
-	return p.addWithBuffers(op, offsets, buffers...)
+	setOpFields(&op, []uint64{uint64(hidden), uint64(streams), uint64(rows)},
+		nil, []float32{value}, offsets, buffers...)
+	return p.add(op)
 }
 
 // addHCOptional accepts nil buffers for the optional fused HC slots. Every
@@ -256,18 +259,16 @@ func (p *Plan) addHCOptional(code C.uint32_t, hidden, streams, rows int64, value
 	if hidden <= 0 || streams <= 0 || rows <= 0 {
 		return errors.New("hip: invalid hyper-connection dimensions")
 	}
-	op := C.yuuka_op{code: code, flags: C.uint32_t(flags)}
-	op.n[0], op.n[1], op.n[2] = C.uint64_t(hidden), C.uint64_t(streams), C.uint64_t(rows)
-	op.f[0] = C.float(value)
-	for i, buf := range buffers {
+	for _, buf := range buffers {
 		if buf == nil {
 			continue
 		}
 		if err := p.check(buf); err != nil {
 			return err
 		}
-		op.buf[i] = buf.ptr
-		op.off[i] = C.uint64_t(offsets[i])
 	}
+	op := C.yuuka_op{code: code, flags: C.uint32_t(flags)}
+	setOpFields(&op, []uint64{uint64(hidden), uint64(streams), uint64(rows)},
+		nil, []float32{value}, offsets, buffers...)
 	return p.add(op)
 }

@@ -144,6 +144,12 @@ type OpInfo struct {
 	// to the tensor it reads. Zero means the slot is unused. The values are
 	// diagnostics-only identities and must not be dereferenced.
 	Bufs [3]uintptr
+	// Slots is the full buf[0..15] block, including the fused slots past the
+	// first three. It exists so a differential check can compare every buffer
+	// slot an operation carries.
+	Slots [16]uintptr
+	// Offsets is the byte offset of every buffer slot, matching Slots.
+	Offsets [16]uint64
 	// Roles names the semantics of buf[0..2].
 	Roles [3]OpRole
 }
