@@ -1,0 +1,486 @@
+//go:build hip && linux
+
+// Package hip binds the yuuka HIP C ABI. It is built only with the hip tag so
+// that the default Go build does not require the native shared library.
+package hip
+
+/*
+#cgo CFLAGS: -I${SRCDIR}/bridge
+#cgo LDFLAGS: -L${SRCDIR}/../../build -lyuuka_hip -Wl,-rpath,${SRCDIR}/../../build
+#include <stdlib.h>
+#include "yuuka_hip.h"
+*/
+import "C"
+
+import (
+	"errors"
+	"fmt"
+	"runtime"
+	"unsafe"
+
+	"github.com/yuuka-ai/yuuka/tensor"
+)
+
+// ErrUnsupported reports a capability limit in a plan operation. Callers can
+// distinguish it from malformed dimensions or buffer ranges with errors.Is.
+var ErrUnsupported = errors.New("hip: unsupported")
+
+// DeviceInfo describes the opened HIP device.
+type DeviceInfo struct {
+	Name             string
+	GCNArch          string
+	HIPVersion       string
+	TotalMemory      uint64
+	ComputeUnits     uint32
+	ClockMHz         uint32
+	PCIDomain        int32
+	PCIBus           int32
+	PCIDevice        int32
+	PackedHCDownBF16 bool
+}
+
+// Device is an opened HIP device.
+type Device struct {
+	ptr    *C.yuuka_device
+	info   DeviceInfo
+	closed bool
+}
+
+// RequiredABI is the shared-library ABI this package was compiled against.
+const RequiredABI = 32
+
+// Open opens a HIP device by index after checking the library ABI version.
+func Open(index int) (*Device, error) {
+	if got := ABIVersion(); got != RequiredABI {
+		return nil, fmt.Errorf("hip: shared library ABI %d, want %d", got, RequiredABI)
+	}
+	var ptr *C.yuuka_device
+	if err := status(C.yuuka_device_open(C.int32_t(index), &ptr), "device_open"); err != nil {
+		return nil, err
+	}
+	var info C.yuuka_device_info
+	if err := status(C.yuuka_device_info_get(ptr, &info), "device_info"); err != nil {
+		C.yuuka_device_close(ptr)
+		return nil, err
+	}
+	d := &Device{
+		ptr: ptr,
+		info: DeviceInfo{
+			Name:             C.GoString(&info.name[0]),
+			GCNArch:          C.GoString(&info.gcn_arch[0]),
+			HIPVersion:       C.GoString(&info.hip_version[0]),
+			TotalMemory:      uint64(info.total_memory),
+			ComputeUnits:     uint32(info.compute_units),
+			ClockMHz:         uint32(info.clock_mhz),
+			PCIDomain:        int32(info.pci_domain),
+			PCIBus:           int32(info.pci_bus),
+			PCIDevice:        int32(info.pci_device),
+			PackedHCDownBF16: info.packed_hc_down_bf16 != 0,
+		},
+	}
+	return d, nil
+}
+
+// Info returns the cached device properties.
+func (d *Device) Info() DeviceInfo { return d.info }
+
+// Close releases the device handle. It is idempotent.
+func (d *Device) Close() error {
+	if d == nil || d.closed {
+		return nil
+	}
+	C.yuuka_device_close(d.ptr)
+	d.ptr = nil
+	d.closed = true
+	return nil
+}
+
+// ABIVersion returns the shared library ABI version.
+func ABIVersion() uint32 { return uint32(C.yuuka_abi_version()) }
+
+// Buffer is a device allocation owned by the caller.
+type Buffer struct {
+	ptr    *C.yuuka_buffer
+	bytes  uint64
+	device *Device
+	closed bool
+}
+
+// Alloc allocates device memory.
+func (d *Device) Alloc(bytes uint64) (*Buffer, error) {
+	if d == nil || d.closed {
+		return nil, errors.New("hip: device is closed")
+	}
+	var ptr *C.yuuka_buffer
+	if err := status(C.yuuka_buffer_alloc(d.ptr, C.uint64_t(bytes), &ptr), "buffer_alloc"); err != nil {
+		return nil, err
+	}
+	return &Buffer{ptr: ptr, bytes: bytes, device: d}, nil
+}
+
+// Bytes returns the allocation size.
+func (b *Buffer) Bytes() uint64 { return b.bytes }
+
+// ID returns a process-local identity for the allocation. Diagnostic tooling
+// uses it to match a planned operation slot (OpInfo.Bufs) to the buffer it
+// reads; the value must not be dereferenced and becomes meaningless once the
+// buffer is freed.
+func (b *Buffer) ID() uintptr {
+	if b == nil || b.ptr == nil {
+		return 0
+	}
+	return uintptr(unsafe.Pointer(b.ptr))
+}
+
+// Close releases the allocation exactly once.
+func (b *Buffer) Close() error {
+	if b == nil || b.closed {
+		return nil
+	}
+	C.yuuka_buffer_free(b.ptr)
+	b.ptr = nil
+	b.closed = true
+	return nil
+}
+
+// Upload copies host bytes into a device buffer synchronously.
+func (d *Device) Upload(dst *Buffer, data []byte) error {
+	if err := d.validate(dst, uint64(len(data))); err != nil {
+		return err
+	}
+	if len(data) == 0 {
+		return errors.New("hip: upload is empty")
+	}
+	status := C.yuuka_memcpy_h2d(dst.ptr, unsafe.Pointer(&data[0]), C.uint64_t(len(data)))
+	runtime.KeepAlive(data)
+	return statusError(status, "memcpy_h2d")
+}
+
+// Download copies device bytes into host memory synchronously.
+func (d *Device) Download(dst []byte, src *Buffer) error {
+	if err := d.validate(src, uint64(len(dst))); err != nil {
+		return err
+	}
+	if len(dst) == 0 {
+		return errors.New("hip: download is empty")
+	}
+	status := C.yuuka_memcpy_d2h(unsafe.Pointer(&dst[0]), src.ptr, C.uint64_t(len(dst)))
+	runtime.KeepAlive(dst)
+	return statusError(status, "memcpy_d2h")
+}
+
+// Memset fills a device buffer on a stream.
+func (d *Device) Memset(stream *Stream, dst *Buffer, value int, bytes uint64) error {
+	if d == nil || d.closed {
+		return errors.New("hip: device is closed")
+	}
+	if stream == nil || stream.closed {
+		return errors.New("hip: stream is closed")
+	}
+	if err := d.validate(dst, bytes); err != nil {
+		return err
+	}
+	return status(C.yuuka_memset(stream.ptr, dst.ptr, C.int(value), C.uint64_t(bytes)), "memset")
+}
+
+// CopyBuffer submits an asynchronous device-to-device copy.
+func (d *Device) CopyBuffer(stream *Stream, dst *Buffer, dstOff uint64, src *Buffer, srcOff uint64, bytes uint64, event *Event) error {
+	if d == nil || d.closed {
+		return errors.New("hip: device is closed")
+	}
+	if stream == nil || stream.closed {
+		return errors.New("hip: stream is closed")
+	}
+	if err := d.validate(dst, dstOff+bytes); err != nil {
+		return err
+	}
+	if err := d.validate(src, srcOff+bytes); err != nil {
+		return err
+	}
+	var ev *C.yuuka_event
+	if event != nil {
+		ev = event.ptr
+	}
+	return status(C.yuuka_buffer_copy(stream.ptr, dst.ptr, C.uint64_t(dstOff),
+		src.ptr, C.uint64_t(srcOff), C.uint64_t(bytes), ev), "buffer_copy")
+}
+
+// SetDynamic uploads the token and position consumed by a captured graph.
+func (d *Device) SetDynamic(stream *Stream, dynamic *Buffer, token int32, position uint32) error {
+	if d == nil || d.closed {
+		return errors.New("hip: device is closed")
+	}
+	if stream == nil || stream.closed {
+		return errors.New("hip: stream is closed")
+	}
+	if dynamic == nil || dynamic.closed {
+		return errors.New("hip: dynamic buffer is closed")
+	}
+	if dynamic.bytes < 8 {
+		return errors.New("hip: dynamic buffer must hold two int32 values")
+	}
+	return status(C.yuuka_dynamic_set(stream.ptr, dynamic.ptr,
+		C.int32_t(token), C.uint32_t(position)), "dynamic_set")
+}
+
+// DownloadFloats copies device bytes into a float32 slice.
+func (d *Device) DownloadFloats(dst []float32, src *Buffer) error {
+	if len(dst) == 0 {
+		return errors.New("hip: download is empty")
+	}
+	bytes := unsafe.Slice((*byte)(unsafe.Pointer(&dst[0])), len(dst)*4)
+	return d.Download(bytes, src)
+}
+
+// DownloadFloatsAt copies len(dst) float32 values starting at a byte offset.
+func (d *Device) DownloadFloatsAt(dst []float32, src *Buffer, offset uint64) error {
+	if len(dst) == 0 {
+		return errors.New("hip: download is empty")
+	}
+	if src == nil || src.closed {
+		return errors.New("hip: download source is closed")
+	}
+	bytes := unsafe.Slice((*byte)(unsafe.Pointer(&dst[0])), len(dst)*4)
+	return status(C.yuuka_memcpy_d2h_at(unsafe.Pointer(&bytes[0]), src.ptr,
+		C.uint64_t(offset), C.uint64_t(len(bytes))), "memcpy_d2h_at")
+}
+
+// DownloadInt32At copies len(dst) int32 values starting at a byte offset.
+func (d *Device) DownloadInt32At(dst []int32, src *Buffer, offset uint64) error {
+	if len(dst) == 0 {
+		return errors.New("hip: download is empty")
+	}
+	if src == nil || src.closed {
+		return errors.New("hip: download source is closed")
+	}
+	bytes := unsafe.Slice((*byte)(unsafe.Pointer(&dst[0])), len(dst)*4)
+	return status(C.yuuka_memcpy_d2h_at(unsafe.Pointer(&bytes[0]), src.ptr,
+		C.uint64_t(offset), C.uint64_t(len(bytes))), "memcpy_d2h_at")
+}
+
+// UploadInt32 copies an int32 slice into a device buffer.
+func (d *Device) UploadInt32(dst *Buffer, src []int32) error {
+	if len(src) == 0 {
+		return errors.New("hip: upload is empty")
+	}
+	bytes := unsafe.Slice((*byte)(unsafe.Pointer(&src[0])), len(src)*4)
+	return d.Upload(dst, bytes)
+}
+
+// UploadFloats copies a float32 slice into a device buffer.
+func (d *Device) UploadFloats(dst *Buffer, src []float32) error {
+	if len(src) == 0 {
+		return errors.New("hip: upload is empty")
+	}
+	bytes := unsafe.Slice((*byte)(unsafe.Pointer(&src[0])), len(src)*4)
+	return d.Upload(dst, bytes)
+}
+
+func (d *Device) validate(buf *Buffer, bytes uint64) error {
+	if d == nil || d.closed {
+		return errors.New("hip: device is closed")
+	}
+	if buf == nil || buf.closed {
+		return errors.New("hip: buffer is closed")
+	}
+	if buf.device != d {
+		return errors.New("hip: buffer belongs to a different device")
+	}
+	if bytes > buf.bytes {
+		return fmt.Errorf("hip: transfer of %d bytes exceeds buffer of %d", bytes, buf.bytes)
+	}
+	return nil
+}
+
+// Stream is an explicit HIP stream.
+type Stream struct {
+	ptr    *C.yuuka_stream
+	closed bool
+}
+
+func (d *Device) NewStream() (*Stream, error) {
+	if d == nil || d.closed {
+		return nil, errors.New("hip: device is closed")
+	}
+	var ptr *C.yuuka_stream
+	if err := status(C.yuuka_stream_create(d.ptr, &ptr), "stream_create"); err != nil {
+		return nil, err
+	}
+	return &Stream{ptr: ptr}, nil
+}
+
+func (s *Stream) Synchronize() error {
+	if s == nil || s.closed {
+		return errors.New("hip: stream is closed")
+	}
+	return status(C.yuuka_stream_synchronize(s.ptr), "stream_synchronize")
+}
+
+func (s *Stream) Close() error {
+	if s == nil || s.closed {
+		return nil
+	}
+	C.yuuka_stream_destroy(s.ptr)
+	s.ptr = nil
+	s.closed = true
+	return nil
+}
+
+// Event signals completion of submitted work.
+type Event struct {
+	ptr    *C.yuuka_event
+	closed bool
+}
+
+func (d *Device) NewEvent() (*Event, error) {
+	if d == nil || d.closed {
+		return nil, errors.New("hip: device is closed")
+	}
+	var ptr *C.yuuka_event
+	if err := status(C.yuuka_event_create(d.ptr, &ptr), "event_create"); err != nil {
+		return nil, err
+	}
+	return &Event{ptr: ptr}, nil
+}
+
+func (e *Event) Wait() error {
+	if e == nil || e.closed {
+		return errors.New("hip: event is closed")
+	}
+	return status(C.yuuka_event_wait(e.ptr), "event_wait")
+}
+
+func (e *Event) Close() error {
+	if e == nil || e.closed {
+		return nil
+	}
+	C.yuuka_event_destroy(e.ptr)
+	e.ptr = nil
+	e.closed = true
+	return nil
+}
+
+func status(st C.yuuka_status, what string) error {
+	return statusError(st, what)
+}
+
+func statusError(st C.yuuka_status, what string) error {
+	if st == C.YUUKA_OK {
+		return nil
+	}
+	message := C.GoString(C.yuuka_last_error())
+	if st == C.YUUKA_ERR_UNSUPPORTED {
+		return fmt.Errorf("%w: hip: %s: %s", ErrUnsupported, what, message)
+	}
+	return fmt.Errorf("hip: %s: %s", what, message)
+}
+
+const (
+	// GateSiLU selects the legacy SiLU output activation.
+	GateSiLU uint32 = C.YUUKA_GATE_SILU
+	// GateSigmoid selects sigmoid output activation.
+	GateSigmoid uint32 = C.YUUKA_GATE_SIGMOID
+)
+
+// Epilogues of AddGemvPairAt.
+const (
+	// PairWriteBoth writes both projection rows.
+	PairWriteBoth = 0
+	// PairSwiglu writes silu(A*x) * (B*x) into the first output and requires equal
+	// output widths.
+	PairSwiglu = 1
+)
+
+// AddPrefillQ8Pair appends two equal-shaped Q8_0 projections over a shared
+// FP32 tile on gfx1151. WMMA rounds both operands to FP16 and accumulates
+// in FP32. Both row-major FP32 outputs have rows*nOut values.
+func (p *Plan) AddPrefillQ8Pair(a, b, x, outA, outB *Buffer, nIn, nOut, rows int64) error {
+	if nIn <= 0 || nOut <= 0 || rows <= 0 {
+		return errors.New("hip: prefill Q8_0 pair dimensions must be positive")
+	}
+	if err := p.check(a, b, x, outA, outB); err != nil {
+		return err
+	}
+	op := C.yuuka_op{code: C.YUUKA_OP_PREFILL_Q8_0_PAIR}
+	op.buf[0], op.buf[1], op.buf[2], op.buf[3], op.buf[4] = a.ptr, b.ptr, x.ptr, outA.ptr, outB.ptr
+	op.n[0], op.n[1], op.n[2] = C.uint64_t(nIn), C.uint64_t(nOut), C.uint64_t(rows)
+	op.u[0], op.u[1] = C.YUUKA_DTYPE_Q8_0, C.YUUKA_DTYPE_Q8_0
+	return p.add(op)
+}
+
+// AddPackedHCDownBF16 appends the gfx1151 10240-by-320 projection using the
+// prepacked weight operand layout, BF16 activations, and FP32 output and scratch.
+func (p *Plan) AddPackedHCDownBF16(w, x16, scratch, out *Buffer, batch int64) error {
+	return p.addGemmBlasTypedAt(w, 0, x16, scratch, out, 0, 10240, 320, batch,
+		tensor.BF16, C.YUUKA_GEMM_PATH_BF16_HC_PACKED, C.YUUKA_OP_FLAG_BF16_SCRATCH)
+}
+
+// AddPackedHCDownBF16FromNorm appends the 512-row packed HC down projection.
+// The plan marks the preceding HC norm to write a packed activation into x16.
+// Only this GEMM may consume that activation before x16 is overwritten.
+func (p *Plan) AddPackedHCDownBF16FromNorm(w, x16, scratch, out *Buffer) error {
+	return p.addGemmBlasTypedAt(w, 0, x16, scratch, out, 0, 10240, 320, 512,
+		tensor.BF16, C.YUUKA_GEMM_PATH_BF16_HC_PACKED, C.YUUKA_OP_FLAG_BF16_SCRATCH|C.YUUKA_OP_FLAG_HC_PACKED_INPUT)
+}
+
+func (p *Plan) addGemmBlasTypedAt(w *Buffer, wOff uint64, x16, out16, out *Buffer, outOff uint64, nIn, nOut, batch int64,
+	dtype tensor.DType, route GemmPath, flags C.uint32_t) error {
+	if nIn <= 0 || nOut <= 0 || batch <= 0 {
+		return errors.New("hip: GEMM dimensions must be positive")
+	}
+	if dtype != tensor.F16 && dtype != tensor.BF16 {
+		return fmt.Errorf("hip: unsupported rocBLAS GEMM dtype %s", dtype)
+	}
+	if err := p.check(w, x16, out16, out); err != nil {
+		return err
+	}
+	want, err := dtype.RowBytes(nIn)
+	if err != nil {
+		return fmt.Errorf("hip: rocBLAS GEMM shape: %w", err)
+	}
+	if wOff > w.bytes || int64(want)*nOut > int64(w.bytes-wOff) {
+		return fmt.Errorf("hip: rocBLAS GEMM weight buffer holds %d bytes, want %d",
+			w.bytes-wOff, int64(want)*nOut)
+	}
+	if batch*nIn*2 > int64(x16.bytes) {
+		return fmt.Errorf("hip: rocBLAS GEMM activation buffer holds %d bytes, want %d",
+			x16.bytes, batch*nIn*2)
+	}
+	if nOut*batch*2 > int64(out16.bytes) {
+		return fmt.Errorf("hip: rocBLAS GEMM scratch buffer holds %d bytes, want %d",
+			out16.bytes, nOut*batch*2)
+	}
+	op := C.yuuka_op{code: C.YUUKA_OP_GEMM}
+	op.off[0] = C.uint64_t(wOff)
+	op.off[2] = C.uint64_t(outOff)
+	op.buf[0] = w.ptr
+	op.buf[1] = x16.ptr
+	op.buf[2] = out.ptr
+	op.buf[3] = out16.ptr
+	op.n[0] = C.uint64_t(nIn)
+	op.n[1] = C.uint64_t(nOut)
+	op.n[2] = C.uint64_t(batch)
+	op.flags = flags
+	if flags&C.YUUKA_OP_FLAG_BF16_SCRATCH != 0 {
+		op.n[3] = C.uint64_t(out16.bytes)
+	}
+	op.u[0] = C.uint32_t(dtype)
+	op.u[1] = C.uint32_t(route)
+	return p.add(op)
+}
+
+const (
+	// MoEFlagCompactAct indexes intermediate Q8 and split gate/up activations
+	// by compact assignment index instead of (row*used + slot).
+	MoEFlagCompactAct uint32 = C.YUUKA_OP_FLAG_MOE_COMPACT_ACT
+	// MoEFlagOutBF16 stores MoE down output and reduce input in BF16.
+	MoEFlagOutBF16 uint32 = C.YUUKA_OP_FLAG_MOE_OUT_BF16
+	// MoEF16FlagReference runs the LDS weight-block F16 expert kernels instead
+	// of the register-resident route. It is the bit-exactness oracle of the
+	// native tile-invariance test and the A/B arm of the Phase 7 measurement;
+	// no production session sets it.
+	MoEF16FlagReference uint32 = C.YUUKA_OP_FLAG_MOE_F16_REFERENCE
+	// MoEF16FlagOutF16 stores the F16 expert down output as F16 instead of FP32.
+	// The rows are the round-to-nearest image of the FP32 rows.
+	MoEF16FlagOutF16 uint32 = C.YUUKA_OP_FLAG_MOE_OUT_F16
+)
