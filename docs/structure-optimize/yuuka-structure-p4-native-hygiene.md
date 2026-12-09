@@ -1,7 +1,8 @@
 # Phase 4 — native hygiene: headers, warnings, host reference, splits, CMake (S19-S21, S24-S27)
 
-Status: **proposed, not started.** Split from `yuuka-structure-optimization.md`
-(revision 4) on 2026-12-08.
+Status: **Q10 resolved; no step started.** Split from
+`yuuka-structure-optimization.md` (revision 4) on 2026-12-08. Q10 was resolved
+on 2026-12-09 in favor of the NaN-preserving `half_to_float` oracle.
 Target tree: this repository at `7189871`.
 
 Read the index file first for the execution protocol (section 3), the canonical

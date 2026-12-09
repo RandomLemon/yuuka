@@ -247,7 +247,7 @@ pair, `runtime.go` ↔ `qwen4_runtime.go`, the `kv_pool.go` pair, the four
 | 7 | Is `YUUKA_OP_DEQUANT_F16` intentionally native-only? If yes, allow-list it with a reason in `docs/kernels.md`; if no, add the binding. **Resolved 2026-12-08: native-only, allow-listed in S6.** | P1 S6 |
 | 8 | Is unifying the loader mechanism worth the cross-package dependency on `gguf`, given the two loaders deliberately differ in policy? **Resolved 2026-12-08: yes; both model packages already import `gguf`, and the narrow `readMetadata` move preserves each loader's policy.** | P2 S15.6 |
 | 9 | Collapse the 14 direct entry points onto the plan path (no ABI change), fence them behind a define, or delete them (ABI break)? And is `yuuka_gemm_mmq_packed` deleted or marked bench-only? | P3 S18 |
-| 10 | Is the `half_to_float` NaN divergence intentional? If yes, keep both under distinct names with a pinning test; if no, pick one. | P4 S21 |
+| 10 | Is the `half_to_float` NaN divergence intentional? If yes, keep both under distinct names with a pinning test; if no, pick one. **Resolved 2026-12-09: not intentional; unify on the NaN-preserving oracle and pin its behavior with a test.** | P4 S21 |
 | 11 | Should the measured-shape table live in a host-side C++ TU or in the Go planner? The planner is the AGENTS.md-consistent answer, but it moves the table across the cgo boundary. | P5 S23 |
 
 ## 9. Global definition of done
