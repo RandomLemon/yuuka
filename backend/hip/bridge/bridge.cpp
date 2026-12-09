@@ -3707,905 +3707,2444 @@ yuuka_status launch_qsa_op(const yuuka_op & op, uint32_t position,
         fail(YUUKA_ERR_DEVICE, "QSA op %u: %s", op.code, hip_error(error));
 }
 
-yuuka_status execute_op(yuuka_op const & op, int32_t token, uint32_t position,
-                        yuuka_stream * owner, const int32_t * dynamic = nullptr) {
-    const hipStream_t stream = owner->stream;
-    switch (op.code) {
-        case YUUKA_OP_GEMV: {
-            yuuka_status status = launch_gemv_dispatch(op, stream);
-            if (status != YUUKA_OK) {
-                return status;
-            }
-            break;
-        }
-        case YUUKA_OP_GEMM: {
-            yuuka_status status = launch_gemm_dispatch(op, owner);
-            if (status != YUUKA_OK) {
-                return status;
-            }
-            break;
-        }
-        case YUUKA_OP_GEMM_SWIGLU: {
-            yuuka_status status = launch_gemm_swiglu_dispatch(op, stream);
-            if (status != YUUKA_OK) {
-                return status;
-            }
-            break;
-        }
-        case YUUKA_OP_LM_HEAD: {
-            yuuka_status status = launch_lm_head_dispatch(op, stream);
-            if (status != YUUKA_OK) {
-                return status;
-            }
-            break;
-        }
-        case YUUKA_OP_LM_HEAD_WS: {
-            yuuka_status status = launch_lm_head_ws_dispatch(op, stream);
-            if (status != YUUKA_OK) {
-                return status;
-            }
-            break;
-        }
-        case YUUKA_OP_GEMV_Q8_1: {
-            if (op.u[1] == 0) {
-                yuuka::launch_gemv_i8_f32out(
-                    op_ptr<float>(op, 3), op_ptr<const void>(op, 1),
-                    op_ptr<const void>(op, 2), op_ptr<const void>(op, 0), op.n[0],
-                    op.n[1], op.u[0], stream);
-            } else {
-                yuuka::launch_gemv_i8_fused_f32out(
-                    op_ptr<float>(op, 3), op_ptr<const float>(op, 1),
-                    op_ptr<const void>(op, 0), op.n[0], op.n[1], op.u[0], stream);
-            }
-            break;
-        }
-        case YUUKA_OP_GEMV_BATCH: {
-            yuuka_status status = launch_gemv_batch_dispatch(op, stream);
-            if (status != YUUKA_OK) {
-                return status;
-            }
-            break;
-        }
-        case YUUKA_OP_RMSNORM_BATCH: {
-            yuuka::launch_rmsnorm_batch_f32(
-                op_ptr<float>(op, 2), op_ptr<const float>(op, 0),
-                op_ptr<const float>(op, 1), int(op.n[1]), int(op.n[0]),
-                int(op.n[2]), int(op.n[3]), op.f[0], stream);
-            break;
-        }
-        case YUUKA_OP_RMSNORM_HEADS_BATCH: {
-            yuuka::launch_rmsnorm_heads_batch_f32(
-                op_ptr<float>(op, 2), op_ptr<const float>(op, 0),
-                op_ptr<const float>(op, 1), int(op.n[3]), int(op.n[1]),
-                int(op.n[0]), int(op.n[2]), op.f[0], stream);
-            break;
-        }
-        case YUUKA_OP_ROPE_BATCH: {
-            const uint64_t first = uint64_t(position) + op.u[0];
-            if (first + op.n[4] - 1 > INT32_MAX) {
-                return fail(YUUKA_ERR_INVALID_ARGUMENT, "batch RoPE position exceeds int32");
-            }
-            yuuka::launch_rope_batch_f32(
-                op_ptr<float>(op, 0), int(op.n[4]), int(op.n[0]), int(op.n[1]),
-                int(op.n[2]), int(op.n[3]), int(first), op.f[0], int(op.n[5]),
-                stream);
-            break;
-        }
-        case YUUKA_OP_KV_WRITE_BATCH: {
-            const uint64_t rows = op.n[1];
-            const uint64_t capacity = op.u[0];
-            if (uint64_t(position) + rows > capacity) {
-                return fail(YUUKA_ERR_INVALID_ARGUMENT,
-                            "batch KV write at %u with %llu rows exceeds capacity %llu",
-                            position, static_cast<unsigned long long>(rows),
-                            static_cast<unsigned long long>(capacity));
-            }
-            yuuka::launch_kv_write_batch_f32(
-                op_ptr<float>(op, 2), op_ptr<float>(op, 3),
-                op_ptr<const float>(op, 0), op_ptr<const float>(op, 1),
-                int(rows), int(op.n[0]), position, stream);
-            break;
-        }
-        case YUUKA_OP_ATTENTION_PREFILL: {
-            const uint64_t rows = op.n[4];
-            const uint64_t capacity = op.u[0];
-            if (uint64_t(position) + rows > capacity) {
-                return fail(YUUKA_ERR_INVALID_ARGUMENT,
-                            "prefill attention at %u with %llu rows exceeds capacity %llu",
-                            position, static_cast<unsigned long long>(rows),
-                            static_cast<unsigned long long>(capacity));
-            }
-            yuuka::launch_attention_prefill_f32(
-                op_ptr<float>(op, 3), op_ptr<const float>(op, 0),
-                op_ptr<const float>(op, 1), op_ptr<const float>(op, 2),
-                int(op.n[0]), int(op.n[1]), int(op.n[2]), int(op.n[3]),
-                int(rows), int(position), int(capacity), op.f[0], stream);
-            break;
-        }
-        case YUUKA_OP_RECURRENT_CHUNK: {
-            yuuka::launch_recurrent_chunk_f32(
-                op_ptr<float>(op, 0), op_ptr<float>(op, 1),
-                op_ptr<const float>(op, 2), op_ptr<const float>(op, 3),
-                op_ptr<float>(op, 4), op_ptr<float>(op, 5),
-                op_ptr<const float>(op, 6), op_ptr<const float>(op, 7),
-                op_ptr<const float>(op, 8), op_ptr<const float>(op, 9),
-                op_ptr<float>(op, 11), op_ptr<float>(op, 10),
-                op_ptr<float>(op, 12), op_ptr<float>(op, 13),
-                int(op.n[0]), int(op.n[1]), int(op.n[2]), int(op.n[3]),
-                int(op.n[4]), int(op.n[5]), int(op.u[0]), op.f[0], op.f[1],
-                op.u[1], (op.flags & YUUKA_OP_FLAG_SSM_CONV_APPLIED) != 0, stream);
-            break;
-        }
-        case YUUKA_OP_EMBEDDING_BATCH: {
-            yuuka::launch_embedding_batch_f32(
-                op_ptr<float>(op, 1), op_ptr<const void>(op, 0),
-                op_ptr<const int32_t>(op, 2), int(op.n[1]), op.n[2],
-                int64_t(op.n[0]), op.u[0], stream);
-            break;
-        }
-        case YUUKA_OP_CAST_F16: {
-            yuuka::launch_cast_f32_to_f16(
-                op_ptr<void>(op, 1), op_ptr<const float>(op, 0), op.n[0], stream);
-            break;
-        }
-        case YUUKA_OP_CAST_BF16:
-            yuuka::launch_cast_f32_to_bf16(
-                op_ptr<void>(op, 1), op_ptr<const float>(op, 0), op.n[0], stream);
-            break;
-        case YUUKA_OP_DEQUANT_F16: {
-            yuuka::launch_dequant_f16(op_ptr<void>(op, 1), op_ptr<const void>(op, 0),
-                                      op.n[0], op.n[1], op.u[0], stream);
-            break;
-        }
-        case YUUKA_OP_QUANT_Q8_1: {
-            yuuka::launch_quantize_q8_1(op_ptr<void>(op, 1), op_ptr<void>(op, 2),
-                                        op_ptr<const float>(op, 0), op.n[0], op.n[1],
-                                        stream);
-            break;
-        }
-        case YUUKA_OP_SILU_MUL_QUANT_Q8_1: {
-            yuuka::launch_silu_mul_quantize_q8_1(
-                op_ptr<void>(op, 2), op_ptr<void>(op, 3), op_ptr<const float>(op, 0),
-                op_ptr<const float>(op, 1), op.n[0], op.n[1], stream);
-            break;
-        }
-        case YUUKA_OP_RMSNORM: {
-            auto * dst = op_ptr<float>(op, 2);
-            const auto * src = op_ptr<const float>(op, 0);
-            const auto * weight = op_ptr<const float>(op, 1);
-            yuuka::launch_rmsnorm_f32(dst, src, weight, int64_t(op.n[0]), op.f[0], stream);
-            break;
-        }
-        case YUUKA_OP_L2NORM: {
-            yuuka::launch_l2norm_heads_f32(
-                op_ptr<float>(op, 2), op_ptr<const float>(op, 0),
-                int(op.n[0]), int64_t(op.n[1]), int64_t(op.n[2]),
-                op.f[0], op.f[1], stream);
-            break;
-        }
-        case YUUKA_OP_PLE_DEQUANT: {
-            uint64_t row_bytes = 0;
-            if (!checked_row_bytes(op.n[0], op.u[0], &row_bytes)) {
-                return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid PLE packed row size");
-            }
-            yuuka::launch_ple_dequant(op_ptr<float>(op, 1), op_ptr<const void>(op, 0),
-                                       op.n[0], op.n[1], row_bytes, op.u[0], stream);
-            break;
-        }
-        case YUUKA_OP_PLE_GATE_MUL:
-            yuuka::launch_ple_gate_mul(op_ptr<float>(op, 3), op_ptr<const float>(op, 0),
-                                        op_ptr<const float>(op, 1), op_ptr<const float>(op, 2),
-                                        op.n[0], op.n[1], op.n[2], stream);
-            break;
-        case YUUKA_OP_PLE_CONV_ADD: {
-            const hipError_t error = yuuka::launch_ple_conv_add(
-                op_ptr<float>(op, 0), op_ptr<const float>(op, 1), op_ptr<const float>(op, 2),
-                op_ptr<float>(op, 3), op_ptr<const void>(op, 4), op.n[0], op.n[1],
-                op.n[2], op.n[3], op.u[0], stream);
-            if (error != hipSuccess) return fail(YUUKA_ERR_DEVICE, "PLE convolution: %s", hip_error(error));
-            break;
-        }
-        case YUUKA_OP_QSA_INDEXER_WRITE:
-        case YUUKA_OP_QSA_SELECT:
-        case YUUKA_OP_QSA_ATTENTION:
-            return launch_qsa_op(op, position, dynamic, stream);
-        case YUUKA_OP_HC_REPLICATE:
-            yuuka::launch_hc_replicate(op_ptr<float>(op, 1), op_ptr<const float>(op, 0),
-                                        op.n[0], op.n[1], op.n[2], stream);
-            break;
-        case YUUKA_OP_HC_NORM: {
-            const bool inject_q8 = (op.flags & YUUKA_OP_FLAG_HC_INJECT_Q8) != 0;
-            const auto error = (op.flags & YUUKA_OP_FLAG_HC_PACKED_INPUT) != 0
-                ? yuuka::launch_hc_norm_packed_input(op_ptr<float>(op, 0), nullptr, nullptr,
-                    op_ptr<const float>(op, 1), op_ptr<float>(op, 2), op_ptr<uint16_t>(op, 3),
-                    op_ptr<const uint16_t>(op, 4), op_ptr<float>(op, 5), op_ptr<float>(op, 8),
-                    op.f[0], stream, inject_q8)
-                : yuuka::launch_hc_norm(
-                    op_ptr<float>(op, 2), op_ptr<const float>(op, 0), op_ptr<const float>(op, 1),
-                    op.n[0], op.n[1], op.n[2], op.f[0], stream, op_ptr<uint16_t>(op, 3),
-                    op_ptr<const uint16_t>(op, 4), op_ptr<float>(op, 5), op_ptr<float>(op, 8),
-                    inject_q8);
-            if (error != hipSuccess) return fail(YUUKA_ERR_DEVICE, "HC norm: %s", hip_error(error));
-            break;
-        }
-        case YUUKA_OP_HC_WRITE_NORM: {
-            const bool inject_q8 = (op.flags & YUUKA_OP_FLAG_HC_INJECT_Q8) != 0;
-            const auto error = (op.flags & YUUKA_OP_FLAG_HC_PACKED_INPUT) != 0
-                ? yuuka::launch_hc_norm_packed_input(op_ptr<float>(op, 0),
-                    op_ptr<const float>(op, 1), op_ptr<const float>(op, 2), op_ptr<const float>(op, 3),
-                    op_ptr<float>(op, 4), op_ptr<uint16_t>(op, 5), op_ptr<const uint16_t>(op, 6),
-                    op_ptr<float>(op, 7), op_ptr<float>(op, 8), op.f[0], stream, inject_q8)
-                : yuuka::launch_hc_write_norm(op_ptr<float>(op, 0),
-                    op_ptr<const float>(op, 1), op_ptr<const float>(op, 2), op_ptr<const float>(op, 3),
-                    op_ptr<float>(op, 4), op_ptr<uint16_t>(op, 5), op.n[0], op.n[1], op.n[2],
-                    op.f[0], stream, op_ptr<const uint16_t>(op, 6), op_ptr<float>(op, 7),
-                    op_ptr<float>(op, 8), inject_q8);
-            if (error != hipSuccess) return fail(YUUKA_ERR_DEVICE, "HC write/norm: %s", hip_error(error));
-            break;
-        }
-        case YUUKA_OP_HC_UP_READ_MIX: {
-            const bool norm_bf16 = (op.flags & YUUKA_OP_FLAG_HC_NORM_BF16) != 0;
-            const auto error = yuuka::launch_hc_up_read_mix(op_ptr<float>(op, 3),
-                op_ptr<const uint16_t>(op, 1), op_ptr<const uint16_t>(op, 0),
-                op_ptr<const void>(op, 2), op_ptr<float>(op, 4), op.n[0], op.n[1], op.n[2],
-                op.n[3], stream, norm_bf16, op_ptr<const float>(op, 5),
-                op_ptr<const float>(op, 6), op_ptr<const float>(op, 7));
-            if (error != hipSuccess) return fail(YUUKA_ERR_DEVICE, "HC up/mix: %s", hip_error(error));
-            break;
-        }
-        case YUUKA_OP_HC_UP_READ_MIX_Q8: {
-            const auto error = yuuka::launch_hc_up_read_mix_q8(
-                op_ptr<float>(op, 0), op_ptr<const float>(op, 1), op_ptr<const void>(op, 2),
-                op_ptr<const float>(op, 3), op_ptr<const float>(op, 4),
-                op_ptr<const float>(op, 5), op.n[0], op.n[1], op.n[2], op.n[3],
-                op.u[0], stream);
-            if (error != hipSuccess) return fail(YUUKA_ERR_DEVICE, "HC up/mix Q8: %s", hip_error(error));
-            break;
-        }
-        case YUUKA_OP_HC_SCALE_SILU:
-            yuuka::launch_hc_scale_silu(op_ptr<float>(op, 0), op.n[0], op.f[0], stream);
-            break;
-        case YUUKA_OP_HC_NORM_QUANT_Q8: {
-            const auto error = yuuka::launch_hc_norm_quant_q8(
-                op_ptr<float>(op, 3), op_ptr<float>(op, 4), op_ptr<void>(op, 5),
-                op_ptr<void>(op, 6), op_ptr<const float>(op, 0), op_ptr<const float>(op, 1),
-                op_ptr<const void>(op, 2), op.n[0], op.n[1], op.n[2], op.f[0], stream);
-            if (error != hipSuccess) return fail(YUUKA_ERR_DEVICE, "HC norm/quant Q8: %s", hip_error(error));
-            break;
-        }
-        case YUUKA_OP_MOE_REDUCE_HC_COMBINE_Q8: {
-            const auto error = yuuka::launch_moe_reduce_hc_combine_q8(
-                op_ptr<float>(op, 0), op_ptr<const void>(op, 1), op_ptr<const float>(op, 2),
-                op_ptr<const float>(op, 3), op_ptr<const void>(op, 4),
-                op_ptr<const float>(op, 5), op_ptr<const float>(op, 6),
-                op_ptr<const float>(op, 7), op_ptr<const void>(op, 8),
-                op_ptr<float>(op, 9), op_ptr<float>(op, 10), op_ptr<void>(op, 11),
-                op_ptr<void>(op, 12), op.n[0], op.n[1], op.n[2], op.n[3], op.f[0], stream,
-                (op.flags & YUUKA_OP_FLAG_MOE_OUT_F16) != 0, op.u[0], op.u[1] == 0);
-            if (error != hipSuccess) {
-                return fail(YUUKA_ERR_DEVICE, "fused MoE reduce + hyper-connection: %s",
-                            hip_error(error));
-            }
-            break;
-        }
-        case YUUKA_OP_HC_READ_MIX:
-            yuuka::launch_hc_read_mix(op_ptr<float>(op, 2), op_ptr<const float>(op, 0),
-                                      op_ptr<const float>(op, 1),
-                                      op.n[0], op.n[1], op.n[2], stream);
-            break;
-        case YUUKA_OP_HC_WRITE_COMBINE:
-            yuuka::launch_hc_write_combine(op_ptr<float>(op, 0), op_ptr<const float>(op, 1),
-                                           op_ptr<const float>(op, 2),
-                                           op.n[0], op.n[1], op.n[2], stream);
-            break;
-        case YUUKA_OP_GATED_RMSNORM: {
-            yuuka::launch_gated_rmsnorm_heads_f32(
-                op_ptr<float>(op, 3), op_ptr<const float>(op, 0),
-                op_ptr<const float>(op, 1), op_ptr<const float>(op, 2),
-                int(op.n[1]), int64_t(op.n[0]), int64_t(op.n[2]),
-                op.f[0], op.u[0], stream);
-            break;
-        }
-        case YUUKA_OP_RMSNORM_HEADS: {
-            yuuka::launch_rmsnorm_heads_f32(
-                op_ptr<float>(op, 2), op_ptr<const float>(op, 0),
-                op_ptr<const float>(op, 1), int(op.n[1]), int64_t(op.n[0]),
-                int64_t(op.n[2]), op.f[0], stream);
-            break;
-        }
-        case YUUKA_OP_ROPE:
-            if (dynamic != nullptr) {
-                yuuka::launch_rope_dynamic_f32(op_ptr<float>(op, 0),
-                                               int(op.n[0]), int(op.n[1]), int(op.n[2]),
-                                               int(op.n[3]), dynamic, op.f[0], stream);
-            } else {
-                yuuka::launch_rope_f32(op_ptr<float>(op, 0),
-                                       int(op.n[0]), int(op.n[1]), int(op.n[2]), int(op.n[3]),
-                                       int(position), op.f[0], stream);
-            }
-            break;
-        case YUUKA_OP_ATTENTION:
-            if (dynamic != nullptr) {
-                return fail(YUUKA_ERR_UNSUPPORTED,
-                            "legacy attention cannot capture dynamic parameters");
-            }
-            yuuka::launch_attention_f32(
-                op_ptr<float>(op, 3),
-                op_ptr<const float>(op, 0),
-                op_ptr<const float>(op, 1),
-                op_ptr<const float>(op, 2),
-                op_ptr<float>(op, 4),
-                int(op.n[0]), int(op.n[1]), int(op.n[2]), int(op.n[3]),
-                int(position), int(op.u[0]), op.f[0], stream);
-            break;
-        case YUUKA_OP_CONV1D:
-            yuuka::launch_conv1d_f32(op_ptr<float>(op, 0),
-                                     op_ptr<const float>(op, 1),
-                                     op_ptr<const float>(op, 2),
-                                     op_ptr<float>(op, 3),
-                                     int(op.n[0]), int(op.n[1]), stream);
-            break;
-        case YUUKA_OP_GEMV_RESIDUAL:
-            yuuka::launch_lm_head_residual_f32out(op_ptr<float>(op, 2),
-                                                  op_ptr<const float>(op, 1),
-                                                  op_ptr<const void>(op, 0),
-                                                  op_ptr<const float>(op, 3),
-                                                  op.n[0], op.n[1], op.n[2], op.u[0],
-                                                  stream);
-            break;
-        case YUUKA_OP_GEMV_PAIR:
-            yuuka::launch_lm_head_pair_f32out(op_ptr<float>(op, 3),
-                                              op_ptr<float>(op, 4),
-                                              op_ptr<const float>(op, 2),
-                                              op_ptr<const void>(op, 0),
-                                              op_ptr<const void>(op, 1), op.n[0],
-                                              op.n[1], op.n[2], op.u[0],
-                                              int(op.u[2]), stream);
-            break;
-        case YUUKA_OP_PREFILL_Q8_0_PAIR:
-            yuuka::launch_prefill_q8_0_pair(
-                op_ptr<float>(op, 3), op_ptr<float>(op, 4), op_ptr<const float>(op, 2),
-                op_ptr<const void>(op, 0), op_ptr<const void>(op, 1),
-                op.n[0], op.n[1], op.n[2], stream);
-            break;
-        case YUUKA_OP_RECURRENT_TOKEN:
-            yuuka::launch_recurrent_token_f32(
-                op_ptr<float>(op, 0),
-                op_ptr<const float>(op, 1),
-                op_ptr<const float>(op, 2),
-                op_ptr<const float>(op, 3),
-                op_ptr<const float>(op, 4),
-                op_ptr<const float>(op, 5),
-                op_ptr<const float>(op, 6),
-                op_ptr<const float>(op, 7),
-                op_ptr<float>(op, 8),
-                op_ptr<const float>(op, 9),
-                op_ptr<const float>(op, 10),
-                int(op.n[0]), int(op.n[1]), op.f[0], op.u[0], stream);
-            break;
-        case YUUKA_OP_CONV_L2NORM:
-            yuuka::launch_conv_l2norm_f32(
-                op_ptr<float>(op, 0),
-                op_ptr<const float>(op, 1),
-                op_ptr<const float>(op, 2),
-                op_ptr<float>(op, 3),
-                int(op.n[0]), int(op.n[1]), int(op.n[2]), int(op.n[3]), op.f[0],
-                op.f[1], stream);
-            break;
-        case YUUKA_OP_GDN:
-            yuuka::launch_gdn_f32(
-                op_ptr<float>(op, 0),
-                op_ptr<const float>(op, 1),
-                op_ptr<const float>(op, 2),
-                op_ptr<const float>(op, 3),
-                op_ptr<const float>(op, 4),
-                op_ptr<const float>(op, 5),
-                op_ptr<const float>(op, 6),
-                op_ptr<const float>(op, 7),
-                op_ptr<float>(op, 8),
-                int(op.n[0]), int(op.n[1]), int(op.n[2]), stream);
-            break;
-        case YUUKA_OP_SILU_MUL:
-            yuuka::launch_silu_mul_f32(op_ptr<float>(op, 2),
-                                       op_ptr<const float>(op, 0),
-                                       op_ptr<const float>(op, 1),
-                                       int64_t(op.n[0]), stream);
-            break;
-        case YUUKA_OP_ADD:
-            yuuka::launch_add_f32_buffers(op_ptr<float>(op, 0),
-                                          op_ptr<const float>(op, 1),
-                                          int64_t(op.n[0]), stream);
-            break;
-        case YUUKA_OP_COPY:
-            yuuka::launch_copy_f32(op_ptr<float>(op, 0),
-                                   op_ptr<const float>(op, 1),
-                                   int64_t(op.n[0]), stream);
-            break;
-        case YUUKA_OP_SCALE:
-            yuuka::launch_scale_f32(op_ptr<float>(op, 0),
-                                    int64_t(op.n[0]), op.f[0], stream);
-            break;
-        case YUUKA_OP_ARGMAX:
-            yuuka::launch_argmax_f32(op_ptr<const float>(op, 0), op_ptr<int32_t>(op, 1),
-                                     op_ptr<float>(op, 2), int(op.n[0]), int(op.n[1]),
-                                     stream);
-            break;
-        case YUUKA_OP_EMBEDDING:
-            if (dynamic != nullptr) {
-                yuuka::launch_embedding_dynamic_f32(op_ptr<float>(op, 1),
-                                                    op_ptr<const void>(op, 0), dynamic,
-                                                    op.n[1], int64_t(op.n[0]), op.u[0], stream);
-            } else {
-                yuuka::launch_embedding_f32(op_ptr<float>(op, 1),
-                                            op_ptr<const void>(op, 0), token, op.n[1],
-                                            int64_t(op.n[0]), op.u[0], stream);
-            }
-            break;
-        case YUUKA_OP_KV_WRITE: {
-            if (dynamic != nullptr) {
-                return fail(YUUKA_ERR_UNSUPPORTED,
-                            "legacy KV write cannot capture dynamic parameters");
-            }
-            const uint64_t bytes = op.n[0] * sizeof(float);
-            const uint64_t cache_offset = uint64_t(position) * bytes;
-            hipError_t err = hipMemcpyAsync(
-                static_cast<uint8_t *>(op.buf[2]->ptr) + op.off[2] + cache_offset,
-                op_ptr<const void>(op, 0), bytes, hipMemcpyDeviceToDevice, stream);
-            if (err != hipSuccess) {
-                return fail(YUUKA_ERR_DEVICE, "kv write k: %s", hip_error(err));
-            }
-            err = hipMemcpyAsync(
-                static_cast<uint8_t *>(op.buf[3]->ptr) + op.off[3] + cache_offset,
-                op_ptr<const void>(op, 1), bytes, hipMemcpyDeviceToDevice, stream);
-            if (err != hipSuccess) {
-                return fail(YUUKA_ERR_DEVICE, "kv write v: %s", hip_error(err));
-            }
-            break;
-        }
-        case YUUKA_OP_KV_WRITE_PAGED:
-        case YUUKA_OP_KV_WRITE_BATCH_PAGED: {
-            const uint64_t rows = op.code == YUUKA_OP_KV_WRITE_PAGED ? 1 : op.n[1];
-            const uint64_t capacity = op.u[1];
-            if (uint64_t(position) + rows > capacity) {
-                return fail(YUUKA_ERR_INVALID_ARGUMENT,
-                            "paged KV write at %u with %llu rows exceeds capacity %llu",
-                            position, static_cast<unsigned long long>(rows),
-                            static_cast<unsigned long long>(capacity));
-            }
-            if (dynamic != nullptr) {
-                yuuka::launch_kv_write_paged_dynamic_f32(
-                    op_ptr<void>(op, 2), op_ptr<void>(op, 3),
-                    op_ptr<const float>(op, 0), op_ptr<const float>(op, 1),
-                    int(rows), int(op.n[0]), op_ptr<const int32_t>(op, 4),
-                    dynamic, int(op.u[0]), op.u[2], stream);
-            } else {
-                yuuka::launch_kv_write_paged_f32(
-                    op_ptr<void>(op, 2), op_ptr<void>(op, 3),
-                    op_ptr<const float>(op, 0), op_ptr<const float>(op, 1),
-                    int(rows), int(op.n[0]), op_ptr<const int32_t>(op, 4),
-                    int(op.u[0]), int(position), op.u[2], stream);
-            }
-            break;
-        }
-        case YUUKA_OP_ATTENTION_PAGED: {
-            const uint64_t capacity = op.u[1];
-            if (uint64_t(position) >= capacity) {
-                return fail(YUUKA_ERR_INVALID_ARGUMENT,
-                            "paged attention position %u exceeds capacity %llu",
-                            position, static_cast<unsigned long long>(capacity));
-            }
-            if (dynamic != nullptr) {
-                yuuka::launch_attention_paged_dynamic_f32(
-                    op_ptr<float>(op, 3), op_ptr<const float>(op, 0),
-                    op_ptr<const void>(op, 1), op_ptr<const void>(op, 2),
-                    op_ptr<float>(op, 4), op_ptr<const int32_t>(op, 5), dynamic,
-                    int(op.u[0]), int(op.n[0]), int(op.n[1]), int(op.n[2]),
-                    int(op.n[3]), int(op.n[4]), op.f[0], op.u[2],
-                    int(op.u[3]), stream);
-            } else {
-                yuuka::launch_attention_paged_f32(
-                    op_ptr<float>(op, 3), op_ptr<const float>(op, 0),
-                    op_ptr<const void>(op, 1), op_ptr<const void>(op, 2),
-                    op_ptr<float>(op, 4), op_ptr<const int32_t>(op, 5),
-                    int(op.u[0]), int(op.n[0]), int(op.n[1]), int(op.n[2]),
-                    int(op.n[3]), int(position), int(op.n[4]), op.f[0],
-                    op.u[2], int(op.u[3]), stream);
-            }
-            break;
-        }
-        case YUUKA_OP_ATTENTION_PREFILL_PAGED: {
-            const uint64_t rows = op.n[4];
-            const uint64_t capacity = op.u[1];
-            const uint64_t first = uint64_t(position) + op.n[5];
-            if (first + rows > capacity) {
-                return fail(YUUKA_ERR_INVALID_ARGUMENT,
-                            "paged prefill attention at %llu with %llu rows exceeds capacity %llu",
-                            static_cast<unsigned long long>(first),
-                            static_cast<unsigned long long>(rows),
-                            static_cast<unsigned long long>(capacity));
-            }
-            if ((op.flags & YUUKA_OP_FLAG_PREFILL_BLAS) != 0 && first + rows >= 2048) {
-                const int rc = yuuka::launch_attention_prefill_paged_blas_f16(
-                    op_ptr<float>(op, 3), op_ptr<const float>(op, 0),
-                    op_ptr<const void>(op, 1), op_ptr<const void>(op, 2),
-                    op_ptr<const int32_t>(op, 4), int(op.u[0]), int(op.n[0]),
-                    int(op.n[1]), int(op.n[2]), int(rows), int(first),
-                    op.f[0], op_ptr<void>(op, 5), stream);
-                if (rc != 0) return fail(YUUKA_ERR_DEVICE, "BLAS attention failed: %d", rc);
-            } else {
-                // The displacement omits leading query rows without changing
-                // the parent chunk's WMMA preference.
-                const bool prefer_wmma = (op.flags & YUUKA_OP_FLAG_PREFILL_ATTENTION_TILED) == 0 &&
-                    yuuka::attention_wmma_preferred(int(rows + op.n[5]), int(position), op.u[2]);
-                const uint32_t split_flag = op.flags & YUUKA_OP_FLAG_PREFILL_SPLIT_MASK;
-                const int forced_splits = split_flag == 0 ? 0 : 1 << ((split_flag >> 3) - 1);
-                const hipError_t error = yuuka::launch_attention_prefill_paged_f32(
-                    op_ptr<float>(op, 3), op_ptr<const float>(op, 0),
-                    op_ptr<const void>(op, 1), op_ptr<const void>(op, 2),
-                    op_ptr<const int32_t>(op, 4), int(op.u[0]), int(op.n[0]),
-                    int(op.n[1]), int(op.n[2]), int(op.n[3]), int(rows),
-                    int(first), op.f[0], op.u[2], int(op.u[3]), prefer_wmma,
-                    op_ptr<float>(op, 6), forced_splits, stream);
-                if (error != hipSuccess) {
-                    return fail(YUUKA_ERR_DEVICE, "paged prefill attention: %s", hip_error(error));
-                }
-            }
-            break;
-        }
-        case YUUKA_OP_MOE_ROUTE: {
-            const int rows = int(op.n[0]);
-            const int experts = int(op.n[1]);
-            const int used = int(op.n[2]);
-            const yuuka_status route_status = static_cast<yuuka_status>(
-                yuuka::launch_moe_route(
-                    op_ptr<const float>(op, 0), rows, experts, used, rows * used,
-                    op_ptr<int32_t>(op, 1), op_ptr<float>(op, 2),
-                    op_ptr<int32_t>(op, 3), op_ptr<int32_t>(op, 4),
-                    op_ptr<int32_t>(op, 5), op_ptr<float>(op, 6), op_ptr<int32_t>(op, 7),
-                    stream, op_ptr<void>(op, 8)));
-            if (route_status != YUUKA_OK) {
-                return fail(route_status, "MoE route launch failed");
-            }
-            break;
-        }
-        case YUUKA_OP_MOE_ROUTE_SELECTED: {
-            const int experts = int(op.n[1]);
-            const int used = int(op.n[2]);
-            const yuuka_status route_status = static_cast<yuuka_status>(
-                yuuka::launch_moe_route_selected(
-                    op_ptr<const float>(op, 0), experts, used,
-                    op_ptr<int32_t>(op, 1), op_ptr<float>(op, 2), stream));
-            if (route_status != YUUKA_OK) {
-                return fail(route_status, "selected MoE route launch failed");
-            }
-            break;
-        }
-        case YUUKA_OP_MOE_GATE_UP: {
-            const int hidden = int(op.n[0]);
-            const int ffn = int(op.n[1]);
-            const int rows = int(op.n[2]);
-            const int experts = int(op.n[3]);
-            const int used = int(op.n[4]);
-            uint64_t hidden_row_bytes = 0;
-            if (!moe_row_bytes(uint64_t(hidden), op.u[0], &hidden_row_bytes)) {
-                return fail(YUUKA_ERR_INVALID_ARGUMENT, "MoE gate/up row size overflow");
-            }
-            yuuka::launch_moe_gate_up_grouped(
-                op_ptr<const float>(op, 0), op_ptr<const void>(op, 1),
-                op_ptr<const void>(op, 2), op_ptr<const int32_t>(op, 3),
-                op_ptr<const int32_t>(op, 4), op_ptr<const int32_t>(op, 5),
-                op_ptr<float>(op, 6), op_ptr<float>(op, 7), rows, experts,
-                used, hidden, ffn, hidden_row_bytes, op.u[0], op_ptr<const int32_t>(op, 8), stream);
-            break;
-        }
-        case YUUKA_OP_MOE_DOWN: {
-            const int ffn = int(op.n[0]);
-            const int hidden = int(op.n[1]);
-            const int rows = int(op.n[2]);
-            const int experts = int(op.n[3]);
-            const int used = int(op.n[4]);
-            uint64_t ffn_row_bytes = 0;
-            if (!moe_row_bytes(uint64_t(ffn), op.u[0], &ffn_row_bytes)) {
-                return fail(YUUKA_ERR_INVALID_ARGUMENT, "MoE down row size overflow");
-            }
-            yuuka::launch_moe_down_grouped(
-                op_ptr<const float>(op, 0), op_ptr<const void>(op, 1),
-                op_ptr<const int32_t>(op, 2), op_ptr<const int32_t>(op, 3),
-                op_ptr<const int32_t>(op, 4), op_ptr<float>(op, 5), rows,
-                experts, used, hidden, ffn, ffn_row_bytes, op.u[0], op_ptr<const int32_t>(op, 6), stream);
-            break;
-        }
-        case YUUKA_OP_MOE_GATE_UP_GROUPED_WS: {
-            const int hidden = int(op.n[0]);
-            const int ffn = int(op.n[1]);
-            const int rows = int(op.n[2]);
-            const int experts = int(op.n[3]);
-            const int used = int(op.n[4]);
-            uint64_t hidden_row_bytes = 0;
-            if (!moe_row_bytes(uint64_t(hidden), op.u[0], &hidden_row_bytes)) {
-                return fail(YUUKA_ERR_INVALID_ARGUMENT, "MoE gate/up ws row size overflow");
-            }
-            yuuka::launch_moe_gate_up_grouped_ws(
-                op_ptr<const float>(op, 0), op_ptr<const void>(op, 1),
-                op_ptr<const void>(op, 2), op_ptr<const int32_t>(op, 3),
-                op_ptr<const int32_t>(op, 4), op_ptr<const int32_t>(op, 5),
-                op_ptr<float>(op, 6), op_ptr<float>(op, 7), rows, experts,
-                used, hidden, ffn, hidden_row_bytes, op.u[0], op_ptr<const int32_t>(op, 8), stream);
-            break;
-        }
-        case YUUKA_OP_MOE_DOWN_GROUPED_WS: {
-            const int ffn = int(op.n[0]);
-            const int hidden = int(op.n[1]);
-            const int rows = int(op.n[2]);
-            const int experts = int(op.n[3]);
-            const int used = int(op.n[4]);
-            uint64_t ffn_row_bytes = 0;
-            if (!moe_row_bytes(uint64_t(ffn), op.u[0], &ffn_row_bytes)) {
-                return fail(YUUKA_ERR_INVALID_ARGUMENT, "MoE down ws row size overflow");
-            }
-            yuuka::launch_moe_down_grouped_ws(
-                op_ptr<const float>(op, 0), op_ptr<const void>(op, 1),
-                op_ptr<const int32_t>(op, 2), op_ptr<const int32_t>(op, 3),
-                op_ptr<const int32_t>(op, 4), op_ptr<float>(op, 5), rows,
-                experts, used, hidden, ffn, ffn_row_bytes, op.u[0], op_ptr<const int32_t>(op, 6), stream);
-            break;
-        }
-        case YUUKA_OP_MOE_REDUCE_ADD: {
-            yuuka::launch_moe_reduce_add(
-                op_ptr<float>(op, 0), op_ptr<const void>(op, 1),
-                op_ptr<const float>(op, 2), int(op.n[1]), int(op.n[2]),
-                int(op.n[0]), op.u[0] == 1, stream,
-                (op.flags & YUUKA_OP_FLAG_MOE_OUT_BF16) != 0,
-                op_ptr<const float>(op, 3), op_ptr<const void>(op, 4),
-                op_ptr<const float>(op, 5), op.u[1]);
-            break;
-        }
-        case YUUKA_OP_MOE_GATE_UP_SELECTED: {
-            const int hidden = int(op.n[0]);
-            const int ffn = int(op.n[1]);
-            const int rows = int(op.n[2]);
-            const int used = int(op.n[3]);
-            uint64_t hidden_row_bytes = 0;
-            if (!moe_row_bytes(uint64_t(hidden), op.u[0], &hidden_row_bytes)) {
-                return fail(YUUKA_ERR_INVALID_ARGUMENT,
-                            "MoE selected gate/up row size overflow");
-            }
-            yuuka::launch_moe_gate_up_selected(
-                op_ptr<const float>(op, 0), op_ptr<const int32_t>(op, 1),
-                op_ptr<const void>(op, 2), op_ptr<const void>(op, 3),
-                op_ptr<float>(op, 4), rows, used, hidden, ffn, hidden_row_bytes,
-                op.u[0], (op.flags & YUUKA_OP_FLAG_MOE_SELECTED_FP32) != 0, stream);
-            break;
-        }
-        case YUUKA_OP_MOE_DOWN_SELECTED: {
-            const int ffn = int(op.n[0]);
-            const int hidden = int(op.n[1]);
-            const int rows = int(op.n[2]);
-            const int used = int(op.n[3]);
-            uint64_t ffn_row_bytes = 0;
-            if (!moe_row_bytes(uint64_t(ffn), op.u[0], &ffn_row_bytes)) {
-                return fail(YUUKA_ERR_INVALID_ARGUMENT,
-                            "MoE selected down row size overflow");
-            }
-            yuuka::launch_moe_down_selected(
-                op_ptr<const float>(op, 0), op_ptr<const int32_t>(op, 1),
-                op_ptr<const void>(op, 2), op_ptr<float>(op, 3), rows, used,
-                hidden, ffn, ffn_row_bytes, op.u[0],
-                (op.flags & YUUKA_OP_FLAG_MOE_SELECTED_FP32) != 0, stream);
-            break;
-        }
-        case YUUKA_OP_MOE_SHARED_ADD: {
-            yuuka::launch_moe_shared_add(
-                op_ptr<float>(op, 0), op_ptr<const float>(op, 1),
-                op_ptr<const void>(op, 2), op_ptr<const float>(op, 3),
-                int(op.n[1]), int(op.n[0]), op.u[0], stream);
-            break;
-        }
-        case YUUKA_OP_MOE_GATE_UP_Q8: {
-            const int hidden = int(op.n[0]);
-            const int ffn = int(op.n[1]);
-            const int rows = int(op.n[2]);
-            const int experts = int(op.n[3]);
-            const int used = int(op.n[4]);
-            uint64_t hidden_row_bytes = 0;
-            if (!moe_row_bytes(uint64_t(hidden), op.u[0], &hidden_row_bytes)) {
-                return fail(YUUKA_ERR_INVALID_ARGUMENT,
-                            "Q8 MoE gate/up row size overflow");
-            }
-            yuuka::launch_moe_gate_up_grouped_q8(
-                op_ptr<const int8_t>(op, 0),
-                reinterpret_cast<const float2 *>(op_ptr<const void>(op, 1)),
-                op_ptr<const void>(op, 2), op_ptr<const void>(op, 3),
-                op_ptr<const int32_t>(op, 4), op_ptr<const int32_t>(op, 5),
-                op_ptr<const int32_t>(op, 6), op_ptr<float>(op, 7),
-                op_ptr<float>(op, 8), rows, experts, used, hidden, ffn,
-                hidden_row_bytes, op.u[0], op_ptr<const int32_t>(op, 9), stream);
-            break;
-        }
-        case YUUKA_OP_MOE_DOWN_Q8: {
-            const int ffn = int(op.n[0]);
-            const int hidden = int(op.n[1]);
-            const int rows = int(op.n[2]);
-            const int experts = int(op.n[3]);
-            const int used = int(op.n[4]);
-            uint64_t ffn_row_bytes = 0;
-            if (!moe_row_bytes(uint64_t(ffn), op.u[0], &ffn_row_bytes)) {
-                return fail(YUUKA_ERR_INVALID_ARGUMENT, "Q8 MoE down row size overflow");
-            }
-            yuuka::launch_moe_down_grouped_q8(
-                op_ptr<const int8_t>(op, 0),
-                reinterpret_cast<const float2 *>(op_ptr<const void>(op, 1)),
-                op_ptr<const void>(op, 2), op_ptr<const int32_t>(op, 3),
-                op_ptr<const int32_t>(op, 4), op_ptr<const int32_t>(op, 5),
-                op_ptr<float>(op, 6), rows, experts, used, hidden, ffn,
-                ffn_row_bytes, op.u[0], op_ptr<const int32_t>(op, 7), stream);
-            break;
-        }
+// One descriptor row per opcode. The validator, dispatch, and graph-capture
+// policy are registered together so a new opcode cannot be half-wired.
+struct OpContext {
+    int32_t token;
+    uint32_t position;
+    yuuka_stream * owner;
+    const int32_t * dynamic;
+};
 
-        case YUUKA_OP_MOE_GATE_UP_MMQ: {
-            const int hidden = int(op.n[0]);
-            const int ffn = int(op.n[1]);
-            const int rows = int(op.n[2]);
-            const int experts = int(op.n[3]);
-            const int used = int(op.n[4]);
-            const int tile_j = int(op.n[5]);
-            uint64_t hidden_row_bytes = 0;
-            if (!moe_row_bytes(uint64_t(hidden), op.u[0], &hidden_row_bytes)) {
-                return fail(YUUKA_ERR_INVALID_ARGUMENT,
-                            "MMQ MoE gate/up row size overflow");
-            }
-            if (op.u[1] == YUUKA_MOE_GATE_UP_MMQ_SWIGLU_Q8) {
-                const int status = yuuka::launch_moe_gate_up_swiglu_q8_mmq(
-                    op_ptr<const int8_t>(op, 0), op_ptr<const float2>(op, 1),
-                    op_ptr<const void>(op, 2), op_ptr<const void>(op, 3),
-                    op_ptr<const int32_t>(op, 4), op_ptr<const int32_t>(op, 5),
-                    op_ptr<const int32_t>(op, 6), op_ptr<int8_t>(op, 7),
-                    op_ptr<float2>(op, 8), rows, experts, used, hidden, ffn,
-                    hidden_row_bytes, op.u[0], tile_j, op_ptr<const int32_t>(op, 9),
-                    stream, op_ptr<const void>(op, 10), op.flags);
-                if (status != YUUKA_OK) {
-                    return fail(static_cast<yuuka_status>(status), "fused MMQ MoE gate/up launch");
-                }
-                const hipError_t err = hipGetLastError();
-                if (err != hipSuccess) {
-                    return fail(YUUKA_ERR_DEVICE, "fused MMQ MoE gate/up launch: %s", hip_error(err));
-                }
-                break;
-            }
-            const int status = yuuka::launch_moe_gate_up_mmq(
-                op_ptr<const int8_t>(op, 0),
-                reinterpret_cast<const float2 *>(op_ptr<const void>(op, 1)),
-                op_ptr<const void>(op, 2), op_ptr<const void>(op, 3),
-                op_ptr<const int32_t>(op, 4), op_ptr<const int32_t>(op, 5),
-                op_ptr<const int32_t>(op, 6), op_ptr<float>(op, 7),
-                op_ptr<float>(op, 8), rows, experts, used, hidden, ffn,
-                hidden_row_bytes, op.u[0], tile_j, op_ptr<const int32_t>(op, 9),
-                stream, op_ptr<const void>(op, 10), op.flags);
-            const hipError_t err = hipGetLastError();
-            if (err != hipSuccess) {
-                return fail(YUUKA_ERR_DEVICE, "MMQ MoE gate/up launch: %s", hip_error(err));
-            }
-            if (status != YUUKA_OK) {
-                return fail(static_cast<yuuka_status>(status), "MMQ MoE gate/up launch");
-            }
-            break;
-        }
-        case YUUKA_OP_MOE_DOWN_MMQ: {
-            const int ffn = int(op.n[0]);
-            const int hidden = int(op.n[1]);
-            const int rows = int(op.n[2]);
-            const int experts = int(op.n[3]);
-            const int used = int(op.n[4]);
-            const int tile_j = int(op.n[5]);
-            uint64_t ffn_row_bytes = 0;
-            if (!moe_row_bytes(uint64_t(ffn), op.u[0], &ffn_row_bytes)) {
-                return fail(YUUKA_ERR_INVALID_ARGUMENT,
-                            "MMQ MoE down row size overflow");
-            }
-            const int status = yuuka::launch_moe_down_mmq(
-                op_ptr<const int8_t>(op, 0),
-                reinterpret_cast<const float2 *>(op_ptr<const void>(op, 1)),
-                op_ptr<const void>(op, 2), op_ptr<const int32_t>(op, 3),
-                op_ptr<const int32_t>(op, 4), op_ptr<const int32_t>(op, 5),
-                op_ptr<void>(op, 6), rows, experts, used, hidden, ffn,
-                ffn_row_bytes, op.u[0], tile_j, op_ptr<const int32_t>(op, 7),
-                stream, op_ptr<const void>(op, 8), op.flags);
-            const hipError_t err = hipGetLastError();
-            if (err != hipSuccess) {
-                return fail(YUUKA_ERR_DEVICE, "MMQ MoE down launch: %s", hip_error(err));
-            }
-            if (status != YUUKA_OK) {
-                return fail(static_cast<yuuka_status>(status), "MMQ MoE down launch");
-            }
-            break;
-        }
-        case YUUKA_OP_MOE_GATE_UP_F16: {
-            const int hidden = int(op.n[0]);
-            const int ffn = int(op.n[1]);
-            const int rows = int(op.n[2]);
-            const int experts = int(op.n[3]);
-            const int used = int(op.n[4]);
-            uint64_t hidden_row_bytes = 0;
-            if (!moe_row_bytes(uint64_t(hidden), op.u[0], &hidden_row_bytes)) {
-                return fail(YUUKA_ERR_INVALID_ARGUMENT,
-                            "F16 MoE gate/up row size overflow");
-            }
-            const int status = yuuka::launch_moe_gate_up_f16(
-                op_ptr<const uint16_t>(op, 0), op_ptr<const void>(op, 1),
-                op_ptr<const void>(op, 2), op_ptr<const int32_t>(op, 3),
-                op_ptr<const int32_t>(op, 4), op_ptr<uint16_t>(op, 5), rows,
-                experts, used, hidden, ffn, hidden_row_bytes, op.u[0],
-                op_ptr<const int32_t>(op, 6), stream, op.flags);
-            if (status != YUUKA_OK) {
-                return fail(static_cast<yuuka_status>(status), "F16 MoE gate/up launch");
-            }
-            const hipError_t err = hipGetLastError();
-            if (err != hipSuccess) {
-                return fail(YUUKA_ERR_DEVICE, "F16 MoE gate/up launch: %s", hip_error(err));
-            }
-            break;
-        }
-        case YUUKA_OP_MOE_DOWN_F16: {
-            const int ffn = int(op.n[0]);
-            const int hidden = int(op.n[1]);
-            const int rows = int(op.n[2]);
-            const int experts = int(op.n[3]);
-            const int used = int(op.n[4]);
-            uint64_t ffn_row_bytes = 0;
-            if (!moe_row_bytes(uint64_t(ffn), op.u[0], &ffn_row_bytes)) {
-                return fail(YUUKA_ERR_INVALID_ARGUMENT,
-                            "F16 MoE down row size overflow");
-            }
-            const int status = yuuka::launch_moe_down_f16(
-                op_ptr<const uint16_t>(op, 0), op_ptr<const void>(op, 1),
-                op_ptr<const int32_t>(op, 2), op_ptr<const int32_t>(op, 3),
-                op_ptr<const int32_t>(op, 4), op_ptr<void>(op, 5), rows,
-                experts, used, hidden, ffn, ffn_row_bytes, op.u[0],
-                op_ptr<const int32_t>(op, 6), stream, op.flags);
-            if (status != YUUKA_OK) {
-                return fail(static_cast<yuuka_status>(status), "F16 MoE down launch");
-            }
-            const hipError_t err = hipGetLastError();
-            if (err != hipSuccess) {
-                return fail(YUUKA_ERR_DEVICE, "F16 MoE down launch: %s", hip_error(err));
-            }
-            break;
-        }
-        default:
-            return fail(YUUKA_ERR_UNSUPPORTED, "unknown plan op %u", op.code);
+enum class CapturePolicy { Replay, Never, QSARow1 };
+
+struct OpDesc {
+    yuuka_status (*validate)(const yuuka_op *, bool gfx1151);
+    yuuka_status (*dispatch)(const yuuka_op &, const OpContext &);
+    CapturePolicy capture;
+};
+
+static yuuka_status dispatch_gemv(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka_status status = launch_gemv_dispatch(op, stream);
+    if (status != YUUKA_OK) {
+        return status;
     }
     return YUUKA_OK;
 }
 
+static yuuka_status dispatch_gemm(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka_status status = launch_gemm_dispatch(op, owner);
+    if (status != YUUKA_OK) {
+        return status;
+    }
+    return YUUKA_OK;
+}
 
+static yuuka_status dispatch_gemm_swiglu(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka_status status = launch_gemm_swiglu_dispatch(op, stream);
+    if (status != YUUKA_OK) {
+        return status;
+    }
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_lm_head(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka_status status = launch_lm_head_dispatch(op, stream);
+    if (status != YUUKA_OK) {
+        return status;
+    }
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_lm_head_ws(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka_status status = launch_lm_head_ws_dispatch(op, stream);
+    if (status != YUUKA_OK) {
+        return status;
+    }
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_gemv_q8_1(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    if (op.u[1] == 0) {
+        yuuka::launch_gemv_i8_f32out(
+            op_ptr<float>(op, 3), op_ptr<const void>(op, 1),
+            op_ptr<const void>(op, 2), op_ptr<const void>(op, 0), op.n[0],
+            op.n[1], op.u[0], stream);
+    } else {
+        yuuka::launch_gemv_i8_fused_f32out(
+            op_ptr<float>(op, 3), op_ptr<const float>(op, 1),
+            op_ptr<const void>(op, 0), op.n[0], op.n[1], op.u[0], stream);
+    }
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_gemv_batch(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka_status status = launch_gemv_batch_dispatch(op, stream);
+    if (status != YUUKA_OK) {
+        return status;
+    }
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_rmsnorm_batch(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_rmsnorm_batch_f32(
+        op_ptr<float>(op, 2), op_ptr<const float>(op, 0),
+        op_ptr<const float>(op, 1), int(op.n[1]), int(op.n[0]),
+        int(op.n[2]), int(op.n[3]), op.f[0], stream);
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_rmsnorm_heads_batch(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_rmsnorm_heads_batch_f32(
+        op_ptr<float>(op, 2), op_ptr<const float>(op, 0),
+        op_ptr<const float>(op, 1), int(op.n[3]), int(op.n[1]),
+        int(op.n[0]), int(op.n[2]), op.f[0], stream);
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_rope_batch(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    const uint64_t first = uint64_t(position) + op.u[0];
+    if (first + op.n[4] - 1 > INT32_MAX) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "batch RoPE position exceeds int32");
+    }
+    yuuka::launch_rope_batch_f32(
+        op_ptr<float>(op, 0), int(op.n[4]), int(op.n[0]), int(op.n[1]),
+        int(op.n[2]), int(op.n[3]), int(first), op.f[0], int(op.n[5]),
+        stream);
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_kv_write_batch(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    const uint64_t rows = op.n[1];
+    const uint64_t capacity = op.u[0];
+    if (uint64_t(position) + rows > capacity) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "batch KV write at %u with %llu rows exceeds capacity %llu",
+                    position, static_cast<unsigned long long>(rows),
+                    static_cast<unsigned long long>(capacity));
+    }
+    yuuka::launch_kv_write_batch_f32(
+        op_ptr<float>(op, 2), op_ptr<float>(op, 3),
+        op_ptr<const float>(op, 0), op_ptr<const float>(op, 1),
+        int(rows), int(op.n[0]), position, stream);
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_attention_prefill(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    const uint64_t rows = op.n[4];
+    const uint64_t capacity = op.u[0];
+    if (uint64_t(position) + rows > capacity) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "prefill attention at %u with %llu rows exceeds capacity %llu",
+                    position, static_cast<unsigned long long>(rows),
+                    static_cast<unsigned long long>(capacity));
+    }
+    yuuka::launch_attention_prefill_f32(
+        op_ptr<float>(op, 3), op_ptr<const float>(op, 0),
+        op_ptr<const float>(op, 1), op_ptr<const float>(op, 2),
+        int(op.n[0]), int(op.n[1]), int(op.n[2]), int(op.n[3]),
+        int(rows), int(position), int(capacity), op.f[0], stream);
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_recurrent_chunk(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_recurrent_chunk_f32(
+        op_ptr<float>(op, 0), op_ptr<float>(op, 1),
+        op_ptr<const float>(op, 2), op_ptr<const float>(op, 3),
+        op_ptr<float>(op, 4), op_ptr<float>(op, 5),
+        op_ptr<const float>(op, 6), op_ptr<const float>(op, 7),
+        op_ptr<const float>(op, 8), op_ptr<const float>(op, 9),
+        op_ptr<float>(op, 11), op_ptr<float>(op, 10),
+        op_ptr<float>(op, 12), op_ptr<float>(op, 13),
+        int(op.n[0]), int(op.n[1]), int(op.n[2]), int(op.n[3]),
+        int(op.n[4]), int(op.n[5]), int(op.u[0]), op.f[0], op.f[1],
+        op.u[1], (op.flags & YUUKA_OP_FLAG_SSM_CONV_APPLIED) != 0, stream);
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_embedding_batch(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_embedding_batch_f32(
+        op_ptr<float>(op, 1), op_ptr<const void>(op, 0),
+        op_ptr<const int32_t>(op, 2), int(op.n[1]), op.n[2],
+        int64_t(op.n[0]), op.u[0], stream);
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_cast_f16(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_cast_f32_to_f16(
+        op_ptr<void>(op, 1), op_ptr<const float>(op, 0), op.n[0], stream);
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_cast_bf16(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_cast_f32_to_bf16(
+                    op_ptr<void>(op, 1), op_ptr<const float>(op, 0), op.n[0], stream);
+                return YUUKA_OK;
+}
+
+static yuuka_status dispatch_dequant_f16(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_dequant_f16(op_ptr<void>(op, 1), op_ptr<const void>(op, 0),
+                              op.n[0], op.n[1], op.u[0], stream);
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_quant_q8_1(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_quantize_q8_1(op_ptr<void>(op, 1), op_ptr<void>(op, 2),
+                                op_ptr<const float>(op, 0), op.n[0], op.n[1],
+                                stream);
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_silu_mul_quant_q8_1(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_silu_mul_quantize_q8_1(
+        op_ptr<void>(op, 2), op_ptr<void>(op, 3), op_ptr<const float>(op, 0),
+        op_ptr<const float>(op, 1), op.n[0], op.n[1], stream);
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_rmsnorm(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    auto * dst = op_ptr<float>(op, 2);
+    const auto * src = op_ptr<const float>(op, 0);
+    const auto * weight = op_ptr<const float>(op, 1);
+    yuuka::launch_rmsnorm_f32(dst, src, weight, int64_t(op.n[0]), op.f[0], stream);
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_l2norm(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_l2norm_heads_f32(
+        op_ptr<float>(op, 2), op_ptr<const float>(op, 0),
+        int(op.n[0]), int64_t(op.n[1]), int64_t(op.n[2]),
+        op.f[0], op.f[1], stream);
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_ple_dequant(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    uint64_t row_bytes = 0;
+    if (!checked_row_bytes(op.n[0], op.u[0], &row_bytes)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid PLE packed row size");
+    }
+    yuuka::launch_ple_dequant(op_ptr<float>(op, 1), op_ptr<const void>(op, 0),
+                               op.n[0], op.n[1], row_bytes, op.u[0], stream);
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_ple_gate_mul(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_ple_gate_mul(op_ptr<float>(op, 3), op_ptr<const float>(op, 0),
+                                            op_ptr<const float>(op, 1), op_ptr<const float>(op, 2),
+                                            op.n[0], op.n[1], op.n[2], stream);
+                return YUUKA_OK;
+}
+
+static yuuka_status dispatch_ple_conv_add(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    const hipError_t error = yuuka::launch_ple_conv_add(
+        op_ptr<float>(op, 0), op_ptr<const float>(op, 1), op_ptr<const float>(op, 2),
+        op_ptr<float>(op, 3), op_ptr<const void>(op, 4), op.n[0], op.n[1],
+        op.n[2], op.n[3], op.u[0], stream);
+    if (error != hipSuccess) return fail(YUUKA_ERR_DEVICE, "PLE convolution: %s", hip_error(error));
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_qsa_indexer_write(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    return launch_qsa_op(op, position, dynamic, stream);
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_hc_replicate(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_hc_replicate(op_ptr<float>(op, 1), op_ptr<const float>(op, 0),
+                                            op.n[0], op.n[1], op.n[2], stream);
+                return YUUKA_OK;
+}
+
+static yuuka_status dispatch_hc_norm(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    const bool inject_q8 = (op.flags & YUUKA_OP_FLAG_HC_INJECT_Q8) != 0;
+    const auto error = (op.flags & YUUKA_OP_FLAG_HC_PACKED_INPUT) != 0
+        ? yuuka::launch_hc_norm_packed_input(op_ptr<float>(op, 0), nullptr, nullptr,
+            op_ptr<const float>(op, 1), op_ptr<float>(op, 2), op_ptr<uint16_t>(op, 3),
+            op_ptr<const uint16_t>(op, 4), op_ptr<float>(op, 5), op_ptr<float>(op, 8),
+            op.f[0], stream, inject_q8)
+        : yuuka::launch_hc_norm(
+            op_ptr<float>(op, 2), op_ptr<const float>(op, 0), op_ptr<const float>(op, 1),
+            op.n[0], op.n[1], op.n[2], op.f[0], stream, op_ptr<uint16_t>(op, 3),
+            op_ptr<const uint16_t>(op, 4), op_ptr<float>(op, 5), op_ptr<float>(op, 8),
+            inject_q8);
+    if (error != hipSuccess) return fail(YUUKA_ERR_DEVICE, "HC norm: %s", hip_error(error));
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_hc_write_norm(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    const bool inject_q8 = (op.flags & YUUKA_OP_FLAG_HC_INJECT_Q8) != 0;
+    const auto error = (op.flags & YUUKA_OP_FLAG_HC_PACKED_INPUT) != 0
+        ? yuuka::launch_hc_norm_packed_input(op_ptr<float>(op, 0),
+            op_ptr<const float>(op, 1), op_ptr<const float>(op, 2), op_ptr<const float>(op, 3),
+            op_ptr<float>(op, 4), op_ptr<uint16_t>(op, 5), op_ptr<const uint16_t>(op, 6),
+            op_ptr<float>(op, 7), op_ptr<float>(op, 8), op.f[0], stream, inject_q8)
+        : yuuka::launch_hc_write_norm(op_ptr<float>(op, 0),
+            op_ptr<const float>(op, 1), op_ptr<const float>(op, 2), op_ptr<const float>(op, 3),
+            op_ptr<float>(op, 4), op_ptr<uint16_t>(op, 5), op.n[0], op.n[1], op.n[2],
+            op.f[0], stream, op_ptr<const uint16_t>(op, 6), op_ptr<float>(op, 7),
+            op_ptr<float>(op, 8), inject_q8);
+    if (error != hipSuccess) return fail(YUUKA_ERR_DEVICE, "HC write/norm: %s", hip_error(error));
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_hc_up_read_mix(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    const bool norm_bf16 = (op.flags & YUUKA_OP_FLAG_HC_NORM_BF16) != 0;
+    const auto error = yuuka::launch_hc_up_read_mix(op_ptr<float>(op, 3),
+        op_ptr<const uint16_t>(op, 1), op_ptr<const uint16_t>(op, 0),
+        op_ptr<const void>(op, 2), op_ptr<float>(op, 4), op.n[0], op.n[1], op.n[2],
+        op.n[3], stream, norm_bf16, op_ptr<const float>(op, 5),
+        op_ptr<const float>(op, 6), op_ptr<const float>(op, 7));
+    if (error != hipSuccess) return fail(YUUKA_ERR_DEVICE, "HC up/mix: %s", hip_error(error));
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_hc_up_read_mix_q8(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    const auto error = yuuka::launch_hc_up_read_mix_q8(
+        op_ptr<float>(op, 0), op_ptr<const float>(op, 1), op_ptr<const void>(op, 2),
+        op_ptr<const float>(op, 3), op_ptr<const float>(op, 4),
+        op_ptr<const float>(op, 5), op.n[0], op.n[1], op.n[2], op.n[3],
+        op.u[0], stream);
+    if (error != hipSuccess) return fail(YUUKA_ERR_DEVICE, "HC up/mix Q8: %s", hip_error(error));
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_hc_scale_silu(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_hc_scale_silu(op_ptr<float>(op, 0), op.n[0], op.f[0], stream);
+                return YUUKA_OK;
+}
+
+static yuuka_status dispatch_hc_norm_quant_q8(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    const auto error = yuuka::launch_hc_norm_quant_q8(
+        op_ptr<float>(op, 3), op_ptr<float>(op, 4), op_ptr<void>(op, 5),
+        op_ptr<void>(op, 6), op_ptr<const float>(op, 0), op_ptr<const float>(op, 1),
+        op_ptr<const void>(op, 2), op.n[0], op.n[1], op.n[2], op.f[0], stream);
+    if (error != hipSuccess) return fail(YUUKA_ERR_DEVICE, "HC norm/quant Q8: %s", hip_error(error));
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_moe_reduce_hc_combine_q8(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    const auto error = yuuka::launch_moe_reduce_hc_combine_q8(
+        op_ptr<float>(op, 0), op_ptr<const void>(op, 1), op_ptr<const float>(op, 2),
+        op_ptr<const float>(op, 3), op_ptr<const void>(op, 4),
+        op_ptr<const float>(op, 5), op_ptr<const float>(op, 6),
+        op_ptr<const float>(op, 7), op_ptr<const void>(op, 8),
+        op_ptr<float>(op, 9), op_ptr<float>(op, 10), op_ptr<void>(op, 11),
+        op_ptr<void>(op, 12), op.n[0], op.n[1], op.n[2], op.n[3], op.f[0], stream,
+        (op.flags & YUUKA_OP_FLAG_MOE_OUT_F16) != 0, op.u[0], op.u[1] == 0);
+    if (error != hipSuccess) {
+        return fail(YUUKA_ERR_DEVICE, "fused MoE reduce + hyper-connection: %s",
+                    hip_error(error));
+    }
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_hc_read_mix(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_hc_read_mix(op_ptr<float>(op, 2), op_ptr<const float>(op, 0),
+                                          op_ptr<const float>(op, 1),
+                                          op.n[0], op.n[1], op.n[2], stream);
+                return YUUKA_OK;
+}
+
+static yuuka_status dispatch_hc_write_combine(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_hc_write_combine(op_ptr<float>(op, 0), op_ptr<const float>(op, 1),
+                                               op_ptr<const float>(op, 2),
+                                               op.n[0], op.n[1], op.n[2], stream);
+                return YUUKA_OK;
+}
+
+static yuuka_status dispatch_gated_rmsnorm(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_gated_rmsnorm_heads_f32(
+        op_ptr<float>(op, 3), op_ptr<const float>(op, 0),
+        op_ptr<const float>(op, 1), op_ptr<const float>(op, 2),
+        int(op.n[1]), int64_t(op.n[0]), int64_t(op.n[2]),
+        op.f[0], op.u[0], stream);
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_rmsnorm_heads(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_rmsnorm_heads_f32(
+        op_ptr<float>(op, 2), op_ptr<const float>(op, 0),
+        op_ptr<const float>(op, 1), int(op.n[1]), int64_t(op.n[0]),
+        int64_t(op.n[2]), op.f[0], stream);
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_rope(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    if (dynamic != nullptr) {
+                    yuuka::launch_rope_dynamic_f32(op_ptr<float>(op, 0),
+                                                   int(op.n[0]), int(op.n[1]), int(op.n[2]),
+                                                   int(op.n[3]), dynamic, op.f[0], stream);
+                } else {
+                    yuuka::launch_rope_f32(op_ptr<float>(op, 0),
+                                           int(op.n[0]), int(op.n[1]), int(op.n[2]), int(op.n[3]),
+                                           int(position), op.f[0], stream);
+                }
+                return YUUKA_OK;
+}
+
+static yuuka_status dispatch_attention(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    if (dynamic != nullptr) {
+                    return fail(YUUKA_ERR_UNSUPPORTED,
+                                "legacy attention cannot capture dynamic parameters");
+                }
+                yuuka::launch_attention_f32(
+                    op_ptr<float>(op, 3),
+                    op_ptr<const float>(op, 0),
+                    op_ptr<const float>(op, 1),
+                    op_ptr<const float>(op, 2),
+                    op_ptr<float>(op, 4),
+                    int(op.n[0]), int(op.n[1]), int(op.n[2]), int(op.n[3]),
+                    int(position), int(op.u[0]), op.f[0], stream);
+                return YUUKA_OK;
+}
+
+static yuuka_status dispatch_conv1d(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_conv1d_f32(op_ptr<float>(op, 0),
+                                         op_ptr<const float>(op, 1),
+                                         op_ptr<const float>(op, 2),
+                                         op_ptr<float>(op, 3),
+                                         int(op.n[0]), int(op.n[1]), stream);
+                return YUUKA_OK;
+}
+
+static yuuka_status dispatch_gemv_residual(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_lm_head_residual_f32out(op_ptr<float>(op, 2),
+                                                      op_ptr<const float>(op, 1),
+                                                      op_ptr<const void>(op, 0),
+                                                      op_ptr<const float>(op, 3),
+                                                      op.n[0], op.n[1], op.n[2], op.u[0],
+                                                      stream);
+                return YUUKA_OK;
+}
+
+static yuuka_status dispatch_gemv_pair(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_lm_head_pair_f32out(op_ptr<float>(op, 3),
+                                                  op_ptr<float>(op, 4),
+                                                  op_ptr<const float>(op, 2),
+                                                  op_ptr<const void>(op, 0),
+                                                  op_ptr<const void>(op, 1), op.n[0],
+                                                  op.n[1], op.n[2], op.u[0],
+                                                  int(op.u[2]), stream);
+                return YUUKA_OK;
+}
+
+static yuuka_status dispatch_prefill_q8_0_pair(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_prefill_q8_0_pair(
+                    op_ptr<float>(op, 3), op_ptr<float>(op, 4), op_ptr<const float>(op, 2),
+                    op_ptr<const void>(op, 0), op_ptr<const void>(op, 1),
+                    op.n[0], op.n[1], op.n[2], stream);
+                return YUUKA_OK;
+}
+
+static yuuka_status dispatch_recurrent_token(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_recurrent_token_f32(
+                    op_ptr<float>(op, 0),
+                    op_ptr<const float>(op, 1),
+                    op_ptr<const float>(op, 2),
+                    op_ptr<const float>(op, 3),
+                    op_ptr<const float>(op, 4),
+                    op_ptr<const float>(op, 5),
+                    op_ptr<const float>(op, 6),
+                    op_ptr<const float>(op, 7),
+                    op_ptr<float>(op, 8),
+                    op_ptr<const float>(op, 9),
+                    op_ptr<const float>(op, 10),
+                    int(op.n[0]), int(op.n[1]), op.f[0], op.u[0], stream);
+                return YUUKA_OK;
+}
+
+static yuuka_status dispatch_conv_l2norm(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_conv_l2norm_f32(
+                    op_ptr<float>(op, 0),
+                    op_ptr<const float>(op, 1),
+                    op_ptr<const float>(op, 2),
+                    op_ptr<float>(op, 3),
+                    int(op.n[0]), int(op.n[1]), int(op.n[2]), int(op.n[3]), op.f[0],
+                    op.f[1], stream);
+                return YUUKA_OK;
+}
+
+static yuuka_status dispatch_gdn(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_gdn_f32(
+                    op_ptr<float>(op, 0),
+                    op_ptr<const float>(op, 1),
+                    op_ptr<const float>(op, 2),
+                    op_ptr<const float>(op, 3),
+                    op_ptr<const float>(op, 4),
+                    op_ptr<const float>(op, 5),
+                    op_ptr<const float>(op, 6),
+                    op_ptr<const float>(op, 7),
+                    op_ptr<float>(op, 8),
+                    int(op.n[0]), int(op.n[1]), int(op.n[2]), stream);
+                return YUUKA_OK;
+}
+
+static yuuka_status dispatch_silu_mul(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_silu_mul_f32(op_ptr<float>(op, 2),
+                                           op_ptr<const float>(op, 0),
+                                           op_ptr<const float>(op, 1),
+                                           int64_t(op.n[0]), stream);
+                return YUUKA_OK;
+}
+
+static yuuka_status dispatch_add(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_add_f32_buffers(op_ptr<float>(op, 0),
+                                              op_ptr<const float>(op, 1),
+                                              int64_t(op.n[0]), stream);
+                return YUUKA_OK;
+}
+
+static yuuka_status dispatch_copy(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_copy_f32(op_ptr<float>(op, 0),
+                                       op_ptr<const float>(op, 1),
+                                       int64_t(op.n[0]), stream);
+                return YUUKA_OK;
+}
+
+static yuuka_status dispatch_scale(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_scale_f32(op_ptr<float>(op, 0),
+                                        int64_t(op.n[0]), op.f[0], stream);
+                return YUUKA_OK;
+}
+
+static yuuka_status dispatch_argmax(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_argmax_f32(op_ptr<const float>(op, 0), op_ptr<int32_t>(op, 1),
+                                         op_ptr<float>(op, 2), int(op.n[0]), int(op.n[1]),
+                                         stream);
+                return YUUKA_OK;
+}
+
+static yuuka_status dispatch_embedding(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    if (dynamic != nullptr) {
+                    yuuka::launch_embedding_dynamic_f32(op_ptr<float>(op, 1),
+                                                        op_ptr<const void>(op, 0), dynamic,
+                                                        op.n[1], int64_t(op.n[0]), op.u[0], stream);
+                } else {
+                    yuuka::launch_embedding_f32(op_ptr<float>(op, 1),
+                                                op_ptr<const void>(op, 0), token, op.n[1],
+                                                int64_t(op.n[0]), op.u[0], stream);
+                }
+                return YUUKA_OK;
+}
+
+static yuuka_status dispatch_kv_write(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    if (dynamic != nullptr) {
+        return fail(YUUKA_ERR_UNSUPPORTED,
+                    "legacy KV write cannot capture dynamic parameters");
+    }
+    const uint64_t bytes = op.n[0] * sizeof(float);
+    const uint64_t cache_offset = uint64_t(position) * bytes;
+    hipError_t err = hipMemcpyAsync(
+        static_cast<uint8_t *>(op.buf[2]->ptr) + op.off[2] + cache_offset,
+        op_ptr<const void>(op, 0), bytes, hipMemcpyDeviceToDevice, stream);
+    if (err != hipSuccess) {
+        return fail(YUUKA_ERR_DEVICE, "kv write k: %s", hip_error(err));
+    }
+    err = hipMemcpyAsync(
+        static_cast<uint8_t *>(op.buf[3]->ptr) + op.off[3] + cache_offset,
+        op_ptr<const void>(op, 1), bytes, hipMemcpyDeviceToDevice, stream);
+    if (err != hipSuccess) {
+        return fail(YUUKA_ERR_DEVICE, "kv write v: %s", hip_error(err));
+    }
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_kv_write_paged(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    const uint64_t rows = op.code == YUUKA_OP_KV_WRITE_PAGED ? 1 : op.n[1];
+    const uint64_t capacity = op.u[1];
+    if (uint64_t(position) + rows > capacity) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "paged KV write at %u with %llu rows exceeds capacity %llu",
+                    position, static_cast<unsigned long long>(rows),
+                    static_cast<unsigned long long>(capacity));
+    }
+    if (dynamic != nullptr) {
+        yuuka::launch_kv_write_paged_dynamic_f32(
+            op_ptr<void>(op, 2), op_ptr<void>(op, 3),
+            op_ptr<const float>(op, 0), op_ptr<const float>(op, 1),
+            int(rows), int(op.n[0]), op_ptr<const int32_t>(op, 4),
+            dynamic, int(op.u[0]), op.u[2], stream);
+    } else {
+        yuuka::launch_kv_write_paged_f32(
+            op_ptr<void>(op, 2), op_ptr<void>(op, 3),
+            op_ptr<const float>(op, 0), op_ptr<const float>(op, 1),
+            int(rows), int(op.n[0]), op_ptr<const int32_t>(op, 4),
+            int(op.u[0]), int(position), op.u[2], stream);
+    }
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_attention_paged(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    const uint64_t capacity = op.u[1];
+    if (uint64_t(position) >= capacity) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "paged attention position %u exceeds capacity %llu",
+                    position, static_cast<unsigned long long>(capacity));
+    }
+    if (dynamic != nullptr) {
+        yuuka::launch_attention_paged_dynamic_f32(
+            op_ptr<float>(op, 3), op_ptr<const float>(op, 0),
+            op_ptr<const void>(op, 1), op_ptr<const void>(op, 2),
+            op_ptr<float>(op, 4), op_ptr<const int32_t>(op, 5), dynamic,
+            int(op.u[0]), int(op.n[0]), int(op.n[1]), int(op.n[2]),
+            int(op.n[3]), int(op.n[4]), op.f[0], op.u[2],
+            int(op.u[3]), stream);
+    } else {
+        yuuka::launch_attention_paged_f32(
+            op_ptr<float>(op, 3), op_ptr<const float>(op, 0),
+            op_ptr<const void>(op, 1), op_ptr<const void>(op, 2),
+            op_ptr<float>(op, 4), op_ptr<const int32_t>(op, 5),
+            int(op.u[0]), int(op.n[0]), int(op.n[1]), int(op.n[2]),
+            int(op.n[3]), int(position), int(op.n[4]), op.f[0],
+            op.u[2], int(op.u[3]), stream);
+    }
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_attention_prefill_paged(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    const uint64_t rows = op.n[4];
+    const uint64_t capacity = op.u[1];
+    const uint64_t first = uint64_t(position) + op.n[5];
+    if (first + rows > capacity) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "paged prefill attention at %llu with %llu rows exceeds capacity %llu",
+                    static_cast<unsigned long long>(first),
+                    static_cast<unsigned long long>(rows),
+                    static_cast<unsigned long long>(capacity));
+    }
+    if ((op.flags & YUUKA_OP_FLAG_PREFILL_BLAS) != 0 && first + rows >= 2048) {
+        const int rc = yuuka::launch_attention_prefill_paged_blas_f16(
+            op_ptr<float>(op, 3), op_ptr<const float>(op, 0),
+            op_ptr<const void>(op, 1), op_ptr<const void>(op, 2),
+            op_ptr<const int32_t>(op, 4), int(op.u[0]), int(op.n[0]),
+            int(op.n[1]), int(op.n[2]), int(rows), int(first),
+            op.f[0], op_ptr<void>(op, 5), stream);
+        if (rc != 0) return fail(YUUKA_ERR_DEVICE, "BLAS attention failed: %d", rc);
+    } else {
+        // The displacement omits leading query rows without changing
+        // the parent chunk's WMMA preference.
+        const bool prefer_wmma = (op.flags & YUUKA_OP_FLAG_PREFILL_ATTENTION_TILED) == 0 &&
+            yuuka::attention_wmma_preferred(int(rows + op.n[5]), int(position), op.u[2]);
+        const uint32_t split_flag = op.flags & YUUKA_OP_FLAG_PREFILL_SPLIT_MASK;
+        const int forced_splits = split_flag == 0 ? 0 : 1 << ((split_flag >> 3) - 1);
+        const hipError_t error = yuuka::launch_attention_prefill_paged_f32(
+            op_ptr<float>(op, 3), op_ptr<const float>(op, 0),
+            op_ptr<const void>(op, 1), op_ptr<const void>(op, 2),
+            op_ptr<const int32_t>(op, 4), int(op.u[0]), int(op.n[0]),
+            int(op.n[1]), int(op.n[2]), int(op.n[3]), int(rows),
+            int(first), op.f[0], op.u[2], int(op.u[3]), prefer_wmma,
+            op_ptr<float>(op, 6), forced_splits, stream);
+        if (error != hipSuccess) {
+            return fail(YUUKA_ERR_DEVICE, "paged prefill attention: %s", hip_error(error));
+        }
+    }
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_moe_route(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    const int rows = int(op.n[0]);
+    const int experts = int(op.n[1]);
+    const int used = int(op.n[2]);
+    const yuuka_status route_status = static_cast<yuuka_status>(
+        yuuka::launch_moe_route(
+            op_ptr<const float>(op, 0), rows, experts, used, rows * used,
+            op_ptr<int32_t>(op, 1), op_ptr<float>(op, 2),
+            op_ptr<int32_t>(op, 3), op_ptr<int32_t>(op, 4),
+            op_ptr<int32_t>(op, 5), op_ptr<float>(op, 6), op_ptr<int32_t>(op, 7),
+            stream, op_ptr<void>(op, 8)));
+    if (route_status != YUUKA_OK) {
+        return fail(route_status, "MoE route launch failed");
+    }
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_moe_route_selected(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    const int experts = int(op.n[1]);
+    const int used = int(op.n[2]);
+    const yuuka_status route_status = static_cast<yuuka_status>(
+        yuuka::launch_moe_route_selected(
+            op_ptr<const float>(op, 0), experts, used,
+            op_ptr<int32_t>(op, 1), op_ptr<float>(op, 2), stream));
+    if (route_status != YUUKA_OK) {
+        return fail(route_status, "selected MoE route launch failed");
+    }
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_moe_gate_up(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    const int hidden = int(op.n[0]);
+    const int ffn = int(op.n[1]);
+    const int rows = int(op.n[2]);
+    const int experts = int(op.n[3]);
+    const int used = int(op.n[4]);
+    uint64_t hidden_row_bytes = 0;
+    if (!moe_row_bytes(uint64_t(hidden), op.u[0], &hidden_row_bytes)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "MoE gate/up row size overflow");
+    }
+    yuuka::launch_moe_gate_up_grouped(
+        op_ptr<const float>(op, 0), op_ptr<const void>(op, 1),
+        op_ptr<const void>(op, 2), op_ptr<const int32_t>(op, 3),
+        op_ptr<const int32_t>(op, 4), op_ptr<const int32_t>(op, 5),
+        op_ptr<float>(op, 6), op_ptr<float>(op, 7), rows, experts,
+        used, hidden, ffn, hidden_row_bytes, op.u[0], op_ptr<const int32_t>(op, 8), stream);
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_moe_down(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    const int ffn = int(op.n[0]);
+    const int hidden = int(op.n[1]);
+    const int rows = int(op.n[2]);
+    const int experts = int(op.n[3]);
+    const int used = int(op.n[4]);
+    uint64_t ffn_row_bytes = 0;
+    if (!moe_row_bytes(uint64_t(ffn), op.u[0], &ffn_row_bytes)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "MoE down row size overflow");
+    }
+    yuuka::launch_moe_down_grouped(
+        op_ptr<const float>(op, 0), op_ptr<const void>(op, 1),
+        op_ptr<const int32_t>(op, 2), op_ptr<const int32_t>(op, 3),
+        op_ptr<const int32_t>(op, 4), op_ptr<float>(op, 5), rows,
+        experts, used, hidden, ffn, ffn_row_bytes, op.u[0], op_ptr<const int32_t>(op, 6), stream);
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_moe_gate_up_grouped_ws(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    const int hidden = int(op.n[0]);
+    const int ffn = int(op.n[1]);
+    const int rows = int(op.n[2]);
+    const int experts = int(op.n[3]);
+    const int used = int(op.n[4]);
+    uint64_t hidden_row_bytes = 0;
+    if (!moe_row_bytes(uint64_t(hidden), op.u[0], &hidden_row_bytes)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "MoE gate/up ws row size overflow");
+    }
+    yuuka::launch_moe_gate_up_grouped_ws(
+        op_ptr<const float>(op, 0), op_ptr<const void>(op, 1),
+        op_ptr<const void>(op, 2), op_ptr<const int32_t>(op, 3),
+        op_ptr<const int32_t>(op, 4), op_ptr<const int32_t>(op, 5),
+        op_ptr<float>(op, 6), op_ptr<float>(op, 7), rows, experts,
+        used, hidden, ffn, hidden_row_bytes, op.u[0], op_ptr<const int32_t>(op, 8), stream);
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_moe_down_grouped_ws(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    const int ffn = int(op.n[0]);
+    const int hidden = int(op.n[1]);
+    const int rows = int(op.n[2]);
+    const int experts = int(op.n[3]);
+    const int used = int(op.n[4]);
+    uint64_t ffn_row_bytes = 0;
+    if (!moe_row_bytes(uint64_t(ffn), op.u[0], &ffn_row_bytes)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "MoE down ws row size overflow");
+    }
+    yuuka::launch_moe_down_grouped_ws(
+        op_ptr<const float>(op, 0), op_ptr<const void>(op, 1),
+        op_ptr<const int32_t>(op, 2), op_ptr<const int32_t>(op, 3),
+        op_ptr<const int32_t>(op, 4), op_ptr<float>(op, 5), rows,
+        experts, used, hidden, ffn, ffn_row_bytes, op.u[0], op_ptr<const int32_t>(op, 6), stream);
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_moe_reduce_add(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_moe_reduce_add(
+        op_ptr<float>(op, 0), op_ptr<const void>(op, 1),
+        op_ptr<const float>(op, 2), int(op.n[1]), int(op.n[2]),
+        int(op.n[0]), op.u[0] == 1, stream,
+        (op.flags & YUUKA_OP_FLAG_MOE_OUT_BF16) != 0,
+        op_ptr<const float>(op, 3), op_ptr<const void>(op, 4),
+        op_ptr<const float>(op, 5), op.u[1]);
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_moe_gate_up_selected(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    const int hidden = int(op.n[0]);
+    const int ffn = int(op.n[1]);
+    const int rows = int(op.n[2]);
+    const int used = int(op.n[3]);
+    uint64_t hidden_row_bytes = 0;
+    if (!moe_row_bytes(uint64_t(hidden), op.u[0], &hidden_row_bytes)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "MoE selected gate/up row size overflow");
+    }
+    yuuka::launch_moe_gate_up_selected(
+        op_ptr<const float>(op, 0), op_ptr<const int32_t>(op, 1),
+        op_ptr<const void>(op, 2), op_ptr<const void>(op, 3),
+        op_ptr<float>(op, 4), rows, used, hidden, ffn, hidden_row_bytes,
+        op.u[0], (op.flags & YUUKA_OP_FLAG_MOE_SELECTED_FP32) != 0, stream);
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_moe_down_selected(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    const int ffn = int(op.n[0]);
+    const int hidden = int(op.n[1]);
+    const int rows = int(op.n[2]);
+    const int used = int(op.n[3]);
+    uint64_t ffn_row_bytes = 0;
+    if (!moe_row_bytes(uint64_t(ffn), op.u[0], &ffn_row_bytes)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "MoE selected down row size overflow");
+    }
+    yuuka::launch_moe_down_selected(
+        op_ptr<const float>(op, 0), op_ptr<const int32_t>(op, 1),
+        op_ptr<const void>(op, 2), op_ptr<float>(op, 3), rows, used,
+        hidden, ffn, ffn_row_bytes, op.u[0],
+        (op.flags & YUUKA_OP_FLAG_MOE_SELECTED_FP32) != 0, stream);
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_moe_shared_add(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    yuuka::launch_moe_shared_add(
+        op_ptr<float>(op, 0), op_ptr<const float>(op, 1),
+        op_ptr<const void>(op, 2), op_ptr<const float>(op, 3),
+        int(op.n[1]), int(op.n[0]), op.u[0], stream);
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_moe_gate_up_q8(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    const int hidden = int(op.n[0]);
+    const int ffn = int(op.n[1]);
+    const int rows = int(op.n[2]);
+    const int experts = int(op.n[3]);
+    const int used = int(op.n[4]);
+    uint64_t hidden_row_bytes = 0;
+    if (!moe_row_bytes(uint64_t(hidden), op.u[0], &hidden_row_bytes)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "Q8 MoE gate/up row size overflow");
+    }
+    yuuka::launch_moe_gate_up_grouped_q8(
+        op_ptr<const int8_t>(op, 0),
+        reinterpret_cast<const float2 *>(op_ptr<const void>(op, 1)),
+        op_ptr<const void>(op, 2), op_ptr<const void>(op, 3),
+        op_ptr<const int32_t>(op, 4), op_ptr<const int32_t>(op, 5),
+        op_ptr<const int32_t>(op, 6), op_ptr<float>(op, 7),
+        op_ptr<float>(op, 8), rows, experts, used, hidden, ffn,
+        hidden_row_bytes, op.u[0], op_ptr<const int32_t>(op, 9), stream);
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_moe_down_q8(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    const int ffn = int(op.n[0]);
+    const int hidden = int(op.n[1]);
+    const int rows = int(op.n[2]);
+    const int experts = int(op.n[3]);
+    const int used = int(op.n[4]);
+    uint64_t ffn_row_bytes = 0;
+    if (!moe_row_bytes(uint64_t(ffn), op.u[0], &ffn_row_bytes)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "Q8 MoE down row size overflow");
+    }
+    yuuka::launch_moe_down_grouped_q8(
+        op_ptr<const int8_t>(op, 0),
+        reinterpret_cast<const float2 *>(op_ptr<const void>(op, 1)),
+        op_ptr<const void>(op, 2), op_ptr<const int32_t>(op, 3),
+        op_ptr<const int32_t>(op, 4), op_ptr<const int32_t>(op, 5),
+        op_ptr<float>(op, 6), rows, experts, used, hidden, ffn,
+        ffn_row_bytes, op.u[0], op_ptr<const int32_t>(op, 7), stream);
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_moe_gate_up_mmq(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    const int hidden = int(op.n[0]);
+    const int ffn = int(op.n[1]);
+    const int rows = int(op.n[2]);
+    const int experts = int(op.n[3]);
+    const int used = int(op.n[4]);
+    const int tile_j = int(op.n[5]);
+    uint64_t hidden_row_bytes = 0;
+    if (!moe_row_bytes(uint64_t(hidden), op.u[0], &hidden_row_bytes)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "MMQ MoE gate/up row size overflow");
+    }
+    if (op.u[1] == YUUKA_MOE_GATE_UP_MMQ_SWIGLU_Q8) {
+        const int status = yuuka::launch_moe_gate_up_swiglu_q8_mmq(
+            op_ptr<const int8_t>(op, 0), op_ptr<const float2>(op, 1),
+            op_ptr<const void>(op, 2), op_ptr<const void>(op, 3),
+            op_ptr<const int32_t>(op, 4), op_ptr<const int32_t>(op, 5),
+            op_ptr<const int32_t>(op, 6), op_ptr<int8_t>(op, 7),
+            op_ptr<float2>(op, 8), rows, experts, used, hidden, ffn,
+            hidden_row_bytes, op.u[0], tile_j, op_ptr<const int32_t>(op, 9),
+            stream, op_ptr<const void>(op, 10), op.flags);
+        if (status != YUUKA_OK) {
+            return fail(static_cast<yuuka_status>(status), "fused MMQ MoE gate/up launch");
+        }
+        const hipError_t err = hipGetLastError();
+        if (err != hipSuccess) {
+            return fail(YUUKA_ERR_DEVICE, "fused MMQ MoE gate/up launch: %s", hip_error(err));
+        }
+        return YUUKA_OK;
+    }
+    const int status = yuuka::launch_moe_gate_up_mmq(
+        op_ptr<const int8_t>(op, 0),
+        reinterpret_cast<const float2 *>(op_ptr<const void>(op, 1)),
+        op_ptr<const void>(op, 2), op_ptr<const void>(op, 3),
+        op_ptr<const int32_t>(op, 4), op_ptr<const int32_t>(op, 5),
+        op_ptr<const int32_t>(op, 6), op_ptr<float>(op, 7),
+        op_ptr<float>(op, 8), rows, experts, used, hidden, ffn,
+        hidden_row_bytes, op.u[0], tile_j, op_ptr<const int32_t>(op, 9),
+        stream, op_ptr<const void>(op, 10), op.flags);
+    const hipError_t err = hipGetLastError();
+    if (err != hipSuccess) {
+        return fail(YUUKA_ERR_DEVICE, "MMQ MoE gate/up launch: %s", hip_error(err));
+    }
+    if (status != YUUKA_OK) {
+        return fail(static_cast<yuuka_status>(status), "MMQ MoE gate/up launch");
+    }
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_moe_down_mmq(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    const int ffn = int(op.n[0]);
+    const int hidden = int(op.n[1]);
+    const int rows = int(op.n[2]);
+    const int experts = int(op.n[3]);
+    const int used = int(op.n[4]);
+    const int tile_j = int(op.n[5]);
+    uint64_t ffn_row_bytes = 0;
+    if (!moe_row_bytes(uint64_t(ffn), op.u[0], &ffn_row_bytes)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "MMQ MoE down row size overflow");
+    }
+    const int status = yuuka::launch_moe_down_mmq(
+        op_ptr<const int8_t>(op, 0),
+        reinterpret_cast<const float2 *>(op_ptr<const void>(op, 1)),
+        op_ptr<const void>(op, 2), op_ptr<const int32_t>(op, 3),
+        op_ptr<const int32_t>(op, 4), op_ptr<const int32_t>(op, 5),
+        op_ptr<void>(op, 6), rows, experts, used, hidden, ffn,
+        ffn_row_bytes, op.u[0], tile_j, op_ptr<const int32_t>(op, 7),
+        stream, op_ptr<const void>(op, 8), op.flags);
+    const hipError_t err = hipGetLastError();
+    if (err != hipSuccess) {
+        return fail(YUUKA_ERR_DEVICE, "MMQ MoE down launch: %s", hip_error(err));
+    }
+    if (status != YUUKA_OK) {
+        return fail(static_cast<yuuka_status>(status), "MMQ MoE down launch");
+    }
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_moe_gate_up_f16(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    const int hidden = int(op.n[0]);
+    const int ffn = int(op.n[1]);
+    const int rows = int(op.n[2]);
+    const int experts = int(op.n[3]);
+    const int used = int(op.n[4]);
+    uint64_t hidden_row_bytes = 0;
+    if (!moe_row_bytes(uint64_t(hidden), op.u[0], &hidden_row_bytes)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "F16 MoE gate/up row size overflow");
+    }
+    const int status = yuuka::launch_moe_gate_up_f16(
+        op_ptr<const uint16_t>(op, 0), op_ptr<const void>(op, 1),
+        op_ptr<const void>(op, 2), op_ptr<const int32_t>(op, 3),
+        op_ptr<const int32_t>(op, 4), op_ptr<uint16_t>(op, 5), rows,
+        experts, used, hidden, ffn, hidden_row_bytes, op.u[0],
+        op_ptr<const int32_t>(op, 6), stream, op.flags);
+    if (status != YUUKA_OK) {
+        return fail(static_cast<yuuka_status>(status), "F16 MoE gate/up launch");
+    }
+    const hipError_t err = hipGetLastError();
+    if (err != hipSuccess) {
+        return fail(YUUKA_ERR_DEVICE, "F16 MoE gate/up launch: %s", hip_error(err));
+    }
+    return YUUKA_OK;
+}
+
+static yuuka_status dispatch_moe_down_f16(const yuuka_op & op, const OpContext & ctx) {
+    const hipStream_t stream = ctx.owner->stream;
+    yuuka_stream * owner = ctx.owner;
+    const int32_t token = ctx.token;
+    const uint32_t position = ctx.position;
+    const int32_t * dynamic = ctx.dynamic;
+    (void)stream;
+    (void)owner;
+    (void)token;
+    (void)position;
+    (void)dynamic;
+    (void)op;
+    const int ffn = int(op.n[0]);
+    const int hidden = int(op.n[1]);
+    const int rows = int(op.n[2]);
+    const int experts = int(op.n[3]);
+    const int used = int(op.n[4]);
+    uint64_t ffn_row_bytes = 0;
+    if (!moe_row_bytes(uint64_t(ffn), op.u[0], &ffn_row_bytes)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "F16 MoE down row size overflow");
+    }
+    const int status = yuuka::launch_moe_down_f16(
+        op_ptr<const uint16_t>(op, 0), op_ptr<const void>(op, 1),
+        op_ptr<const int32_t>(op, 2), op_ptr<const int32_t>(op, 3),
+        op_ptr<const int32_t>(op, 4), op_ptr<void>(op, 5), rows,
+        experts, used, hidden, ffn, ffn_row_bytes, op.u[0],
+        op_ptr<const int32_t>(op, 6), stream, op.flags);
+    if (status != YUUKA_OK) {
+        return fail(static_cast<yuuka_status>(status), "F16 MoE down launch");
+    }
+    const hipError_t err = hipGetLastError();
+    if (err != hipSuccess) {
+        return fail(YUUKA_ERR_DEVICE, "F16 MoE down launch: %s", hip_error(err));
+    }
+    return YUUKA_OK;
+}
+
+static yuuka_status validate_gemv(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_gemv_plan_op(*op, false);
+                    return status;
+}
+
+static yuuka_status validate_gemv_batch(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_gemv_plan_op(*op, true);
+                    return status;
+}
+
+static yuuka_status validate_gemm(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    if (op->u[1] == YUUKA_GEMM_PATH_BF16_HC_PACKED &&
+                        (!gfx1151 || !yuuka::has_packed_hc_down_bf16())) {
+                        return fail(YUUKA_ERR_UNSUPPORTED, "packed HC BF16 GEMM requires a native gfx1151 build and device");
+                    }
+                    status = validate_gemm_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_gemm_swiglu(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_gemm_swiglu_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_rmsnorm_batch(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_batch_norm_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_rmsnorm_heads_batch(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_batch_heads_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_rope_batch(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_rope_batch_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_kv_write_batch(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_kv_write_batch_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_attention_prefill(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_attention_prefill_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_recurrent_chunk(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_recurrent_chunk_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_embedding(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_embedding_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_embedding_batch(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_embedding_batch_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_cast_f16(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_cast_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_cast_bf16(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_cast_plan_op(*op);
+                    if (status == YUUKA_OK) {
+                        status = validate_plan_spans(*op, {{op->n[0] * 4, 4}, {op->n[0] * 2, 2, true}});
+                    }
+                    return status;
+}
+
+static yuuka_status validate_dequant_f16(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_dequant_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_quant_q8_1(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_quantize_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_silu_mul_quant_q8_1(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_silu_mul_quantize_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_lm_head(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_lm_head_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_lm_head_ws(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_lm_head_ws_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_gemv_q8_1(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_gemv_i8_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_recurrent_token(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_recurrent_token_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_conv_l2norm(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_conv_l2norm_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_gemv_residual(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_gemv_residual_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_gemv_pair(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_gemv_pair_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_prefill_q8_0_pair(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    if (!gfx1151) {
+                        return fail(YUUKA_ERR_UNSUPPORTED, "prefill Q8_0 pair requires gfx1151");
+                    }
+                    status = validate_prefill_q8_0_pair(*op);
+                    return status;
+}
+
+static yuuka_status validate_kv_write_paged(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_kv_write_paged_plan_op(*op, false);
+                    return status;
+}
+
+static yuuka_status validate_kv_write_batch_paged(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_kv_write_paged_plan_op(*op, true);
+                    return status;
+}
+
+static yuuka_status validate_attention_paged(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_attention_paged_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_attention_prefill_paged(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_attention_prefill_paged_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_moe_route(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_moe_route_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_moe_route_selected(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_moe_route_selected_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_moe_gate_up(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_moe_gate_up_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_moe_down(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_moe_down_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_moe_gate_up_grouped_ws(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_moe_gate_up_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_moe_down_grouped_ws(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_moe_down_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_moe_reduce_add(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_moe_reduce_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_moe_gate_up_selected(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_moe_gate_up_selected_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_moe_down_selected(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_moe_down_selected_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_moe_shared_add(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_moe_shared_add_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_moe_gate_up_q8(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_moe_gate_up_q8_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_moe_down_q8(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_moe_down_q8_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_moe_gate_up_mmq(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_moe_gate_up_mmq_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_moe_down_mmq(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_moe_down_mmq_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_moe_gate_up_f16(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_moe_gate_up_f16_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_moe_down_f16(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_moe_down_f16_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_rmsnorm(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_rmsnorm_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_l2norm(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_l2norm_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_ple_dequant(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_ple_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_qsa_indexer_write(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_qsa_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_hc_replicate(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_hc_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_moe_reduce_hc_combine_q8(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_hc_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_gated_rmsnorm(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_gated_rmsnorm_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_rmsnorm_heads(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_rmsnorm_heads_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_rope(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_rope_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_attention(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_attention_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_conv1d(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_conv1d_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_gdn(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_gdn_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_silu_mul(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_elementwise_plan_op(*op, 3);
+                    return status;
+}
+
+static yuuka_status validate_add(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_elementwise_plan_op(*op, 2);
+                    return status;
+}
+
+static yuuka_status validate_scale(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_elementwise_plan_op(*op, 1);
+                    return status;
+}
+
+static yuuka_status validate_argmax(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_argmax_plan_op(*op);
+                    return status;
+}
+
+static yuuka_status validate_kv_write(const yuuka_op * op, bool gfx1151) {
+    yuuka_status status = YUUKA_OK;
+    (void)gfx1151;
+    (void)status;
+    (void)op;
+    status = validate_kv_write_plan_op(*op);
+                    return status;
+}
+
+static const OpDesc kOpDesc[YUUKA_OP_MOE_REDUCE_HC_COMBINE_Q8 + 1] = {
+    {nullptr, nullptr, CapturePolicy::Replay},
+    {validate_gemv, dispatch_gemv, CapturePolicy::Replay}, // 1 GEMV
+    {validate_rmsnorm, dispatch_rmsnorm, CapturePolicy::Replay}, // 2 RMSNORM
+    {validate_l2norm, dispatch_l2norm, CapturePolicy::Replay}, // 3 L2NORM
+    {validate_gated_rmsnorm, dispatch_gated_rmsnorm, CapturePolicy::Replay}, // 4 GATED_RMSNORM
+    {validate_rope, dispatch_rope, CapturePolicy::Replay}, // 5 ROPE
+    {validate_attention, dispatch_attention, CapturePolicy::Never}, // 6 ATTENTION
+    {validate_conv1d, dispatch_conv1d, CapturePolicy::Replay}, // 7 CONV1D
+    {validate_gdn, dispatch_gdn, CapturePolicy::Replay}, // 8 GDN
+    {validate_silu_mul, dispatch_silu_mul, CapturePolicy::Replay}, // 9 SILU_MUL
+    {validate_add, dispatch_add, CapturePolicy::Replay}, // 10 ADD
+    {validate_add, dispatch_copy, CapturePolicy::Replay}, // 11 COPY
+    {validate_scale, dispatch_scale, CapturePolicy::Replay}, // 12 SCALE
+    {validate_embedding, dispatch_embedding, CapturePolicy::Replay}, // 13 EMBEDDING
+    {validate_kv_write, dispatch_kv_write, CapturePolicy::Never}, // 14 KV_WRITE
+    {validate_rmsnorm_heads, dispatch_rmsnorm_heads, CapturePolicy::Replay}, // 15 RMSNORM_HEADS
+    {validate_gemm, dispatch_gemm, CapturePolicy::Replay}, // 16 GEMM
+    {validate_gemv_batch, dispatch_gemv_batch, CapturePolicy::Replay}, // 17 GEMV_BATCH
+    {validate_rmsnorm_batch, dispatch_rmsnorm_batch, CapturePolicy::Replay}, // 18 RMSNORM_BATCH
+    {validate_rmsnorm_heads_batch, dispatch_rmsnorm_heads_batch, CapturePolicy::Replay}, // 19 RMSNORM_HEADS_BATCH
+    {validate_rope_batch, dispatch_rope_batch, CapturePolicy::Never}, // 20 ROPE_BATCH
+    {validate_kv_write_batch, dispatch_kv_write_batch, CapturePolicy::Never}, // 21 KV_WRITE_BATCH
+    {validate_attention_prefill, dispatch_attention_prefill, CapturePolicy::Never}, // 22 ATTENTION_PREFILL
+    {validate_recurrent_chunk, dispatch_recurrent_chunk, CapturePolicy::Replay}, // 23 RECURRENT_CHUNK
+    {validate_embedding_batch, dispatch_embedding_batch, CapturePolicy::Replay}, // 24 EMBEDDING_BATCH
+    {validate_cast_f16, dispatch_cast_f16, CapturePolicy::Replay}, // 25 CAST_F16
+    {validate_kv_write_paged, dispatch_kv_write_paged, CapturePolicy::Replay}, // 26 KV_WRITE_PAGED
+    {validate_attention_paged, dispatch_attention_paged, CapturePolicy::Replay}, // 27 ATTENTION_PAGED
+    {validate_kv_write_batch_paged, dispatch_kv_write_paged, CapturePolicy::Replay}, // 28 KV_WRITE_BATCH_PAGED
+    {validate_attention_prefill_paged, dispatch_attention_prefill_paged, CapturePolicy::Never}, // 29 ATTENTION_PREFILL_PAGED
+    {validate_moe_route, dispatch_moe_route, CapturePolicy::Replay}, // 30 MOE_ROUTE
+    {validate_moe_gate_up, dispatch_moe_gate_up, CapturePolicy::Replay}, // 31 MOE_GATE_UP
+    {validate_moe_down, dispatch_moe_down, CapturePolicy::Replay}, // 32 MOE_DOWN
+    {validate_moe_reduce_add, dispatch_moe_reduce_add, CapturePolicy::Replay}, // 33 MOE_REDUCE_ADD
+    {validate_gemm_swiglu, dispatch_gemm_swiglu, CapturePolicy::Replay}, // 34 GEMM_SWIGLU
+    {validate_dequant_f16, dispatch_dequant_f16, CapturePolicy::Replay}, // 35 DEQUANT_F16
+    {validate_quant_q8_1, dispatch_quant_q8_1, CapturePolicy::Replay}, // 36 QUANT_Q8_1
+    {validate_lm_head, dispatch_lm_head, CapturePolicy::Replay}, // 37 LM_HEAD
+    {validate_gemv_q8_1, dispatch_gemv_q8_1, CapturePolicy::Replay}, // 38 GEMV_Q8_1
+    {validate_recurrent_token, dispatch_recurrent_token, CapturePolicy::Replay}, // 39 RECURRENT_TOKEN
+    {validate_conv_l2norm, dispatch_conv_l2norm, CapturePolicy::Replay}, // 40 CONV_L2NORM
+    {validate_gemv_residual, dispatch_gemv_residual, CapturePolicy::Replay}, // 41 GEMV_RESIDUAL
+    {validate_gemv_pair, dispatch_gemv_pair, CapturePolicy::Replay}, // 42 GEMV_PAIR
+    {validate_silu_mul_quant_q8_1, dispatch_silu_mul_quant_q8_1, CapturePolicy::Replay}, // 43 SILU_MUL_QUANT_Q8_1
+    {validate_moe_gate_up_selected, dispatch_moe_gate_up_selected, CapturePolicy::Replay}, // 44 MOE_GATE_UP_SELECTED
+    {validate_moe_down_selected, dispatch_moe_down_selected, CapturePolicy::Replay}, // 45 MOE_DOWN_SELECTED
+    {validate_moe_shared_add, dispatch_moe_shared_add, CapturePolicy::Replay}, // 46 MOE_SHARED_ADD
+    {validate_moe_gate_up_q8, dispatch_moe_gate_up_q8, CapturePolicy::Replay}, // 47 MOE_GATE_UP_Q8
+    {validate_moe_down_q8, dispatch_moe_down_q8, CapturePolicy::Replay}, // 48 MOE_DOWN_Q8
+    {validate_moe_gate_up_mmq, dispatch_moe_gate_up_mmq, CapturePolicy::Replay}, // 49 MOE_GATE_UP_MMQ
+    {validate_moe_down_mmq, dispatch_moe_down_mmq, CapturePolicy::Replay}, // 50 MOE_DOWN_MMQ
+    {validate_moe_route_selected, dispatch_moe_route_selected, CapturePolicy::Replay}, // 51 MOE_ROUTE_SELECTED
+    {validate_prefill_q8_0_pair, dispatch_prefill_q8_0_pair, CapturePolicy::Replay}, // 52 PREFILL_Q8_0_PAIR
+    {validate_hc_replicate, dispatch_hc_replicate, CapturePolicy::Replay}, // 53 HC_REPLICATE
+    {validate_hc_replicate, dispatch_hc_norm, CapturePolicy::Replay}, // 54 HC_NORM
+    {validate_hc_replicate, dispatch_hc_scale_silu, CapturePolicy::Replay}, // 55 HC_SCALE_SILU
+    {validate_hc_replicate, dispatch_hc_read_mix, CapturePolicy::Replay}, // 56 HC_READ_MIX
+    {validate_hc_replicate, dispatch_hc_write_combine, CapturePolicy::Replay}, // 57 HC_WRITE_COMBINE
+    {validate_ple_dequant, dispatch_ple_dequant, CapturePolicy::Replay}, // 58 PLE_DEQUANT
+    {validate_ple_dequant, dispatch_ple_gate_mul, CapturePolicy::Replay}, // 59 PLE_GATE_MUL
+    {validate_ple_dequant, dispatch_ple_conv_add, CapturePolicy::Replay}, // 60 PLE_CONV_ADD
+    {validate_qsa_indexer_write, dispatch_qsa_indexer_write, CapturePolicy::QSARow1}, // 61 QSA_INDEXER_WRITE
+    {validate_qsa_indexer_write, dispatch_qsa_indexer_write, CapturePolicy::QSARow1}, // 62 QSA_SELECT
+    {validate_qsa_indexer_write, dispatch_qsa_indexer_write, CapturePolicy::QSARow1}, // 63 QSA_ATTENTION
+    {validate_cast_bf16, dispatch_cast_bf16, CapturePolicy::Replay}, // 64 CAST_BF16
+    {validate_hc_replicate, dispatch_hc_write_norm, CapturePolicy::Replay}, // 65 HC_WRITE_NORM
+    {validate_hc_replicate, dispatch_hc_up_read_mix, CapturePolicy::Replay}, // 66 HC_UP_READ_MIX
+    {validate_lm_head_ws, dispatch_lm_head_ws, CapturePolicy::Replay}, // 67 LM_HEAD_WS
+    {validate_moe_gate_up_grouped_ws, dispatch_moe_gate_up_grouped_ws, CapturePolicy::Replay}, // 68 MOE_GATE_UP_GROUPED_WS
+    {validate_moe_down_grouped_ws, dispatch_moe_down_grouped_ws, CapturePolicy::Replay}, // 69 MOE_DOWN_GROUPED_WS
+    {validate_argmax, dispatch_argmax, CapturePolicy::Replay}, // 70 ARGMAX
+    {validate_moe_gate_up_f16, dispatch_moe_gate_up_f16, CapturePolicy::Replay}, // 71 MOE_GATE_UP_F16
+    {validate_moe_down_f16, dispatch_moe_down_f16, CapturePolicy::Replay}, // 72 MOE_DOWN_F16
+    {validate_hc_replicate, dispatch_hc_up_read_mix_q8, CapturePolicy::Replay}, // 73 HC_UP_READ_MIX_Q8
+    {validate_hc_replicate, dispatch_hc_norm_quant_q8, CapturePolicy::Replay}, // 74 HC_NORM_QUANT_Q8
+    {validate_moe_reduce_hc_combine_q8, dispatch_moe_reduce_hc_combine_q8, CapturePolicy::Replay}, // 75 MOE_REDUCE_HC_COMBINE_Q8
+};
+static_assert(sizeof(kOpDesc) / sizeof(kOpDesc[0]) == YUUKA_OP_MOE_REDUCE_HC_COMBINE_Q8 + 1,
+              "descriptor table must cover every opcode");
+
+// op_is_graph_capturable consults the per-opcode capture policy. Ops whose
+// kernel reads the position from device parameters can be replayed; the rest
+// either never capture or, for QSA, capture only the single-row kernel.
 bool op_is_graph_capturable(const yuuka_op & op) {
-    switch (op.code) {
-        case YUUKA_OP_QSA_INDEXER_WRITE:
-        case YUUKA_OP_QSA_SELECT:
-        case YUUKA_OP_QSA_ATTENTION:
-            return qsa_dimensions(op).rows == 1;
-        // Position-dependent ops with a device-parameter kernel.
-        case YUUKA_OP_EMBEDDING:
-        case YUUKA_OP_ROPE:
-        case YUUKA_OP_KV_WRITE_PAGED:
-        case YUUKA_OP_KV_WRITE_BATCH_PAGED:
-        case YUUKA_OP_ATTENTION_PAGED:
-            return true;
-        // Position-dependent ops without a device-parameter kernel. Capturing
-        // any of these would pin the host token or position used at capture.
-        case YUUKA_OP_ROPE_BATCH:
-        case YUUKA_OP_KV_WRITE_BATCH:
-        case YUUKA_OP_ATTENTION_PREFILL:
-        case YUUKA_OP_ATTENTION_PREFILL_PAGED:
-        case YUUKA_OP_ATTENTION:
-        case YUUKA_OP_KV_WRITE:
+    if (op.code < YUUKA_OP_GEMV || op.code > YUUKA_OP_MOE_REDUCE_HC_COMBINE_Q8) {
+        return false;
+    }
+    switch (kOpDesc[op.code].capture) {
+        case CapturePolicy::Never:
             return false;
-        // Token- and position-independent ops are safe to replay as-is.
+        case CapturePolicy::QSARow1:
+            return qsa_dimensions(op).rows == 1;
         default:
             return true;
     }
 }
 
+yuuka_status execute_op(yuuka_op const & op, int32_t token, uint32_t position,
+                        yuuka_stream * owner, const int32_t * dynamic = nullptr) {
+    if (op.code < YUUKA_OP_GEMV || op.code > YUUKA_OP_MOE_REDUCE_HC_COMBINE_Q8) {
+        return fail(YUUKA_ERR_UNSUPPORTED, "unknown plan op %u", op.code);
+    }
+    const OpDesc & desc = kOpDesc[op.code];
+    if (desc.dispatch == nullptr) {
+        return fail(YUUKA_ERR_UNSUPPORTED, "unknown plan op %u", op.code);
+    }
+    const OpContext ctx{token, position, owner, dynamic};
+    return desc.dispatch(op, ctx);
+}
 } // namespace
 
 extern "C" {
@@ -5758,220 +7297,11 @@ YUUKA_API yuuka_status yuuka_plan_add(yuuka_plan * plan, const yuuka_op * op) {
         if (packed_input && op->code != YUUKA_OP_GEMM) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT, "only GEMM may request a packed HC input");
         }
-        yuuka_status status = YUUKA_OK;
-        switch (op->code) {
-            case YUUKA_OP_GEMV:
-                status = validate_gemv_plan_op(*op, false);
-                break;
-            case YUUKA_OP_GEMV_BATCH:
-                status = validate_gemv_plan_op(*op, true);
-                break;
-            case YUUKA_OP_GEMM:
-                if (op->u[1] == YUUKA_GEMM_PATH_BF16_HC_PACKED &&
-                    (!plan->gfx1151 || !yuuka::has_packed_hc_down_bf16())) {
-                    return fail(YUUKA_ERR_UNSUPPORTED, "packed HC BF16 GEMM requires a native gfx1151 build and device");
-                }
-                status = validate_gemm_plan_op(*op);
-                break;
-            case YUUKA_OP_GEMM_SWIGLU:
-                status = validate_gemm_swiglu_plan_op(*op);
-                break;
-            case YUUKA_OP_RMSNORM_BATCH:
-                status = validate_batch_norm_plan_op(*op);
-                break;
-            case YUUKA_OP_RMSNORM_HEADS_BATCH:
-                status = validate_batch_heads_plan_op(*op);
-                break;
-            case YUUKA_OP_ROPE_BATCH:
-                status = validate_rope_batch_plan_op(*op);
-                break;
-            case YUUKA_OP_KV_WRITE_BATCH:
-                status = validate_kv_write_batch_plan_op(*op);
-                break;
-            case YUUKA_OP_ATTENTION_PREFILL:
-                status = validate_attention_prefill_plan_op(*op);
-                break;
-            case YUUKA_OP_RECURRENT_CHUNK:
-                status = validate_recurrent_chunk_plan_op(*op);
-                break;
-            case YUUKA_OP_EMBEDDING:
-                status = validate_embedding_plan_op(*op);
-                break;
-            case YUUKA_OP_EMBEDDING_BATCH:
-                status = validate_embedding_batch_plan_op(*op);
-                break;
-            case YUUKA_OP_CAST_F16:
-                status = validate_cast_plan_op(*op);
-                break;
-            case YUUKA_OP_CAST_BF16:
-                status = validate_cast_plan_op(*op);
-                if (status == YUUKA_OK) {
-                    status = validate_plan_spans(*op, {{op->n[0] * 4, 4}, {op->n[0] * 2, 2, true}});
-                }
-                break;
-            case YUUKA_OP_DEQUANT_F16:
-                status = validate_dequant_plan_op(*op);
-                break;
-            case YUUKA_OP_QUANT_Q8_1:
-                status = validate_quantize_plan_op(*op);
-                break;
-            case YUUKA_OP_SILU_MUL_QUANT_Q8_1:
-                status = validate_silu_mul_quantize_plan_op(*op);
-                break;
-            case YUUKA_OP_LM_HEAD:
-                status = validate_lm_head_plan_op(*op);
-                break;
-            case YUUKA_OP_LM_HEAD_WS:
-                status = validate_lm_head_ws_plan_op(*op);
-                break;
-            case YUUKA_OP_GEMV_Q8_1:
-                status = validate_gemv_i8_plan_op(*op);
-                break;
-            case YUUKA_OP_RECURRENT_TOKEN:
-                status = validate_recurrent_token_plan_op(*op);
-                break;
-            case YUUKA_OP_CONV_L2NORM:
-                status = validate_conv_l2norm_plan_op(*op);
-                break;
-            case YUUKA_OP_GEMV_RESIDUAL:
-                status = validate_gemv_residual_plan_op(*op);
-                break;
-            case YUUKA_OP_GEMV_PAIR:
-                status = validate_gemv_pair_plan_op(*op);
-                break;
-            case YUUKA_OP_PREFILL_Q8_0_PAIR:
-                if (!plan->gfx1151) {
-                    return fail(YUUKA_ERR_UNSUPPORTED, "prefill Q8_0 pair requires gfx1151");
-                }
-                status = validate_prefill_q8_0_pair(*op);
-                break;
-            case YUUKA_OP_KV_WRITE_PAGED:
-                status = validate_kv_write_paged_plan_op(*op, false);
-                break;
-            case YUUKA_OP_KV_WRITE_BATCH_PAGED:
-                status = validate_kv_write_paged_plan_op(*op, true);
-                break;
-            case YUUKA_OP_ATTENTION_PAGED:
-                status = validate_attention_paged_plan_op(*op);
-                break;
-            case YUUKA_OP_ATTENTION_PREFILL_PAGED:
-                status = validate_attention_prefill_paged_plan_op(*op);
-                break;
-            case YUUKA_OP_MOE_ROUTE:
-                status = validate_moe_route_plan_op(*op);
-                break;
-            case YUUKA_OP_MOE_ROUTE_SELECTED:
-                status = validate_moe_route_selected_plan_op(*op);
-                break;
-            case YUUKA_OP_MOE_GATE_UP:
-                status = validate_moe_gate_up_plan_op(*op);
-                break;
-            case YUUKA_OP_MOE_DOWN:
-                status = validate_moe_down_plan_op(*op);
-                break;
-            case YUUKA_OP_MOE_GATE_UP_GROUPED_WS:
-                status = validate_moe_gate_up_plan_op(*op);
-                break;
-            case YUUKA_OP_MOE_DOWN_GROUPED_WS:
-                status = validate_moe_down_plan_op(*op);
-                break;
-            case YUUKA_OP_MOE_REDUCE_ADD:
-                status = validate_moe_reduce_plan_op(*op);
-                break;
-            case YUUKA_OP_MOE_GATE_UP_SELECTED:
-                status = validate_moe_gate_up_selected_plan_op(*op);
-                break;
-            case YUUKA_OP_MOE_DOWN_SELECTED:
-                status = validate_moe_down_selected_plan_op(*op);
-                break;
-            case YUUKA_OP_MOE_SHARED_ADD:
-                status = validate_moe_shared_add_plan_op(*op);
-                break;
-            case YUUKA_OP_MOE_GATE_UP_Q8:
-                status = validate_moe_gate_up_q8_plan_op(*op);
-                break;
-            case YUUKA_OP_MOE_DOWN_Q8:
-                status = validate_moe_down_q8_plan_op(*op);
-                break;
-            case YUUKA_OP_MOE_GATE_UP_MMQ:
-                status = validate_moe_gate_up_mmq_plan_op(*op);
-                break;
-            case YUUKA_OP_MOE_DOWN_MMQ:
-                status = validate_moe_down_mmq_plan_op(*op);
-                break;
-            case YUUKA_OP_MOE_GATE_UP_F16:
-                status = validate_moe_gate_up_f16_plan_op(*op);
-                break;
-            case YUUKA_OP_MOE_DOWN_F16:
-                status = validate_moe_down_f16_plan_op(*op);
-                break;
-            case YUUKA_OP_RMSNORM:
-                status = validate_rmsnorm_plan_op(*op);
-                break;
-            case YUUKA_OP_L2NORM:
-                status = validate_l2norm_plan_op(*op);
-                break;
-            case YUUKA_OP_PLE_DEQUANT:
-            case YUUKA_OP_PLE_GATE_MUL:
-            case YUUKA_OP_PLE_CONV_ADD:
-                status = validate_ple_plan_op(*op);
-                break;
-            case YUUKA_OP_QSA_INDEXER_WRITE:
-            case YUUKA_OP_QSA_SELECT:
-            case YUUKA_OP_QSA_ATTENTION:
-                status = validate_qsa_plan_op(*op);
-                break;
-            case YUUKA_OP_HC_REPLICATE:
-            case YUUKA_OP_HC_NORM:
-            case YUUKA_OP_HC_SCALE_SILU:
-            case YUUKA_OP_HC_READ_MIX:
-            case YUUKA_OP_HC_WRITE_COMBINE:
-            case YUUKA_OP_HC_WRITE_NORM:
-            case YUUKA_OP_HC_UP_READ_MIX:
-            case YUUKA_OP_HC_UP_READ_MIX_Q8:
-            case YUUKA_OP_HC_NORM_QUANT_Q8:
-                status = validate_hc_plan_op(*op);
-                break;
-            case YUUKA_OP_MOE_REDUCE_HC_COMBINE_Q8:
-                status = validate_hc_plan_op(*op);
-                break;
-            case YUUKA_OP_GATED_RMSNORM:
-                status = validate_gated_rmsnorm_plan_op(*op);
-                break;
-            case YUUKA_OP_RMSNORM_HEADS:
-                status = validate_rmsnorm_heads_plan_op(*op);
-                break;
-            case YUUKA_OP_ROPE:
-                status = validate_rope_plan_op(*op);
-                break;
-            case YUUKA_OP_ATTENTION:
-                status = validate_attention_plan_op(*op);
-                break;
-            case YUUKA_OP_CONV1D:
-                status = validate_conv1d_plan_op(*op);
-                break;
-            case YUUKA_OP_GDN:
-                status = validate_gdn_plan_op(*op);
-                break;
-            case YUUKA_OP_SILU_MUL:
-                status = validate_elementwise_plan_op(*op, 3);
-                break;
-            case YUUKA_OP_ADD:
-            case YUUKA_OP_COPY:
-                status = validate_elementwise_plan_op(*op, 2);
-                break;
-            case YUUKA_OP_SCALE:
-                status = validate_elementwise_plan_op(*op, 1);
-                break;
-            case YUUKA_OP_ARGMAX:
-                status = validate_argmax_plan_op(*op);
-                break;
-            case YUUKA_OP_KV_WRITE:
-                status = validate_kv_write_plan_op(*op);
-                break;
-            default:
-                return fail(YUUKA_ERR_UNSUPPORTED, "unknown op code %u", op->code);
+        const OpDesc & desc = kOpDesc[op->code];
+        if (desc.validate == nullptr) {
+            return fail(YUUKA_ERR_UNSUPPORTED, "unknown op code %u", op->code);
         }
+        yuuka_status status = desc.validate(op, plan->gfx1151);
         if (status != YUUKA_OK) {
             return status;
         }

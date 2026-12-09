@@ -366,6 +366,26 @@ bool test_plan_path_guards(yuuka_device * device, yuuka_buffer * roomy) {
                      static_cast<unsigned long long>(count));
         ok = false;
     }
+    // Every enum value must own a descriptor row. An unregistered code is the
+    // only path that reports "unknown op code" from plan_add.
+    for (uint32_t code = YUUKA_OP_GEMV; code <= YUUKA_OP_MOE_REDUCE_HC_COMBINE_Q8; ++code) {
+        yuuka_plan * coverage = nullptr;
+        if (yuuka_plan_create(device, &coverage) != YUUKA_OK) {
+            std::fprintf(stderr, "descriptor coverage create: %s\n", yuuka_last_error());
+            ok = false;
+            break;
+        }
+        yuuka_op op{};
+        op.code = code;
+        const yuuka_status status = yuuka_plan_add(coverage, &op);
+        const char * message = yuuka_last_error();
+        if (status == YUUKA_ERR_UNSUPPORTED && message != nullptr &&
+            std::strstr(message, "unknown op code") != nullptr) {
+            std::fprintf(stderr, "opcode %u has no descriptor row\n", code);
+            ok = false;
+        }
+        yuuka_plan_destroy(coverage);
+    }
     for (int slot : {12, 13}) {
         yuuka_plan * guarded = nullptr;
         if (yuuka_plan_create(device, &guarded) != YUUKA_OK) {
