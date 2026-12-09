@@ -1,13 +1,17 @@
 # yuuka structural optimization — index and shared reference
 
-Status: **Phases 1-3 complete; phase 4 mostly landed (S19-S21, S24, S26,
-S27 partly); phase 5 not started; phase 6 S28 landed.** Revision 4,
+Status: **Phases 1-4 complete; phase 5 S22 landed with two recorded ownership
+exceptions and S23 is blocked on Q11; phase 6 S28 landed, S29 is blocked on Q3,
+S30 not started.** Revision 4,
 split from the single-file revision 3 plan on 2026-12-08. Phase 1 landed on
 2026-12-08 in commits `7d5585f`..`4976261`; phase 2 landed on 2026-12-08 in
 commits `a485c6d`..`3d15db7`; phase 3 landed on 2026-12-09 in commits
 `1c5ddc5`..`8cb8058`; phase 4 S19-S21 landed on 2026-12-09 and their outcome notes correct
 three measured claims (the IQ tables are 16,384 bytes per TU and stay per-TU
-without `-fgpu-rdc`; `float_to_half` had three variants, not two).
+without `-fgpu-rdc`; `float_to_half` had three variants, not two); phase 4 S25,
+S26, S27 landed on 2026-12-09 (S27 item 3 documents the launcher convention and
+declines the return-type normalization, see the phase file); phase 5 S22 landed
+on 2026-12-09 in `fdbb513`.
 Scope: repository structure only — layering, abstraction boundaries, file and
 document organization, build and CI gates, and cross-language duplication.
 Target tree: this repository at `7189871`.

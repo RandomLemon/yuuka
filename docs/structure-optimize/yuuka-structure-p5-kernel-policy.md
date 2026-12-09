@@ -1,6 +1,7 @@
 # Phase 5 — kernel ownership and measured-shape policy (S22-S23)
 
-Status: **proposed, not started.** Split from `yuuka-structure-optimization.md`
+Status: **S22 landed with two recorded ownership exceptions; S23 blocked on
+Q11.** Split from `yuuka-structure-optimization.md`
 (revision 4) on 2026-12-08.
 Target tree: this repository at `7189871`.
 
@@ -79,6 +80,24 @@ its move commit**, and **S23 is last**.
   **GPU:** yes.
 - **Commit subjects:** `docs: record kernel file ownership in kernels.md`, then
   `kernels: move the misplaced kernels to their owning family`
+
+**Outcome (2026-12-09):** the documentation commit landed earlier in
+`09bca6b`/`6d10128`; the move commit landed as `fdbb513`. Moved verbatim: the
+dense and paged KV row writers (prefill → attention, with their position mapping
+into `kv.cuh`), the cast kernels and launchers (prefill → `gemm_blas.hip`), the
+batched embedding gather (prefill → `embedding.hip`), and the fused MoE reduce +
+hyper-connection combine (ops/hc → `moe/moe.hip`, with its F16 unpack helper and
+`aligned16` shared through `common.cuh`). Two exceptions are recorded in the
+ownership table instead of moved:
+
+- The hyper-connection up-read-mix launchers stay with the GEMM files: their
+  kernels are built on those files' WMMA/BF16 tile templates, so a move would
+  first have to extract the tile machinery into a shared header.
+- The GDN chunk kernels stay in `prefill/prefill.hip`: the recurrent-chunk entry
+  also owns the SSM convolution, state update and gated norm, so consolidating
+  them with `gdn_chunk.hip` needs a new internal interface.
+
+`docs/kernels.md` no longer lists the moved kernels as misplacements.
 
 ### S23 — Relocate the measured-shape policy out of the kernel TUs
 

@@ -1,7 +1,10 @@
 # Phase 4 — native hygiene: headers, warnings, host reference, splits, CMake (S19-S21, S24-S27)
 
-Status: **S19-S21, S24, S26 landed; S25 partly (three Go/C++ splits) and S27
-partly (items 1, 2, 4a).** Split from
+Status: **S19-S21 and S24-S27 landed.** S25 includes the Go splits, the
+`bridge.cpp` split into nine translation units plus the internal header, and
+the MoE marshalling helper with its differential test. S27 item 3 documents the
+launcher return-type convention and records the return-type normalization as
+deliberately declined. Split from
 `yuuka-structure-optimization.md` (revision 4) on 2026-12-08. Q10 was resolved
 on 2026-12-09 in favor of the NaN-preserving `half_to_float` oracle. S19 landed
 on 2026-12-09; its outcome notes record two measured corrections to the plan.
@@ -303,13 +306,25 @@ own commit:
   `plan_qwen4exp_prefill_hc.go` (447) and `plan_qwen4exp_prefill_ffn.go` (474).
   The same line-multiset check reports no missing line.
 
-Remaining, not started: the `bridge.cpp` split and the MoE
-`addWithBuffers`/`addHC` generalization. The first needs an internal bridge
-header that declares the anonymous-namespace types, the shared error helpers and
-every validator/dispatcher referenced by the `OpDesc` table, so it is a
-different kind of change from the Go splits and was left for a separate
-session; the MoE helper change is cosmetic (about 150 lines) and was
-deliberately not mixed into a session that already touched the dispatch path.
+Follow-up (2026-12-09): both remaining pieces landed.
+
+- `bridge.cpp` is now nine translation units: `bridge.cpp` keeps the opcode
+  table, the execute loop, the graph path and the device/buffer/stream/event/
+  plan/direct C ABI; `bridge_common.cpp` holds the error helpers and the shared
+  range checks; `bridge_{gemv,gemm,batch,ops,attention,moe,hc}.cpp` hold the
+  per-family validators and dispatchers. `bridge_internal.h` declares the handle
+  structs, the shared helpers and the validator/dispatcher table entries. The
+  function bodies are unchanged and no identifier was renamed; the
+  table-referenced entry points lost `static` so the table can reference them
+  across translation units. The bridge sources now compile with
+  `-fvisibility=hidden`, because the HIP language compile ignores
+  `CXX_VISIBILITY_PRESET` and the anonymous namespace had been providing the
+  internal linkage; the exported symbols remain the 41 `yuuka_*` C functions.
+- The MoE methods now marshal through `setOpFields` (also used by
+  `addWithBuffers`, `addHC` and `addHCOptional`). `hip_plan_moe.go` loses 308
+  lines. `OpInfo` gained `Slots` and `Offsets` so the differential test can
+  compare the full `buf[16]`/`off[16]` block against the hand-filled form for
+  the Q8 gate/up, MMQ down with offsets and tiles, and F16 gate/up with a flag.
 
 ### S26 — CMake hygiene
 
@@ -400,9 +415,17 @@ on disabled feature paths`, with these measured notes:
   value and a scale index, a base-pointer and shift tuple, a scale index only),
   and folding them would touch the hot PREFILL and GEMV decode loops for no
   measured gain. It is recorded as deliberately deferred, not done.
-- Item 3 (`yuuka_kernels.h` return-type normalization, ~90 `void` launchers) is
-  **not** done; it is churn across every kernel translation unit with no
-  behavioral effect, and the header's `void` convention still needs its comment.
+- Item 3 landed as `kernels: document the launcher return-type convention`
+  (2026-12-09): the header now states that `void` means the bridge already
+  validated the shape and that a void launcher returns no early error, that
+  `hipError_t` marks the launchers which select a tile or handle internally,
+  that `int` carries the MoE `yuuka_status` or the rocBLAS status, and that
+  `bool` is an availability query. `docs/kernels.md` section 4.2 restates the
+  same contract. The return types themselves are **deliberately not
+  normalized**: the three status domains encode different failures (the bridge
+  reports the MoE status code and the rocBLAS status verbatim), so converting
+  them to `hipError_t` would change error reporting, which this structural step
+  must not do.
 
 ## 5. Phase verification
 
