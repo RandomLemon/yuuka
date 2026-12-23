@@ -227,10 +227,12 @@ int run_route(context & ctx, route kind, buffers & b, int rows, int experts, int
         add(op);
 
         if (kind != kRouteQ8) {
-            op.code = YUUKA_OP_MOE_GATE_UP_MMQ;
+            op.code = YUUKA_OP_MOE_GATE_UP;
+            op.route = YUUKA_ROUTE_MOE_MMQ;
             op.n[5] = tile_j;
         } else {
-            op.code = YUUKA_OP_MOE_GATE_UP_Q8;
+            op.code = YUUKA_OP_MOE_GATE_UP;
+            op.route = YUUKA_ROUTE_MOE_Q8;
         }
         op.buf[0] = b.norm_q8;
         op.buf[1] = b.norm_ds;
@@ -280,10 +282,12 @@ int run_route(context & ctx, route kind, buffers & b, int rows, int experts, int
     }
 
     if (kind != kRouteQ8) {
-        op.code = YUUKA_OP_MOE_DOWN_MMQ;
+        op.code = YUUKA_OP_MOE_DOWN;
+        op.route = YUUKA_ROUTE_MOE_MMQ;
         op.n[5] = tile_j;
     } else {
-        op.code = YUUKA_OP_MOE_DOWN_Q8;
+        op.code = YUUKA_OP_MOE_DOWN;
+        op.route = YUUKA_ROUTE_MOE_Q8;
     }
     op.buf[0] = b.act_q8;
     op.buf[1] = b.act_ds;
@@ -928,7 +932,8 @@ int check_iq2s_direct_split_and_descriptors(context & ctx) {
         CHECK_STATUS(yuuka_plan_add(plan, &qop));
         // 3. IQ2_S direct split gate/up with descriptors
         yuuka_op gu{};
-        gu.code = YUUKA_OP_MOE_GATE_UP_MMQ;
+        gu.code = YUUKA_OP_MOE_GATE_UP;
+        gu.route = YUUKA_ROUTE_MOE_MMQ;
         gu.buf[0] = d_norm_q8; gu.buf[1] = d_norm_ds; gu.buf[2] = d_gate_w; gu.buf[3] = d_up_w;
         gu.buf[4] = d_counts; gu.buf[5] = d_ar; gu.buf[6] = d_as;
         gu.buf[7] = d_gate_out; gu.buf[8] = d_up_out; gu.buf[9] = d_offsets; gu.buf[10] = d_tiles;
@@ -967,7 +972,8 @@ int check_iq2s_direct_split_and_descriptors(context & ctx) {
         CHECK_STATUS(yuuka_plan_add(plan, &smq));
         // 5. IQ4_NL down with descriptors vs without descriptors
         yuuka_op dn{};
-        dn.code = YUUKA_OP_MOE_DOWN_MMQ;
+        dn.code = YUUKA_OP_MOE_DOWN;
+        dn.route = YUUKA_ROUTE_MOE_MMQ;
         dn.buf[0] = d_act_q8; dn.buf[1] = d_act_ds; dn.buf[2] = d_down_w;
         dn.buf[3] = d_counts; dn.buf[4] = d_ar; dn.buf[5] = d_as;
         dn.buf[6] = d_down_desc; dn.buf[7] = d_offsets; dn.buf[8] = d_tiles;
@@ -1256,7 +1262,8 @@ int check_compact_act_and_bf16_down(context & ctx) {
                         auto * q8 = slot_order ? d_slot_q8 : d_q8;
                         auto * ds = slot_order ? d_slot_ds : d_ds;
                         yuuka_op gu{};
-                        gu.code = YUUKA_OP_MOE_GATE_UP_MMQ;
+                        gu.code = YUUKA_OP_MOE_GATE_UP;
+                        gu.route = YUUKA_ROUTE_MOE_MMQ;
                         gu.flags = act_flag;
                         gu.buf[0] = d_norm_q8; gu.buf[1] = d_norm_ds;
                         gu.buf[2] = weights.gate; gu.buf[3] = weights.up;
@@ -1277,7 +1284,8 @@ int check_compact_act_and_bf16_down(context & ctx) {
                             if (yuuka_plan_add(plan, &smq) != YUUKA_OK) return false;
                         }
                         yuuka_op dn{};
-                        dn.code = YUUKA_OP_MOE_DOWN_MMQ;
+                        dn.code = YUUKA_OP_MOE_DOWN;
+                        dn.route = YUUKA_ROUTE_MOE_MMQ;
                         dn.flags = act_flag | out_flag;
                         dn.buf[0] = q8; dn.buf[1] = ds; dn.buf[2] = d_down_w;
                         dn.buf[3] = d_counts; dn.buf[4] = d_ar; dn.buf[5] = d_as;

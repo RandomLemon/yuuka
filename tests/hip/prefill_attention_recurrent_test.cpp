@@ -35,7 +35,8 @@ bool test_norm_and_rope(yuuka_device * device, yuuka_stream * stream, yuuka_even
     }
     if (ok) {
         yuuka_op op{};
-        op.code = YUUKA_OP_RMSNORM_BATCH;
+        op.code = YUUKA_OP_RMSNORM;
+        op.route = YUUKA_ROUTE_RMSNORM_BATCH;
         op.buf[0] = sb.buf;
         op.buf[1] = wb.buf;
         op.buf[2] = db.buf;
@@ -48,7 +49,8 @@ bool test_norm_and_rope(yuuka_device * device, yuuka_stream * stream, yuuka_even
     }
     if (ok) {
         yuuka_op op{};
-        op.code = YUUKA_OP_RMSNORM_HEADS_BATCH;
+        op.code = YUUKA_OP_RMSNORM_HEADS;
+        op.route = YUUKA_ROUTE_RMSNORM_HEADS_BATCH;
         op.buf[0] = hsb.buf;
         op.buf[1] = hwb.buf;
         op.buf[2] = hdb.buf;
@@ -61,7 +63,8 @@ bool test_norm_and_rope(yuuka_device * device, yuuka_stream * stream, yuuka_even
     }
     if (ok) {
         yuuka_op op{};
-        op.code = YUUKA_OP_ROPE_BATCH;
+        op.code = YUUKA_OP_ROPE;
+        op.route = YUUKA_ROUTE_ROPE_BATCH;
         op.buf[0] = hdb.buf;
         op.n[0] = heads;
         op.n[1] = stride;
@@ -156,7 +159,8 @@ bool test_embedding_and_kv(yuuka_device * device, yuuka_stream * stream, yuuka_e
     if (ok) ok = check_status(yuuka_plan_create(device, &plan), "plan create");
     if (ok) {
         yuuka_op op{};
-        op.code = YUUKA_OP_EMBEDDING_BATCH;
+        op.code = YUUKA_OP_EMBEDDING;
+        op.route = YUUKA_ROUTE_EMBEDDING_BATCH;
         op.buf[0] = tb.buf;
         op.buf[1] = ob.buf;
         op.buf[2] = tk.buf;
@@ -169,7 +173,8 @@ bool test_embedding_and_kv(yuuka_device * device, yuuka_stream * stream, yuuka_e
     }
     if (ok) {
         yuuka_op op{};
-        op.code = YUUKA_OP_KV_WRITE_BATCH;
+        op.code = YUUKA_OP_KV_WRITE;
+        op.route = YUUKA_ROUTE_KV_WRITE_BATCH;
         op.buf[0] = kb.buf;
         op.buf[1] = vb.buf;
         op.buf[2] = kc.buf;
@@ -371,7 +376,8 @@ bool test_attention_prefill_mma(yuuka_device * device, yuuka_stream * stream,
         ok = check_status(yuuka_plan_create(device, &plan), "plan create");
         if (ok) {
             yuuka_op op{};
-            op.code = YUUKA_OP_ATTENTION_PREFILL_PAGED;
+            op.code = YUUKA_OP_ATTENTION_PREFILL;
+            op.route = YUUKA_ROUTE_ATTENTION_PREFILL_PAGED;
             op.buf[0] = qb.buf;
             op.buf[1] = kb.buf;
             op.buf[2] = vb.buf;
@@ -509,7 +515,8 @@ bool test_attention_prefill_mma_gqa(yuuka_device * device, yuuka_stream * stream
         ok = check_status(yuuka_plan_create(device, &plan), "gqa attention plan create");
         if (ok) {
             yuuka_op op{};
-            op.code = YUUKA_OP_ATTENTION_PREFILL_PAGED;
+            op.code = YUUKA_OP_ATTENTION_PREFILL;
+            op.route = YUUKA_ROUTE_ATTENTION_PREFILL_PAGED;
             op.buf[0] = qb.buf;
             op.buf[1] = kb.buf;
             op.buf[2] = vb.buf;
@@ -643,7 +650,8 @@ bool test_attention_prefill_split(yuuka_device * device, yuuka_stream * stream,
         yuuka_plan * plan = nullptr;
         if (!check_status(yuuka_plan_create(device, &plan), "split attention plan")) return false;
         yuuka_op op{};
-        op.code = YUUKA_OP_ATTENTION_PREFILL_PAGED;
+        op.code = YUUKA_OP_ATTENTION_PREFILL;
+        op.route = YUUKA_ROUTE_ATTENTION_PREFILL_PAGED;
         op.flags = flag;
         op.buf[0] = qb.buf;
         op.buf[1] = kb.buf;

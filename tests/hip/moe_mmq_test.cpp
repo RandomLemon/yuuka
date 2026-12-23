@@ -173,7 +173,9 @@ yuuka_status build_mmq_plan(yuuka_plan * plan, moe_buffers & b, int hidden, int 
     status = add_op(plan, op);
     if (status != YUUKA_OK) return status;
 
-    op.code = YUUKA_OP_MOE_GATE_UP_MMQ;
+    op.code = YUUKA_OP_MOE_GATE_UP;
+
+    op.route = YUUKA_ROUTE_MOE_MMQ;
     op.buf[0] = b.norm_q8;
     op.buf[1] = b.norm_ds;
     op.buf[2] = b.gate;
@@ -203,7 +205,9 @@ yuuka_status build_mmq_plan(yuuka_plan * plan, moe_buffers & b, int hidden, int 
     status = add_op(plan, op);
     if (status != YUUKA_OK) return status;
 
-    op.code = YUUKA_OP_MOE_DOWN_MMQ;
+    op.code = YUUKA_OP_MOE_DOWN;
+
+    op.route = YUUKA_ROUTE_MOE_MMQ;
     op.buf[0] = b.act_q8;
     op.buf[1] = b.act_ds;
     op.buf[2] = b.down;
@@ -469,7 +473,9 @@ yuuka_status build_selected_plan(yuuka_plan * plan, moe_buffers & b, int hidden,
     yuuka_status status = add_op(plan, op);
     if (status != YUUKA_OK) return status;
 
-    op.code = YUUKA_OP_MOE_GATE_UP_SELECTED;
+    op.code = YUUKA_OP_MOE_GATE_UP;
+
+    op.route = YUUKA_ROUTE_MOE_SELECTED;
     op.buf[0] = b.norm;
     op.buf[1] = b.ids;
     op.buf[2] = b.gate;
@@ -485,7 +491,9 @@ yuuka_status build_selected_plan(yuuka_plan * plan, moe_buffers & b, int hidden,
     status = add_op(plan, op);
     if (status != YUUKA_OK) return status;
 
-    op.code = YUUKA_OP_MOE_DOWN_SELECTED;
+    op.code = YUUKA_OP_MOE_DOWN;
+
+    op.route = YUUKA_ROUTE_MOE_SELECTED;
     op.buf[0] = b.gate_out;
     op.buf[1] = b.ids;
     op.buf[2] = b.down;
@@ -612,7 +620,8 @@ int check_rejects(context & ctx) {
     yuuka_plan * plan = nullptr;
     CHECK_STATUS(yuuka_plan_create(ctx.device, &plan));
     yuuka_op op{};
-    op.code = YUUKA_OP_MOE_GATE_UP_MMQ;
+    op.code = YUUKA_OP_MOE_GATE_UP;
+    op.route = YUUKA_ROUTE_MOE_MMQ;
     op.buf[0] = b.norm_q8;
     op.buf[1] = b.norm_ds;
     op.buf[2] = b.gate;

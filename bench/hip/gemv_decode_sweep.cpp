@@ -143,6 +143,7 @@ struct Form {
     const char * name;
     uint32_t code;
     uint64_t batch;
+    uint32_t route = YUUKA_ROUTE_DEFAULT;
 };
 
 yuuka_op make_op(uint32_t code, yuuka_buffer * w, yuuka_buffer * x,
@@ -237,13 +238,14 @@ void free_cell(Cell & cell) {
 // submit measures one plan operation on the cell and returns the median
 // submission in milliseconds.
 double submit(yuuka_device * device, yuuka_stream * stream, yuuka_event * completion,
-              const Cell & cell, const Shape & shape, uint32_t code, uint64_t rows) {
+              const Cell & cell, const Shape & shape, uint32_t code, uint32_t route, uint64_t rows) {
     yuuka_plan * plan = nullptr;
     if (!check_status(yuuka_plan_create(device, &plan), "plan")) {
         return 0;
     }
     yuuka_op op = make_op(code, cell.weights, cell.x, cell.out, uint64_t(shape.n_in),
                           uint64_t(shape.n_out), rows, shape.dtype);
+    op.route = route;
     if (!check_status(yuuka_plan_add(plan, &op), "plan add")) {
         yuuka_plan_destroy(plan);
         return 0;
@@ -556,7 +558,7 @@ int main(int argc, char ** argv) {
             }
             const double bytes = double(bytes_per_row) * double(shape.n_out);
             const double fp32_ms = status == 0
-                ? submit(device, stream, completion, cell, shape, YUUKA_OP_LM_HEAD, 1) : 0;
+                ? submit(device, stream, completion, cell, shape, YUUKA_OP_LM_HEAD, YUUKA_ROUTE_DEFAULT, 1) : 0;
             double pre_ms = 0;
             double fused_ms = 0;
             if (status == 0) {
@@ -656,9 +658,9 @@ int main(int argc, char ** argv) {
                     break;
                 }
                 const double gemv_ms = submit(device, stream, completion, cell, shape,
-                                             YUUKA_OP_GEMV, 1);
+                                             YUUKA_OP_GEMV, YUUKA_ROUTE_DEFAULT, 1);
                 const double lm_ms = submit(device, stream, completion, cell, shape,
-                                           YUUKA_OP_LM_HEAD, 1);
+                                           YUUKA_OP_LM_HEAD, YUUKA_ROUTE_DEFAULT, 1);
                 free_cell(cell);
                 if (gemv_ms <= 0 || lm_ms <= 0) {
                     status = 1;
@@ -718,7 +720,7 @@ int main(int argc, char ** argv) {
     };
     const Form forms[] = {
         {"gemv", YUUKA_OP_GEMV, 1},
-        {"gemv_batch4", YUUKA_OP_GEMV_BATCH, kBatchRows},
+        {"gemv_batch4", YUUKA_OP_GEMV, kBatchRows, YUUKA_ROUTE_GEMV_BATCH},
         {"lm_head", YUUKA_OP_LM_HEAD, 1},
     };
 
@@ -737,7 +739,7 @@ int main(int argc, char ** argv) {
         }
         for (const Form & form : forms) {
             const double ms = submit(device, stream, completion, cell, shape, form.code,
-                                     form.batch);
+                                     form.route, form.batch);
             if (ms <= 0) {
                 status = 1;
                 break;

@@ -134,7 +134,8 @@ int test_gqa_attention_group4(context & ctx, int head_dim, int position, int row
     CHECK_STATUS(yuuka_plan_create(ctx.device, &fill));
     if (!blas) {
         yuuka_op op{};
-        op.code = YUUKA_OP_KV_WRITE_BATCH_PAGED;
+        op.code = YUUKA_OP_KV_WRITE;
+        op.route = YUUKA_ROUTE_KV_WRITE_PAGED_BATCH;
         op.buf[0] = k_src;
         op.buf[1] = v_src;
         op.buf[2] = k_pool;
@@ -158,7 +159,8 @@ int test_gqa_attention_group4(context & ctx, int head_dim, int position, int row
     CHECK_STATUS(yuuka_plan_create(ctx.device, &plan));
     {
         yuuka_op op{};
-        op.code = YUUKA_OP_ATTENTION_PREFILL_PAGED;
+        op.code = YUUKA_OP_ATTENTION_PREFILL;
+        op.route = YUUKA_ROUTE_ATTENTION_PREFILL_PAGED;
         op.buf[0] = q_buf;
         op.buf[1] = k_pool;
         op.buf[2] = v_pool;
@@ -270,7 +272,8 @@ int test_flash_decode_long(context & ctx, int head_dim, int position, int capaci
     yuuka_plan * plan = nullptr;
     CHECK_STATUS(yuuka_plan_create(ctx.device, &plan));
     yuuka_op op{};
-    op.code = YUUKA_OP_ATTENTION_PAGED;
+    op.code = YUUKA_OP_ATTENTION;
+    op.route = YUUKA_ROUTE_ATTENTION_PAGED;
     op.buf[0] = q_buf;
     op.buf[1] = k_pool;
     op.buf[2] = v_pool;
@@ -372,7 +375,8 @@ int main() {
     CHECK_STATUS(yuuka_plan_create(ctx.device, &prefill));
     {
         yuuka_op op{};
-        op.code = YUUKA_OP_KV_WRITE_BATCH_PAGED;
+        op.code = YUUKA_OP_KV_WRITE;
+        op.route = YUUKA_ROUTE_KV_WRITE_PAGED_BATCH;
         op.buf[0] = k_src;
         op.buf[1] = v_src;
         op.buf[2] = k_pool;
@@ -386,7 +390,8 @@ int main() {
     }
     {
         yuuka_op op{};
-        op.code = YUUKA_OP_ATTENTION_PREFILL_PAGED;
+        op.code = YUUKA_OP_ATTENTION_PREFILL;
+        op.route = YUUKA_ROUTE_ATTENTION_PREFILL_PAGED;
         op.buf[0] = q_buf;
         op.buf[1] = k_pool;
         op.buf[2] = v_pool;
@@ -430,7 +435,8 @@ int main() {
         yuuka_plan * decode = nullptr;
         CHECK_STATUS(yuuka_plan_create(ctx.device, &decode));
         yuuka_op op{};
-        op.code = YUUKA_OP_ATTENTION_PAGED;
+        op.code = YUUKA_OP_ATTENTION;
+        op.route = YUUKA_ROUTE_ATTENTION_PAGED;
         op.buf[0] = q_buf;
         op.buf[1] = k_pool;
         op.buf[2] = v_pool;
@@ -514,7 +520,8 @@ int main() {
         CHECK_STATUS(yuuka_plan_create(ctx.device, &rope));
         {
             yuuka_op op{};
-            op.code = YUUKA_OP_ROPE_BATCH;
+            op.code = YUUKA_OP_ROPE;
+            op.route = YUUKA_ROUTE_ROPE_BATCH;
             op.buf[0] = q_buf;
             op.n[0] = kHeads;
             op.n[1] = 2 * kHeadDim;
@@ -531,7 +538,8 @@ int main() {
         CHECK_STATUS(yuuka_plan_create(ctx.device, &kv_write));
         {
             yuuka_op op{};
-            op.code = YUUKA_OP_KV_WRITE_BATCH;
+            op.code = YUUKA_OP_KV_WRITE;
+            op.route = YUUKA_ROUTE_KV_WRITE_BATCH;
             op.buf[0] = k_src;
             op.buf[1] = v_src;
             op.buf[2] = k_pool;

@@ -93,7 +93,8 @@ int selected_route_case(context & ctx) {
     CHECK_STATUS(yuuka_plan_add(plan, &op));
 
     op = yuuka_op{};
-    op.code = YUUKA_OP_MOE_ROUTE_SELECTED;
+    op.code = YUUKA_OP_MOE_ROUTE;
+    op.route = YUUKA_ROUTE_MOE_ROUTE_SELECTED;
     op.buf[0] = logits_buf;
     op.buf[1] = ids_selected;
     op.buf[2] = weights_selected;
@@ -787,8 +788,9 @@ void test_moe_compact(yuuka_test::Fixture & f) {
         check(yuuka_plan_add(plan, &op), "add MoE route");
         f.execute(plan);
     };
-    const auto project = [&](const Buckets & bucket, uint32_t gate_code, uint32_t down_code) {
-        const bool q8 = gate_code != YUUKA_OP_MOE_GATE_UP;
+    const auto project = [&](const Buckets & bucket, uint32_t gate_code, uint32_t down_code,
+                             uint32_t route) {
+        const bool q8 = route != YUUKA_ROUTE_MOE_GROUPED;
         const std::vector<float> poison(slots * width, std::numeric_limits<float>::quiet_NaN());
         auto * gate_out = f.upload(poison);
         auto * up_out = f.upload(poison);
@@ -796,6 +798,7 @@ void test_moe_compact(yuuka_test::Fixture & f) {
         auto * plan = f.plan();
         yuuka_op op{};
         op.code = gate_code;
+        op.route = route;
         op.buf[0] = q8 ? norm_q : norm_buf;
         if (q8) op.buf[1] = norm_ds;
         op.buf[q8 + 1] = gate;
@@ -824,6 +827,7 @@ void test_moe_compact(yuuka_test::Fixture & f) {
         check(yuuka_plan_add(plan, &op), "add MoE gate/up");
 
         op.code = down_code;
+        op.route = route;
         op.buf[0] = q8 ? act_q : act_buf;
         if (q8) op.buf[1] = act_ds;
         op.buf[q8 + 1] = down;
@@ -888,14 +892,17 @@ void test_moe_compact(yuuka_test::Fixture & f) {
         throw std::runtime_error("compact route assignment order is not deterministic");
     }
 
-    for (const auto & codes : {
-             std::pair{YUUKA_OP_MOE_GATE_UP, YUUKA_OP_MOE_DOWN},
-             std::pair{YUUKA_OP_MOE_GATE_UP_Q8, YUUKA_OP_MOE_DOWN_Q8},
-             std::pair{YUUKA_OP_MOE_GATE_UP_MMQ, YUUKA_OP_MOE_DOWN_MMQ}}) {
+    struct GateDownRoute { uint32_t gate, down, route; };
+    const GateDownRoute route_pairs[] = {
+        {YUUKA_OP_MOE_GATE_UP, YUUKA_OP_MOE_DOWN, YUUKA_ROUTE_MOE_GROUPED},
+        {YUUKA_OP_MOE_GATE_UP, YUUKA_OP_MOE_DOWN, YUUKA_ROUTE_MOE_Q8},
+        {YUUKA_OP_MOE_GATE_UP, YUUKA_OP_MOE_DOWN, YUUKA_ROUTE_MOE_MMQ},
+    };
+    for (const auto & codes : route_pairs) {
         route(sparse);
-        const auto expected = project(sparse, codes.first, codes.second);
+        const auto expected = project(sparse, codes.gate, codes.down, codes.route);
         route(compact);
-        const auto got = project(compact, codes.first, codes.second);
+        const auto got = project(compact, codes.gate, codes.down, codes.route);
         for (size_t i = 0; i < got.size(); ++i) {
             compare("compact and sparse projection", got[i], expected[i], 1e-6f);
         }

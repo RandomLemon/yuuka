@@ -576,7 +576,8 @@ void prefill_dense_wmma(Fixture & f, const AttentionFixture & a, int position,
             }
             return a.upload_paged(f, repeated, width, block_size, a.dtype, scale);
         };
-        control.code = YUUKA_OP_ATTENTION_PREFILL_PAGED;
+        control.code = YUUKA_OP_ATTENTION_PREFILL;
+        control.route = YUUKA_ROUTE_ATTENTION_PREFILL_PAGED;
         control.buf[1] = repeated_pool(a.keys, 1.0f / 64);
         control.buf[2] = repeated_pool(a.values, 1.0f / 128);
         control.buf[5] = nullptr;

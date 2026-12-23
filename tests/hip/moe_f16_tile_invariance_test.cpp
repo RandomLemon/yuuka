@@ -123,7 +123,8 @@ int run_route(context & ctx, buffers & b, int hidden, int ffn, int rows, int exp
     yuuka_plan * plan = nullptr;
     CHECK_STATUS(yuuka_plan_create(ctx.device, &plan));
     yuuka_op op{};
-    op.code = YUUKA_OP_MOE_GATE_UP_F16;
+    op.code = YUUKA_OP_MOE_GATE_UP;
+    op.route = YUUKA_ROUTE_MOE_F16;
     op.buf[0] = b.norm;
     op.buf[1] = b.gate;
     op.buf[2] = b.up;
@@ -141,7 +142,8 @@ int run_route(context & ctx, buffers & b, int hidden, int ffn, int rows, int exp
     yuuka_status status = yuuka_plan_add(plan, &op);
 
     op = yuuka_op{};
-    op.code = YUUKA_OP_MOE_DOWN_F16;
+    op.code = YUUKA_OP_MOE_DOWN;
+    op.route = YUUKA_ROUTE_MOE_F16;
     op.buf[0] = b.act;
     op.buf[1] = b.down;
     op.buf[2] = b.counts;
@@ -252,7 +254,8 @@ int run_tiled_route(context & ctx, buffers & b, const routing & r, int rows,
     yuuka_plan * plan = nullptr;
     CHECK_STATUS(yuuka_plan_create(ctx.device, &plan));
     yuuka_op op{};
-    op.code = YUUKA_OP_MOE_GATE_UP_F16;
+    op.code = YUUKA_OP_MOE_GATE_UP;
+    op.route = YUUKA_ROUTE_MOE_F16;
     op.flags = YUUKA_OP_FLAG_MOE_F16_TILES | extra_flags;
     op.buf[0] = b.norm;
     op.buf[1] = b.gate;
@@ -270,7 +273,8 @@ int run_tiled_route(context & ctx, buffers & b, const routing & r, int rows,
     op.u[0] = gate_dtype;
     yuuka_status status = yuuka_plan_add(plan, &op);
     op = yuuka_op{};
-    op.code = YUUKA_OP_MOE_DOWN_F16;
+    op.code = YUUKA_OP_MOE_DOWN;
+    op.route = YUUKA_ROUTE_MOE_F16;
     op.flags = YUUKA_OP_FLAG_MOE_F16_TILES | extra_flags;
     op.buf[0] = tb.act;
     op.buf[1] = b.down;

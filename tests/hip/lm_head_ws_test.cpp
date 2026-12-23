@@ -203,7 +203,8 @@ void plan_case(Fixture & f, std::mt19937 & rng) {
 
     auto * plan = f.plan();
     yuuka_op op{};
-    op.code = YUUKA_OP_LM_HEAD_WS;
+    op.code = YUUKA_OP_LM_HEAD;
+    op.route = YUUKA_ROUTE_LM_HEAD_WIDE;
     op.buf[0] = wb;
     op.buf[1] = xb;
     op.buf[2] = ob;

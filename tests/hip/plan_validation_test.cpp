@@ -7,6 +7,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <limits>
+#include <utility>
 
 namespace {
 
@@ -20,9 +21,10 @@ bool expect(yuuka_status got, yuuka_status want, const char * name) {
     return false;
 }
 
-yuuka_op make_op(uint32_t code, yuuka_buffer * buf) {
+yuuka_op make_op(uint32_t code, yuuka_buffer * buf, uint32_t route = YUUKA_ROUTE_DEFAULT) {
     yuuka_op op{};
     op.code = code;
+    op.route = route;
     for (int i = 0; i < 12; ++i) op.buf[i] = buf;
     return op;
 }
@@ -102,7 +104,8 @@ bool test_split_attention_validation(yuuka_device * device, yuuka_buffer * table
               yuuka_plan_create(device, &plan) == YUUKA_OK;
     if (ok) {
         yuuka_op op{};
-        op.code = YUUKA_OP_ATTENTION_PREFILL_PAGED;
+        op.code = YUUKA_OP_ATTENTION_PREFILL;
+        op.route = YUUKA_ROUTE_ATTENTION_PREFILL_PAGED;
         op.flags = YUUKA_OP_FLAG_PREFILL_SPLIT_4;
         op.buf[0] = io;
         op.buf[1] = op.buf[2] = pool;
@@ -210,7 +213,8 @@ bool test_moe_f16_wide_validation(yuuka_device * device, yuuka_plan * plan) {
             ok = expect(yuuka_plan_add(plan, &desc), status, name) && ok;
         };
         yuuka_op gate_op{};
-        gate_op.code = YUUKA_OP_MOE_GATE_UP_F16;
+        gate_op.code = YUUKA_OP_MOE_GATE_UP;
+        gate_op.route = YUUKA_ROUTE_MOE_F16;
         gate_op.buf[0] = norm;
         gate_op.buf[1] = gate;
         gate_op.buf[2] = up;
@@ -237,7 +241,8 @@ bool test_moe_f16_wide_validation(yuuka_device * device, yuuka_plan * plan) {
         add(bad, YUUKA_ERR_UNSUPPORTED, "F16 MoE wide gate/up with reference route");
 
         yuuka_op down_op{};
-        down_op.code = YUUKA_OP_MOE_DOWN_F16;
+        down_op.code = YUUKA_OP_MOE_DOWN;
+        down_op.route = YUUKA_ROUTE_MOE_F16;
         down_op.buf[0] = act;
         down_op.buf[1] = down;
         down_op.buf[2] = counts;
@@ -1517,7 +1522,7 @@ int main() {
     {
         // The selected router takes logits, ids, and weights only. The roomy
         // buffer holds 64 exponents, 8 ids, and 8 weights; two rows still fit.
-        yuuka_op op = make_op(YUUKA_OP_MOE_ROUTE_SELECTED, roomy);
+        yuuka_op op = make_op(YUUKA_OP_MOE_ROUTE, roomy, YUUKA_ROUTE_MOE_ROUTE_SELECTED);
         op.n[0] = 1;
         op.n[1] = 64;
         op.n[2] = 8;
@@ -1529,7 +1534,7 @@ int main() {
         // one-row case only, so this case uses its own larger span.
         yuuka_buffer * multi = nullptr;
         if (yuuka_buffer_alloc(device, 1024, &multi) == YUUKA_OK) {
-            yuuka_op op = make_op(YUUKA_OP_MOE_ROUTE_SELECTED, multi);
+            yuuka_op op = make_op(YUUKA_OP_MOE_ROUTE, multi, YUUKA_ROUTE_MOE_ROUTE_SELECTED);
             op.n[0] = 2;
             op.n[1] = 64;
             op.n[2] = 8;
@@ -1541,7 +1546,7 @@ int main() {
         }
     }
     {
-        yuuka_op op = make_op(YUUKA_OP_MOE_ROUTE_SELECTED, roomy);
+        yuuka_op op = make_op(YUUKA_OP_MOE_ROUTE, roomy, YUUKA_ROUTE_MOE_ROUTE_SELECTED);
         op.n[0] = 0;
         op.n[1] = 64;
         op.n[2] = 8;
@@ -1549,7 +1554,7 @@ int main() {
                     "MOE_ROUTE_SELECTED zero rows") && ok;
     }
     {
-        yuuka_op op = make_op(YUUKA_OP_MOE_ROUTE_SELECTED, roomy);
+        yuuka_op op = make_op(YUUKA_OP_MOE_ROUTE, roomy, YUUKA_ROUTE_MOE_ROUTE_SELECTED);
         op.n[0] = 1;
         op.n[1] = 64;
         op.n[2] = 33;
@@ -1557,7 +1562,7 @@ int main() {
                     "MOE_ROUTE_SELECTED slots") && ok;
     }
     {
-        yuuka_op op = make_op(YUUKA_OP_MOE_ROUTE_SELECTED, roomy);
+        yuuka_op op = make_op(YUUKA_OP_MOE_ROUTE, roomy, YUUKA_ROUTE_MOE_ROUTE_SELECTED);
         op.n[0] = 1;
         op.n[1] = 1025;
         op.n[2] = 8;
@@ -1565,7 +1570,7 @@ int main() {
                     "MOE_ROUTE_SELECTED experts") && ok;
     }
     {
-        yuuka_op op = make_op(YUUKA_OP_MOE_ROUTE_SELECTED, tiny);
+        yuuka_op op = make_op(YUUKA_OP_MOE_ROUTE, tiny, YUUKA_ROUTE_MOE_ROUTE_SELECTED);
         op.n[0] = 1;
         op.n[1] = 2;
         op.n[2] = 1;
@@ -1573,7 +1578,7 @@ int main() {
                     "MOE_ROUTE_SELECTED short") && ok;
     }
     {
-        yuuka_op op = make_op(YUUKA_OP_MOE_ROUTE_SELECTED, roomy);
+        yuuka_op op = make_op(YUUKA_OP_MOE_ROUTE, roomy, YUUKA_ROUTE_MOE_ROUTE_SELECTED);
         op.buf[2] = nullptr;
         op.n[0] = 1;
         op.n[1] = 64;
@@ -1582,7 +1587,7 @@ int main() {
                     "MOE_ROUTE_SELECTED missing") && ok;
     }
     {
-        yuuka_op op = make_op(YUUKA_OP_MOE_ROUTE_SELECTED, roomy);
+        yuuka_op op = make_op(YUUKA_OP_MOE_ROUTE, roomy, YUUKA_ROUTE_MOE_ROUTE_SELECTED);
         op.off[1] = 4;
         op.n[0] = 1;
         op.n[1] = 64;
@@ -1595,7 +1600,7 @@ int main() {
         yuuka_buffer * out = nullptr;
         if (yuuka_buffer_alloc(device, 4 + 2 * 136, &weights) == YUUKA_OK &&
             yuuka_buffer_alloc(device, 256 * sizeof(float), &out) == YUUKA_OK) {
-            yuuka_op op = make_op(YUUKA_OP_EMBEDDING_BATCH, roomy);
+            yuuka_op op = make_op(YUUKA_OP_EMBEDDING, roomy, YUUKA_ROUTE_EMBEDDING_BATCH);
             op.buf[0] = weights;
             op.buf[1] = out;
             op.off[0] = 4;
@@ -1617,10 +1622,16 @@ int main() {
     }
     for (uint32_t dtype : {YUUKA_DTYPE_IQ2_XXS, YUUKA_DTYPE_IQ2_S, YUUKA_DTYPE_IQ3_S,
                            YUUKA_DTYPE_IQ3_XXS, YUUKA_DTYPE_Q2_0}) {
-        for (uint32_t code : {YUUKA_OP_GEMV, YUUKA_OP_GEMV_BATCH, YUUKA_OP_GEMM,
-                              YUUKA_OP_LM_HEAD, YUUKA_OP_EMBEDDING,
-                              YUUKA_OP_EMBEDDING_BATCH}) {
-            yuuka_op op = make_op(code, roomy);
+        const std::pair<uint32_t, uint32_t> code_routes[] = {
+            {YUUKA_OP_GEMV, YUUKA_ROUTE_DEFAULT},
+            {YUUKA_OP_GEMV, YUUKA_ROUTE_GEMV_BATCH},
+            {YUUKA_OP_GEMM, YUUKA_ROUTE_DEFAULT},
+            {YUUKA_OP_LM_HEAD, YUUKA_ROUTE_DEFAULT},
+            {YUUKA_OP_EMBEDDING, YUUKA_ROUTE_DEFAULT},
+            {YUUKA_OP_EMBEDDING, YUUKA_ROUTE_EMBEDDING_BATCH},
+        };
+        for (const auto & cr : code_routes) {
+            yuuka_op op = make_op(cr.first, roomy, cr.second);
             op.n[0] = 256;
             op.n[1] = op.n[2] = op.n[3] = 1;
             op.u[0] = dtype;

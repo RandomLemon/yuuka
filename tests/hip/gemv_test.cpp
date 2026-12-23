@@ -683,7 +683,8 @@ int main() {
                 std::fprintf(stderr, "misaligned plan width was not rejected\n");
                 ok = false;
             }
-            op.code = YUUKA_OP_GEMV_BATCH;
+            op.code = YUUKA_OP_GEMV;
+            op.route = YUUKA_ROUTE_GEMV_BATCH;
             op.u[0] = YUUKA_DTYPE_Q8_0;
             op.n[0] = 32;
             op.n[2] = 17;

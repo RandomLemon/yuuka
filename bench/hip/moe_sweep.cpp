@@ -508,7 +508,8 @@ int main(int argc, char ** argv) {
                 (f16_tiles ? YUUKA_OP_FLAG_MOE_F16_TILES : 0u) |
                 (f16_wide ? YUUKA_OP_FLAG_MOE_F16_WIDE : 0u);
             op = yuuka_op{};
-            op.code = YUUKA_OP_MOE_GATE_UP_F16;
+            op.code = YUUKA_OP_MOE_GATE_UP;
+            op.route = YUUKA_ROUTE_MOE_F16;
             op.flags = f16_flags;
             op.buf[0] = norm_f16;
             op.buf[1] = gate_buf;
@@ -527,7 +528,8 @@ int main(int argc, char ** argv) {
             CHECK_STATUS(yuuka_plan_add(plan, &op));
 
             op = yuuka_op{};
-            op.code = YUUKA_OP_MOE_DOWN_F16;
+            op.code = YUUKA_OP_MOE_DOWN;
+            op.route = YUUKA_ROUTE_MOE_F16;
             op.flags = f16_flags;
             op.buf[0] = act_f16;
             op.buf[1] = down_buf;
@@ -555,7 +557,8 @@ int main(int argc, char ** argv) {
             CHECK_STATUS(yuuka_plan_add(plan, &op));
 
             op = yuuka_op{};
-            op.code = mmq ? YUUKA_OP_MOE_GATE_UP_MMQ : YUUKA_OP_MOE_GATE_UP_Q8;
+            op.code = YUUKA_OP_MOE_GATE_UP;
+            op.route = mmq ? YUUKA_ROUTE_MOE_MMQ : YUUKA_ROUTE_MOE_Q8;
             op.buf[0] = norm_q8;
             op.buf[1] = norm_ds;
             op.buf[2] = gate_buf;
@@ -591,7 +594,8 @@ int main(int argc, char ** argv) {
             }
 
             op = yuuka_op{};
-            op.code = mmq ? YUUKA_OP_MOE_DOWN_MMQ : YUUKA_OP_MOE_DOWN_Q8;
+            op.code = YUUKA_OP_MOE_DOWN;
+            op.route = mmq ? YUUKA_ROUTE_MOE_MMQ : YUUKA_ROUTE_MOE_Q8;
             op.buf[0] = act_q8;
             op.buf[1] = act_ds;
             op.buf[2] = down_buf;
@@ -612,7 +616,8 @@ int main(int argc, char ** argv) {
             CHECK_STATUS(yuuka_plan_add(plan, &op));
         } else {
             op = yuuka_op{};
-            op.code = typed ? YUUKA_OP_MOE_GATE_UP_GROUPED_WS : YUUKA_OP_MOE_GATE_UP;
+            op.code = YUUKA_OP_MOE_GATE_UP;
+            op.route = typed ? YUUKA_ROUTE_MOE_GROUPED_WS : YUUKA_ROUTE_MOE_GROUPED;
             op.buf[0] = norm;
             op.buf[1] = gate_buf;
             op.buf[2] = up_buf;
@@ -639,7 +644,8 @@ int main(int argc, char ** argv) {
             CHECK_STATUS(yuuka_plan_add(plan, &op));
 
             op = yuuka_op{};
-            op.code = typed ? YUUKA_OP_MOE_DOWN_GROUPED_WS : YUUKA_OP_MOE_DOWN;
+            op.code = YUUKA_OP_MOE_DOWN;
+            op.route = typed ? YUUKA_ROUTE_MOE_GROUPED_WS : YUUKA_ROUTE_MOE_GROUPED;
             op.buf[0] = act_out;
             op.buf[1] = down_buf;
             op.buf[2] = counts;
@@ -683,17 +689,9 @@ int main(int argc, char ** argv) {
             switch (op_codes[i]) {
                 case YUUKA_OP_MOE_ROUTE: route_ns += double(op_times[i]); break;
                 case YUUKA_OP_MOE_GATE_UP:
-                case YUUKA_OP_MOE_GATE_UP_GROUPED_WS:
-                case YUUKA_OP_MOE_GATE_UP_Q8:
                 case YUUKA_OP_SILU_MUL_QUANT_Q8_1:
-                case YUUKA_OP_MOE_GATE_UP_MMQ:
-                case YUUKA_OP_MOE_GATE_UP_F16:
                 case YUUKA_OP_CAST_F16: gate_ns += double(op_times[i]); break;
-                case YUUKA_OP_MOE_DOWN:
-                case YUUKA_OP_MOE_DOWN_GROUPED_WS:
-                case YUUKA_OP_MOE_DOWN_Q8:
-                case YUUKA_OP_MOE_DOWN_MMQ:
-                case YUUKA_OP_MOE_DOWN_F16: down_ns += double(op_times[i]); break;
+                case YUUKA_OP_MOE_DOWN: down_ns += double(op_times[i]); break;
                 case YUUKA_OP_MOE_REDUCE_ADD: reduce_ns += double(op_times[i]); break;
                 default: break;
             }

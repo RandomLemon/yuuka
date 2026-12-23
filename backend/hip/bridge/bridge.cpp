@@ -1014,7 +1014,8 @@ YUUKA_API yuuka_status yuuka_gemv_batch(yuuka_stream * stream, yuuka_buffer * ou
             return fail(YUUKA_ERR_INVALID_ARGUMENT, "null buffer");
         }
         yuuka_op op{};
-        op.code = YUUKA_OP_GEMV_BATCH;
+        op.code = YUUKA_OP_GEMV;
+        op.route = YUUKA_ROUTE_GEMV_BATCH;
         op.buf[0] = const_cast<yuuka_buffer *>(w);
         op.buf[1] = const_cast<yuuka_buffer *>(x);
         op.buf[2] = out;
@@ -1235,7 +1236,8 @@ YUUKA_API yuuka_status yuuka_lm_head_ws(yuuka_stream * stream, yuuka_buffer * ou
             return fail(YUUKA_ERR_INVALID_ARGUMENT, "null buffer");
         }
         yuuka_op op{};
-        op.code = YUUKA_OP_LM_HEAD_WS;
+        op.code = YUUKA_OP_LM_HEAD;
+        op.route = YUUKA_ROUTE_LM_HEAD_WIDE;
         op.buf[0] = const_cast<yuuka_buffer *>(w);
         op.buf[1] = const_cast<yuuka_buffer *>(x);
         op.buf[2] = out;

@@ -76,7 +76,8 @@ int main() {
         yuuka_plan * plan = nullptr;
         CHECK_STATUS(yuuka_plan_create(device, &plan));
         yuuka_op op{};
-        op.code = YUUKA_OP_EMBEDDING_BATCH;
+        op.code = YUUKA_OP_EMBEDDING;
+        op.route = YUUKA_ROUTE_EMBEDDING_BATCH;
         op.buf[0] = w_buf;
         op.buf[1] = o_buf;
         op.buf[2] = t_buf;

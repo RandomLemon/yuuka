@@ -171,7 +171,8 @@ yuuka_status build_plan(yuuka_plan * plan, buffers & b, int hidden, int ffn,
                         int rows, int experts, int used, uint32_t gate_dtype,
                         uint32_t down_dtype) {
     yuuka_op op{};
-    op.code = YUUKA_OP_MOE_GATE_UP_F16;
+    op.code = YUUKA_OP_MOE_GATE_UP;
+    op.route = YUUKA_ROUTE_MOE_F16;
     op.buf[0] = b.norm;
     op.buf[1] = b.gate;
     op.buf[2] = b.up;
@@ -189,7 +190,8 @@ yuuka_status build_plan(yuuka_plan * plan, buffers & b, int hidden, int ffn,
     if (status != YUUKA_OK) return status;
 
     op = yuuka_op{};
-    op.code = YUUKA_OP_MOE_DOWN_F16;
+    op.code = YUUKA_OP_MOE_DOWN;
+    op.route = YUUKA_ROUTE_MOE_F16;
     op.buf[0] = b.act;
     op.buf[1] = b.down;
     op.buf[2] = b.counts;

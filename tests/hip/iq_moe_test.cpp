@@ -223,7 +223,8 @@ yuuka_status add_grouped_q8(yuuka_plan * plan, moe_buffers & b, int hidden, int 
     if (status != YUUKA_OK) return status;
 
     op = yuuka_op{};
-    op.code = YUUKA_OP_MOE_GATE_UP_Q8;
+    op.code = YUUKA_OP_MOE_GATE_UP;
+    op.route = YUUKA_ROUTE_MOE_Q8;
     op.buf[0] = b.norm_q8;
     op.buf[1] = b.norm_ds;
     op.buf[2] = b.gate;
@@ -254,7 +255,8 @@ yuuka_status add_grouped_q8(yuuka_plan * plan, moe_buffers & b, int hidden, int 
     if (status != YUUKA_OK) return status;
 
     op = yuuka_op{};
-    op.code = YUUKA_OP_MOE_DOWN_Q8;
+    op.code = YUUKA_OP_MOE_DOWN;
+    op.route = YUUKA_ROUTE_MOE_Q8;
     op.buf[0] = b.act_q8;
     op.buf[1] = b.act_ds;
     op.buf[2] = b.down;
@@ -275,7 +277,8 @@ yuuka_status add_selected(yuuka_plan * plan, moe_buffers & b, int hidden, int ff
                           int rows, int experts, int used, uint32_t gate_dtype,
                           uint32_t down_dtype) {
     yuuka_op op{};
-    op.code = YUUKA_OP_MOE_GATE_UP_SELECTED;
+    op.code = YUUKA_OP_MOE_GATE_UP;
+    op.route = YUUKA_ROUTE_MOE_SELECTED;
     op.buf[0] = b.norm;
     op.buf[1] = b.ids;
     op.buf[2] = b.gate;
@@ -291,7 +294,8 @@ yuuka_status add_selected(yuuka_plan * plan, moe_buffers & b, int hidden, int ff
     if (status != YUUKA_OK) return status;
 
     op = yuuka_op{};
-    op.code = YUUKA_OP_MOE_DOWN_SELECTED;
+    op.code = YUUKA_OP_MOE_DOWN;
+    op.route = YUUKA_ROUTE_MOE_SELECTED;
     op.buf[0] = b.slot_act;
     op.buf[1] = b.ids;
     op.buf[2] = b.down;

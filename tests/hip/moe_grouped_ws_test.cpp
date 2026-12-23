@@ -195,9 +195,10 @@ void run_case(Fixture & f, yuuka_dtype dtype, const char * name, int rows,
     auto * d_down_ws = f.alloc(down_elems * sizeof(float));
 
     auto add_gate_up = [&](yuuka_plan * plan, yuuka_buffer * out_gate, yuuka_buffer * out_up,
-                           uint32_t code) {
+                           uint32_t code, uint32_t route = YUUKA_ROUTE_DEFAULT) {
         yuuka_op op{};
         op.code = code;
+        op.route = route;
         op.buf[0] = d_norm;
         op.buf[1] = d_gate;
         op.buf[2] = d_up;
@@ -215,9 +216,11 @@ void run_case(Fixture & f, yuuka_dtype dtype, const char * name, int rows,
         op.u[0] = dtype;
         check(yuuka_plan_add(plan, &op), "add grouped gate/up op");
     };
-    auto add_down = [&](yuuka_plan * plan, yuuka_buffer * out, uint32_t code) {
+    auto add_down = [&](yuuka_plan * plan, yuuka_buffer * out, uint32_t code,
+                        uint32_t route = YUUKA_ROUTE_DEFAULT) {
         yuuka_op op{};
         op.code = code;
+        op.route = route;
         op.buf[0] = d_act;
         op.buf[1] = d_down;
         op.buf[2] = d_counts;
@@ -240,8 +243,8 @@ void run_case(Fixture & f, yuuka_dtype dtype, const char * name, int rows,
     f.execute(ref_plan);
 
     auto * ws_plan = f.plan();
-    add_gate_up(ws_plan, d_gate_ws, d_up_ws, YUUKA_OP_MOE_GATE_UP_GROUPED_WS);
-    add_down(ws_plan, d_down_ws, YUUKA_OP_MOE_DOWN_GROUPED_WS);
+    add_gate_up(ws_plan, d_gate_ws, d_up_ws, YUUKA_OP_MOE_GATE_UP, YUUKA_ROUTE_MOE_GROUPED_WS);
+    add_down(ws_plan, d_down_ws, YUUKA_OP_MOE_DOWN, YUUKA_ROUTE_MOE_GROUPED_WS);
     f.execute(ws_plan);
 
     compare_bytes("gate", dtype, rows, f.download<float>(d_gate_ws, gate_elems),
