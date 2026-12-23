@@ -1900,7 +1900,7 @@ hipError_t launch_qsa_select(const float * queries, const void * pool, const int
 // keys but not query rows, so every row reads its selected window. It serves
 // decode, the head groups the WMMA routes do not cover, and the chunks that
 // cross the pool capacity.
-hipError_t launch_qsa_scalar_attention(const float * q, const void * keys,
+static hipError_t launch_qsa_scalar_attention(const float * q, const void * keys,
                                         const void * values, float * out,
                                         const int32_t * table, const int32_t * selected,
                                         float * scratch, int heads, int kv_heads, int dim,
@@ -2248,17 +2248,6 @@ hipError_t qsa_pipe_f16_attrs_for_test(bool sparse, int & registers, size_t & ld
     (void)sparse; (void)registers; (void)lds; (void)blocks;
     return hipErrorNotSupported;
 #endif
-}
-
-// launch_qsa_scalar_for_test bypasses the prefill dispatch so a test can hold
-// the scalar route to the same inputs as the sparse WMMA route.
-hipError_t launch_qsa_scalar_for_test(
-    const float * q, const void * keys, const void * values, float * out,
-    const int32_t * table, const int32_t * selected, int heads, int kv_heads,
-    int dim, int budget, float scale, QSAWindow window, hipStream_t stream) {
-    return launch_qsa_scalar_attention(q, keys, values, out, table, selected, nullptr,
-                                       heads, kv_heads, dim, budget, scale, window,
-                                       stream);
 }
 #endif
 

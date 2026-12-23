@@ -5,8 +5,7 @@
 // docs/kernels.md section 5.2 states the selection contract. A change here is a
 // dispatch change and must carry a fresh measurement with the environment
 // recorded; the kernel TU keeps only the generic tile selection. Every shape
-// outside the measured cells falls back to the portable generic tile with an
-// explicit reason from mmq_direct_reason().
+// outside the measured cells falls back to the portable generic tile.
 #include "mmq_policy.h"
 
 #include "yuuka_types.h"
@@ -96,16 +95,6 @@ bool mmq_measured_direct_shape(uint32_t dtype, int64_t n_in, int64_t n_out, int6
         return true;
     }
     return false;
-}
-
-// mmq_direct_reason reports which tier of the route policy selected the direct
-// tile: a measured cell, the portable Q8_0 direct rule, or the generic tile
-// fallback. It exists for diagnostics and tests so a fallback is explicit.
-const char * mmq_direct_reason(uint32_t dtype, int64_t n_in, int64_t n_out, int64_t rows) {
-    if (mmq_measured_direct_shape(dtype, n_in, n_out, rows)) {
-        return dtype == YUUKA_DTYPE_Q8_0 ? "portable-q8-direct" : "measured-direct";
-    }
-    return rows < 64 ? "fallback-generic-rows" : "fallback-generic-shape";
 }
 
 // direct_q8_tile_j selects the token tile of a direct Q8_0 GEMM. The measured

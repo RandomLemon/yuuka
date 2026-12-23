@@ -103,14 +103,6 @@ inline __device__ __constant__ constexpr int8_t k_values_iq4nl[16] = {
     -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113
 };
 
-// Packed immediates keep the four-byte spans off the byte-addressed LUT.
-__device__ __forceinline__ uint32_t iq4_lut_byte(uint32_t index) {
-    const uint32_t value = index < 8
-        ? (index < 4 ? 0xbfad9881u : 0xf6eaddcfu)
-        : (index < 12 ? 0x26190d01u : 0x71594535u);
-    return (value >> (8 * (index & 3))) & 255u;
-}
-
 __device__ __forceinline__ int iq4_digit(const uint8_t * qs, int j) {
     const int shift = (j & 16) >> 2;
     return k_values_iq4nl[(qs[j & 15] >> shift) & 15];

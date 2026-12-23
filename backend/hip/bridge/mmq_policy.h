@@ -29,10 +29,6 @@ int mmq_direct_q8_tile_j(int64_t n_in, int64_t n_out);
 // measured direct layout, so the bridge must reject the shapes this rejects.
 bool mmq_direct_serves(uint32_t dtype, uint64_t n_in, uint64_t n_out, uint64_t batch);
 
-// mmq_direct_reason reports which tier selected the direct tile, including the
-// explicit portable fallback reason for unmeasured shapes.
-const char * mmq_direct_reason(uint32_t dtype, int64_t n_in, int64_t n_out, int64_t rows);
-
 } // namespace yuuka
 
 #endif // YUUKA_MMQ_POLICY_H

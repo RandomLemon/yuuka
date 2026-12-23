@@ -699,62 +699,6 @@ __device__ __forceinline__ void stage_f16_activations(
     }
 }
 
-// fetch_f16_activations gathers one activation stage into registers one stage
-// ahead of the swizzled LDS tile. Splitting the global gather from the LDS
-// commit lets the next stage's loads overlap the current WMMA compute without
-// changing the staged values or their order.
-template <int kFetch, bool kBySlot, int kStep, bool kPadded, int kThreadsT>
-__device__ __forceinline__ void fetch_f16_activations(
-    uint4 (&regs)[kFetch], const uint16_t * src, const int32_t * assign_rows,
-    int64_t bucket, int a0, int take, int64_t n_in, int64_t k0) {
-    constexpr int kSpans = kStep / 8;
-    #pragma unroll
-    for (int i = 0; i < kFetch; ++i) {
-        const int idx = threadIdx.x + i * kThreadsT;
-        regs[i] = make_uint4(0, 0, 0, 0);
-        if (idx < kTokenTile * kSpans) {
-            const int token = idx / kSpans;
-            const int span = idx % kSpans;
-            if (token < take) {
-                int64_t row = 0;
-                bool live = true;
-                if constexpr (kBySlot) {
-                    row = bucket + a0 + token;
-                    if constexpr (kPadded) {
-                        live = assign_rows[row] >= 0;
-                    }
-                } else {
-                    row = int64_t(assign_rows[bucket + a0 + token]);
-                    if constexpr (kPadded) {
-                        live = row >= 0;
-                    }
-                }
-                if (live) {
-                    regs[i] = *reinterpret_cast<const uint4 *>(
-                        src + row * n_in + k0 + 8 * span);
-                }
-            }
-        }
-    }
-}
-
-// commit_f16_activations writes the prefetched activation stage into the
-// swizzled LDS layout used by load_f16_operand.
-template <int kFetch, int kStep, int kThreadsT>
-__device__ __forceinline__ void commit_f16_activations(
-    uint4 * tile, const uint4 (&regs)[kFetch]) {
-    constexpr int kSpans = kStep / 8;
-    #pragma unroll
-    for (int i = 0; i < kFetch; ++i) {
-        const int idx = threadIdx.x + i * kThreadsT;
-        if (idx < kTokenTile * kSpans) {
-            const int token = idx / kSpans;
-            const int span = idx % kSpans;
-            tile[span * kTokenTile + (token ^ span)] = regs[i];
-        }
-    }
-}
-
 // load_f16_operand reads one lane's 16-value A fragment from the swizzled
 // activation tile: its own K8 half followed by the other half.
 __device__ __forceinline__ F16Operand load_f16_operand(
