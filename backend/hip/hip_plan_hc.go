@@ -111,26 +111,18 @@ func (p *Plan) AddHCNormScalesAt(src, weight, bf16, scales, injectW, injectOut *
 	return p.add(op)
 }
 
-// AddHCNormQuantQ8At fuses the int8 down projection's norm, injection, and Q8_1
-// activation quantization with Q8_0 injection weights.
-func (p *Plan) AddHCNormQuantQ8At(residual, normWeight, injectW, injectOut, scales, qs, ds *Buffer,
-	offsets [7]uint64, hidden, streams, rows int64, eps float32) error {
-	return p.AddHCNormQuantQ8TypedAt(residual, normWeight, injectW, injectOut, scales, qs, ds,
-		offsets, hidden, streams, rows, eps, tensor.Q8_0)
-}
-
-// AddHCNormQuantQ8TypedAt is AddHCNormQuantQ8At with an explicit injection
-// weight dtype. It accepts Q8_0 and the K-quant Q4_K/Q5_K/Q6_K layouts so a
-// mixed checkpoint's non-Q8_0 hyper-connection outlier layer keeps the fused
-// path.
+// AddHCNormQuantQ8TypedAt fuses the int8 down projection's norm, injection,
+// and Q8_1 activation quantization with an explicit injection weight dtype.
+// It accepts Q8_0 and the K-quant Q4_K/Q5_K/Q6_K layouts so a mixed
+// checkpoint's non-Q8_0 hyper-connection outlier layer keeps the fused path.
 func (p *Plan) AddHCNormQuantQ8TypedAt(residual, normWeight, injectW, injectOut, scales, qs, ds *Buffer,
 	offsets [7]uint64, hidden, streams, rows int64, eps float32, injectDType tensor.DType) error {
 	return p.addHCNormQuantQ8TypedAt(residual, normWeight, injectW, injectOut, scales, qs, ds,
 		offsets, hidden, streams, rows, eps, injectDType, false)
 }
 
-// AddHCNormQuantQ8TiledAt is AddHCNormQuantQ8At with the tiled Q8 activation
-// destination instead of row-major Q8_1 digits and block scales. qs must hold
+// AddHCNormQuantQ8TiledAt is AddHCNormQuantQ8TypedAt with the tiled Q8
+// activation destination instead of row-major Q8_1 digits and block scales. qs must hold
 // Q8TiledLayoutBytes(rows, hidden*streams); ds is validated but not written.
 func (p *Plan) AddHCNormQuantQ8TiledAt(residual, normWeight, injectW, injectOut, scales, qs, ds *Buffer,
 	offsets [7]uint64, hidden, streams, rows int64, eps float32, injectDType tensor.DType) error {
@@ -328,23 +320,8 @@ const (
 	HCMixInputScaledSilu HCMixInputMode = HCMixInputMode(C.YUUKA_HC_MIX_INPUT_SCALED_SILU)
 )
 
-// AddHCUpReadMixQ8At appends the prefill-only fused up projection and read-mix.
-// It reconstructs each stream lane from the residual, the per-(row,stream) norm
-// scales, and the stream norm weights, so no FP32 normalized matrix is
-// materialized. offsets holds the byte offsets of the six buffers in the listed
-// order; a row-tiled caller advances the per-row spans. out is [rows,hidden],
-// x is the low-rank input [rows,rank], weight is [streams*hidden,rank], residual
-// is [rows,streams,hidden], scales is [rows,streams], and normWeight is
-// [streams,hidden]. dtype is the packed weight dtype and supports Q8_0, Q6_K,
-// Q4_K, and Q5_K.
-func (p *Plan) AddHCUpReadMixQ8At(out, x, weight, residual, scales, normWeight *Buffer,
-	offsets [6]uint64, rank, hidden, streams, rows int64, dtype tensor.DType) error {
-	return p.AddHCUpReadMixQ8ModeAt(out, x, weight, residual, scales, normWeight, offsets,
-		rank, hidden, streams, rows, dtype, HCMixDefault, false, HCMixInputReady, 0)
-}
-
-// AddHCUpReadMixQ8F16At is AddHCUpReadMixQ8At with the low-rank input in F16
-// instead of FP32 and the default staged epilogue. x must hold rows*rank
+// AddHCUpReadMixQ8F16At appends the fused up/read-mix with the low-rank input
+// in F16 instead of FP32 and the default staged epilogue. x must hold rows*rank
 // halves and offsets[1] must be 16-byte aligned; the output matches the
 // FP32-input route bit for bit.
 func (p *Plan) AddHCUpReadMixQ8F16At(out, x, weight, residual, scales, normWeight *Buffer,
@@ -355,8 +332,8 @@ func (p *Plan) AddHCUpReadMixQ8F16At(out, x, weight, residual, scales, normWeigh
 
 // AddHCUpReadMixQ8ScaledSiluAt appends the fused up/read-mix reading raw FP32
 // low-rank rows and applying hc_scaled_silu(row, scale) in the input stage. It
-// is bit-identical to HC_SCALE_SILU followed by AddHCUpReadMixQ8At with the
-// same variant. variant selects the production staged epilogue or the legacy
+// is bit-identical to HC_SCALE_SILU followed by AddHCUpReadMixQ8ModeAt with the
+// same variant and HCMixInputReady. variant selects the production staged epilogue or the legacy
 // A/B epilogue.
 func (p *Plan) AddHCUpReadMixQ8ScaledSiluAt(out, x, weight, residual, scales, normWeight *Buffer,
 	offsets [6]uint64, rank, hidden, streams, rows int64, dtype tensor.DType,
@@ -365,11 +342,18 @@ func (p *Plan) AddHCUpReadMixQ8ScaledSiluAt(out, x, weight, residual, scales, no
 		rank, hidden, streams, rows, dtype, variant, false, HCMixInputScaledSilu, scale)
 }
 
-// AddHCUpReadMixQ8ModeAt is the general HC up/read-mix plan builder. variant
-// selects the production staged epilogue or the legacy lane-shuffle epilogue;
-// inputF16 marks F16 low-rank rows; inputMode selects ready rows or the fused
-// scaled-SiLU input stage with the supplied scale. The F16 flag and the fused
-// scaled-SiLU mode are mutually exclusive.
+// AddHCUpReadMixQ8ModeAt appends the prefill-only fused up projection and
+// read-mix and reconstructs each stream lane from the residual, per-(row,stream)
+// norm scales, and stream norm weights without materializing an FP32 normalized
+// matrix. offsets holds the byte offsets of the six buffers in the listed order;
+// a row-tiled caller advances the per-row spans. out is [rows,hidden], x is the
+// low-rank input [rows,rank], weight is [streams*hidden,rank], residual is
+// [rows,streams,hidden], scales is [rows,streams], and normWeight is
+// [streams,hidden]. dtype supports Q8_0, Q6_K, Q4_K, and Q5_K. variant selects
+// the production staged epilogue or the legacy lane-shuffle epilogue; inputF16
+// marks F16 low-rank rows; inputMode selects ready rows or the fused scaled-SiLU
+// input stage with the supplied scale. The F16 flag and the fused scaled-SiLU
+// mode are mutually exclusive.
 func (p *Plan) AddHCUpReadMixQ8ModeAt(out, x, weight, residual, scales, normWeight *Buffer,
 	offsets [6]uint64, rank, hidden, streams, rows int64, dtype tensor.DType,
 	variant HCMixVariant, inputF16 bool, inputMode HCMixInputMode, scale float32) error {

@@ -61,5 +61,3 @@ func (f *stopFilter) Flush() string {
 	f.buf.Reset()
 	return text
 }
-
-func (f *stopFilter) Stopped() bool { return f.stopped }

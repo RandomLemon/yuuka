@@ -175,8 +175,7 @@ func (a *Allocator) Stats() Stats {
 
 // Table maps logical token positions to allocator blocks for one request. It is
 // not safe for concurrent use. Every block reference held by the table is
-// released exactly once by Release or transferred out by DetachPrefix or
-// SplitPrefix.
+// released exactly once by Release or transferred out by SplitPrefix.
 type Table struct {
 	alloc    *Allocator
 	blocks   []int
@@ -267,27 +266,6 @@ func (t *Table) Map(pos int) (block, offset int, err error) {
 
 // Bytes returns the maximum positions mapped by the table.
 func (t *Table) Bytes() int { return len(t.blocks) * t.alloc.blockSize }
-
-// DetachPrefix transfers ownership of the blocks covering exactly positions and
-// removes them from the table. positions must be block-aligned. The caller owns
-// the returned references.
-func (t *Table) DetachPrefix(positions int) ([]int, error) {
-	if t.released {
-		return nil, ErrTableReleased
-	}
-	if positions <= 0 || positions%t.alloc.blockSize != 0 {
-		return nil, fmt.Errorf("memory: prefix length %d is not a positive block multiple", positions)
-	}
-	need := positions / t.alloc.blockSize
-	if need > len(t.blocks) {
-		return nil, fmt.Errorf("memory: prefix of %d positions exceeds %d mapped positions",
-			positions, t.Bytes())
-	}
-	out := append([]int(nil), t.blocks[:need]...)
-	rest := append([]int(nil), t.blocks[need:]...)
-	t.blocks = rest
-	return out, nil
-}
 
 // SplitPrefix transfers the blocks covering the first positions token positions
 // to the caller for prefix caching. When positions is not block-aligned, the

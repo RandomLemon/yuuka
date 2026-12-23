@@ -1024,14 +1024,8 @@ func (m *Model) BlockSize() int { return m.blockSize }
 // VocabSize returns the model vocabulary size.
 func (m *Model) VocabSize() int { return m.config.VocabSize }
 
-// KVType returns the full-attention KV pool storage type.
-func (m *Model) KVType() tensor.DType { return m.kvType }
-
 // Capacity returns the maximum number of positions in the pool.
 func (m *Model) Capacity() int { return m.capacity }
-
-// PrefillRows returns the current prompt chunk size.
-func (m *Model) PrefillRows() int { return m.prefillRows }
 
 // Close releases the stream, device, and every allocation. Sessions must be
 // closed first; Close rejects the call while any session is open.

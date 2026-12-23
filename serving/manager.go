@@ -484,14 +484,8 @@ func (m *Manager) Limits() Limits {
 	return out
 }
 
-// ContextSize returns the maximum admitted prompt plus output positions.
-func (m *Manager) ContextSize() int { return m.opts.ContextSize }
-
 // VocabSize returns the model vocabulary size.
 func (m *Manager) VocabSize() int { return m.backend.VocabSize() }
-
-// Tokenizer returns the shared tokenizer.
-func (m *Manager) Tokenizer() *tokenizer.Tokenizer { return m.tok }
 
 // BlockSize returns the KV block size.
 func (m *Manager) BlockSize() int { return m.backend.BlockSize() }

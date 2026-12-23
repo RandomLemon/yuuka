@@ -152,9 +152,6 @@ func (s *State) Reset() {
 	}
 }
 
-// Remaining returns the number of token positions left in the request.
-func (s *State) Remaining() int { return s.Capacity - s.Pos }
-
 // Table returns the request block table.
 func (s *State) Table() *memory.Table { return s.table }
 

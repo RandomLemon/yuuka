@@ -113,15 +113,8 @@ func (p *Plan) AddMoERouteCompactFlags(logits, ids, weights, counts, assignRows,
 	return p.addMoERoute(logits, ids, weights, counts, assignRows, assignSlots, assignWeights, offsets, nil, nil, flags, rows, experts, used)
 }
 
-// AddMoERouteCompactTiles packs compact assignments and emits pre-built work-tile descriptors into tiles.
-func (p *Plan) AddMoERouteCompactTiles(logits, ids, weights, counts, assignRows, assignSlots, assignWeights, offsets, tiles *Buffer, rows, experts, used int64) error {
-	if err := p.check(offsets, tiles); err != nil {
-		return err
-	}
-	return p.addMoERoute(logits, ids, weights, counts, assignRows, assignSlots, assignWeights, offsets, tiles, nil, 0, rows, experts, used)
-}
-
-// AddMoERouteCompactTilesFlags is AddMoERouteCompactTiles with explicit ABI flags.
+// AddMoERouteCompactTilesFlags packs compact assignments, emits pre-built
+// work-tile descriptors into tiles, and applies explicit ABI flags.
 func (p *Plan) AddMoERouteCompactTilesFlags(logits, ids, weights, counts, assignRows, assignSlots, assignWeights, offsets, tiles *Buffer, flags uint32, rows, experts, used int64) error {
 	if err := p.check(offsets, tiles); err != nil {
 		return err

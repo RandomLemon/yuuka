@@ -99,21 +99,6 @@ func (m *Model) PrefillLogits(tokens []int32, st *State) ([][]float32, error) {
 	return out, nil
 }
 
-// MatVecOutput computes the LM-head logits for a normalized hidden vector.
-func (m *Model) MatVecOutput(dst, hidden []float32) error {
-	if len(hidden) != m.Config.HiddenSize {
-		return fmt.Errorf("hidden vector length %d, want %d", len(hidden), m.Config.HiddenSize)
-	}
-	if len(dst) != m.Config.VocabSize {
-		return fmt.Errorf("logit vector length %d, want %d", len(dst), m.Config.VocabSize)
-	}
-	return m.Output.MatVec(dst, hidden)
-}
-
-// LastHidden returns the normalized hidden state produced by the last forward
-// call. The slice is owned by st and is valid until the next forward call.
-func (m *Model) LastHidden(st *State) []float32 { return st.scratch.norm }
-
 func (m *Model) forwardOne(token int32, st *State, wantLogits bool, trace func(int, []float32)) error {
 	if st.Pos >= st.Capacity {
 		return fmt.Errorf("context capacity %d exhausted", st.Capacity)

@@ -148,10 +148,6 @@ func (p MoEPrefillPath) String() string {
 	}
 }
 
-// MoEMMQMaxTileJ is the widest measured assignment tile of the int8 WMMA
-// expert route.
-const MoEMMQMaxTileJ = 128
-
 // SelectMoEPrefillPath returns the routed-expert prefill route and, for the
 // int8 WMMA route, its assignment tile width.
 //

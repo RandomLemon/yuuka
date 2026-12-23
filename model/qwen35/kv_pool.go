@@ -21,12 +21,6 @@ type KVPool struct {
 	v         [][]byte
 }
 
-// NewKVPool allocates a pool of fixed-size blocks in DefaultKVFormat. Recurrent
-// layers have no KV storage and are left nil.
-func NewKVPool(cfg *Config, blocks, blockSize int) (*KVPool, error) {
-	return NewKVPoolWithFormat(cfg, blocks, blockSize, DefaultKVFormat)
-}
-
 // NewKVPoolWithFormat allocates a pool of fixed-size blocks in format.
 func NewKVPoolWithFormat(cfg *Config, blocks, blockSize int, format KVFormat) (*KVPool, error) {
 	if cfg == nil {
@@ -69,9 +63,6 @@ func (p *KVPool) BlockSize() int { return p.blockSize }
 
 // Blocks returns the total block count.
 func (p *KVPool) Blocks() int { return p.blocks }
-
-// KVDim returns the per-token key/value width.
-func (p *KVPool) KVDim() int { return p.kvDim }
 
 // Format returns the storage format.
 func (p *KVPool) Format() KVFormat { return p.format }

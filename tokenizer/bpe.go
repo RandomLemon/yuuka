@@ -282,26 +282,9 @@ func (t *Tokenizer) VocabSize() int { return len(t.vocab) }
 // EOSToken returns the EOS ID, or -1 when absent.
 func (t *Tokenizer) EOSToken() int32 { return t.eos }
 
-// BOSToken returns the BOS ID, or -1 when absent.
-func (t *Tokenizer) BOSToken() int32 { return t.bos }
-
-// PadToken returns the padding ID, or -1 when absent.
-func (t *Tokenizer) PadToken() int32 { return t.pad }
-
 // AddBOS reports whether the GGUF metadata requests BOS insertion for prompts.
 // EncodePrompt applies it; Encode does not.
 func (t *Tokenizer) AddBOS() bool { return t.addBOS }
-
-// ChatTemplate returns the GGUF chat template source, if present.
-func (t *Tokenizer) ChatTemplate() string { return t.template }
-
-// TokenText returns the vocabulary string for an ID.
-func (t *Tokenizer) TokenText(id int32) (string, error) {
-	if id < 0 || int(id) >= len(t.vocab) {
-		return "", fmt.Errorf("token id %d is out of range", id)
-	}
-	return t.vocab[id], nil
-}
 
 // Encode converts UTF-8 text to token IDs without inserting BOS. Special
 // control tokens in the input are matched literally and are not split by BPE.
