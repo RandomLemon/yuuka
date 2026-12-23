@@ -445,10 +445,10 @@ YUUKA_TEST_MODEL="$MODEL" go test -tags hip ./engine/gpu \
   -run TestGPUProfilePrefill -count=1 -v
 ```
 
-`scripts/decode_profile.sh` is not part of the table above: its traced
-dispatch/cell pairing failed in this run because the `lm_head` cell dispatched
-`gemv_row_kernel` while the reducer expected the streaming form. The unprofiled
-sweep and `TestGPUProfileDecode` cover the same shapes without that pairing.
+The unprofiled `yuuka_gemv_decode_sweep` tables and `TestGPUProfileDecode`
+(run with `-tags 'hip profile'`) cover the decode shapes and per-operation
+attribution. The former traced `decode_profile.sh` reducer was retired because
+its fixed `lm_head_kernel` name filter no longer matches the LM head dispatch.
 
 ## Known limits
 

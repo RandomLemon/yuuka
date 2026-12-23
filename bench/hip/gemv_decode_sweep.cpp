@@ -2,13 +2,11 @@
 // Qwen3.5-4B Q4_K_M token dispatches, with the matrix resident, so the numbers
 // are the hot-matrix upper bound of docs/benchmarks/qwen3.5_4b.md. It compares
 // the per-row GEMV the decode plan uses today with the batched form and the
-// streaming LM head kernel, and it is the native target for scripts/
-// decode_profile.sh because rocprofv3 cannot collect from a Go process.
+// streaming LM head kernel.
 //
 // Cells run in a fixed order: every shape is submitted kSubmissionsPerCell times
-// in each of the three forms, one dispatch per submission, so the dispatch order
-// of a kernel trace lines up with the printed rows. Keep this in sync with
-// kSubmissionsPerCell in scripts/decode_profile.py.
+// (five warmups and twenty-five timed submissions) in each of the three forms,
+// one plan submission at a time.
 //
 // --threshold runs a separate two-form sweep at the decode width instead: the
 // per-row GEMV against the streaming kernel for a range of output counts, which
@@ -173,8 +171,8 @@ yuuka_op make_op(uint32_t code, yuuka_buffer * w, yuuka_buffer * x,
 // median of the timed submissions, and a cell whose median moves by more than a
 // few percent between runs is reported as noise rather than as a result. The
 // figure is a host timing of the submit and the wait because the C ABI has no
-// event elapsed-time call; the kernel time without the launch cost comes from
-// the kernel trace that scripts/decode_profile.sh reduces.
+// event elapsed-time call; kernel-only timing can be obtained separately from
+// a rocprofv3 kernel trace.
 double time_plan(yuuka_plan * plan, yuuka_stream * stream, yuuka_event * completion) {
     for (int i = 0; i < kWarmupSubmissions; ++i) {
         if (!check_status(yuuka_plan_execute(plan, stream, 0, 0, 1, completion), "warmup") ||
@@ -464,7 +462,7 @@ int main(int argc, char ** argv) {
         } else if (arg == "-h" || arg == "--help") {
             std::printf("usage: %s [--threshold|--int8|--recurrent]\n"
                         "  (no option)  the twelve decode shapes in the per-row, batched,\n"
-                        "               and streaming forms, traced by scripts/decode_profile.sh\n"
+                        "               and streaming forms (unprofiled host timings)\n"
                         "  --threshold  the rows = 1 output projection crossover per dtype\n"
                         "  --int8       the int8 decode matvec against the FP32 streaming kernel\n"
                         "  --recurrent  the delta-net unit of one recurrent layer, five separate\n"

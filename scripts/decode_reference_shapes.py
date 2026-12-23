@@ -47,7 +47,7 @@ GGML_TYPE_NAMES = {
     15: "Q8_K",
 }
 
-# Packed row size per dtype, the same table scripts/decode_profile.py uses.
+# Packed row size per dtype for the reference decode shapes.
 ROW_BYTES = {
     "F16": lambda n_in: n_in * 2,
     "Q4_0": lambda n_in: n_in // 32 * 18,
