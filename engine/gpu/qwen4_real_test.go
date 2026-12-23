@@ -1109,19 +1109,16 @@ func TestRealQwen4MTPMatchesGreedy(t *testing.T) {
 	}
 }
 
-// TestRealQwen4ExpPrefillMoEWideBitwise gates the P4 fast gfx1151 wide MoE
-// output tile against its 256-thread narrow A/B arm at the production 128, 512,
-// and 2048 prompt cells. The wide route keeps the fast IQ decode, codebook LDS
-// tables, and one-stage activation/weight prefetch; every logit must match the
-// narrow tiled route bit for bit, and a repeated default prefill must reproduce
-// the same logits.
-func TestRealQwen4ExpPrefillMoEWideBitwise(t *testing.T) {
+// runQwen4BitwiseAB compares a fast prefill route against its opt-out arm and
+// checks repeated default prefill determinism at 128, 512, and 2048 prompt rows.
+func runQwen4BitwiseAB(t *testing.T, label, failureFormat string, setDisable func(*Qwen4ExpOptions, bool)) {
+	t.Helper()
 	path := os.Getenv("YUUKA_TEST_QWEN4_MODEL")
 	if path == "" {
 		t.Skip("set YUUKA_TEST_QWEN4_MODEL to the first model shard")
 	}
 	if testing.Short() {
-		t.Skip("skipping real-model GPU P4 gate in -short mode")
+		t.Skipf("skipping real-model GPU %s gate in -short mode", label)
 	}
 	const capacity = 2048 + 64
 	reader := openQwen4TestReader(t, path)
@@ -1137,82 +1134,8 @@ func TestRealQwen4ExpPrefillMoEWideBitwise(t *testing.T) {
 		opts := Options{PrefillChunk: qwen4FastPrefillRowCap}
 		q4 := Qwen4ExpOptions{
 			PrefillRowLimit: qwen4FastPrefillRowCap, PrefillFastNumerics: true,
-			DisableMoEF16Wide: disable,
 		}
-		r, err := NewQwen4RuntimeWithOptions(reader, spec, capacity, opts, q4)
-		qwen4OK(t, err)
-		defer func() { qwen4OK(t, r.Close()) }()
-		out := make(map[int][]float32, 3)
-		for _, n := range []int{128, 512, 2048} {
-			qwen4OK(t, r.session.Reset())
-			logits, err := r.Forward(stream[:n])
-			qwen4OK(t, err)
-			out[n] = slices.Clone(logits)
-		}
-		return out
-	}
-	wide := collect(false)
-	narrow := collect(true)
-	wideAgain := collect(false)
-	for _, n := range []int{128, 512, 2048} {
-		bad := 0
-		repeated := 0
-		var maxDiff float32
-		for i := range wide[n] {
-			if wide[n][i] != narrow[n][i] {
-				bad++
-				d := wide[n][i] - narrow[n][i]
-				if d < 0 {
-					d = -d
-				}
-				if d > maxDiff {
-					maxDiff = d
-				}
-			}
-			if wideAgain[n][i] != wide[n][i] {
-				repeated++
-			}
-		}
-		t.Logf("P4 A/B prompt=%d differing logits=%d repeated_different=%d max_abs=%g",
-			n, bad, repeated, maxDiff)
-		if bad != 0 || repeated != 0 {
-			t.Fatalf("P4 wide logits differ from the narrow arm at prompt %d (%d values, max %g; repeated %d)",
-				n, bad, maxDiff, repeated)
-		}
-	}
-}
-
-// TestRealQwen4ExpPrefillDensePrefetchBitwise gates the P5.1 wide F16 dense
-// route against its pre-P5.1 legacy A/B arm at the production 128, 512, and
-// 2048 prompt cells. The production arm adds one-stage activation/weight
-// register prefetch and the grouped wide-output raster order; the legacy arm
-// keeps the one-stage blocking loop and weight-fastest launch order. Every
-// logit must match bit for bit, and a repeated default prefill must reproduce
-// the same logits.
-func TestRealQwen4ExpPrefillDensePrefetchBitwise(t *testing.T) {
-	path := os.Getenv("YUUKA_TEST_QWEN4_MODEL")
-	if path == "" {
-		t.Skip("set YUUKA_TEST_QWEN4_MODEL to the first model shard")
-	}
-	if testing.Short() {
-		t.Skip("skipping real-model GPU P5.1 gate in -short mode")
-	}
-	const capacity = 2048 + 64
-	reader := openQwen4TestReader(t, path)
-	defer func() { qwen4OK(t, reader.Close()) }()
-	spec, err := qwen4exp.Load(reader)
-	qwen4OK(t, err)
-	tok, err := tokenizer.NewFromGGUF(reader)
-	qwen4OK(t, err)
-	stream, err := tok.Encode(strings.Repeat(
-		"The quick brown fox jumps over the lazy dog. ", capacity))
-	qwen4OK(t, err)
-	collect := func(legacy bool) map[int][]float32 {
-		opts := Options{PrefillChunk: qwen4FastPrefillRowCap}
-		q4 := Qwen4ExpOptions{
-			PrefillRowLimit: qwen4FastPrefillRowCap, PrefillFastNumerics: true,
-			DisablePrefillDensePrefetch: legacy,
-		}
+		setDisable(&q4, disable)
 		r, err := NewQwen4RuntimeWithOptions(reader, spec, capacity, opts, q4)
 		qwen4OK(t, err)
 		defer func() { qwen4OK(t, r.Close()) }()
@@ -1247,13 +1170,37 @@ func TestRealQwen4ExpPrefillDensePrefetchBitwise(t *testing.T) {
 				repeated++
 			}
 		}
-		t.Logf("P5.1 A/B prompt=%d differing logits=%d repeated_different=%d max_abs=%g",
-			n, bad, repeated, maxDiff)
+		t.Logf("%s A/B prompt=%d differing logits=%d repeated_different=%d max_abs=%g",
+			label, n, bad, repeated, maxDiff)
 		if bad != 0 || repeated != 0 {
-			t.Fatalf("P5.1 dense prefetch logits differ from the legacy arm at prompt %d (%d values, max %g; repeated %d)",
-				n, bad, maxDiff, repeated)
+			t.Fatalf(failureFormat, n, bad, maxDiff, repeated)
 		}
 	}
+}
+
+// TestRealQwen4ExpPrefillMoEWideBitwise gates the P4 fast gfx1151 wide MoE
+// output tile against its 256-thread narrow A/B arm at the production 128, 512,
+// and 2048 prompt cells. The wide route keeps the fast IQ decode, codebook LDS
+// tables, and one-stage activation/weight prefetch; every logit must match the
+// narrow tiled route bit for bit, and a repeated default prefill must reproduce
+// the same logits.
+func TestRealQwen4ExpPrefillMoEWideBitwise(t *testing.T) {
+	runQwen4BitwiseAB(t, "P4", "P4 wide logits differ from the narrow arm at prompt %d (%d values, max %g; repeated %d)", func(q4 *Qwen4ExpOptions, disable bool) {
+		q4.DisableMoEF16Wide = disable
+	})
+}
+
+// TestRealQwen4ExpPrefillDensePrefetchBitwise gates the P5.1 wide F16 dense
+// route against its pre-P5.1 legacy A/B arm at the production 128, 512, and
+// 2048 prompt cells. The production arm adds one-stage activation/weight
+// register prefetch and the grouped wide-output raster order; the legacy arm
+// keeps the one-stage blocking loop and weight-fastest launch order. Every
+// logit must match bit for bit, and a repeated default prefill must reproduce
+// the same logits.
+func TestRealQwen4ExpPrefillDensePrefetchBitwise(t *testing.T) {
+	runQwen4BitwiseAB(t, "P5.1", "P5.1 dense prefetch logits differ from the legacy arm at prompt %d (%d values, max %g; repeated %d)", func(q4 *Qwen4ExpOptions, disable bool) {
+		q4.DisablePrefillDensePrefetch = disable
+	})
 }
 
 // TestRealQwen4ExpPrefillHCMixRetileBitwise gates the P5.2 hyper-connection
@@ -1265,70 +1212,9 @@ func TestRealQwen4ExpPrefillDensePrefetchBitwise(t *testing.T) {
 // must match bit for bit, and a repeated default prefill must reproduce the
 // same logits.
 func TestRealQwen4ExpPrefillHCMixRetileBitwise(t *testing.T) {
-	path := os.Getenv("YUUKA_TEST_QWEN4_MODEL")
-	if path == "" {
-		t.Skip("set YUUKA_TEST_QWEN4_MODEL to the first model shard")
-	}
-	if testing.Short() {
-		t.Skip("skipping real-model GPU P5.2 gate in -short mode")
-	}
-	const capacity = 2048 + 64
-	reader := openQwen4TestReader(t, path)
-	defer func() { qwen4OK(t, reader.Close()) }()
-	spec, err := qwen4exp.Load(reader)
-	qwen4OK(t, err)
-	tok, err := tokenizer.NewFromGGUF(reader)
-	qwen4OK(t, err)
-	stream, err := tok.Encode(strings.Repeat(
-		"The quick brown fox jumps over the lazy dog. ", capacity))
-	qwen4OK(t, err)
-	collect := func(legacy bool) map[int][]float32 {
-		opts := Options{PrefillChunk: qwen4FastPrefillRowCap}
-		q4 := Qwen4ExpOptions{
-			PrefillRowLimit: qwen4FastPrefillRowCap, PrefillFastNumerics: true,
-			DisablePrefillHCMixRetile: legacy,
-		}
-		r, err := NewQwen4RuntimeWithOptions(reader, spec, capacity, opts, q4)
-		qwen4OK(t, err)
-		defer func() { qwen4OK(t, r.Close()) }()
-		out := make(map[int][]float32, 3)
-		for _, n := range []int{128, 512, 2048} {
-			qwen4OK(t, r.session.Reset())
-			logits, err := r.Forward(stream[:n])
-			qwen4OK(t, err)
-			out[n] = slices.Clone(logits)
-		}
-		return out
-	}
-	current := collect(false)
-	legacy := collect(true)
-	currentAgain := collect(false)
-	for _, n := range []int{128, 512, 2048} {
-		bad := 0
-		repeated := 0
-		var maxDiff float32
-		for i := range current[n] {
-			if current[n][i] != legacy[n][i] {
-				bad++
-				d := current[n][i] - legacy[n][i]
-				if d < 0 {
-					d = -d
-				}
-				if d > maxDiff {
-					maxDiff = d
-				}
-			}
-			if currentAgain[n][i] != current[n][i] {
-				repeated++
-			}
-		}
-		t.Logf("P5.2 A/B prompt=%d differing logits=%d repeated_different=%d max_abs=%g",
-			n, bad, repeated, maxDiff)
-		if bad != 0 || repeated != 0 {
-			t.Fatalf("P5.2 HC mix retile logits differ from the legacy arm at prompt %d (%d values, max %g; repeated %d)",
-				n, bad, maxDiff, repeated)
-		}
-	}
+	runQwen4BitwiseAB(t, "P5.2", "P5.2 HC mix retile logits differ from the legacy arm at prompt %d (%d values, max %g; repeated %d)", func(q4 *Qwen4ExpOptions, disable bool) {
+		q4.DisablePrefillHCMixRetile = disable
+	})
 }
 
 // TestRealQwen4ExpPrefillGDNRowSplitBitwise gates the P5.4 fused
