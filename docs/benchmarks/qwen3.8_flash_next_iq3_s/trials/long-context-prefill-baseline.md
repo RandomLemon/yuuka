@@ -49,7 +49,7 @@ python3 bench/prefill-compare/interleave.py --model "$MODEL" \
 export YUUKA_TEST_QWEN4_MODEL="$MODEL" YUUKA_QWEN4_PROFILE_TOKENS="$RUN/corpora/diverse-long.i32"
 for pair in 0,4096,8192,12288,15872:512 8192:31 12288:209 16384:495; do
   YUUKA_QWEN4_PROFILE_PREFIX="${pair%:*}" YUUKA_QWEN4_PROFILE_ROWS="${pair#*:}" \
-    go test -tags hip ./engine/gpu -run '^$' -bench '^BenchmarkRealQwen4GPUAttribution$' -benchtime=1x -v
+    go test -tags 'hip profile' ./engine/gpu -run '^$' -bench '^BenchmarkRealQwen4GPUAttribution$' -benchtime=1x -v
 done
 ```
 

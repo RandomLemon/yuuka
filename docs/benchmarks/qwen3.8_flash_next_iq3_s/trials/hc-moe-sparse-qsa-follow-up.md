@@ -106,7 +106,7 @@ fixed is exact, diverse forks at seven of eight lengths.
 
 Reproduction: build the HIP library with `-DCMAKE_HIP_ARCHITECTURES=gfx1151`,
 then run the attribution with
-`go test -tags hip ./engine/gpu -run '^$' -bench '^BenchmarkRealQwen4GPUAttribution$' -benchtime=1x -v`
+`go test -tags 'hip profile' ./engine/gpu -run '^$' -bench '^BenchmarkRealQwen4GPUAttribution$' -benchtime=1x -v`
 and `YUUKA_TEST_QWEN4_MODEL` plus `YUUKA_QWEN4_PROFILE_ROWS=512`, and the
 throughput harness with
 `go run -tags hip ./bench/prefill-compare -model "$MODEL" -tokens "$TOKENS" -prompt 512 -chunk 512 -warmup 2 -reps 5`.

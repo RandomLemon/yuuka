@@ -435,13 +435,13 @@ scripts/decode_compare.sh --model "$MODEL" \
 ./build/yuuka_gemv_decode_sweep --recurrent
 ./build/yuuka_deltanet_sweep
 scripts/prefill_counters.sh --model "$MODEL"
-YUUKA_TEST_MODEL="$MODEL" go test -tags hip ./engine/gpu \
+YUUKA_TEST_MODEL="$MODEL" go test -tags 'hip profile' ./engine/gpu \
   -run TestGPUProfileDecode -count=1 -v
 YUUKA_TEST_MODEL="$MODEL" YUUKA_TEST_DECODE_UNFUSED=1 \
-  go test -tags hip ./engine/gpu -run TestGPUProfileDecode -count=1 -v
+  go test -tags 'hip profile' ./engine/gpu -run TestGPUProfileDecode -count=1 -v
 YUUKA_TEST_MODEL="$MODEL" YUUKA_TEST_DECODE_INT8=prequantized \
-  go test -tags hip ./engine/gpu -run TestGPUProfileDecode -count=1 -v
-YUUKA_TEST_MODEL="$MODEL" go test -tags hip ./engine/gpu \
+  go test -tags 'hip profile' ./engine/gpu -run TestGPUProfileDecode -count=1 -v
+YUUKA_TEST_MODEL="$MODEL" go test -tags 'hip profile' ./engine/gpu \
   -run TestGPUProfilePrefill -count=1 -v
 ```
 

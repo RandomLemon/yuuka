@@ -292,11 +292,15 @@ if ((run_trace)); then
     echo "   yuuka: TestGPUProfileDecode; llama.cpp: rocprofv3 trace of -p 0 -n 32 -r 2"
     profile_log="${outdir}/yuuka-profile.log"
     (cd "$root" && YUUKA_TEST_MODEL="$model" YUUKA_BUILD_DIR="${YUUKA_BUILD_DIR:-${root}/build}" \
-        go test -tags hip ./engine/gpu -run TestGPUProfileDecode -count=1 -v) \
+        go test -tags 'hip profile' ./engine/gpu -run TestGPUProfileDecode -count=1 -v) \
         >"$profile_log" 2>&1 || {
         cat "$profile_log" >&2
         die "TestGPUProfileDecode failed"
     }
+    if ! grep -q -- "--- PASS: TestGPUProfileDecode" "$profile_log"; then
+        cat "$profile_log" >&2
+        die "TestGPUProfileDecode did not run to PASS (requires -tags 'hip profile' and a real model)"
+    fi
     # rocprofv3 drops a .rocprofv3 scratch directory in the working directory.
     trace_dir="${outdir}/reference-trace"
     mkdir -p "$trace_dir"

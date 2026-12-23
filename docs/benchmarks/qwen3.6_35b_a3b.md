@@ -221,7 +221,7 @@ for p in 128 512 2048 8192; do
 done
 
 # Attribution and tile sweep.
-YUUKA_TEST_MOE_MODEL="$MODEL" go test -tags hip ./engine/gpu \
+YUUKA_TEST_MOE_MODEL="$MODEL" go test -tags 'hip profile' ./engine/gpu \
   -run TestGPUProfileMoE -count=1 -v
 for j in 16 32 64 128; do
   ./build/yuuka_moe_sweep --route mmq --dtype iq2xxs --experts 256 --used 8 \
