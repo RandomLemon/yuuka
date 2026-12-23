@@ -929,7 +929,10 @@ scripts/check_clean_build.sh --hip    # + CMake build, CTest, HIP Go tier
 ```
 
 The CPU tier runs `gofmt -l` over the tracked Go files, `go vet ./...`,
-`go vet -tags hip ./...`, `go build ./...`, and `go test -race ./...`. The
+`go vet -tags hip ./...`, `go vet -tags 'hip profile' ./...`, `go build ./...`,
+`go test -race ./...`, and the standard-library-only unit tests for the
+`interleave.py` harness via `python3 -B -m unittest discover -s
+bench/prefill-compare -p '*_test.py'`. The
 `--hip` tier additionally runs `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release`,
 `cmake --build build -j"$(nproc)"`, `ctest --test-dir build -j4
 --output-on-failure`, `go build -tags hip ./...`, `go test -race -short -tags

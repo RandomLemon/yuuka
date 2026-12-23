@@ -8,7 +8,8 @@
 #   scripts/check_clean_build.sh --hip    # also CMake, CTest, and HIP Go tests
 #
 # Tiers (docs/testing.md section 10.1):
-#   1. fast loop: gofmt, go vet (both tag sets), build, race tests
+#   1. fast loop: gofmt, go vet (hip and hip,profile tag sets), build, race tests,
+#      prefill-compare Python unit tests
 #   2. phase-end gate (--hip): CMake build, parallel CTest, HIP Go tests,
 #      and the opt-in real-model run when YUUKA_TEST_QWEN4_MODEL points at a
 #      model shard
@@ -29,8 +30,10 @@ if [ -n "$unformatted" ]; then
 fi
 go vet ./...
 go vet -tags hip ./...
+go vet -tags 'hip profile' ./...
 go build ./...
 go test -race ./...
+python3 -B -m unittest discover -s bench/prefill-compare -p '*_test.py'
 
 if [ "${1:-}" = "--hip" ]; then
     cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
