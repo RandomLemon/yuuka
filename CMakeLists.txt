@@ -52,9 +52,7 @@ if(YUUKA_ENABLE_HIP)
         backend/hip/bridge/mmq_policy.cpp
         backend/hip/bridge/quant_traits.cpp
     )
-    set_source_files_properties(${_yuuka_bridge_sources} PROPERTIES
-                                LANGUAGE HIP
-                                COMPILE_OPTIONS "-fvisibility=hidden;-fvisibility-inlines-hidden")
+    set_source_files_properties(${_yuuka_bridge_sources} PROPERTIES LANGUAGE HIP)
 
     # The five measured feature paths below are gfx1151-only. The architecture
     # list may be a list, `native`, or unset, so test membership instead of
@@ -120,9 +118,17 @@ if(YUUKA_ENABLE_HIP)
         ${CMAKE_CURRENT_SOURCE_DIR}/kernels/hip
     )
     target_link_libraries(yuuka_hip PRIVATE hip::device roc::rocblas roc::rocwmma)
+    # Hide internal C++ launchers across both bridge and HIP-compiled sources.
+    # HIP still emits default-visibility kernel-handle and __hip_cuid data
+    # objects, so the linker version script is the authoritative C ABI export
+    # filter and keeps only yuuka_* functions dynamic.
+    target_compile_options(yuuka_hip PRIVATE -fvisibility=hidden -fvisibility-inlines-hidden)
+    target_link_options(yuuka_hip PRIVATE
+        "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/backend/hip/bridge/yuuka_hip.map")
     set_target_properties(yuuka_hip PROPERTIES
         CXX_VISIBILITY_PRESET hidden
         VISIBILITY_INLINES_HIDDEN ON
+        LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/backend/hip/bridge/yuuka_hip.map"
     )
     install(TARGETS yuuka_hip LIBRARY DESTINATION lib)
     # yuuka_hip.h includes yuuka_types.h, so both are installed together.

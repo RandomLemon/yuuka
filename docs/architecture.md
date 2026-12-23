@@ -396,7 +396,10 @@ Event -> Go completion -> sampling/streaming
 
 - Compile HIP/C++ into a standalone shared library with a stable C ABI.
 - Expose opaque handles and explicit status codes. Do not expose C++ objects,
-  templates, or STL types to Go.
+  templates, or STL types to Go. `libyuuka_hip.so` exports only `yuuka_*` entry
+  points: hidden visibility on all target sources plus the linker version
+  script `backend/hip/bridge/yuuka_hip.map` hides C++ launchers and HIP-emitted
+  kernel-handle and registration data objects.
 - Version the ABI and reject incompatible libraries at startup.
 - Keep kernel launch parameters and device pointers inside the backend; Go sees
   handles, sizes, and status values.
