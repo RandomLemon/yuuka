@@ -101,15 +101,12 @@ and NPU Linux runtime support are not assumed from marketing specifications.
 
 ### Module indexes
 
-- [Qwen prefill optimization](prefill-optimization/README.md) — The `qwen35` HIP prefill program: per-stage roadmaps, correctness and performance acceptance records, and the measured dispatch decisions behind the current prefill route.
-- [Qwen3.8-Flash-Next adaptation](qwen3.8flash/README.md) — The `qwen4exp` module index: architecture design, six phase handoff specs, the prefill optimization sub-tree, and the acceptance gates for the new architecture.
 - [Qwen3.5-4B benchmark](benchmarks/qwen3.5_4b.md) — The single-request `qwen35` HIP record: prefill and decode curves, KV formats, isolated kernel sweeps, serving, the llama.cpp comparison, and the measured dispatch decisions.
 - [Qwen3.6-35B-A3B benchmark](benchmarks/qwen3.6_35b_a3b.md) — The matched 128/512/2048/8192-token `qwen35moe` HIP prefill comparison next to llama.cpp, the per-operation attribution, the assignment-tile table, and the correctness gates.
 - [Qwen4-35B-A3B benchmark](benchmarks/qwen4_35b_a3b.md) — Matched single-request prefill and decode against llama.cpp, the current fast/exact route, attribution, and correctness gates.
 - [Qwen4-35B-A3B GSQ-RCO IQ3_XXS benchmark](benchmarks/qwen4_35b_a3b_gsq_rco_iq3_xxs.md) — Mixed-quantization prefill/decode, wide F16 route attribution, and correctness gates with the auxiliary Q8_0 PLE shard.
 - [Qwen4exp prefill performance plan](plans/qwen4exp-prefill-performance.md) — The GSQ-RCO prefill program toward 3000 token/s: routing scatter, producer epilogues, W8A8 tiled Q8, IQ MoE kernel structure, dense/HC/attention/GDN tuning, milestones, and rejected routes.
 - [Qwen3.8-Flash-Next benchmark](benchmarks/qwen3.8_flash_next_iq3_s.md) — HIP prefill and decode comparisons, long-prompt PLE reads, per-operation timings, graph replay, and HTTP first-token latency.
-- [Structural optimization plans](structure-optimize/yuuka-structure-optimization.md) — An index plus six phase files (S1-S30) covering documentation and CI hygiene, Go contract-level restructuring, the native plan path, native test and build hygiene, kernel ownership policy, and the verification gate. Phases 1-3 are complete, phase 4 is mostly landed (the `bridge.cpp` split and the MoE helper remain), phase 5 is not started, and phase 6 has S28 landed. Each step carries its own evidence, acceptance criteria, guardrails and commit subject, and is behavior-preserving unless explicitly marked behavior-adjacent or ABI-affecting.
 
 ## Reading paths
 

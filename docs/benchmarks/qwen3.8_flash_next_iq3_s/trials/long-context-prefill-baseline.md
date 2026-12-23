@@ -35,8 +35,8 @@ selection 14.3 ms of a 782.9 ms wall time. After 8192 prefix tokens the
 tail after 12288 tokens took 435.9 ms and the 495-row tail after 16384
 tokens took 764.5 ms. Each profile includes HIP event instrumentation.
 
-The screen uses the generated token files and drivers in the
-[long-context protocol](../../../qwen3.8flash/prefill-optimization/README.md#5-long-context-acceptance-against-strix)
+The screen uses the generated token files and drivers recorded in the
+[long-context prefill baseline](../../qwen3.8_flash_next_iq3_s.md)
 with the following arguments.
 
 ```bash
