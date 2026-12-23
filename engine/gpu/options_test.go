@@ -20,7 +20,7 @@ func optionFieldNames(value any) []string {
 	return names
 }
 
-// TestModelOptionPartition pins the 38 original option fields to exactly one of
+// TestModelOptionPartition pins the partitioned option fields to exactly one of
 // the shared, qwen35, or qwen4exp structs. A field that is dropped or duplicated
 // fails here; a field placed in the wrong struct is a compile error at the call
 // site because Open and OpenQwen4 take different option types.

@@ -8,10 +8,8 @@ namespace {
 constexpr int kThreads = 256;
 constexpr int kSpan = 8;
 
-// row_stride returns the packed byte stride of one weight row: the per-block
-// size times the number of 256-value blocks in the row. Only the K-quant and
-// IQ2/IQ3 dtypes this kernel supports are listed; every other dtype writes
-// nothing.
+// row_stride returns the packed byte stride of one weight row for each of the
+// twelve supported dtypes and 0 for any other dtype (which writes nothing).
 __device__ __forceinline__ int64_t row_stride(uint32_t dtype, int64_t n_in) {
     const int64_t blocks = n_in / 256;
     switch (dtype) {
@@ -41,9 +39,10 @@ __device__ __forceinline__ int64_t row_stride(uint32_t dtype, int64_t n_in) {
     }
 }
 
-// dequant_span_kernel expands a packed K-quant weight matrix into FP16. One
-// thread decodes eight consecutive values, which stays inside one 32-value
-// sub-block, so the Q4_K/Q5_K header, scale, and min are hoisted once per span.
+// dequant_span_kernel expands a packed quantized weight matrix into FP16. One
+// thread decodes eight consecutive values. For the K-quant span path this stays
+// inside one 32-value sub-block, so the Q4_K/Q5_K header, scale, and min are
+// hoisted once per span; the other supported dtypes decode per value below.
 //
 // The Q4_K and Q5_K arithmetic mirrors decode_span<DType, 8> in
 // gemm/wmma_gemm.hip exactly, including the 8-byte vector loads of the packed

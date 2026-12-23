@@ -298,13 +298,12 @@ void launch_gemv_i8_fused_f32out(float * out, const float * x, const void * w,
                                  uint64_t n_in, uint64_t n_out, uint32_t dtype,
                                  hipStream_t stream);
 
-/* Dequantizes a packed K-quant weight matrix into FP16.
+/* Dequantizes a packed quantized weight matrix into FP16.
  *
  * dst holds n_in*n_out FP16 elements. src holds the packed [n_out, n_in] matrix
- * with the dtype's row stride. The decoded values are bit-identical to the
- * values the rocWMMA path stages for the same tile, so only the accumulation
- * differs. Only Q4_K, Q5_K, and Q6_K are supported; an unknown dtype writes
- * nothing. */
+ * with the dtype's row stride. The supported dtypes are Q4_K, Q5_K, Q6_K,
+ * IQ2_XXS, IQ2_XS, IQ2_S, IQ3_S, IQ3_XXS, IQ4_NL, IQ4_XS, IQ1_M, and Q2_0; an
+ * unsupported dtype writes nothing. */
 void launch_dequant_f16(void * dst, const void * w, uint64_t n_in, uint64_t n_out,
                         uint32_t dtype, hipStream_t stream);
 

@@ -9,16 +9,16 @@ __global__ void add_f32_kernel(float * dst, const float * a, const float * b, ui
     }
 }
 
-// argmax_f32_kernel picks the lowest-index maximum of one logit row. The
-// reduction replaces a candidate only on a strictly greater value, with a
-// lowest-index tie-break, so it matches a serial ascending scan: a tie keeps
-// the first index and a NaN never replaces a finite best.
 __global__ void dynamic_advance_kernel(int32_t * dynamic, uint32_t delta) {
     if (threadIdx.x == 0 && blockIdx.x == 0) {
         reinterpret_cast<uint32_t *>(dynamic)[1] += delta;
     }
 }
 
+// argmax_f32_kernel picks the lowest-index maximum of one logit row. The
+// reduction replaces a candidate only on a strictly greater value, with a
+// lowest-index tie-break, so it matches a serial ascending scan: a tie keeps
+// the first index and a NaN never replaces a finite best.
 __global__ void argmax_f32_kernel(const float * logits, int32_t * tokens,
                                   float * values, int vocab) {
     const int row = blockIdx.x;
