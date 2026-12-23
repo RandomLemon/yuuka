@@ -661,16 +661,6 @@ yuuka_status launch_qsa_op(const yuuka_op & op, uint32_t position,
 
 yuuka_status dispatch_ple_dequant(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     uint64_t row_bytes = 0;
     if (!checked_row_bytes(op.n[0], op.u[0], &row_bytes)) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid PLE packed row size");
@@ -682,16 +672,6 @@ yuuka_status dispatch_ple_dequant(const yuuka_op & op, const OpContext & ctx) {
 
 yuuka_status dispatch_ple_gate_mul(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     yuuka::launch_ple_gate_mul(op_ptr<float>(op, 3), op_ptr<const float>(op, 0),
                                             op_ptr<const float>(op, 1), op_ptr<const float>(op, 2),
                                             op.n[0], op.n[1], op.n[2], stream);
@@ -700,16 +680,6 @@ yuuka_status dispatch_ple_gate_mul(const yuuka_op & op, const OpContext & ctx) {
 
 yuuka_status dispatch_ple_conv_add(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     const hipError_t error = yuuka::launch_ple_conv_add(
         op_ptr<float>(op, 0), op_ptr<const float>(op, 1), op_ptr<const float>(op, 2),
         op_ptr<float>(op, 3), op_ptr<const void>(op, 4), op.n[0], op.n[1],
@@ -720,16 +690,8 @@ yuuka_status dispatch_ple_conv_add(const yuuka_op & op, const OpContext & ctx) {
 
 yuuka_status dispatch_qsa_indexer_write(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
     const uint32_t position = ctx.position;
     const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     return launch_qsa_op(op, position, dynamic, stream);
     return YUUKA_OK;
 }
@@ -745,16 +707,6 @@ yuuka_status dispatch_hc_concat(const yuuka_op & op, const OpContext & ctx) {
 
 yuuka_status dispatch_hc_replicate(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     yuuka::launch_hc_replicate(op_ptr<float>(op, 1), op_ptr<const float>(op, 0),
                                             op.n[0], op.n[1], op.n[2], stream);
                 return YUUKA_OK;
@@ -762,16 +714,6 @@ yuuka_status dispatch_hc_replicate(const yuuka_op & op, const OpContext & ctx) {
 
 yuuka_status dispatch_hc_norm(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     const bool inject_q8 = (op.flags & YUUKA_OP_FLAG_HC_INJECT_Q8) != 0;
     const auto error = (op.flags & YUUKA_OP_FLAG_HC_PACKED_INPUT) != 0
         ? yuuka::launch_hc_norm_packed_input(op_ptr<float>(op, 0), nullptr, nullptr,
@@ -789,16 +731,6 @@ yuuka_status dispatch_hc_norm(const yuuka_op & op, const OpContext & ctx) {
 
 yuuka_status dispatch_hc_write_norm(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     const bool inject_q8 = (op.flags & YUUKA_OP_FLAG_HC_INJECT_Q8) != 0;
     const auto error = (op.flags & YUUKA_OP_FLAG_HC_PACKED_INPUT) != 0
         ? yuuka::launch_hc_norm_packed_input(op_ptr<float>(op, 0),
@@ -817,16 +749,6 @@ yuuka_status dispatch_hc_write_norm(const yuuka_op & op, const OpContext & ctx) 
 
 yuuka_status dispatch_hc_up_read_mix(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     const bool norm_bf16 = (op.flags & YUUKA_OP_FLAG_HC_NORM_BF16) != 0;
     const auto error = yuuka::launch_hc_up_read_mix(op_ptr<float>(op, 3),
         op_ptr<const uint16_t>(op, 1), op_ptr<const uint16_t>(op, 0),
@@ -839,16 +761,6 @@ yuuka_status dispatch_hc_up_read_mix(const yuuka_op & op, const OpContext & ctx)
 
 yuuka_status dispatch_hc_up_read_mix_q8(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     const auto error = yuuka::launch_hc_up_read_mix_q8(
         op_ptr<float>(op, 0), op_ptr<const float>(op, 1), op_ptr<const void>(op, 2),
         op_ptr<const float>(op, 3), op_ptr<const float>(op, 4),
@@ -862,16 +774,6 @@ yuuka_status dispatch_hc_up_read_mix_q8(const yuuka_op & op, const OpContext & c
 
 yuuka_status dispatch_hc_scale_silu(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     yuuka::launch_hc_scale_silu(op_ptr<float>(op, 0), op.n[0], op.f[0], stream);
                 return YUUKA_OK;
 }
@@ -894,16 +796,6 @@ yuuka_status dispatch_hc_write_norm_quant_q8(const yuuka_op & op, const OpContex
 
 yuuka_status dispatch_hc_norm_quant_q8(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     const uint32_t inject_dtype = op.u[0] == 0 ? YUUKA_DTYPE_Q8_0 : op.u[0];
     const auto error = yuuka::launch_hc_norm_quant_q8(
         op_ptr<float>(op, 3), op_ptr<float>(op, 4), op_ptr<void>(op, 5),
@@ -916,16 +808,6 @@ yuuka_status dispatch_hc_norm_quant_q8(const yuuka_op & op, const OpContext & ct
 
 yuuka_status dispatch_moe_reduce_hc_combine_q8(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     const uint32_t inject_dtype = op.u[2] == 0 ? YUUKA_DTYPE_Q8_0 : op.u[2];
     const auto error = yuuka::launch_moe_reduce_hc_combine_q8(
         op_ptr<float>(op, 0), op_ptr<const void>(op, 1), op_ptr<const float>(op, 2),
@@ -945,16 +827,6 @@ yuuka_status dispatch_moe_reduce_hc_combine_q8(const yuuka_op & op, const OpCont
 
 yuuka_status dispatch_hc_read_mix(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     yuuka::launch_hc_read_mix(op_ptr<float>(op, 2), op_ptr<const float>(op, 0),
                                           op_ptr<const float>(op, 1),
                                           op.n[0], op.n[1], op.n[2], stream);
@@ -963,16 +835,6 @@ yuuka_status dispatch_hc_read_mix(const yuuka_op & op, const OpContext & ctx) {
 
 yuuka_status dispatch_hc_write_combine(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     yuuka::launch_hc_write_combine(op_ptr<float>(op, 0), op_ptr<const float>(op, 1),
                                                op_ptr<const float>(op, 2),
                                                op.n[0], op.n[1], op.n[2], stream);
@@ -982,8 +844,6 @@ yuuka_status dispatch_hc_write_combine(const yuuka_op & op, const OpContext & ct
 yuuka_status validate_ple_dequant(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_ple_plan_op(*op);
                     return status;
 }
@@ -991,8 +851,6 @@ yuuka_status validate_ple_dequant(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_qsa_indexer_write(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_qsa_plan_op(*op);
                     return status;
 }
@@ -1000,8 +858,6 @@ yuuka_status validate_qsa_indexer_write(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_hc_replicate(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_hc_plan_op(*op);
                     return status;
 }
@@ -1014,8 +870,6 @@ yuuka_status validate_hc_concat(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_moe_reduce_hc_combine_q8(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_hc_plan_op(*op);
                     return status;
 }

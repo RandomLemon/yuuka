@@ -466,16 +466,8 @@ yuuka_status validate_kv_write_plan_op(const yuuka_op & op) {
 
 yuuka_status dispatch_attention(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
     const uint32_t position = ctx.position;
     const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     if (dynamic != nullptr) {
                     return fail(YUUKA_ERR_UNSUPPORTED,
                                 "legacy attention cannot capture dynamic parameters");
@@ -493,16 +485,6 @@ yuuka_status dispatch_attention(const yuuka_op & op, const OpContext & ctx) {
 
 yuuka_status dispatch_conv1d(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     yuuka::launch_conv1d_f32(op_ptr<float>(op, 0),
                                          op_ptr<const float>(op, 1),
                                          op_ptr<const float>(op, 2),
@@ -513,16 +495,6 @@ yuuka_status dispatch_conv1d(const yuuka_op & op, const OpContext & ctx) {
 
 yuuka_status dispatch_recurrent_token(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     yuuka::launch_recurrent_token_f32(
                     op_ptr<float>(op, 0),
                     op_ptr<const float>(op, 1),
@@ -541,16 +513,6 @@ yuuka_status dispatch_recurrent_token(const yuuka_op & op, const OpContext & ctx
 
 yuuka_status dispatch_conv_l2norm(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     yuuka::launch_conv_l2norm_f32(
                     op_ptr<float>(op, 0),
                     op_ptr<const float>(op, 1),
@@ -563,16 +525,6 @@ yuuka_status dispatch_conv_l2norm(const yuuka_op & op, const OpContext & ctx) {
 
 yuuka_status dispatch_gdn(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     yuuka::launch_gdn_f32(
                     op_ptr<float>(op, 0),
                     op_ptr<const float>(op, 1),
@@ -589,16 +541,8 @@ yuuka_status dispatch_gdn(const yuuka_op & op, const OpContext & ctx) {
 
 yuuka_status dispatch_kv_write(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
     const uint32_t position = ctx.position;
     const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     if (dynamic != nullptr) {
         return fail(YUUKA_ERR_UNSUPPORTED,
                     "legacy KV write cannot capture dynamic parameters");
@@ -623,16 +567,8 @@ yuuka_status dispatch_kv_write(const yuuka_op & op, const OpContext & ctx) {
 static yuuka_status dispatch_kv_write_paged_rows(const yuuka_op & op, const OpContext & ctx,
                                                  uint64_t rows) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
     const uint32_t position = ctx.position;
     const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     const uint64_t capacity = op.u[1];
     if (uint64_t(position) + rows > capacity) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT,
@@ -665,16 +601,8 @@ yuuka_status dispatch_kv_write_paged(const yuuka_op & op, const OpContext & ctx)
 
 yuuka_status dispatch_attention_paged(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
     const uint32_t position = ctx.position;
     const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     const uint64_t capacity = op.u[1];
     if (uint64_t(position) >= capacity) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT,
@@ -703,16 +631,7 @@ yuuka_status dispatch_attention_paged(const yuuka_op & op, const OpContext & ctx
 
 yuuka_status dispatch_attention_prefill_paged(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
     const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     const uint64_t rows = op.n[4];
     const uint64_t capacity = op.u[1];
     const uint64_t first = uint64_t(position) + op.n[5];
@@ -755,8 +674,6 @@ yuuka_status dispatch_attention_prefill_paged(const yuuka_op & op, const OpConte
 yuuka_status validate_recurrent_token(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_recurrent_token_plan_op(*op);
                     return status;
 }
@@ -764,8 +681,6 @@ yuuka_status validate_recurrent_token(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_conv_l2norm(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_conv_l2norm_plan_op(*op);
                     return status;
 }
@@ -773,8 +688,6 @@ yuuka_status validate_conv_l2norm(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_kv_write_paged(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_kv_write_paged_plan_op(*op, false);
                     return status;
 }
@@ -782,8 +695,6 @@ yuuka_status validate_kv_write_paged(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_kv_write_batch_paged(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_kv_write_paged_plan_op(*op, true);
                     return status;
 }
@@ -791,8 +702,6 @@ yuuka_status validate_kv_write_batch_paged(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_attention_paged(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_attention_paged_plan_op(*op);
                     return status;
 }
@@ -800,8 +709,6 @@ yuuka_status validate_attention_paged(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_attention_prefill_paged(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_attention_prefill_paged_plan_op(*op);
                     return status;
 }
@@ -809,8 +716,6 @@ yuuka_status validate_attention_prefill_paged(const yuuka_op * op, bool gfx1151)
 yuuka_status validate_attention(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_attention_plan_op(*op);
                     return status;
 }
@@ -818,8 +723,6 @@ yuuka_status validate_attention(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_conv1d(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_conv1d_plan_op(*op);
                     return status;
 }
@@ -827,8 +730,6 @@ yuuka_status validate_conv1d(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_gdn(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_gdn_plan_op(*op);
                     return status;
 }
@@ -836,8 +737,6 @@ yuuka_status validate_gdn(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_kv_write(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_kv_write_plan_op(*op);
                     return status;
 }

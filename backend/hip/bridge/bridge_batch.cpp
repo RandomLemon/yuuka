@@ -307,16 +307,6 @@ yuuka_status validate_embedding_batch_plan_op(const yuuka_op & op) {
 
 yuuka_status dispatch_rmsnorm_batch(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     yuuka::launch_rmsnorm_batch_f32(
         op_ptr<float>(op, 2), op_ptr<const float>(op, 0),
         op_ptr<const float>(op, 1), int(op.n[1]), int(op.n[0]),
@@ -326,16 +316,6 @@ yuuka_status dispatch_rmsnorm_batch(const yuuka_op & op, const OpContext & ctx) 
 
 yuuka_status dispatch_rmsnorm_heads_batch(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     yuuka::launch_rmsnorm_heads_batch_f32(
         op_ptr<float>(op, 2), op_ptr<const float>(op, 0),
         op_ptr<const float>(op, 1), int(op.n[3]), int(op.n[1]),
@@ -345,16 +325,7 @@ yuuka_status dispatch_rmsnorm_heads_batch(const yuuka_op & op, const OpContext &
 
 yuuka_status dispatch_rope_batch(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
     const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     const uint64_t first = uint64_t(position) + op.u[0];
     if (first + op.n[4] - 1 > INT32_MAX) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT, "batch RoPE position exceeds int32");
@@ -368,16 +339,7 @@ yuuka_status dispatch_rope_batch(const yuuka_op & op, const OpContext & ctx) {
 
 yuuka_status dispatch_kv_write_batch(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
     const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     const uint64_t rows = op.n[1];
     const uint64_t capacity = op.u[0];
     if (uint64_t(position) + rows > capacity) {
@@ -395,16 +357,7 @@ yuuka_status dispatch_kv_write_batch(const yuuka_op & op, const OpContext & ctx)
 
 yuuka_status dispatch_attention_prefill(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
     const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     const uint64_t rows = op.n[4];
     const uint64_t capacity = op.u[0];
     if (uint64_t(position) + rows > capacity) {
@@ -423,16 +376,6 @@ yuuka_status dispatch_attention_prefill(const yuuka_op & op, const OpContext & c
 
 yuuka_status dispatch_recurrent_chunk(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     yuuka::launch_recurrent_chunk_f32(
         op_ptr<float>(op, 0), op_ptr<float>(op, 1),
         op_ptr<const float>(op, 2), op_ptr<const float>(op, 3),
@@ -450,16 +393,6 @@ yuuka_status dispatch_recurrent_chunk(const yuuka_op & op, const OpContext & ctx
 
 yuuka_status dispatch_embedding_batch(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     yuuka::launch_embedding_batch_f32(
         op_ptr<float>(op, 1), op_ptr<const void>(op, 0),
         op_ptr<const int32_t>(op, 2), int(op.n[1]), op.n[2],
@@ -470,8 +403,6 @@ yuuka_status dispatch_embedding_batch(const yuuka_op & op, const OpContext & ctx
 yuuka_status validate_rmsnorm_batch(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_batch_norm_plan_op(*op);
                     return status;
 }
@@ -479,8 +410,6 @@ yuuka_status validate_rmsnorm_batch(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_rmsnorm_heads_batch(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_batch_heads_plan_op(*op);
                     return status;
 }
@@ -488,8 +417,6 @@ yuuka_status validate_rmsnorm_heads_batch(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_rope_batch(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_rope_batch_plan_op(*op);
                     return status;
 }
@@ -497,8 +424,6 @@ yuuka_status validate_rope_batch(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_kv_write_batch(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_kv_write_batch_plan_op(*op);
                     return status;
 }
@@ -506,8 +431,6 @@ yuuka_status validate_kv_write_batch(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_attention_prefill(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_attention_prefill_plan_op(*op);
                     return status;
 }
@@ -520,8 +443,6 @@ yuuka_status validate_recurrent_chunk(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_embedding_batch(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_embedding_batch_plan_op(*op);
                     return status;
 }

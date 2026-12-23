@@ -714,17 +714,8 @@ yuuka_status dispatch_gemm_swiglu_q8_tiled(const yuuka_op & op, const OpContext 
 }
 
 yuuka_status dispatch_gemm(const yuuka_op & op, const OpContext & ctx) {
-    const hipStream_t stream = ctx.owner->stream;
     yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
     const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     yuuka_status status = launch_gemm_dispatch(op, owner, position);
     if (status != YUUKA_OK) {
         return status;
@@ -734,16 +725,6 @@ yuuka_status dispatch_gemm(const yuuka_op & op, const OpContext & ctx) {
 
 yuuka_status dispatch_gemm_swiglu(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     yuuka_status status = launch_gemm_swiglu_dispatch(op, stream);
     if (status != YUUKA_OK) {
         return status;
@@ -753,9 +734,6 @@ yuuka_status dispatch_gemm_swiglu(const yuuka_op & op, const OpContext & ctx) {
 
 yuuka_status validate_gemm(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    (void)status;
-    (void)op;
     if (op->u[1] == YUUKA_GEMM_PATH_BF16_HC_PACKED &&
                         (!gfx1151 || !yuuka::has_packed_hc_down_bf16())) {
                         return fail(YUUKA_ERR_UNSUPPORTED, "packed HC BF16 GEMM requires a native gfx1151 build and device");
@@ -771,8 +749,6 @@ yuuka_status validate_gemm(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_gemm_swiglu(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_gemm_swiglu_plan_op(*op);
                     return status;
 }

@@ -656,16 +656,6 @@ yuuka_status launch_gemv_dispatch(yuuka_op const & op, hipStream_t stream) {
 
 yuuka_status dispatch_gemv(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     yuuka_status status = launch_gemv_dispatch(op, stream);
     if (status != YUUKA_OK) {
         return status;
@@ -675,16 +665,6 @@ yuuka_status dispatch_gemv(const yuuka_op & op, const OpContext & ctx) {
 
 yuuka_status dispatch_lm_head(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     yuuka_status status = launch_lm_head_dispatch(op, stream);
     if (status != YUUKA_OK) {
         return status;
@@ -694,16 +674,6 @@ yuuka_status dispatch_lm_head(const yuuka_op & op, const OpContext & ctx) {
 
 yuuka_status dispatch_lm_head_ws(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     yuuka_status status = launch_lm_head_ws_dispatch(op, stream);
     if (status != YUUKA_OK) {
         return status;
@@ -713,16 +683,6 @@ yuuka_status dispatch_lm_head_ws(const yuuka_op & op, const OpContext & ctx) {
 
 yuuka_status dispatch_gemv_q8_1(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     if (op.u[1] == 0) {
         yuuka::launch_gemv_i8_f32out(
             op_ptr<float>(op, 3), op_ptr<const void>(op, 1),
@@ -738,16 +698,6 @@ yuuka_status dispatch_gemv_q8_1(const yuuka_op & op, const OpContext & ctx) {
 
 yuuka_status dispatch_gemv_batch(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     yuuka_status status = launch_gemv_batch_dispatch(op, stream);
     if (status != YUUKA_OK) {
         return status;
@@ -757,16 +707,6 @@ yuuka_status dispatch_gemv_batch(const yuuka_op & op, const OpContext & ctx) {
 
 yuuka_status dispatch_quant_q8_1(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     if ((op.flags & YUUKA_OP_FLAG_Q8_TILED_OUT) != 0) {
         yuuka::launch_quantize_q8_1_tiled(op_ptr<void>(op, 1),
                                           op_ptr<const float>(op, 0), op.n[0],
@@ -781,16 +721,6 @@ yuuka_status dispatch_quant_q8_1(const yuuka_op & op, const OpContext & ctx) {
 
 yuuka_status dispatch_silu_mul_quant_q8_1(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     if ((op.flags & YUUKA_OP_FLAG_Q8_TILED_OUT) != 0) {
         yuuka::launch_silu_mul_quantize_q8_1_tiled(
             op_ptr<void>(op, 2), op_ptr<const float>(op, 0),
@@ -805,16 +735,6 @@ yuuka_status dispatch_silu_mul_quant_q8_1(const yuuka_op & op, const OpContext &
 
 yuuka_status dispatch_gemv_residual(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     yuuka::launch_lm_head_residual_f32out(op_ptr<float>(op, 2),
                                                       op_ptr<const float>(op, 1),
                                                       op_ptr<const void>(op, 0),
@@ -826,16 +746,6 @@ yuuka_status dispatch_gemv_residual(const yuuka_op & op, const OpContext & ctx) 
 
 yuuka_status dispatch_gemv_pair(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     if (op.n[3] > 1) {
         yuuka::launch_lm_head_pair_rows_f32out(
             op_ptr<float>(op, 3), op_ptr<float>(op, 4), op_ptr<const float>(op, 2),
@@ -855,16 +765,6 @@ yuuka_status dispatch_gemv_pair(const yuuka_op & op, const OpContext & ctx) {
 
 yuuka_status dispatch_prefill_q8_0_pair(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     yuuka::launch_prefill_narrow_pair(
         op_ptr<float>(op, 3), op_ptr<float>(op, 4), op_ptr<const float>(op, 2),
         op_ptr<const void>(op, 0), op_ptr<const void>(op, 1),
@@ -875,8 +775,6 @@ yuuka_status dispatch_prefill_q8_0_pair(const yuuka_op & op, const OpContext & c
 yuuka_status validate_gemv(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_gemv_plan_op(*op, false);
                     return status;
 }
@@ -884,8 +782,6 @@ yuuka_status validate_gemv(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_gemv_batch(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_gemv_plan_op(*op, true);
                     return status;
 }
@@ -893,8 +789,6 @@ yuuka_status validate_gemv_batch(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_quant_q8_1(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_quantize_plan_op(*op);
                     return status;
 }
@@ -902,8 +796,6 @@ yuuka_status validate_quant_q8_1(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_silu_mul_quant_q8_1(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_silu_mul_quantize_plan_op(*op);
                     return status;
 }
@@ -911,8 +803,6 @@ yuuka_status validate_silu_mul_quant_q8_1(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_lm_head(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_lm_head_plan_op(*op);
                     return status;
 }
@@ -920,8 +810,6 @@ yuuka_status validate_lm_head(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_lm_head_ws(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_lm_head_ws_plan_op(*op);
                     return status;
 }
@@ -929,8 +817,6 @@ yuuka_status validate_lm_head_ws(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_gemv_q8_1(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_gemv_i8_plan_op(*op);
                     return status;
 }
@@ -938,8 +824,6 @@ yuuka_status validate_gemv_q8_1(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_gemv_residual(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_gemv_residual_plan_op(*op);
                     return status;
 }
@@ -947,17 +831,12 @@ yuuka_status validate_gemv_residual(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_gemv_pair(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_gemv_pair_plan_op(*op);
                     return status;
 }
 
 yuuka_status validate_prefill_q8_0_pair(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    (void)status;
-    (void)op;
     if (!gfx1151) {
                         return fail(YUUKA_ERR_UNSUPPORTED, "prefill narrow pair requires gfx1151");
                     }

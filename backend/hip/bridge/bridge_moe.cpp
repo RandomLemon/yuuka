@@ -1028,16 +1028,6 @@ yuuka_status validate_moe_shared_add_plan_op(const yuuka_op & op) {
 
 yuuka_status dispatch_moe_route(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     const int rows = int(op.n[0]);
     const int experts = int(op.n[1]);
     const int used = int(op.n[2]);
@@ -1056,16 +1046,6 @@ yuuka_status dispatch_moe_route(const yuuka_op & op, const OpContext & ctx) {
 
 yuuka_status dispatch_moe_route_selected(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     const int rows = int(op.n[0]);
     const int experts = int(op.n[1]);
     const int used = int(op.n[2]);
@@ -1081,16 +1061,6 @@ yuuka_status dispatch_moe_route_selected(const yuuka_op & op, const OpContext & 
 
 yuuka_status dispatch_moe_gate_up(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     const int hidden = int(op.n[0]);
     const int ffn = int(op.n[1]);
     const int rows = int(op.n[2]);
@@ -1111,16 +1081,6 @@ yuuka_status dispatch_moe_gate_up(const yuuka_op & op, const OpContext & ctx) {
 
 yuuka_status dispatch_moe_down(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     const int ffn = int(op.n[0]);
     const int hidden = int(op.n[1]);
     const int rows = int(op.n[2]);
@@ -1140,16 +1100,6 @@ yuuka_status dispatch_moe_down(const yuuka_op & op, const OpContext & ctx) {
 
 yuuka_status dispatch_moe_gate_up_grouped_ws(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     const int hidden = int(op.n[0]);
     const int ffn = int(op.n[1]);
     const int rows = int(op.n[2]);
@@ -1170,16 +1120,6 @@ yuuka_status dispatch_moe_gate_up_grouped_ws(const yuuka_op & op, const OpContex
 
 yuuka_status dispatch_moe_down_grouped_ws(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     const int ffn = int(op.n[0]);
     const int hidden = int(op.n[1]);
     const int rows = int(op.n[2]);
@@ -1199,16 +1139,6 @@ yuuka_status dispatch_moe_down_grouped_ws(const yuuka_op & op, const OpContext &
 
 yuuka_status dispatch_moe_reduce_add(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     yuuka::launch_moe_reduce_add(
         op_ptr<float>(op, 0), op_ptr<const void>(op, 1),
         op_ptr<const float>(op, 2), int(op.n[1]), int(op.n[2]),
@@ -1221,16 +1151,6 @@ yuuka_status dispatch_moe_reduce_add(const yuuka_op & op, const OpContext & ctx)
 
 yuuka_status dispatch_moe_gate_up_selected(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     const int hidden = int(op.n[0]);
     const int ffn = int(op.n[1]);
     const int rows = int(op.n[2]);
@@ -1250,16 +1170,6 @@ yuuka_status dispatch_moe_gate_up_selected(const yuuka_op & op, const OpContext 
 
 yuuka_status dispatch_moe_down_selected(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     const int ffn = int(op.n[0]);
     const int hidden = int(op.n[1]);
     const int rows = int(op.n[2]);
@@ -1279,16 +1189,6 @@ yuuka_status dispatch_moe_down_selected(const yuuka_op & op, const OpContext & c
 
 yuuka_status dispatch_moe_shared_add(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     yuuka::launch_moe_shared_add(
         op_ptr<float>(op, 0), op_ptr<const float>(op, 1),
         op_ptr<const void>(op, 2), op_ptr<const float>(op, 3),
@@ -1298,16 +1198,6 @@ yuuka_status dispatch_moe_shared_add(const yuuka_op & op, const OpContext & ctx)
 
 yuuka_status dispatch_moe_gate_up_q8(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     const int hidden = int(op.n[0]);
     const int ffn = int(op.n[1]);
     const int rows = int(op.n[2]);
@@ -1331,16 +1221,6 @@ yuuka_status dispatch_moe_gate_up_q8(const yuuka_op & op, const OpContext & ctx)
 
 yuuka_status dispatch_moe_down_q8(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     const int ffn = int(op.n[0]);
     const int hidden = int(op.n[1]);
     const int rows = int(op.n[2]);
@@ -1362,16 +1242,6 @@ yuuka_status dispatch_moe_down_q8(const yuuka_op & op, const OpContext & ctx) {
 
 yuuka_status dispatch_moe_gate_up_mmq(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     const int hidden = int(op.n[0]);
     const int ffn = int(op.n[1]);
     const int rows = int(op.n[2]);
@@ -1422,16 +1292,6 @@ yuuka_status dispatch_moe_gate_up_mmq(const yuuka_op & op, const OpContext & ctx
 
 yuuka_status dispatch_moe_down_mmq(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     const int ffn = int(op.n[0]);
     const int hidden = int(op.n[1]);
     const int rows = int(op.n[2]);
@@ -1463,16 +1323,6 @@ yuuka_status dispatch_moe_down_mmq(const yuuka_op & op, const OpContext & ctx) {
 
 yuuka_status dispatch_moe_gate_up_f16(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     const int hidden = int(op.n[0]);
     const int ffn = int(op.n[1]);
     const int rows = int(op.n[2]);
@@ -1502,16 +1352,6 @@ yuuka_status dispatch_moe_gate_up_f16(const yuuka_op & op, const OpContext & ctx
 
 yuuka_status dispatch_moe_down_f16(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     const int ffn = int(op.n[0]);
     const int hidden = int(op.n[1]);
     const int rows = int(op.n[2]);
@@ -1542,8 +1382,6 @@ yuuka_status dispatch_moe_down_f16(const yuuka_op & op, const OpContext & ctx) {
 yuuka_status validate_moe_route(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_moe_route_plan_op(*op);
                     return status;
 }
@@ -1551,8 +1389,6 @@ yuuka_status validate_moe_route(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_moe_route_selected(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_moe_route_selected_plan_op(*op);
                     return status;
 }
@@ -1560,8 +1396,6 @@ yuuka_status validate_moe_route_selected(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_moe_gate_up(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_moe_gate_up_plan_op(*op);
                     return status;
 }
@@ -1569,8 +1403,6 @@ yuuka_status validate_moe_gate_up(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_moe_down(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_moe_down_plan_op(*op);
                     return status;
 }
@@ -1578,8 +1410,6 @@ yuuka_status validate_moe_down(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_moe_gate_up_grouped_ws(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_moe_gate_up_plan_op(*op);
                     return status;
 }
@@ -1587,8 +1417,6 @@ yuuka_status validate_moe_gate_up_grouped_ws(const yuuka_op * op, bool gfx1151) 
 yuuka_status validate_moe_down_grouped_ws(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_moe_down_plan_op(*op);
                     return status;
 }
@@ -1596,8 +1424,6 @@ yuuka_status validate_moe_down_grouped_ws(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_moe_reduce_add(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_moe_reduce_plan_op(*op);
                     return status;
 }
@@ -1605,8 +1431,6 @@ yuuka_status validate_moe_reduce_add(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_moe_gate_up_selected(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_moe_gate_up_selected_plan_op(*op);
                     return status;
 }
@@ -1614,8 +1438,6 @@ yuuka_status validate_moe_gate_up_selected(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_moe_down_selected(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_moe_down_selected_plan_op(*op);
                     return status;
 }
@@ -1623,8 +1445,6 @@ yuuka_status validate_moe_down_selected(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_moe_shared_add(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_moe_shared_add_plan_op(*op);
                     return status;
 }
@@ -1632,8 +1452,6 @@ yuuka_status validate_moe_shared_add(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_moe_gate_up_q8(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_moe_gate_up_q8_plan_op(*op);
                     return status;
 }
@@ -1641,8 +1459,6 @@ yuuka_status validate_moe_gate_up_q8(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_moe_down_q8(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_moe_down_q8_plan_op(*op);
                     return status;
 }
@@ -1650,8 +1466,6 @@ yuuka_status validate_moe_down_q8(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_moe_gate_up_mmq(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_moe_gate_up_mmq_plan_op(*op);
                     return status;
 }
@@ -1659,8 +1473,6 @@ yuuka_status validate_moe_gate_up_mmq(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_moe_down_mmq(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_moe_down_mmq_plan_op(*op);
                     return status;
 }
@@ -1668,8 +1480,6 @@ yuuka_status validate_moe_down_mmq(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_moe_gate_up_f16(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_moe_gate_up_f16_plan_op(*op);
                     return status;
 }
@@ -1677,8 +1487,6 @@ yuuka_status validate_moe_gate_up_f16(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_moe_down_f16(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_moe_down_f16_plan_op(*op);
                     return status;
 }

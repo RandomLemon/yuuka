@@ -271,16 +271,6 @@ yuuka_status validate_argmax_plan_op(const yuuka_op & op) {
 
 yuuka_status dispatch_cast_f16(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     yuuka::launch_cast_f32_to_f16(
         op_ptr<void>(op, 1), op_ptr<const float>(op, 0), op.n[0], stream);
     return YUUKA_OK;
@@ -288,16 +278,6 @@ yuuka_status dispatch_cast_f16(const yuuka_op & op, const OpContext & ctx) {
 
 yuuka_status dispatch_cast_bf16(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     yuuka::launch_cast_f32_to_bf16(
                     op_ptr<void>(op, 1), op_ptr<const float>(op, 0), op.n[0], stream);
                 return YUUKA_OK;
@@ -305,16 +285,6 @@ yuuka_status dispatch_cast_bf16(const yuuka_op & op, const OpContext & ctx) {
 
 yuuka_status dispatch_dequant_f16(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     yuuka::launch_dequant_f16(op_ptr<void>(op, 1), op_ptr<const void>(op, 0),
                               op.n[0], op.n[1], op.u[0], stream);
     return YUUKA_OK;
@@ -322,16 +292,6 @@ yuuka_status dispatch_dequant_f16(const yuuka_op & op, const OpContext & ctx) {
 
 yuuka_status dispatch_rmsnorm(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     auto * dst = op_ptr<float>(op, 2);
     const auto * src = op_ptr<const float>(op, 0);
     const auto * weight = op_ptr<const float>(op, 1);
@@ -341,16 +301,6 @@ yuuka_status dispatch_rmsnorm(const yuuka_op & op, const OpContext & ctx) {
 
 yuuka_status dispatch_l2norm(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     yuuka::launch_l2norm_heads_f32(
         op_ptr<float>(op, 2), op_ptr<const float>(op, 0),
         int(op.n[0]), int64_t(op.n[1]), int64_t(op.n[2]),
@@ -360,16 +310,6 @@ yuuka_status dispatch_l2norm(const yuuka_op & op, const OpContext & ctx) {
 
 yuuka_status dispatch_gated_rmsnorm(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     yuuka::launch_gated_rmsnorm_heads_f32(
         op_ptr<float>(op, 3), op_ptr<const float>(op, 0),
         op_ptr<const float>(op, 1), op_ptr<const float>(op, 2),
@@ -380,16 +320,6 @@ yuuka_status dispatch_gated_rmsnorm(const yuuka_op & op, const OpContext & ctx) 
 
 yuuka_status dispatch_rmsnorm_heads(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     yuuka::launch_rmsnorm_heads_f32(
         op_ptr<float>(op, 2), op_ptr<const float>(op, 0),
         op_ptr<const float>(op, 1), int(op.n[1]), int64_t(op.n[0]),
@@ -399,16 +329,8 @@ yuuka_status dispatch_rmsnorm_heads(const yuuka_op & op, const OpContext & ctx) 
 
 yuuka_status dispatch_rope(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
     const uint32_t position = ctx.position;
     const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     if (dynamic != nullptr) {
                     yuuka::launch_rope_dynamic_f32(op_ptr<float>(op, 0),
                                                    int(op.n[0]), int(op.n[1]), int(op.n[2]),
@@ -423,16 +345,6 @@ yuuka_status dispatch_rope(const yuuka_op & op, const OpContext & ctx) {
 
 yuuka_status dispatch_silu_mul(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     if ((op.flags & YUUKA_OP_FLAG_SILU_OUT_F16) != 0) {
         yuuka::launch_silu_mul_f16(op_ptr<void>(op, 2),
                                    op_ptr<const float>(op, 0),
@@ -449,16 +361,6 @@ yuuka_status dispatch_silu_mul(const yuuka_op & op, const OpContext & ctx) {
 
 yuuka_status dispatch_add(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     yuuka::launch_add_f32_buffers(op_ptr<float>(op, 0),
                                               op_ptr<const float>(op, 1),
                                               int64_t(op.n[0]), stream);
@@ -467,16 +369,6 @@ yuuka_status dispatch_add(const yuuka_op & op, const OpContext & ctx) {
 
 yuuka_status dispatch_copy(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     yuuka::launch_copy_f32(op_ptr<float>(op, 0),
                                        op_ptr<const float>(op, 1),
                                        int64_t(op.n[0]), stream);
@@ -485,16 +377,6 @@ yuuka_status dispatch_copy(const yuuka_op & op, const OpContext & ctx) {
 
 yuuka_status dispatch_scale(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     yuuka::launch_scale_f32(op_ptr<float>(op, 0),
                                         int64_t(op.n[0]), op.f[0], stream);
                 return YUUKA_OK;
@@ -532,16 +414,6 @@ yuuka_status dispatch_dynamic_advance(const yuuka_op & op, const OpContext & ctx
 
 yuuka_status dispatch_argmax(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
-    const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
-    const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     yuuka::launch_argmax_f32(op_ptr<const float>(op, 0), op_ptr<int32_t>(op, 1),
                                          op_ptr<float>(op, 2), int(op.n[0]), int(op.n[1]),
                                          stream);
@@ -550,16 +422,8 @@ yuuka_status dispatch_argmax(const yuuka_op & op, const OpContext & ctx) {
 
 yuuka_status dispatch_embedding(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
-    yuuka_stream * owner = ctx.owner;
     const int32_t token = ctx.token;
-    const uint32_t position = ctx.position;
     const int32_t * dynamic = ctx.dynamic;
-    (void)stream;
-    (void)owner;
-    (void)token;
-    (void)position;
-    (void)dynamic;
-    (void)op;
     if (dynamic != nullptr) {
                     yuuka::launch_embedding_dynamic_f32(op_ptr<float>(op, 1),
                                                         op_ptr<const void>(op, 0), dynamic,
@@ -575,8 +439,6 @@ yuuka_status dispatch_embedding(const yuuka_op & op, const OpContext & ctx) {
 yuuka_status validate_embedding(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_embedding_plan_op(*op);
                     return status;
 }
@@ -584,8 +446,6 @@ yuuka_status validate_embedding(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_cast_f16(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_cast_plan_op(*op);
                     return status;
 }
@@ -593,8 +453,6 @@ yuuka_status validate_cast_f16(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_cast_bf16(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_cast_plan_op(*op);
                     if (status == YUUKA_OK) {
                         status = validate_plan_spans(*op, {{op->n[0] * 4, 4}, {op->n[0] * 2, 2, true}});
@@ -605,8 +463,6 @@ yuuka_status validate_cast_bf16(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_dequant_f16(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_dequant_plan_op(*op);
                     return status;
 }
@@ -614,8 +470,6 @@ yuuka_status validate_dequant_f16(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_rmsnorm(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_rmsnorm_plan_op(*op);
                     return status;
 }
@@ -623,8 +477,6 @@ yuuka_status validate_rmsnorm(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_l2norm(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_l2norm_plan_op(*op);
                     return status;
 }
@@ -632,8 +484,6 @@ yuuka_status validate_l2norm(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_gated_rmsnorm(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_gated_rmsnorm_plan_op(*op);
                     return status;
 }
@@ -641,8 +491,6 @@ yuuka_status validate_gated_rmsnorm(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_rmsnorm_heads(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_rmsnorm_heads_plan_op(*op);
                     return status;
 }
@@ -650,8 +498,6 @@ yuuka_status validate_rmsnorm_heads(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_rope(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_rope_plan_op(*op);
                     return status;
 }
@@ -659,8 +505,6 @@ yuuka_status validate_rope(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_silu_mul(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     const bool out_f16 = (op->flags & YUUKA_OP_FLAG_SILU_OUT_F16) != 0;
     if ((op->flags & ~(YUUKA_OP_FLAG_TAIL | YUUKA_OP_FLAG_SILU_OUT_F16)) != 0) {
         return fail(YUUKA_ERR_UNSUPPORTED, "silu_mul plan flags are not supported");
@@ -697,8 +541,6 @@ yuuka_status validate_silu_mul(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_add(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_elementwise_plan_op(*op, 2);
                     return status;
 }
@@ -706,8 +548,6 @@ yuuka_status validate_add(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_scale(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_elementwise_plan_op(*op, 1);
                     return status;
 }
@@ -715,8 +555,6 @@ yuuka_status validate_scale(const yuuka_op * op, bool gfx1151) {
 yuuka_status validate_argmax(const yuuka_op * op, bool gfx1151) {
     yuuka_status status = YUUKA_OK;
     (void)gfx1151;
-    (void)status;
-    (void)op;
     status = validate_argmax_plan_op(*op);
                     return status;
 }
