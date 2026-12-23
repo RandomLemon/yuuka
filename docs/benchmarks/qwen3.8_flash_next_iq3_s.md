@@ -249,6 +249,21 @@ tracks and the prefill workspace.
   as the cropped path. It isolates row elimination at matched arithmetic.
 - Use the measured assignment tile rule above for the 512-expert, top-10
   shape. The 512-row tile-16 cells beat tile 32 for both weight pairs.
+- Keep int8 MMQ for IQ4_NL expert down and keep the current expert prefill
+  route table recorded in the prefill attribution instead of a tile-dequant
+  BF16 WMMA routed-expert kernel. On
+  three frozen IQ4_NL down (640 -> 2560) snapshots at 512 rows (`layer_02` on
+  the fixed prompt and diverse stream, `layer_15` on the diverse stream, 30
+  timed repetitions, conversion-inclusive GPU time including activation cast
+  or quantization, commit `8f92895`), BF16 WMMA took `1.7479 / 2.7829 / 2.0784 ms`
+  against int8 MMQ at `1.5831 / 2.4050 / 1.8338 ms`, slower on every snapshot
+  despite lower RMSE (`3.88e-5` to `9.30e-5` vs `1.60e-4` to `3.76e-4`). The
+  BF16 IQ4_XS/Q4_K/Q5_K gate/up prototype likewise lost to int8 on Q5_K/IQ4_XS
+  (`-7%` / `-22%` in commit `3ab4cd7`); its later Q4_K G2 repack variant reached
+  only `2.78` vs `2.93 ms` at cosine `0.99998` (commit `ffdc9a4`), below the
+  promotion gate, and K-quant gate/up prefill now uses the F16 WMMA route recorded in the
+  prefill attribution. The standalone prototype sources and their LUT A/B
+  compile option were removed once their decisions were recorded here.
 - Keep HIP Graph opt-in. All four warm decode comparisons differ by less than
   0.3%, with the same reported token IDs. The earlier 16-step correctness run
   at `39f92b3` recorded 14.389 direct and 23.097 graph tok/s after a

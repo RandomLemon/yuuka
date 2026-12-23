@@ -7,9 +7,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(YUUKA_BUILD_TESTS "Build native tests" ON)
 option(YUUKA_BUILD_BENCH "Build native hardware benchmarks" ON)
-option(YUUKA_BUILD_PROTOTYPES "Build the one-shot prototype gates" OFF)
+option(YUUKA_BUILD_PROTOTYPES "Build one-off prototype and isolation gates" OFF)
 option(YUUKA_ENABLE_HIP "Build the HIP backend" ON)
-option(YUUKA_MOE_MMQ_IQ4_LUT_OFF "Compile the plain IQ4_NL decode instead of the permuted LUT arm" OFF)
 
 if(YUUKA_ENABLE_HIP)
     if(DEFINED ENV{ROCM_PATH})
@@ -138,20 +137,6 @@ if(YUUKA_ENABLE_HIP)
         add_executable(yuuka_hardware_probe bench/hip/hardware_probe.hip)
         target_link_libraries(yuuka_hardware_probe PRIVATE hip::device roc::rocblas roc::rocwmma)
 
-        add_executable(yuuka_dot_probe bench/hip/dot_probe.hip)
-        target_link_libraries(yuuka_dot_probe PRIVATE hip::device roc::rocwmma)
-        # RDNA 3.5 parts have no dot1-insts, so the int8 dot4 builtin does not
-        # compile for them. The flag is set here because the arch macro is only
-        # defined in the device pass and the host pass must agree.
-        if(CMAKE_HIP_ARCHITECTURES MATCHES "gfx115[0-9]")
-            target_compile_definitions(yuuka_dot_probe PRIVATE YUUKA_PROBE_DOT1=0)
-        else()
-            target_compile_definitions(yuuka_dot_probe PRIVATE YUUKA_PROBE_DOT1=1)
-        endif()
-
-        add_executable(yuuka_gemv_sweep bench/hip/gemv_sweep.cpp)
-        target_link_libraries(yuuka_gemv_sweep PRIVATE yuuka_hip)
-
         add_executable(yuuka_prefill_sweep bench/hip/prefill_sweep.cpp)
         target_link_libraries(yuuka_prefill_sweep PRIVATE yuuka_hip)
 
@@ -164,52 +149,35 @@ if(YUUKA_ENABLE_HIP)
         add_executable(yuuka_deltanet_sweep bench/hip/deltanet_sweep.hip)
         target_link_libraries(yuuka_deltanet_sweep PRIVATE hip::device)
 
-        add_executable(yuuka_hc_down_isolation
-            bench/hip/hc_down_isolation.hip
-            kernels/hip/ops/hc.hip
-            kernels/hip/gemm/gemm_bf16_wmma.hip
-            kernels/hip/gemm/gemm.hip
-        )
-        target_include_directories(yuuka_hc_down_isolation PRIVATE
-            ${CMAKE_CURRENT_SOURCE_DIR}/backend/hip/bridge
-            ${CMAKE_CURRENT_SOURCE_DIR}/kernels/hip
-        )
-        target_link_libraries(yuuka_hc_down_isolation PRIVATE hip::device)
-        if(_yuuka_gfx1151)
-            target_compile_definitions(yuuka_hc_down_isolation PRIVATE YUUKA_BENCH_HC_DOWN_PACKED)
-        endif()
-
-        # The two BF16 prototype gates compile the production MoE kernel sources
-        # a second time to compare a candidate route on a frozen layer. They are
-        # measurement gates, not part of the runtime, so a default configure does
-        # not build them; pass -DYUUKA_BUILD_PROTOTYPES=ON to get them.
+        # One-off instruction and HC-down isolation probes are not part of the
+        # runtime or default CI build; pass -DYUUKA_BUILD_PROTOTYPES=ON to build
+        # them explicitly.
         if(YUUKA_BUILD_PROTOTYPES)
-            add_executable(yuuka_moe_bf16_proto_gate
-                bench/hip/moe_bf16_proto_gate.hip
-                kernels/hip/moe/moe_mmq.hip
-                kernels/hip/gemm/mmq_gemm.hip
-            )
-            target_include_directories(yuuka_moe_bf16_proto_gate PRIVATE
-                ${CMAKE_CURRENT_SOURCE_DIR}/backend/hip/bridge
-                ${CMAKE_CURRENT_SOURCE_DIR}/kernels/hip
-            )
-            target_link_libraries(yuuka_moe_bf16_proto_gate PRIVATE hip::device roc::rocwmma)
-            # The gate compares the permuted IQ4_NL LUT arm with the plain decode,
-            # so this target compiles the production kernel with the LUT arm off.
-            if(YUUKA_MOE_MMQ_IQ4_LUT_OFF OR NOT _yuuka_gfx1151)
-                target_compile_definitions(yuuka_moe_bf16_proto_gate PRIVATE YUUKA_MOE_MMQ_IQ4_LUT_OFF)
+            add_executable(yuuka_dot_probe bench/hip/dot_probe.hip)
+            target_link_libraries(yuuka_dot_probe PRIVATE hip::device roc::rocwmma)
+            # RDNA 3.5 parts have no dot1-insts, so the int8 dot4 builtin does not
+            # compile for them. The flag is set here because the arch macro is only
+            # defined in the device pass and the host pass must agree.
+            if(CMAKE_HIP_ARCHITECTURES MATCHES "gfx115[0-9]")
+                target_compile_definitions(yuuka_dot_probe PRIVATE YUUKA_PROBE_DOT1=0)
+            else()
+                target_compile_definitions(yuuka_dot_probe PRIVATE YUUKA_PROBE_DOT1=1)
             endif()
 
-            add_executable(yuuka_moe_bf16_gateup_proto
-                bench/hip/moe_bf16_gateup_proto.hip
-                kernels/hip/moe/moe_mmq.hip
-                kernels/hip/gemm/mmq_gemm.hip
+            add_executable(yuuka_hc_down_isolation
+                bench/hip/hc_down_isolation.hip
+                kernels/hip/ops/hc.hip
+                kernels/hip/gemm/gemm_bf16_wmma.hip
+                kernels/hip/gemm/gemm.hip
             )
-            target_include_directories(yuuka_moe_bf16_gateup_proto PRIVATE
+            target_include_directories(yuuka_hc_down_isolation PRIVATE
                 ${CMAKE_CURRENT_SOURCE_DIR}/backend/hip/bridge
                 ${CMAKE_CURRENT_SOURCE_DIR}/kernels/hip
             )
-            target_link_libraries(yuuka_moe_bf16_gateup_proto PRIVATE hip::device roc::rocwmma)
+            target_link_libraries(yuuka_hc_down_isolation PRIVATE hip::device)
+            if(_yuuka_gfx1151)
+                target_compile_definitions(yuuka_hc_down_isolation PRIVATE YUUKA_BENCH_HC_DOWN_PACKED)
+            endif()
         endif()
     endif()
 
