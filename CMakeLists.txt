@@ -22,6 +22,9 @@ if(YUUKA_ENABLE_HIP)
     find_package(rocblas REQUIRED)
     find_package(rocwmma REQUIRED)
     find_package(OpenMP REQUIRED)
+    # roc::rocwmma's exported link interface references OpenMP::omp even though
+    # yuuka targets do not call OpenMP directly; define it if ROCm's package does
+    # not provide it.
     if(NOT TARGET OpenMP::omp)
         add_library(OpenMP::omp INTERFACE IMPORTED)
         set_target_properties(OpenMP::omp PROPERTIES
@@ -129,8 +132,7 @@ if(YUUKA_ENABLE_HIP)
 
     # The native benchmarks and tests share the host reference and harness
     # headers under tests/hip.
-    include_directories(${CMAKE_CURRENT_SOURCE_DIR}/tests/hip
-                        ${CMAKE_CURRENT_SOURCE_DIR}/bench/hip)
+    include_directories(${CMAKE_CURRENT_SOURCE_DIR}/tests/hip)
 
     if(YUUKA_BUILD_BENCH)
         add_executable(yuuka_hardware_probe bench/hip/hardware_probe.hip)
