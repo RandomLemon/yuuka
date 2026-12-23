@@ -25,14 +25,14 @@ const qwen4MTPPrefillBlockRows = 512
 // from the last prompt token. It runs the target with the full last-layer FFN
 // so every row has a complete trunk residual, then runs the batched draft-KV
 // plan over shifted target hidden rows on the device.
-func (s *Qwen4Session) PrefillMTP(tokens []int32, maxDraft int) ([]float32, error) {
+func (s *Qwen4Session) PrefillMTP(tokens []int32, _ int) ([]float32, error) {
 	s.model.stepMu.Lock()
 	defer s.model.stepMu.Unlock()
-	return s.prefillMTPLocked(tokens, maxDraft)
+	return s.prefillMTPLocked(tokens)
 }
 
 // prefillMTPLocked is PrefillMTP under the model lock.
-func (s *Qwen4Session) prefillMTPLocked(tokens []int32, maxDraft int) ([]float32, error) {
+func (s *Qwen4Session) prefillMTPLocked(tokens []int32) ([]float32, error) {
 	m := s.model
 	if m.config.MTPCompressRatio == 0 {
 		return nil, fmt.Errorf("gpu: qwen4exp model has no MTP draft block")
@@ -797,7 +797,7 @@ func (s *Qwen4Session) MTPDecode(prompt []int32, n, maxDraft int) ([]int32, int,
 	if err := s.reset(); err != nil {
 		return nil, 0, 0, err
 	}
-	logits, err := s.prefillMTPLocked(prompt, maxDraft)
+	logits, err := s.prefillMTPLocked(prompt)
 	if err != nil {
 		return nil, 0, 0, err
 	}
@@ -816,7 +816,7 @@ func (s *Qwen4Session) MTPDecodeTimed(prompt []int32, n, maxDraft int) ([]int32,
 		return nil, 0, 0, 0, 0, err
 	}
 	start := time.Now()
-	logits, err := s.prefillMTPLocked(prompt, maxDraft)
+	logits, err := s.prefillMTPLocked(prompt)
 	prefill := time.Since(start)
 	if err != nil {
 		return nil, 0, 0, prefill, 0, err
@@ -850,7 +850,7 @@ func (s *Qwen4Session) MTPDecodeEmit(ctx context.Context, prompt []int32, n, max
 		return 0, 0, 0, 0, err
 	}
 	start := time.Now()
-	logits, err := s.prefillMTPLocked(prompt, maxDraft)
+	logits, err := s.prefillMTPLocked(prompt)
 	prefill = time.Since(start)
 	if err != nil {
 		return 0, 0, prefill, 0, err

@@ -374,7 +374,7 @@ func (m *Qwen4Model) addQwen4PrefillMoE(p *hip.Plan, a *qwen4Activations, layer 
 		return false, m.addQwen4MoE(p, a, prefix)
 	}
 	if verifySelected {
-		return false, m.addQwen4VerifyMoESelected(p, a, prefix, rows)
+		return false, m.addQwen4VerifyMoESelected(p, prefix, rows)
 	}
 	h, f, e, u := c.HiddenSize, c.ExpertFFNSize, c.ExpertCount, c.ExpertUsedCount
 	router := m.weights[prefix+"ffn_gate_inp.weight"]
@@ -701,7 +701,7 @@ func (m *Qwen4Model) addQwen4PrefillMoE(p *hip.Plan, a *qwen4Activations, layer 
 // reads every selected slot instead of the grouped union; it is the production
 // verify route for two-to-eight-row blocks and the grouped work-tile route
 // remains the A/B arm.
-func (m *Qwen4Model) addQwen4VerifyMoESelected(p *hip.Plan, a *qwen4Activations, prefix string, rows int64) error {
+func (m *Qwen4Model) addQwen4VerifyMoESelected(p *hip.Plan, prefix string, rows int64) error {
 	pf, c := &m.prefill, m.config
 	h, f, e, u := c.HiddenSize, c.ExpertFFNSize, c.ExpertCount, c.ExpertUsedCount
 	router := m.weights[prefix+"ffn_gate_inp.weight"]

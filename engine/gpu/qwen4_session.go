@@ -503,34 +503,6 @@ func (s *Qwen4Session) mtpStepLocked(token int32, pos int, hNextn []float32, wan
 	return s.mtpStepPreparedLocked(token, pos, wantLogits, true)
 }
 
-// mtpStepCopyLocked runs the draft block with a device-resident hidden source.
-// It is the decode path: the hidden row never leaves the device.
-func (s *Qwen4Session) mtpStepCopyLocked(token int32, pos int, src *hip.Buffer, srcOff uint64,
-	wantLogits, downloadHidden bool) ([]float32, []float32, error) {
-	m := s.model
-	if s.closed {
-		return nil, nil, fmt.Errorf("gpu: qwen4exp session is closed")
-	}
-	if s.failed != nil {
-		return nil, nil, fmt.Errorf("gpu: qwen4exp session needs reset or restore: %w", s.failed)
-	}
-	if token < 0 || int64(token) >= m.config.VocabSize || pos < 0 || pos >= s.capacity {
-		return nil, nil, fmt.Errorf("gpu: invalid MTP token %d or position %d", token, pos)
-	}
-	if err := s.ensureMTPBuffersLocked(); err != nil {
-		s.failed = err
-		return nil, nil, err
-	}
-	if src != s.mtpSrc || srcOff != 0 {
-		bytes := uint64(m.width.hc) * 4
-		if err := m.device.CopyBuffer(m.stream, s.mtpSrc, 0, src, srcOff, bytes, nil); err != nil {
-			s.failed = errors.Join(err, m.stream.Synchronize())
-			return nil, nil, s.failed
-		}
-	}
-	return s.mtpStepPreparedLocked(token, pos, wantLogits, downloadHidden)
-}
-
 // mtpStepPreparedLocked runs the draft plan with s.mtpSrc already holding the
 // hidden input. downloadHidden controls the host copy of the new draft hidden.
 func (s *Qwen4Session) mtpStepPreparedLocked(token int32, pos int, wantLogits, downloadHidden bool) ([]float32, []float32, error) {

@@ -583,7 +583,7 @@ func Open(reader *gguf.Reader, model *qwen35.Model, opts Options, route Qwen35Op
 		poolK:                make([]*hip.Buffer, model.Config.BlockCount),
 		poolV:                make([]*hip.Buffer, model.Config.BlockCount),
 	}
-	if err := m.setup(reader, model); err != nil {
+	if err := m.setup(reader); err != nil {
 		_ = m.Close()
 		return nil, err
 	}
@@ -609,7 +609,7 @@ const (
 	maxSpecDraft        = 16
 )
 
-func (m *Model) setup(reader *gguf.Reader, model *qwen35.Model) error {
+func (m *Model) setup(reader *gguf.Reader) error {
 	for _, info := range reader.Tensors() {
 		data, err := info.Data()
 		if err != nil {

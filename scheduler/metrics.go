@@ -58,7 +58,6 @@ type metricsState struct {
 	capacityRejected uint64
 
 	active            int
-	queueDepth        int
 	batchSize         int
 	lastBatch         int
 	maxBatchObserved  int

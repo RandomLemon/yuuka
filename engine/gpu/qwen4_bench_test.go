@@ -726,12 +726,12 @@ func BenchmarkRealQwen4GPUAttribution(b *testing.B) {
 		nanos uint64
 	}
 	type moeLayerDiag struct {
-		gateDType, upDType, downDType string
-		fused                         bool
-		gateTile, downTile            int64
-		gateUpNanos, siluNanos        uint64
-		downNanos                     uint64
-		seen                          bool
+		gateDType, downDType   string
+		fused                  bool
+		gateTile, downTile     int64
+		gateUpNanos, siluNanos uint64
+		downNanos              uint64
+		seen                   bool
 	}
 	logProfile := func(label string, rows int, ops []hip.OpTime, plan *hip.Plan, wall time.Duration, perLayerCounts [][]int32) {
 		info := plan.Ops()
@@ -784,7 +784,6 @@ func BenchmarkRealQwen4GPUAttribution(b *testing.B) {
 							pfx := fmt.Sprintf("blk.%d.", idx)
 							layers[idx].seen = true
 							layers[idx].gateDType = r.model.weights[pfx+"ffn_gate_exps.weight"].dtype.String()
-							layers[idx].upDType = r.model.weights[pfx+"ffn_up_exps.weight"].dtype.String()
 							layers[idx].fused = info[i].U[1] != 0
 							layers[idx].gateTile = info[i].N[5]
 							if route == hip.RouteMoEF16 {

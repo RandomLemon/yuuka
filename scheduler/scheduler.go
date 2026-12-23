@@ -118,7 +118,6 @@ func (s *Scheduler) Limits() Limits {
 
 // Step records the explicit batch composition of one scheduler iteration.
 type Step struct {
-	At      time.Time
 	Decode  []string
 	Prefill []string
 }
@@ -258,7 +257,6 @@ func (s *Scheduler) Submit(parent context.Context, sub Submission) (*Handle, err
 	}
 	s.queue = append(s.queue, item)
 	s.metrics.submissions++
-	s.metrics.queueDepth = len(s.queue)
 	s.mu.Unlock()
 	s.signal()
 	return handle, nil
@@ -513,7 +511,6 @@ func (s *Scheduler) iterate(ctx context.Context) bool {
 			s.metrics.queueWaitTotal += wait
 			item.handle.setQueueWait(wait)
 		}
-		s.metrics.queueDepth = len(s.queue)
 		s.metrics.active = len(s.active)
 		if s.metrics.active > s.metrics.maxActiveObserved {
 			s.metrics.maxActiveObserved = s.metrics.active
@@ -531,7 +528,6 @@ func (s *Scheduler) iterate(ctx context.Context) bool {
 			err = ErrClosed
 		}
 		s.mu.Lock()
-		s.metrics.queueDepth = len(s.queue)
 		if reason == "timeout" {
 			s.metrics.timeouts++
 		} else {
@@ -585,7 +581,7 @@ func (s *Scheduler) iterate(ctx context.Context) bool {
 	order := s.rotationLocked()
 	s.mu.Unlock()
 
-	step := Step{At: time.Now()}
+	step := Step{}
 	decoded := 0
 	for _, run := range order {
 		if decoded >= s.cfg.DecodePerCycle || decoded >= s.cfg.MaxBatch {
