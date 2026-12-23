@@ -60,7 +60,7 @@ func (m *Qwen4Model) addQwen4PrefillSharedExpertPlan(p *hip.Plan, prefix string,
 		}
 		err = p.AddGemmSwigluQ8TiledAt(shGate.buf, 0, shUp.buf, 0,
 			pf.xQ8, 0, pf.xDS, 0, pf.sharedQ8, 0, h, shared, rows, shGate.dtype)
-	} else if m.fastPrefill(rows) && !m.opts.NoPairFusion && shGate.dtype == shUp.dtype &&
+	} else if m.fastPrefillOrTail(rows) && !m.opts.NoPairFusion && shGate.dtype == shUp.dtype &&
 		m.selectQwen4PrefillPath(shGate.dtype, rows, h, shared) == hip.PrefillWMMA {
 		if sharedF16Out {
 			err = p.AddGemmSwigluF16At(shGate.buf, 0, shUp.buf, 0, pf.subIn, 0, pf.xF16, 0, h, shared, rows, shGate.dtype)
@@ -142,7 +142,7 @@ func (m *Qwen4Model) addQwen4PrefillFFN(p *hip.Plan, layer int, prefix string, r
 		}
 		a.hcInject = m.act.hcInject
 		a.subIn = m.act.subIn
-		if err := m.addQwen4HCMix(p, &a, ffnPrefix, rows, off, true, m.fastPrefill(rows)); err != nil {
+		if err := m.addQwen4HCMix(p, &a, ffnPrefix, rows, off, true, m.fastPrefillOrTail(rows)); err != nil {
 			return nil, nil, err
 		}
 		activeInject = m.act.hcInject
@@ -150,7 +150,7 @@ func (m *Qwen4Model) addQwen4PrefillFFN(p *hip.Plan, layer int, prefix string, r
 		var err error
 		update := qwen4HCUpdate{inject: activeInject, residualOff: off, subOff: mixer, injectOff: inj}
 		if activeInject, err = m.addQwen4PrefillHCMixAfterUpdate(p, ffnPrefix, rows, update,
-			false, nil, m.fastPrefill(rows)); err != nil {
+			false, nil, m.fastPrefillOrTail(rows)); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -230,7 +230,7 @@ func (m *Qwen4Model) qwen4SharedQuantizesSubIn(rows, hidden, shared int64, gate,
 func (m *Qwen4Model) qwen4PrefillSharedQ8PairEligible(rows, hidden, shared int64,
 	gate, up, down tensor.DType) bool {
 	if m.opts.DisablePrefillSharedExpertFusion || m.opts.NoPairFusion || m.device == nil ||
-		!m.fastPrefill(rows) || rows < 64 || hidden <= 0 || shared <= 0 ||
+		!m.fastPrefillOrTail(rows) || rows < 64 || hidden <= 0 || shared <= 0 ||
 		hidden%128 != 0 || shared%128 != 0 {
 		return false
 	}
@@ -395,7 +395,7 @@ func (m *Qwen4Model) addQwen4PrefillMoE(p *hip.Plan, a *qwen4Activations, layer 
 	if m.opts.DisableMoETiles {
 		tiles = nil
 	}
-	fastMoE := m.fastPrefill(rows) && mode != prefillAllLogits && !m.opts.ForceMoEF32Grouped
+	fastMoE := m.fastPrefillOrTail(rows) && mode != prefillAllLogits && !m.opts.ForceMoEF32Grouped
 	if !fastMoE {
 		gatePath = hip.MoEPrefillF32Grouped
 		downPath = hip.MoEPrefillF32Grouped
@@ -404,7 +404,7 @@ func (m *Qwen4Model) addQwen4PrefillMoE(p *hip.Plan, a *qwen4Activations, layer 
 	// and are bitwise equal to them at every row count, so tier 1 takes them
 	// wherever the grouped route is selected. Options.ForceMoEF32Grouped keeps
 	// the untyped kernels for A/B measurement.
-	useWS := !m.opts.ForceMoEF32Grouped && !m.fastPrefill(rows)
+	useWS := !m.opts.ForceMoEF32Grouped && !m.fastPrefillOrTail(rows)
 	dumpThis := m.moeDiag.isDumpLayer(layer)
 	if dumpThis && (gatePath == hip.MoEPrefillF16 || downPath == hip.MoEPrefillF16) {
 		// The diagnostic dump records the FP32 gate/up and Q8_1 SwiGLU tensors,
@@ -436,7 +436,7 @@ func (m *Qwen4Model) addQwen4PrefillMoE(p *hip.Plan, a *qwen4Activations, layer 
 	// order. DisableRouterTile requests the legacy tile through the op flag.
 	if m.verifyStreamingRows(rows) && hip.SelectVerifyStreamingPath(router.dtype, rows, h, e) {
 		err = p.AddLMHeadAt(router.buf, 0, pf.subIn, 0, pf.moeLogits, 0, h, e, rows, router.dtype)
-	} else if m.fastPrefill(rows) && rows >= 64 && rows <= int64(qwen4MaxPrefillChunk) {
+	} else if m.fastPrefillOrTail(rows) && rows >= 64 && rows <= int64(qwen4MaxPrefillChunk) {
 		var routerFlags uint32
 		if m.opts.DisableRouterTile && router.dtype == tensor.F32 {
 			routerFlags |= hip.GemmFlagRouterLegacy

@@ -35,7 +35,7 @@ type config struct {
 	denseTile, denseThreads                              int
 	noPairFusion                                         bool
 	disableReduceCombine, disableMoEOutF16, qsaSingleRow bool
-	disableSSMConv                                       bool
+	disableSSMConv, disableTailFast                      bool
 	graph, decodeGreedy, decodeOnce                      bool
 	serve                                                bool
 }
@@ -73,6 +73,7 @@ func main() {
 	flag.BoolVar(&cfg.disableMoEOutF16, "no-moe-out-f16", false, "keep the qwen4exp routed-expert down rows as FP32 for the fused reduce")
 	flag.BoolVar(&cfg.qsaSingleRow, "qsa-single-row", false, "keep the single-row sparse QSA tile instead of the four-query packed tile")
 	flag.BoolVar(&cfg.disableSSMConv, "disable-ssm-conv", false, "keep the standalone four-tap convolution instead of fusing it into the wide F16 input projection")
+	flag.BoolVar(&cfg.disableTailFast, "no-prefill-tail-fast", false, "keep the tier-1 route for a 16..127-row final tail after a fast chunk")
 	flag.Parse()
 	if err := run(cfg); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -161,6 +162,7 @@ func run(cfg config) (runErr error) {
 		DisablePrefillMoEOutF16:     cfg.disableMoEOutF16,
 		DisableQSAPacked:            cfg.qsaSingleRow,
 		DisablePrefillSSMConv:       cfg.disableSSMConv,
+		DisablePrefillTailFast:      cfg.disableTailFast,
 	}
 	sessionOpts := gpu.SessionOptions{Capacity: capacity, EnableGraph: cfg.graph, GraphMinSteps: 1}
 	var alloc *memory.Allocator

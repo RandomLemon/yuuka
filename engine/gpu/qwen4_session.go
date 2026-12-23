@@ -71,6 +71,8 @@ type Qwen4Session struct {
 	prefillPlans             map[int]*hip.Plan
 	prefillPlansAlt          map[int]*hip.Plan
 	logitsPlans              map[int]*hip.Plan
+	tailPlans                map[int]*hip.Plan
+	tailPlansAlt             map[int]*hip.Plan
 	mtpTargetPlans           map[int]*hip.Plan
 	mtpPrefillPlans          map[int]*hip.Plan
 	prefillGen               uint64

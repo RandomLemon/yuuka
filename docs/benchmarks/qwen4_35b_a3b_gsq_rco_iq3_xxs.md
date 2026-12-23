@@ -208,6 +208,27 @@ prompt 128, decode 64, graph off, exact off, prefix off, MTP off:
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 4 | 8 | 128 | 64 | 10847.25 | 47.20 | 289.27 | 5445.40 | 15689270432 |
 
+## Fast final tail
+
+Measured on 2026-12-23 on the tree at `315d770` with the lower-row fast tail
+enabled, using the same model hashes, device, ROCm/HIP, F16 KV, greedy sampling,
+and single-request protocol as the environment table above. Each arm prefilled
+a 2048-token prefix with `PrefillChunk=2048`, then timed the prefix-2048 final
+tail with one warmup and the median of three samples; the tail time excludes
+the prefix and reset. The tier-1 arm sets
+`YUUKA_QWEN4_NO_PREFILL_TAIL_FAST=1`. `TestRealQwen4ExpPrefillFastTailNumerics`
+records the top-10, 16-token greedy, and cosine gate for the same cells.
+
+| Tail rows | Tier-1 tail ms | Fast tail ms | Speedup | Logit cosine | Top-10 | Greedy 16 |
+| ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 32 | 184.27 | 110.75 | 1.66x | 0.997729 | 9/10 | equal |
+| 65 | 352.17 | 91.33 | 3.86x | 0.989405 | 9/10 | equal |
+| 127 | 664.71 | 117.24 | 5.67x | 0.993451 | 8/10 | equal |
+
+The fast tail keeps the tier-1 path for standalone short prompts and for the
+128-row-floored wide F16 dense/MoE and fused hyper-connection/SSM/attention
+routes; `-no-prefill-tail-fast` selects the tier-1 arm in `yuuka-compare`.
+
 ## Known limits
 
 - No llama.cpp comparison was run for this mixed-quantization checkpoint; no

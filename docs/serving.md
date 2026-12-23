@@ -304,8 +304,10 @@ stops to measure a fixed decode length. All three entry points select the
 `--no-packed-hc-down` selects the original HC path for comparison. `yuuka run`,
 `yuuka bench`, and `yuuka-server` take the `qwen4exp` fast prefill route for
 plans of at least 128 rows by default, and accept `--prefill-exact` to keep the
-tier-1 bitwise route for A/B and parity runs; shorter final chunks keep tier 1.
-The fast route accepts up to 2048 rows per submission, while the default
+tier-1 bitwise route for A/B and parity runs. Standalone shorter prompts keep
+tier 1; a final tail of 16..127 rows after a fast chunk uses the lower-row fast
+tail route by default, and `YUUKA_QWEN4_NO_PREFILL_TAIL_FAST=1` keeps the
+tier-1 tail for A/B. The fast route accepts up to 2048 rows per submission, while the default
 `--prefill-chunk` of the CLI and server stays 512, so a caller must raise the
 option to use the larger chunk. The flag changes nothing for the other
 architectures, whose prefill planner is unchanged.

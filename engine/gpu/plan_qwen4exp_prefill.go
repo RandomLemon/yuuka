@@ -55,6 +55,40 @@ func (m *Qwen4Model) fastPrefill(rows int64) bool {
 	return m.opts.PrefillFastNumerics && rows >= qwen4FastPrefillMinRows
 }
 
+// fastTailPrefill reports whether one final-tail plan takes the lower-row fast
+// routes. The fast route serves standalone plans from 128 rows; a final tail
+// of 16..127 rows that follows a fast chunk in the same session may use the
+// lower-row quantized dense, grouped-MoE, recurrent, and QSA routes without
+// enabling the wide F16 dense/MoE or fused hyper-connection forms that have a
+// 128-row floor. PrefillFastNumerics off and DisablePrefillTailFast keep tier
+// 1, and a standalone short prompt never sets prefillTailLogit.
+func (m *Qwen4Model) fastTailAllowed(rows int64) bool {
+	return m.opts.PrefillFastNumerics && !m.opts.DisablePrefillTailFast &&
+		m.prefillRows >= qwen4FastPrefillMinRows &&
+		rows >= qwen4FastTailMinRows && rows < qwen4FastPrefillMinRows
+}
+
+func (m *Qwen4Model) fastTailPrefill(rows int64) bool {
+	return m.planMode == prefillTailLogit && m.fastTailAllowed(rows)
+}
+
+// fastTailRows reports whether a final chunk of rows rows at the session's
+// current position takes the prefillTailLogit route. The position floor keeps
+// a standalone short prompt on tier 1 while allowing a final tail after an
+// earlier fast chunk and a prefix-cache-resumed session whose cached prefix is
+// at least the fast row floor.
+func (m *Qwen4Model) fastTailRows(rows int64, position int) bool {
+	return m.fastTailAllowed(rows) && position >= qwen4FastPrefillMinRows
+}
+
+// fastPrefillOrTail reports whether the current plan may take the fast route
+// selection: either the normal >=128-row fast route or the lower-row fast
+// tail. Callers with their own 128-row kernel floor must keep using
+// fastPrefill.
+func (m *Qwen4Model) fastPrefillOrTail(rows int64) bool {
+	return m.fastPrefill(rows) || m.fastTailPrefill(rows)
+}
+
 // qwen4QSAVariant selects the fast-tier 8:1 F16 QSA route. The production
 // route software-pipelines the dense and sparse packed tiles and splits
 // pre-budget rows of a window that crosses the selection budget into the dense
@@ -87,7 +121,7 @@ func qwen4GDNVariant(disable bool) hip.GDNVariant {
 func (m *Qwen4Model) qwen4PrefillGDNRowSplitEligible(rows int64) bool {
 	c := m.config
 	return qwen4GDNVariant(m.opts.DisablePrefillGDNRowSplit) == hip.GDNRowSplit &&
-		m.device != nil && m.fastPrefill(rows) && !m.opts.LegacyDeltaNet &&
+		m.device != nil && m.fastPrefillOrTail(rows) && !m.opts.LegacyDeltaNet &&
 		c.SSMStateSize == 128 && m.DeviceArchitecture() == "gfx1151"
 }
 
@@ -140,7 +174,7 @@ func (m *Qwen4Model) selectQwen4PrefillPath(dtype tensor.DType, rows, nIn, nOut 
 		}
 		return hip.PrefillBatchedGemv
 	}
-	if !m.fastPrefill(rows) {
+	if !m.fastPrefillOrTail(rows) {
 		if hip.SelectLMHeadWSPath(dtype, rows, nIn, nOut) && !m.opts.DisablePrefillDenseMultiRow {
 			return hip.PrefillStreamingWS
 		}
@@ -416,6 +450,9 @@ func (m *Qwen4Model) buildPrefillPlan(s *Qwen4Session, rows int, mode prefillOut
 	if rows <= 1 || rows > m.prefillRows || (mode == prefillAllLogits && rows > maxSpecDraft) {
 		return nil, fmt.Errorf("gpu: invalid qwen4exp prefill plan rows %d", rows)
 	}
+	if mode == prefillTailLogit && !m.fastTailAllowed(int64(rows)) {
+		return nil, fmt.Errorf("gpu: qwen4exp tail plan rows %d is outside the fast tail route", rows)
+	}
 	p, err := m.device.NewPlan()
 	if err != nil {
 		return nil, err
@@ -483,7 +520,7 @@ func (m *Qwen4Model) buildPrefillPlan(s *Qwen4Session, rows int, mode prefillOut
 		}
 		lastQSA := ratio > 0 && i == len(c.CompressRatios)-1 && s.pleConv[i] == nil &&
 			!m.moeDiag.isDumpLayer(i)
-		cropped = lastQSA && mode == prefillLastLogit && !m.disableLastLayerCrop
+		cropped = lastQSA && (mode == prefillLastLogit || mode == prefillTailLogit) && !m.disableLastLayerCrop
 		if ratio == 0 {
 			err = m.addQwen4PrefillGDN(p, s, i, prefix, n)
 		} else if err = m.addQwen4PrefillQSAKeys(p, s, i, prefix, ratio, n); err == nil {
@@ -915,8 +952,11 @@ func (m *Qwen4Model) addQwen4PrefillQSAQueries(p *hip.Plan, s *Qwen4Session, lay
 			// The sparse WMMA tile drifts from the scalar arithmetic, so only
 			// the fast tier takes it; tier 1 keeps the bitwise reference. The
 			// small verify block takes it through the same opt-out when the
-			// packed four-query tile applies.
-			Fast: m.fastPrefill(rows) || m.verifyStreamingRows(rows),
+			// packed four-query tile applies. On a fast tail the packed tile is
+			// kept from 64 rows; shorter tails keep the scalar reference so their
+			// top-10 agreement stays inside the fast-route gate.
+			Fast: m.fastPrefill(rows) || m.verifyStreamingRows(rows) ||
+				(m.fastTailPrefill(rows) && rows >= 64),
 			// The packed four-query tile is the measured sparse schedule; the
 			// single-row tile stays as the fallback and the A/B arm.
 			SingleRow: m.opts.DisableQSAPacked,

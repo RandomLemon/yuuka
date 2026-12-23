@@ -45,6 +45,12 @@ func qwen4DisablePrefillMoEOutF16Env() bool {
 	return os.Getenv("YUUKA_QWEN4_NO_MOE_OUT_F16") == "1"
 }
 
+// qwen4DisablePrefillTailFastEnv reports the measurement-only opt-out of the
+// lower-row fast final tail.
+func qwen4DisablePrefillTailFastEnv() bool {
+	return os.Getenv("YUUKA_QWEN4_NO_PREFILL_TAIL_FAST") == "1"
+}
+
 func newHIPRuntime(l *loadedModel, capacity int, format qwen35.KVFormat, chunk chunkSizeOption, graph, noPackedHCDown, prefillExact, reencodePrefill bool) (engine.Runtime, error) {
 	if chunk.rows <= 0 {
 		return nil, fmt.Errorf("chunk size must be positive")
@@ -63,7 +69,8 @@ func newHIPRuntime(l *loadedModel, capacity int, format qwen35.KVFormat, chunk c
 				ReencodePrefillQ8: reencodePrefill, PrefillRowLimit: rowLimit,
 				DisablePrefillSharedExpertOverlap: qwen4DisableSharedExpertOverlapEnv(),
 				DisablePrefillPairWide:            qwen4DisablePrefillPairWideEnv(),
-				DisablePrefillMoEOutF16:           qwen4DisablePrefillMoEOutF16Env()})
+				DisablePrefillMoEOutF16:           qwen4DisablePrefillMoEOutF16Env(),
+				DisablePrefillTailFast:            qwen4DisablePrefillTailFastEnv()})
 		if err != nil {
 			return nil, fmt.Errorf("HIP runtime: %w", err)
 		}

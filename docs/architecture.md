@@ -323,9 +323,12 @@ one-token decode. The `mmproj` vision projector remains outside the runtime.
 One `qwen4exp` prefill submission covers at most `qwen4FastPrefillRowCap`
 rows, which is 2048 on gfx1151. Any plan with at least
 `qwen4FastPrefillMinRows` rows (128) takes the fast route, the quantized
-multi-row routes that the diverse-criteria gate accepts; shorter plans,
-including a short final chunk, keep the arithmetic of the 16-row submission,
-whose row cap stays at `qwen4PrefillRowCap` (128). The fast route drifts from
+multi-row routes that the diverse-criteria gate accepts; standalone shorter
+plans, including a standalone short prompt, keep the arithmetic of the 16-row
+submission, whose row cap stays at `qwen4PrefillRowCap` (128). A final tail of
+16..127 rows after a fast prefix takes the lower-row fast tail route unless
+`Options.DisablePrefillTailFast` or `YUUKA_QWEN4_NO_PREFILL_TAIL_FAST=1`
+selects the tier-1 tail. The fast route drifts from
 the FP32 reference on the checkpoints measured so far, so it is gated on
 numerics rather than on bitwise equality, and `--prefill-exact` (or
 `Options.PrefillFastNumerics` left false) keeps the tier-1 route for A/B and

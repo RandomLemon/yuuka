@@ -17,6 +17,7 @@ const (
 	prefillLastLogit prefillOutput = iota
 	prefillAllLogits
 	prefillLastLogitFullFFN // Full-row reference for correctness comparisons.
+	prefillTailLogit        // Lower-row fast final tail (qwen4exp 16..127 rows).
 )
 
 // buildPrefillPlan constructs the chunked prompt graph for one session.

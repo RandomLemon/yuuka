@@ -319,9 +319,25 @@ swizzling. Partial row tiles are masked.
 
 The `qwen4exp` prefill planner submits at most `qwen4FastPrefillRowCap` rows
 per chunk, which is 2048 on gfx1151, and takes the fast route described below
-for every plan with at least `qwen4FastPrefillMinRows` rows (128). Plans below
-that floor keep the 16-row arithmetic of tier 1, so a short final chunk is
-exact. The cap was raised from 512 after the 1024-row chunk measured below
+for every plan with at least `qwen4FastPrefillMinRows` rows (128). Standalone
+plans below that floor keep the 16-row arithmetic of tier 1. A final tail of
+`qwen4FastTailMinRows` (16) through 127 rows that follows a fast prefix in the
+same session (or a prefix-cache-resumed session at a position of at least 128
+rows) takes the lower-row fast tail route (`prefillTailLogit`) instead: dense
+projections use the lower-row quantized portable selector (int8 MMQ/WMMA/BLAS,
+no wide F16 GEMM below 128 rows), the routed experts take the quantized
+grouped routes from the 16-row `MoEPrefillMinRows` floor, the recurrent
+delta-net layers use the fused row-split route, the shared Q8_0 pair takes
+the fused tiled form from 64 rows, and the packed QSA tile is used from 64
+rows. The 128-row floors stay in force for the wide F16 dense GEMM, the F16
+WMMA routed-expert route, the Q8_0 hyper-connection up/read-mix and fused
+reduce/combine, the SSM convolution epilogue, the attention projection
+epilogues, the shared-expert side-stream overlap, and the paired beta/alpha WMMA
+route. The fast tail drifts from tier 1 and is accepted by the fast-route
+gates; `Options.DisablePrefillTailFast` (or
+`YUUKA_QWEN4_NO_PREFILL_TAIL_FAST=1` on the CLI and server) keeps the tier-1
+tail for A/B, and `--prefill-exact` keeps tier 1 for the whole prefill. The cap
+was raised from 512 after the 1024-row chunk measured below
 twice the 512-row wall and the 2048-row chunk below four times it, with the
 router's partial 64-row block and the adjacent hyper-connection update/mix
 blocks in place. The P5.5 evaluation kept the default at 2048 because 4096,
@@ -333,8 +349,9 @@ available UMA after a reserve capped at 2 GiB, and advances the prefill
 generation so cached slot and tail plans are rebuilt and reused. Two tiers sit
 above the 16-row streaming matvec family:
 
-- **Tier 1** (`Options.PrefillFastNumerics` off, or a plan below the row floor)
-  keeps the arithmetic of the 16-row submission. Dense projections take the
+- **Tier 1** (`Options.PrefillFastNumerics` off, a standalone plan below the
+  row floor, or the `DisablePrefillTailFast` final-tail opt-out) keeps the
+  arithmetic of the 16-row submission. Dense projections take the
   weight-staged multi-row streaming form (`LM_HEAD` with
   `YUUKA_ROUTE_LM_HEAD_WIDE`; the deprecated `YUUKA_OP_LM_HEAD_WS` opcode is
   the same route; bitwise equal

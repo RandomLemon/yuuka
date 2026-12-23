@@ -44,6 +44,12 @@ func qwen4DisablePrefillMoEOutF16Env() bool {
 	return os.Getenv("YUUKA_QWEN4_NO_MOE_OUT_F16") == "1"
 }
 
+// qwen4DisablePrefillTailFastEnv reports the measurement-only opt-out of the
+// lower-row fast final tail.
+func qwen4DisablePrefillTailFastEnv() bool {
+	return os.Getenv("YUUKA_QWEN4_NO_PREFILL_TAIL_FAST") == "1"
+}
+
 func newHIPBackend(reader *gguf.Reader, model *loadedServerModel, cfg backendConfig) (serving.Backend, error) {
 	if model.qwen4 != nil {
 		rowLimit, err := qwen4PrefillRowLimitEnv()
@@ -57,7 +63,8 @@ func newHIPBackend(reader *gguf.Reader, model *loadedServerModel, cfg backendCon
 			ReencodePrefillQ8: cfg.ReencodePrefillQ8, PrefillRowLimit: rowLimit,
 			DisablePrefillSharedExpertOverlap: qwen4DisableSharedExpertOverlapEnv(),
 			DisablePrefillPairWide:            qwen4DisablePrefillPairWideEnv(),
-			DisablePrefillMoEOutF16:           qwen4DisablePrefillMoEOutF16Env()})
+			DisablePrefillMoEOutF16:           qwen4DisablePrefillMoEOutF16Env(),
+			DisablePrefillTailFast:            qwen4DisablePrefillTailFastEnv()})
 	}
 	return serving.NewQwen35GPUBackendWithKV(reader, model.qwen35, cfg.ModelKey, cfg.Blocks,
 		cfg.BlockSize, cfg.PrefillChunk, cfg.Graph, cfg.KVFormat.DType())

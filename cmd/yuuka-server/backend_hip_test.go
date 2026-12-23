@@ -53,3 +53,14 @@ func TestQwen4ServerPrefillMoEOutF16Env(t *testing.T) {
 		t.Fatal("F16 MoE output not disabled with env 1")
 	}
 }
+
+func TestQwen4ServerPrefillTailFastEnv(t *testing.T) {
+	t.Setenv("YUUKA_QWEN4_NO_PREFILL_TAIL_FAST", "")
+	if qwen4DisablePrefillTailFastEnv() {
+		t.Fatal("fast tail disabled with empty env")
+	}
+	t.Setenv("YUUKA_QWEN4_NO_PREFILL_TAIL_FAST", "1")
+	if !qwen4DisablePrefillTailFastEnv() {
+		t.Fatal("fast tail not disabled with env 1")
+	}
+}

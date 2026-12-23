@@ -231,8 +231,18 @@ type Qwen4ExpOptions struct {
 	// routes pay off. Those routes are faster but are not bitwise equal to the
 	// 16-row arithmetic; they are accepted only by the diverse-criteria gate.
 	// It is the production default for the qwen4exp model; a plan below the row
-	// threshold keeps the tier-1 route either way.
+	// threshold keeps the tier-1 route either way, except that a final tail of
+	// 16..127 rows after a fast chunk may take the measured lower-row fast
+	// routes unless DisablePrefillTailFast is set.
 	PrefillFastNumerics bool
+
+	// DisablePrefillTailFast keeps the tier-1 routes for a final qwen4exp
+	// prefill tail of 16..127 rows that follows a fast chunk. The fast tail
+	// uses the lower-row quantized dense/MoE and recurrent routes, which are
+	// faster than the 16-row-blocked tier-1 arithmetic but are not bitwise
+	// equal to it. Standalone plans below qwen4FastPrefillMinRows always keep
+	// tier 1; this option is the A/B measurement opt-out.
+	DisablePrefillTailFast bool
 
 	// DisablePrefillDenseMultiRow keeps the qwen4exp dense projections on the
 	// row-blocked streaming and batched GEMV routes at every chunk size. It

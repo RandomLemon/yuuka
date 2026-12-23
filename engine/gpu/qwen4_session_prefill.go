@@ -24,12 +24,12 @@ type qwen4PLEGatherScratch struct {
 
 func (s *Qwen4Session) closePrefillPlans() error {
 	var err error
-	for _, plans := range []map[int]*hip.Plan{s.prefillPlans, s.prefillPlansAlt, s.logitsPlans, s.mtpTargetPlans, s.mtpPrefillPlans} {
+	for _, plans := range []map[int]*hip.Plan{s.prefillPlans, s.prefillPlansAlt, s.logitsPlans, s.tailPlans, s.tailPlansAlt, s.mtpTargetPlans, s.mtpPrefillPlans} {
 		for _, plan := range plans {
 			err = errors.Join(err, plan.Close())
 		}
 	}
-	s.prefillPlans, s.prefillPlansAlt, s.logitsPlans, s.mtpTargetPlans, s.mtpPrefillPlans = nil, nil, nil, nil, nil
+	s.prefillPlans, s.prefillPlansAlt, s.logitsPlans, s.tailPlans, s.tailPlansAlt, s.mtpTargetPlans, s.mtpPrefillPlans = nil, nil, nil, nil, nil, nil, nil
 	return err
 }
 
@@ -74,6 +74,29 @@ func (s *Qwen4Session) prefillPlan(n int, mode prefillOutput, slot int) (*hip.Pl
 			s.mtpTargetPlans = make(map[int]*hip.Plan)
 		}
 		s.mtpTargetPlans[n] = p
+		return p, nil
+	}
+	if mode == prefillTailLogit {
+		plans := s.tailPlans
+		if slot == 1 {
+			plans = s.tailPlansAlt
+		}
+		if p := plans[n]; p != nil {
+			return p, nil
+		}
+		p, err := s.model.buildPrefillPlan(s, n, mode, slot)
+		if err != nil {
+			return nil, fmt.Errorf("gpu: build qwen4exp fast tail plan for %d rows: %w", n, err)
+		}
+		if plans == nil {
+			plans = make(map[int]*hip.Plan)
+			if slot == 1 {
+				s.tailPlansAlt = plans
+			} else {
+				s.tailPlans = plans
+			}
+		}
+		plans[n] = p
 		return p, nil
 	}
 	plans := s.prefillPlans
@@ -308,7 +331,11 @@ func (s *Qwen4Session) Prefill(tokens []int32, final bool) ([]float32, error) {
 				return nil, err
 			}
 		}
-		if _, err := s.submitChunk(n, prefillLastLogit, last, false, slot); err != nil {
+		mode := prefillLastLogit
+		if last && m.fastTailRows(int64(n), s.position) {
+			mode = prefillTailLogit
+		}
+		if _, err := s.submitChunk(n, mode, last, false, slot); err != nil {
 			s.failed = errors.Join(err, m.synchronizeStreams())
 			return nil, s.failed
 		}

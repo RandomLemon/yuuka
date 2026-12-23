@@ -72,7 +72,11 @@ const (
 	// Options.PrefillRowLimit for long-context measurement.
 	qwen4FastPrefillRowCap  = 2048
 	qwen4FastPrefillMinRows = 128
-	qwen4MaxPrefillChunk    = 16384
+	// qwen4FastTailMinRows is the smallest final-tail row count that takes the
+	// lower-row fast routes after a fast prefill chunk. It matches the
+	// quantized grouped MoE row floor; shorter tails keep tier 1.
+	qwen4FastTailMinRows = 16
+	qwen4MaxPrefillChunk = 16384
 )
 
 // prefillRowLimit returns the largest prefill submission this model admits.

@@ -75,6 +75,17 @@ func TestQwen4PrefillPairWideEnv(t *testing.T) {
 	}
 }
 
+func TestQwen4PrefillTailFastEnv(t *testing.T) {
+	t.Setenv("YUUKA_QWEN4_NO_PREFILL_TAIL_FAST", "")
+	if qwen4DisablePrefillTailFastEnv() {
+		t.Fatal("fast tail disabled with empty env")
+	}
+	t.Setenv("YUUKA_QWEN4_NO_PREFILL_TAIL_FAST", "1")
+	if !qwen4DisablePrefillTailFastEnv() {
+		t.Fatal("fast tail not disabled with env 1")
+	}
+}
+
 func TestQwen4HIPCommands(t *testing.T) {
 	dev, err := hip.Open(0)
 	if err != nil {

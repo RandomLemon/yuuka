@@ -35,7 +35,8 @@ func (m *Qwen4Model) usePrefillHCFusion(prefix string, rows int64) bool {
 // own block width and decode kind.
 func (m *Qwen4Model) usePrefillHCFusionQ8(prefix string, rows int64) bool {
 	c := m.config
-	if m.opts.DisablePrefillHCQ8 || m.device == nil || !m.fastPrefill(rows) {
+	if m.opts.DisablePrefillHCQ8 || m.device == nil || !m.fastPrefill(rows) ||
+		rows < qwen4FastPrefillMinRows {
 		return false
 	}
 	arch, _, _ := strings.Cut(m.DeviceArchitecture(), ":")
@@ -94,7 +95,7 @@ func (m *Qwen4Model) usePrefillHCWriteNormQuant(prefix string, rows int64) bool 
 // use the P3 W8A8 tiled Q8 kernels. DisablePrefillW8A8 keeps the P2.4
 // row-major/direct route for A/B measurement.
 func (m *Qwen4Model) qwen4PrefillW8A8Available(rows int64) bool {
-	if m.opts.DisablePrefillW8A8 || m.device == nil || !m.fastPrefill(rows) {
+	if m.opts.DisablePrefillW8A8 || m.device == nil || !m.fastPrefillOrTail(rows) {
 		return false
 	}
 	arch, _, _ := strings.Cut(m.DeviceArchitecture(), ":")
@@ -524,7 +525,7 @@ func (m *Qwen4Model) addPrefillHCMix(p *hip.Plan, prefix string, rows int64,
 	normReady bool, readyInject *hip.Buffer, recon bool) (*hip.Buffer, error) {
 	pf, c := &m.prefill, m.config
 	if !m.usePrefillHCFusion(prefix, rows) {
-		fuseInject := m.fastPrefill(rows) || m.verifyStreamingRows(rows)
+		fuseInject := m.fastPrefillOrTail(rows) || m.verifyStreamingRows(rows)
 		if err := m.addQwen4HCMix(p, &pf.qwen4Activations, prefix, rows, 0, true, fuseInject); err != nil {
 			return nil, err
 		}
