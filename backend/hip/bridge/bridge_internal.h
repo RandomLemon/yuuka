@@ -168,8 +168,7 @@ yuuka_status validate_moe_gate_up_route(const yuuka_op * op, bool gfx1151);
 yuuka_status dispatch_moe_gate_up_route(const yuuka_op & op, const OpContext & ctx);
 yuuka_status validate_moe_down_route(const yuuka_op * op, bool gfx1151);
 yuuka_status dispatch_moe_down_route(const yuuka_op & op, const OpContext & ctx);
-// Route switches for the opcodes whose variant forms are deprecated in ABI 34.
-// Each case calls the same validator and launcher the deprecated opcode used.
+// Route switches select the base opcode's validator and launcher by route.
 yuuka_status validate_gemv_route(const yuuka_op * op, bool gfx1151);
 yuuka_status dispatch_gemv_route(const yuuka_op & op, const OpContext & ctx);
 yuuka_status validate_rmsnorm_route(const yuuka_op * op, bool gfx1151);
@@ -205,7 +204,6 @@ yuuka_status dispatch_hc_write_combine(const yuuka_op & op, const OpContext & ct
 yuuka_status dispatch_hc_write_norm(const yuuka_op & op, const OpContext & ctx);
 yuuka_status dispatch_kv_write(const yuuka_op & op, const OpContext & ctx);
 yuuka_status dispatch_kv_write_batch(const yuuka_op & op, const OpContext & ctx);
-yuuka_status dispatch_kv_write_paged(const yuuka_op & op, const OpContext & ctx);
 yuuka_status dispatch_l2norm(const yuuka_op & op, const OpContext & ctx);
 yuuka_status dispatch_lm_head(const yuuka_op & op, const OpContext & ctx);
 yuuka_status dispatch_lm_head_ws(const yuuka_op & op, const OpContext & ctx);

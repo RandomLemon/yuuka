@@ -1444,10 +1444,9 @@ yuuka_status validate_moe_down_f16(const yuuka_op * op, bool /*gfx1151*/) {
 }
 
 
-// Route selectors on MOE_GATE_UP and MOE_DOWN. The variant opcodes of ABI 32
-// are deprecated; the same validators and dispatchers are reached through the
-// base opcode plus a route, so a new expert route adds an enum value rather
-// than an opcode.
+// Route selectors on MOE_GATE_UP and MOE_DOWN. Each route reaches the
+// matching validator and dispatcher through the base opcode, so a new expert
+// route does not add an opcode.
 yuuka_status validate_moe_gate_up_route(const yuuka_op * op, bool gfx1151) {
     switch (op->route) {
         case YUUKA_ROUTE_MOE_GROUPED: return validate_moe_gate_up(op, gfx1151);

@@ -62,19 +62,19 @@ static const OpDesc kOpDesc[YUUKA_OP_GEMM_SWIGLU_Q8_TILED + 1] = {
     {validate_kv_write_route, dispatch_kv_write_route, CapturePolicy::Route}, // 14 KV_WRITE
     {validate_rmsnorm_heads_route, dispatch_rmsnorm_heads_route, CapturePolicy::Replay}, // 15 RMSNORM_HEADS
     {validate_gemm, dispatch_gemm, CapturePolicy::Replay}, // 16 GEMM
-    {validate_gemv_batch, dispatch_gemv_batch, CapturePolicy::Replay}, // 17 GEMV_BATCH
-    {validate_rmsnorm_batch, dispatch_rmsnorm_batch, CapturePolicy::Replay}, // 18 RMSNORM_BATCH
-    {validate_rmsnorm_heads_batch, dispatch_rmsnorm_heads_batch, CapturePolicy::Replay}, // 19 RMSNORM_HEADS_BATCH
-    {validate_rope_batch, dispatch_rope_batch, CapturePolicy::Never}, // 20 ROPE_BATCH
-    {validate_kv_write_batch, dispatch_kv_write_batch, CapturePolicy::Never}, // 21 KV_WRITE_BATCH
+    {nullptr, nullptr, CapturePolicy::Replay}, // 17 retired in ABI 51
+    {nullptr, nullptr, CapturePolicy::Replay}, // 18 retired in ABI 51
+    {nullptr, nullptr, CapturePolicy::Replay}, // 19 retired in ABI 51
+    {nullptr, nullptr, CapturePolicy::Replay}, // 20 retired in ABI 51
+    {nullptr, nullptr, CapturePolicy::Replay}, // 21 retired in ABI 51
     {validate_attention_prefill_route, dispatch_attention_prefill_route, CapturePolicy::Never}, // 22 ATTENTION_PREFILL
     {validate_recurrent_chunk, dispatch_recurrent_chunk, CapturePolicy::Replay}, // 23 RECURRENT_CHUNK
-    {validate_embedding_batch, dispatch_embedding_batch, CapturePolicy::Replay}, // 24 EMBEDDING_BATCH
+    {nullptr, nullptr, CapturePolicy::Replay}, // 24 retired in ABI 51
     {validate_cast_f16, dispatch_cast_f16, CapturePolicy::Replay}, // 25 CAST_F16
-    {validate_kv_write_paged, dispatch_kv_write_paged, CapturePolicy::Replay}, // 26 KV_WRITE_PAGED
-    {validate_attention_paged, dispatch_attention_paged, CapturePolicy::Replay}, // 27 ATTENTION_PAGED
-    {validate_kv_write_batch_paged, dispatch_kv_write_paged, CapturePolicy::Replay}, // 28 KV_WRITE_BATCH_PAGED
-    {validate_attention_prefill_paged, dispatch_attention_prefill_paged, CapturePolicy::Never}, // 29 ATTENTION_PREFILL_PAGED
+    {nullptr, nullptr, CapturePolicy::Replay}, // 26 retired in ABI 51
+    {nullptr, nullptr, CapturePolicy::Replay}, // 27 retired in ABI 51
+    {nullptr, nullptr, CapturePolicy::Replay}, // 28 retired in ABI 51
+    {nullptr, nullptr, CapturePolicy::Replay}, // 29 retired in ABI 51
     {validate_moe_route_route, dispatch_moe_route_route, CapturePolicy::Replay}, // 30 MOE_ROUTE
     {validate_moe_gate_up_route, dispatch_moe_gate_up_route, CapturePolicy::Replay}, // 31 MOE_GATE_UP
     {validate_moe_down_route, dispatch_moe_down_route, CapturePolicy::Replay}, // 32 MOE_DOWN
@@ -89,14 +89,14 @@ static const OpDesc kOpDesc[YUUKA_OP_GEMM_SWIGLU_Q8_TILED + 1] = {
     {validate_gemv_residual, dispatch_gemv_residual, CapturePolicy::Replay}, // 41 GEMV_RESIDUAL
     {validate_gemv_pair, dispatch_gemv_pair, CapturePolicy::Replay}, // 42 GEMV_PAIR
     {validate_silu_mul_quant_q8_1, dispatch_silu_mul_quant_q8_1, CapturePolicy::Replay}, // 43 SILU_MUL_QUANT_Q8_1
-    {validate_moe_gate_up_selected, dispatch_moe_gate_up_selected, CapturePolicy::Replay}, // 44 MOE_GATE_UP_SELECTED
-    {validate_moe_down_selected, dispatch_moe_down_selected, CapturePolicy::Replay}, // 45 MOE_DOWN_SELECTED
+    {nullptr, nullptr, CapturePolicy::Replay}, // 44 retired in ABI 51
+    {nullptr, nullptr, CapturePolicy::Replay}, // 45 retired in ABI 51
     {validate_moe_shared_add, dispatch_moe_shared_add, CapturePolicy::Replay}, // 46 MOE_SHARED_ADD
-    {validate_moe_gate_up_q8, dispatch_moe_gate_up_q8, CapturePolicy::Replay}, // 47 MOE_GATE_UP_Q8
-    {validate_moe_down_q8, dispatch_moe_down_q8, CapturePolicy::Replay}, // 48 MOE_DOWN_Q8
-    {validate_moe_gate_up_mmq, dispatch_moe_gate_up_mmq, CapturePolicy::Replay}, // 49 MOE_GATE_UP_MMQ
-    {validate_moe_down_mmq, dispatch_moe_down_mmq, CapturePolicy::Replay}, // 50 MOE_DOWN_MMQ
-    {validate_moe_route_selected, dispatch_moe_route_selected, CapturePolicy::Replay}, // 51 MOE_ROUTE_SELECTED
+    {nullptr, nullptr, CapturePolicy::Replay}, // 47 retired in ABI 51
+    {nullptr, nullptr, CapturePolicy::Replay}, // 48 retired in ABI 51
+    {nullptr, nullptr, CapturePolicy::Replay}, // 49 retired in ABI 51
+    {nullptr, nullptr, CapturePolicy::Replay}, // 50 retired in ABI 51
+    {nullptr, nullptr, CapturePolicy::Replay}, // 51 retired in ABI 51
     {validate_prefill_q8_0_pair, dispatch_prefill_q8_0_pair, CapturePolicy::Replay}, // 52 PREFILL_Q8_0_PAIR
     {validate_hc_replicate, dispatch_hc_replicate, CapturePolicy::Replay}, // 53 HC_REPLICATE
     {validate_hc_replicate, dispatch_hc_norm, CapturePolicy::Replay}, // 54 HC_NORM
@@ -112,12 +112,12 @@ static const OpDesc kOpDesc[YUUKA_OP_GEMM_SWIGLU_Q8_TILED + 1] = {
     {validate_cast_bf16, dispatch_cast_bf16, CapturePolicy::Replay}, // 64 CAST_BF16
     {validate_hc_replicate, dispatch_hc_write_norm, CapturePolicy::Replay}, // 65 HC_WRITE_NORM
     {validate_hc_replicate, dispatch_hc_up_read_mix, CapturePolicy::Replay}, // 66 HC_UP_READ_MIX
-    {validate_lm_head_ws, dispatch_lm_head_ws, CapturePolicy::Replay}, // 67 LM_HEAD_WS
-    {validate_moe_gate_up_grouped_ws, dispatch_moe_gate_up_grouped_ws, CapturePolicy::Replay}, // 68 MOE_GATE_UP_GROUPED_WS
-    {validate_moe_down_grouped_ws, dispatch_moe_down_grouped_ws, CapturePolicy::Replay}, // 69 MOE_DOWN_GROUPED_WS
+    {nullptr, nullptr, CapturePolicy::Replay}, // 67 retired in ABI 51
+    {nullptr, nullptr, CapturePolicy::Replay}, // 68 retired in ABI 51
+    {nullptr, nullptr, CapturePolicy::Replay}, // 69 retired in ABI 51
     {validate_argmax, dispatch_argmax, CapturePolicy::Replay}, // 70 ARGMAX
-    {validate_moe_gate_up_f16, dispatch_moe_gate_up_f16, CapturePolicy::Replay}, // 71 MOE_GATE_UP_F16
-    {validate_moe_down_f16, dispatch_moe_down_f16, CapturePolicy::Replay}, // 72 MOE_DOWN_F16
+    {nullptr, nullptr, CapturePolicy::Replay}, // 71 retired in ABI 51
+    {nullptr, nullptr, CapturePolicy::Replay}, // 72 retired in ABI 51
     {validate_hc_replicate, dispatch_hc_up_read_mix_q8, CapturePolicy::Replay}, // 73 HC_UP_READ_MIX_Q8
     {validate_hc_replicate, dispatch_hc_norm_quant_q8, CapturePolicy::Replay}, // 74 HC_NORM_QUANT_Q8
     {validate_moe_reduce_hc_combine_q8, dispatch_moe_reduce_hc_combine_q8, CapturePolicy::Replay}, // 75 MOE_REDUCE_HC_COMBINE_Q8

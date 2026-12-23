@@ -7,6 +7,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <limits>
+#include <string>
 #include <utility>
 
 namespace {
@@ -21,6 +22,43 @@ bool expect(yuuka_status got, yuuka_status want, const char * name) {
     return false;
 }
 
+bool is_retired_op_code(uint32_t code) {
+    switch (code) {
+        case 17: case 18: case 19: case 20: case 21: case 24: case 26: case 27:
+        case 28: case 29: case 44: case 45: case 47: case 48: case 49: case 50:
+        case 51: case 67: case 68: case 69: case 71: case 72:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// ABI 51 retired the 22 ABI 33/34 variant opcodes and reserved their numeric
+// values so a stale caller is rejected explicitly instead of reaching a
+// shifted slot.
+bool test_retired_opcodes(yuuka_plan * plan, yuuka_buffer * roomy) {
+    bool ok = true;
+    int count = 0;
+    for (uint32_t code = 1; code <= YUUKA_OP_GEMM_SWIGLU_Q8_TILED; ++code) {
+        if (!is_retired_op_code(code)) continue;
+        ++count;
+        yuuka_op op{};
+        op.code = code;
+        for (int i = 0; i < 12; ++i) op.buf[i] = roomy;
+        const yuuka_status status = yuuka_plan_add(plan, &op);
+        const std::string message = yuuka_last_error() != nullptr ? yuuka_last_error() : "";
+        char label[96];
+        std::snprintf(label, sizeof(label), "retired op code %u rejected", code);
+        ok = expect(status, YUUKA_ERR_UNSUPPORTED, label) && ok;
+        if (message.find("unknown op code") == std::string::npos) {
+            std::fprintf(stderr, "%s: error message %s does not name the unknown code\n",
+                         label, message.c_str());
+            ok = false;
+        }
+    }
+    return ok && count == 22;
+}
+
 yuuka_op make_op(uint32_t code, yuuka_buffer * buf, uint32_t route = YUUKA_ROUTE_DEFAULT) {
     yuuka_op op{};
     op.code = code;
@@ -28,6 +66,7 @@ yuuka_op make_op(uint32_t code, yuuka_buffer * buf, uint32_t route = YUUKA_ROUTE
     for (int i = 0; i < 12; ++i) op.buf[i] = buf;
     return op;
 }
+
 
 bool test_qsa_split_span(yuuka_device * device, yuuka_plan * plan) {
     // The split scratch holds one accumulator, maximum, and normalizer per
@@ -780,8 +819,8 @@ bool test_plan_path_guards(yuuka_device * device, yuuka_buffer * roomy) {
                      static_cast<unsigned long long>(count));
         ok = false;
     }
-    // Every enum value must own a descriptor row. An unregistered code is the
-    // only path that reports "unknown op code" from plan_add.
+    // Every active enum value owns a descriptor row; ABI 51 retired numeric
+    // holes report "unknown op code" and no other code may do so.
     for (uint32_t code = YUUKA_OP_GEMV; code <= YUUKA_OP_GEMM_SWIGLU_Q8_TILED; ++code) {
         yuuka_plan * coverage = nullptr;
         if (yuuka_plan_create(device, &coverage) != YUUKA_OK) {
@@ -793,9 +832,14 @@ bool test_plan_path_guards(yuuka_device * device, yuuka_buffer * roomy) {
         op.code = code;
         const yuuka_status status = yuuka_plan_add(coverage, &op);
         const char * message = yuuka_last_error();
-        if (status == YUUKA_ERR_UNSUPPORTED && message != nullptr &&
-            std::strstr(message, "unknown op code") != nullptr) {
+        const bool unknown_code = status == YUUKA_ERR_UNSUPPORTED && message != nullptr &&
+            std::strstr(message, "unknown op code") != nullptr;
+        if (!is_retired_op_code(code) && unknown_code) {
             std::fprintf(stderr, "opcode %u has no descriptor row\n", code);
+            ok = false;
+        }
+        if (is_retired_op_code(code) && !unknown_code) {
+            std::fprintf(stderr, "retired opcode %u did not fail as unknown\n", code);
             ok = false;
         }
         yuuka_plan_destroy(coverage);
@@ -1539,7 +1583,7 @@ int main() {
             op.n[1] = 64;
             op.n[2] = 8;
             ok = expect(yuuka_plan_add(plan, &op), YUUKA_OK,
-                        "MOE_ROUTE_SELECTED two rows") && ok;
+                        "MOE_ROUTE route SELECTED two rows") && ok;
             yuuka_buffer_free(multi);
         } else {
             ok = false;
@@ -1551,7 +1595,7 @@ int main() {
         op.n[1] = 64;
         op.n[2] = 8;
         ok = expect(yuuka_plan_add(plan, &op), YUUKA_ERR_INVALID_ARGUMENT,
-                    "MOE_ROUTE_SELECTED zero rows") && ok;
+                    "MOE_ROUTE route SELECTED zero rows") && ok;
     }
     {
         yuuka_op op = make_op(YUUKA_OP_MOE_ROUTE, roomy, YUUKA_ROUTE_MOE_ROUTE_SELECTED);
@@ -1559,7 +1603,7 @@ int main() {
         op.n[1] = 64;
         op.n[2] = 33;
         ok = expect(yuuka_plan_add(plan, &op), YUUKA_ERR_UNSUPPORTED,
-                    "MOE_ROUTE_SELECTED slots") && ok;
+                    "MOE_ROUTE route SELECTED slots") && ok;
     }
     {
         yuuka_op op = make_op(YUUKA_OP_MOE_ROUTE, roomy, YUUKA_ROUTE_MOE_ROUTE_SELECTED);
@@ -1567,7 +1611,7 @@ int main() {
         op.n[1] = 1025;
         op.n[2] = 8;
         ok = expect(yuuka_plan_add(plan, &op), YUUKA_ERR_UNSUPPORTED,
-                    "MOE_ROUTE_SELECTED experts") && ok;
+                    "MOE_ROUTE route SELECTED experts") && ok;
     }
     {
         yuuka_op op = make_op(YUUKA_OP_MOE_ROUTE, tiny, YUUKA_ROUTE_MOE_ROUTE_SELECTED);
@@ -1575,7 +1619,7 @@ int main() {
         op.n[1] = 2;
         op.n[2] = 1;
         ok = expect(yuuka_plan_add(plan, &op), YUUKA_ERR_INVALID_ARGUMENT,
-                    "MOE_ROUTE_SELECTED short") && ok;
+                    "MOE_ROUTE route SELECTED short") && ok;
     }
     {
         yuuka_op op = make_op(YUUKA_OP_MOE_ROUTE, roomy, YUUKA_ROUTE_MOE_ROUTE_SELECTED);
@@ -1584,7 +1628,7 @@ int main() {
         op.n[1] = 64;
         op.n[2] = 8;
         ok = expect(yuuka_plan_add(plan, &op), YUUKA_ERR_INVALID_ARGUMENT,
-                    "MOE_ROUTE_SELECTED missing") && ok;
+                    "MOE_ROUTE route SELECTED missing") && ok;
     }
     {
         yuuka_op op = make_op(YUUKA_OP_MOE_ROUTE, roomy, YUUKA_ROUTE_MOE_ROUTE_SELECTED);
@@ -1593,7 +1637,7 @@ int main() {
         op.n[1] = 64;
         op.n[2] = 8;
         ok = expect(yuuka_plan_add(plan, &op), YUUKA_ERR_INVALID_ARGUMENT,
-                    "MOE_ROUTE_SELECTED offset") && ok;
+                    "MOE_ROUTE route SELECTED offset") && ok;
     }
     {
         yuuka_buffer * weights = nullptr;
@@ -1989,6 +2033,7 @@ int main() {
     ok = test_attn_projection_validation(device, plan) && ok;
     ok = test_moe_f16_wide_validation(device, plan) && ok;
     ok = test_hc_mix_retile_validation(device, plan) && ok;
+    ok = test_retired_opcodes(plan, roomy) && ok;
     yuuka_plan_destroy(plan);
     yuuka_buffer_free(roomy);
     yuuka_buffer_free(tiny);

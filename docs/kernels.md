@@ -86,13 +86,12 @@ explicit portable fallback. The measured wide F16 dense cells and the int8 MMQ
 direct-shape cells are route tables keyed by device, dtype, shape, and row
 bucket; unmeasured cells report the portable fallback.
 
-One plan opcode is intentionally native-only and has no Go binding:
+One active plan opcode is intentionally native-only and has no Go binding:
 `YUUKA_OP_DEQUANT_F16`, the device decoder used by operator tests and benchmark
-fixtures. The dense `YUUKA_OP_KV_WRITE` opcode is bound because the Go planner
-writes its paged routes through it, while the deprecated
-`YUUKA_OP_KV_WRITE_BATCH` value stays for the ABI 34 compatibility window and is
-exercised by the native tests. `tests/opbindings` fails when any other opcode
-loses its Go binding or when the entry is stale.
+fixtures. Every other opcode declared by the ABI 51 header has a Go binding
+because the Go planner emits base opcodes with route selectors; ABI 51 removed
+the 22 deprecated variant opcodes from the enum. `tests/opbindings` fails when
+an active opcode loses its Go binding or when a `nativeOnly` entry is stale.
 
 `Q4_1`, `Q5_1`, `Q2_K`, `Q3_K`, `Q8_K`, and `IQ1_S` have no device kernel.
 
@@ -229,14 +228,11 @@ ABI 34):
 - `MOE_ROUTE`: the `SELECTED` route skips the assignment bins and serves the
   one-row decode and the small multi-row verify router with one warp per row.
 
-The variant opcodes those routes replace (`GEMV_BATCH`, `RMSNORM_BATCH`,
-`RMSNORM_HEADS_BATCH`, `ROPE_BATCH`, `KV_WRITE_BATCH`, `EMBEDDING_BATCH`,
-`KV_WRITE_PAGED`, `KV_WRITE_BATCH_PAGED`, `ATTENTION_PAGED`,
-`ATTENTION_PREFILL_PAGED`, `MOE_ROUTE_SELECTED`, and the ABI 33 MoE expert and
-LM head variants) stay declared for their compatibility windows and dispatch
-through the same validators and launchers. The Go planner emits only the base
-opcode plus the route, and `tests/hip/route_test.cpp` pins the bit-identical
-equivalence of each pair.
+ABI 51 removed all 22 former variant opcodes (`GEMV_BATCH` through the ABI 33
+MoE expert, LM head, and grouped-expert variants) and permanently reserved their
+numeric values. The Go planner and native tests emit only the base opcode plus
+the route; `tests/hip/plan_validation_test.cpp` pins that every retired numeric
+code is rejected at plan-add with `YUUKA_ERR_UNSUPPORTED`.
 
 ## 5. Selection rules
 
@@ -353,8 +349,7 @@ above the 16-row streaming matvec family:
   row floor, or the `DisablePrefillTailFast` final-tail opt-out) keeps the
   arithmetic of the 16-row submission. Dense projections take the
   weight-staged multi-row streaming form (`LM_HEAD` with
-  `YUUKA_ROUTE_LM_HEAD_WIDE`; the deprecated `YUUKA_OP_LM_HEAD_WS` opcode is
-  the same route; bitwise equal
+  `YUUKA_ROUTE_LM_HEAD_WIDE`, bitwise equal
   to `ceil(rows/16)` submissions of the 16-row form) where the measured sweep
   puts it ahead, and the row-blocked streaming or batched GEMV route otherwise.
   The shared expert stays on separate gate/up and down projections, the router
@@ -1356,8 +1351,9 @@ the draft block's key/value/indexer writes run once per prompt row block
 instead of one full draft step per token.
 
 ABI 34 routed the remaining batch, paged, and
-selected variant opcodes (see the route selector list above) and keeps ABI 33's
-MoE expert and LM head variants as deprecated opcodes. It also rejects a nonzero
+selected variant opcodes (see the route selector list above) and kept ABI 33's
+MoE expert and LM head variants as deprecated opcodes during their compatibility
+window; ABI 51 removed all 22 deprecated opcodes. It also rejects a nonzero
 reserved word at plan-add. ABI 32 removed the benchmark-only
 `yuuka_gemm_mmq_packed` entry point; the opcode set was unchanged. The changes
 between ABI 25 and ABI 31 — the chunk-policy raise, the router partial-block

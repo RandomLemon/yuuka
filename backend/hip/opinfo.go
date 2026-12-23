@@ -10,93 +10,70 @@ import "C"
 // Op codes from the yuuka_op_code enum. They are re-declared so non-cgo Go code
 // and tests can name an operation instead of using a number.
 const (
-	OpGemv                  uint32 = uint32(C.YUUKA_OP_GEMV)
-	OpRMSNorm               uint32 = uint32(C.YUUKA_OP_RMSNORM)
-	OpL2Norm                uint32 = uint32(C.YUUKA_OP_L2NORM)
-	OpGatedRMSNorm          uint32 = uint32(C.YUUKA_OP_GATED_RMSNORM)
-	OpRoPE                  uint32 = uint32(C.YUUKA_OP_ROPE)
-	OpAttention             uint32 = uint32(C.YUUKA_OP_ATTENTION)
-	OpConv1D                uint32 = uint32(C.YUUKA_OP_CONV1D)
-	OpGDN                   uint32 = uint32(C.YUUKA_OP_GDN)
-	OpSiluMul               uint32 = uint32(C.YUUKA_OP_SILU_MUL)
-	OpAdd                   uint32 = uint32(C.YUUKA_OP_ADD)
-	OpCopy                  uint32 = uint32(C.YUUKA_OP_COPY)
-	OpScale                 uint32 = uint32(C.YUUKA_OP_SCALE)
-	OpEmbedding             uint32 = uint32(C.YUUKA_OP_EMBEDDING)
-	OpKVWrite               uint32 = uint32(C.YUUKA_OP_KV_WRITE)
-	OpRMSNormHeads          uint32 = uint32(C.YUUKA_OP_RMSNORM_HEADS)
-	OpGemm                  uint32 = uint32(C.YUUKA_OP_GEMM)
-	OpGemvBatch             uint32 = uint32(C.YUUKA_OP_GEMV_BATCH)          // deprecated in ABI 34: OpGemv + RouteGemvBatch
-	OpRMSNormBatch          uint32 = uint32(C.YUUKA_OP_RMSNORM_BATCH)       // deprecated in ABI 34: OpRMSNorm + RouteRMSNormBatch
-	OpRMSNormHeadsBatch     uint32 = uint32(C.YUUKA_OP_RMSNORM_HEADS_BATCH) // deprecated in ABI 34: OpRMSNormHeads + RouteRMSNormHeadsBatch
-	OpRoPEBatch             uint32 = uint32(C.YUUKA_OP_ROPE_BATCH)          // deprecated in ABI 34: OpRoPE + RouteRoPEBatch
-	OpKVWriteBatch          uint32 = uint32(C.YUUKA_OP_KV_WRITE_BATCH)      // deprecated in ABI 34: OpKVWrite + RouteKVWriteBatch
-	OpAttentionPrefill      uint32 = uint32(C.YUUKA_OP_ATTENTION_PREFILL)
-	OpRecurrentChunk        uint32 = uint32(C.YUUKA_OP_RECURRENT_CHUNK)
-	OpEmbeddingBatch        uint32 = uint32(C.YUUKA_OP_EMBEDDING_BATCH) // deprecated in ABI 34: OpEmbedding + RouteEmbeddingBatch
-	OpCastF16               uint32 = uint32(C.YUUKA_OP_CAST_F16)
-	OpKVWritePaged          uint32 = uint32(C.YUUKA_OP_KV_WRITE_PAGED)          // deprecated in ABI 34: OpKVWrite + RouteKVWritePaged
-	OpAttentionPaged        uint32 = uint32(C.YUUKA_OP_ATTENTION_PAGED)         // deprecated in ABI 34: OpAttention + RouteAttentionPaged
-	OpKVWriteBatchPaged     uint32 = uint32(C.YUUKA_OP_KV_WRITE_BATCH_PAGED)    // deprecated in ABI 34: OpKVWrite + RouteKVWritePagedBatch
-	OpAttentionPrefillPaged uint32 = uint32(C.YUUKA_OP_ATTENTION_PREFILL_PAGED) // deprecated in ABI 34: OpAttentionPrefill + RouteAttentionPrefillPaged
-	OpMoERoute              uint32 = uint32(C.YUUKA_OP_MOE_ROUTE)
-	OpMoEGateUp             uint32 = uint32(C.YUUKA_OP_MOE_GATE_UP)
-	OpMoEDown               uint32 = uint32(C.YUUKA_OP_MOE_DOWN)
-	OpMoEReduceAdd          uint32 = uint32(C.YUUKA_OP_MOE_REDUCE_ADD)
-	OpGemmSwiglu            uint32 = uint32(C.YUUKA_OP_GEMM_SWIGLU)
-	OpDequantF16            uint32 = uint32(C.YUUKA_OP_DEQUANT_F16)
-	OpQuantQ8_1             uint32 = uint32(C.YUUKA_OP_QUANT_Q8_1)
-	OpLMHead                uint32 = uint32(C.YUUKA_OP_LM_HEAD)
-	OpGemvQ8_1              uint32 = uint32(C.YUUKA_OP_GEMV_Q8_1)
-	OpRecurrentToken        uint32 = uint32(C.YUUKA_OP_RECURRENT_TOKEN)
-	OpConvL2Norm            uint32 = uint32(C.YUUKA_OP_CONV_L2NORM)
-	OpGemvResidual          uint32 = uint32(C.YUUKA_OP_GEMV_RESIDUAL)
-	OpGemvPair              uint32 = uint32(C.YUUKA_OP_GEMV_PAIR)
-	OpSiluMulQuantQ8_1      uint32 = uint32(C.YUUKA_OP_SILU_MUL_QUANT_Q8_1)
-	OpMoEGateUpSelected     uint32 = uint32(C.YUUKA_OP_MOE_GATE_UP_SELECTED)
-	OpMoEDownSelected       uint32 = uint32(C.YUUKA_OP_MOE_DOWN_SELECTED)
-	OpMoESharedAdd          uint32 = uint32(C.YUUKA_OP_MOE_SHARED_ADD)
-	OpMoEGateUpQ8           uint32 = uint32(C.YUUKA_OP_MOE_GATE_UP_Q8)
-	OpMoEDownQ8             uint32 = uint32(C.YUUKA_OP_MOE_DOWN_Q8)
-	OpMoEGateUpMMQ          uint32 = uint32(C.YUUKA_OP_MOE_GATE_UP_MMQ)
-	OpMoEDownMMQ            uint32 = uint32(C.YUUKA_OP_MOE_DOWN_MMQ)
-	OpMoERouteSelected      uint32 = uint32(C.YUUKA_OP_MOE_ROUTE_SELECTED) // deprecated in ABI 34: OpMoERoute + RouteMoERouteSelected
-	OpPrefillQ8Pair         uint32 = uint32(C.YUUKA_OP_PREFILL_Q8_0_PAIR)
-	OpHCReplicate           uint32 = uint32(C.YUUKA_OP_HC_REPLICATE)
-	OpHCNorm                uint32 = uint32(C.YUUKA_OP_HC_NORM)
-	OpHCScaleSiLU           uint32 = uint32(C.YUUKA_OP_HC_SCALE_SILU)
-	OpHCReadMix             uint32 = uint32(C.YUUKA_OP_HC_READ_MIX)
-	OpHCWriteCombine        uint32 = uint32(C.YUUKA_OP_HC_WRITE_COMBINE)
-	OpHCWriteNorm           uint32 = uint32(C.YUUKA_OP_HC_WRITE_NORM)
-	OpHCUpReadMix           uint32 = uint32(C.YUUKA_OP_HC_UP_READ_MIX)
-	OpPLEDequant            uint32 = uint32(C.YUUKA_OP_PLE_DEQUANT)
-	OpPLEGateMul            uint32 = uint32(C.YUUKA_OP_PLE_GATE_MUL)
-	OpPLEConvAdd            uint32 = uint32(C.YUUKA_OP_PLE_CONV_ADD)
-	OpQSAIndexerWrite       uint32 = uint32(C.YUUKA_OP_QSA_INDEXER_WRITE)
-	OpQSASelect             uint32 = uint32(C.YUUKA_OP_QSA_SELECT)
-	OpQSAAttention          uint32 = uint32(C.YUUKA_OP_QSA_ATTENTION)
-	OpCastBF16              uint32 = uint32(C.YUUKA_OP_CAST_BF16)
-	OpLMHeadWS              uint32 = uint32(C.YUUKA_OP_LM_HEAD_WS)
-	OpMoEGateUpGroupedWS    uint32 = uint32(C.YUUKA_OP_MOE_GATE_UP_GROUPED_WS)
-	OpMoEDownGroupedWS      uint32 = uint32(C.YUUKA_OP_MOE_DOWN_GROUPED_WS)
-	OpArgmax                uint32 = uint32(C.YUUKA_OP_ARGMAX)
-	OpMoEGateUpF16          uint32 = uint32(C.YUUKA_OP_MOE_GATE_UP_F16)
-	OpMoEDownF16            uint32 = uint32(C.YUUKA_OP_MOE_DOWN_F16)
-	OpHCUpReadMixQ8         uint32 = uint32(C.YUUKA_OP_HC_UP_READ_MIX_Q8)
-	OpHCNormQuantQ8         uint32 = uint32(C.YUUKA_OP_HC_NORM_QUANT_Q8)
-	OpMoEReduceHCCombineQ8  uint32 = uint32(C.YUUKA_OP_MOE_REDUCE_HC_COMBINE_Q8)
-	OpHCConcat              uint32 = uint32(C.YUUKA_OP_HC_CONCAT)
-	OpDynamicAdvance        uint32 = uint32(C.YUUKA_OP_DYNAMIC_ADVANCE)
-	OpHCWriteNormQuantQ8    uint32 = uint32(C.YUUKA_OP_HC_WRITE_NORM_QUANT_Q8)
-	OpGemmSwigluQ8Tiled     uint32 = uint32(C.YUUKA_OP_GEMM_SWIGLU_Q8_TILED)
+	OpGemv                 uint32 = uint32(C.YUUKA_OP_GEMV)
+	OpRMSNorm              uint32 = uint32(C.YUUKA_OP_RMSNORM)
+	OpL2Norm               uint32 = uint32(C.YUUKA_OP_L2NORM)
+	OpGatedRMSNorm         uint32 = uint32(C.YUUKA_OP_GATED_RMSNORM)
+	OpRoPE                 uint32 = uint32(C.YUUKA_OP_ROPE)
+	OpAttention            uint32 = uint32(C.YUUKA_OP_ATTENTION)
+	OpConv1D               uint32 = uint32(C.YUUKA_OP_CONV1D)
+	OpGDN                  uint32 = uint32(C.YUUKA_OP_GDN)
+	OpSiluMul              uint32 = uint32(C.YUUKA_OP_SILU_MUL)
+	OpAdd                  uint32 = uint32(C.YUUKA_OP_ADD)
+	OpCopy                 uint32 = uint32(C.YUUKA_OP_COPY)
+	OpScale                uint32 = uint32(C.YUUKA_OP_SCALE)
+	OpEmbedding            uint32 = uint32(C.YUUKA_OP_EMBEDDING)
+	OpKVWrite              uint32 = uint32(C.YUUKA_OP_KV_WRITE)
+	OpRMSNormHeads         uint32 = uint32(C.YUUKA_OP_RMSNORM_HEADS)
+	OpGemm                 uint32 = uint32(C.YUUKA_OP_GEMM)
+	OpAttentionPrefill     uint32 = uint32(C.YUUKA_OP_ATTENTION_PREFILL)
+	OpRecurrentChunk       uint32 = uint32(C.YUUKA_OP_RECURRENT_CHUNK)
+	OpCastF16              uint32 = uint32(C.YUUKA_OP_CAST_F16)
+	OpMoERoute             uint32 = uint32(C.YUUKA_OP_MOE_ROUTE)
+	OpMoEGateUp            uint32 = uint32(C.YUUKA_OP_MOE_GATE_UP)
+	OpMoEDown              uint32 = uint32(C.YUUKA_OP_MOE_DOWN)
+	OpMoEReduceAdd         uint32 = uint32(C.YUUKA_OP_MOE_REDUCE_ADD)
+	OpGemmSwiglu           uint32 = uint32(C.YUUKA_OP_GEMM_SWIGLU)
+	OpDequantF16           uint32 = uint32(C.YUUKA_OP_DEQUANT_F16)
+	OpQuantQ8_1            uint32 = uint32(C.YUUKA_OP_QUANT_Q8_1)
+	OpLMHead               uint32 = uint32(C.YUUKA_OP_LM_HEAD)
+	OpGemvQ8_1             uint32 = uint32(C.YUUKA_OP_GEMV_Q8_1)
+	OpRecurrentToken       uint32 = uint32(C.YUUKA_OP_RECURRENT_TOKEN)
+	OpConvL2Norm           uint32 = uint32(C.YUUKA_OP_CONV_L2NORM)
+	OpGemvResidual         uint32 = uint32(C.YUUKA_OP_GEMV_RESIDUAL)
+	OpGemvPair             uint32 = uint32(C.YUUKA_OP_GEMV_PAIR)
+	OpSiluMulQuantQ8_1     uint32 = uint32(C.YUUKA_OP_SILU_MUL_QUANT_Q8_1)
+	OpMoESharedAdd         uint32 = uint32(C.YUUKA_OP_MOE_SHARED_ADD)
+	OpPrefillQ8Pair        uint32 = uint32(C.YUUKA_OP_PREFILL_Q8_0_PAIR)
+	OpHCReplicate          uint32 = uint32(C.YUUKA_OP_HC_REPLICATE)
+	OpHCNorm               uint32 = uint32(C.YUUKA_OP_HC_NORM)
+	OpHCScaleSiLU          uint32 = uint32(C.YUUKA_OP_HC_SCALE_SILU)
+	OpHCReadMix            uint32 = uint32(C.YUUKA_OP_HC_READ_MIX)
+	OpHCWriteCombine       uint32 = uint32(C.YUUKA_OP_HC_WRITE_COMBINE)
+	OpHCWriteNorm          uint32 = uint32(C.YUUKA_OP_HC_WRITE_NORM)
+	OpHCUpReadMix          uint32 = uint32(C.YUUKA_OP_HC_UP_READ_MIX)
+	OpPLEDequant           uint32 = uint32(C.YUUKA_OP_PLE_DEQUANT)
+	OpPLEGateMul           uint32 = uint32(C.YUUKA_OP_PLE_GATE_MUL)
+	OpPLEConvAdd           uint32 = uint32(C.YUUKA_OP_PLE_CONV_ADD)
+	OpQSAIndexerWrite      uint32 = uint32(C.YUUKA_OP_QSA_INDEXER_WRITE)
+	OpQSASelect            uint32 = uint32(C.YUUKA_OP_QSA_SELECT)
+	OpQSAAttention         uint32 = uint32(C.YUUKA_OP_QSA_ATTENTION)
+	OpCastBF16             uint32 = uint32(C.YUUKA_OP_CAST_BF16)
+	OpArgmax               uint32 = uint32(C.YUUKA_OP_ARGMAX)
+	OpHCUpReadMixQ8        uint32 = uint32(C.YUUKA_OP_HC_UP_READ_MIX_Q8)
+	OpHCNormQuantQ8        uint32 = uint32(C.YUUKA_OP_HC_NORM_QUANT_Q8)
+	OpMoEReduceHCCombineQ8 uint32 = uint32(C.YUUKA_OP_MOE_REDUCE_HC_COMBINE_Q8)
+	OpHCConcat             uint32 = uint32(C.YUUKA_OP_HC_CONCAT)
+	OpDynamicAdvance       uint32 = uint32(C.YUUKA_OP_DYNAMIC_ADVANCE)
+	OpHCWriteNormQuantQ8   uint32 = uint32(C.YUUKA_OP_HC_WRITE_NORM_QUANT_Q8)
+	OpGemmSwigluQ8Tiled    uint32 = uint32(C.YUUKA_OP_GEMM_SWIGLU_Q8_TILED)
 )
 
 // opFlagTail mirrors YUUKA_OP_FLAG_TAIL.
 const opFlagTail = 0x1
 
-// MaxOpCode is the highest op code the bound ABI declares. The shadow covers
-// every code in 1..MaxOpCode, and opinfo_test.go fails when one of them has no
-// name or role.
+// MaxOpCode is the highest op code the bound ABI declares. Codes retired in
+// ABI 51 are numeric holes and map to "unknown" with zero opRoles.
 const MaxOpCode = OpGemmSwigluQ8Tiled
 
 // Route selectors from yuuka_route. A route is meaningful only on the opcode
@@ -333,34 +310,14 @@ func baseOpName(code uint32) string {
 		return "rmsnorm_heads"
 	case OpGemm:
 		return "gemm"
-	case OpGemvBatch:
-		return "gemv_batch"
-	case OpRMSNormBatch:
-		return "rmsnorm_batch"
-	case OpRMSNormHeadsBatch:
-		return "rmsnorm_heads_batch"
-	case OpRoPEBatch:
-		return "rope_batch"
-	case OpKVWriteBatch:
-		return "kv_write_batch"
 	case OpAttentionPrefill:
 		return "attention_prefill"
 	case OpRecurrentChunk:
 		return "recurrent_chunk"
-	case OpEmbeddingBatch:
-		return "embedding_batch"
 	case OpCastF16:
 		return "cast_f16"
 	case OpCastBF16:
 		return "cast_bf16"
-	case OpKVWritePaged:
-		return "kv_write_paged"
-	case OpAttentionPaged:
-		return "attention_paged"
-	case OpKVWriteBatchPaged:
-		return "kv_write_batch_paged"
-	case OpAttentionPrefillPaged:
-		return "attention_prefill_paged"
 	case OpMoERoute:
 		return "moe_route"
 	case OpMoEGateUp:
@@ -377,12 +334,6 @@ func baseOpName(code uint32) string {
 		return "quant_q8_1"
 	case OpLMHead:
 		return "lm_head"
-	case OpLMHeadWS:
-		return "lm_head_ws"
-	case OpMoEGateUpGroupedWS:
-		return "moe_gate_up_grouped_ws"
-	case OpMoEDownGroupedWS:
-		return "moe_down_grouped_ws"
 	case OpArgmax:
 		return "argmax"
 	case OpGemvQ8_1:
@@ -397,26 +348,8 @@ func baseOpName(code uint32) string {
 		return "gemv_pair"
 	case OpSiluMulQuantQ8_1:
 		return "silu_mul_quant_q8_1"
-	case OpMoEGateUpSelected:
-		return "moe_gate_up_selected"
-	case OpMoEDownSelected:
-		return "moe_down_selected"
 	case OpMoESharedAdd:
 		return "moe_shared_add"
-	case OpMoEGateUpQ8:
-		return "moe_gate_up_q8"
-	case OpMoEDownQ8:
-		return "moe_down_q8"
-	case OpMoEGateUpMMQ:
-		return "moe_gate_up_mmq"
-	case OpMoEDownMMQ:
-		return "moe_down_mmq"
-	case OpMoEGateUpF16:
-		return "moe_gate_up_f16"
-	case OpMoEDownF16:
-		return "moe_down_f16"
-	case OpMoERouteSelected:
-		return "moe_route_selected"
 	case OpPLEDequant:
 		return "ple_dequant"
 	case OpPLEGateMul:
@@ -466,11 +399,10 @@ func baseOpName(code uint32) string {
 
 // opRoles returns the buffer roles of an op code under a route. The order
 // follows the buffer indices each launcher reads in backend/hip/bridge/*.cpp.
-// The deprecated variant codes keep their own entries, so a native caller that
-// still submits one gets the same roles as its base+route replacement.
+// Base opcodes resolve route-specific roles when their buffers differ by route.
 func opRoles(code, route uint32) [3]OpRole {
 	switch code {
-	case OpGemv, OpGemvBatch, OpLMHead, OpLMHeadWS, OpGemvResidual:
+	case OpGemv, OpLMHead, OpGemvResidual:
 		return [3]OpRole{RoleWeight, RoleActivation, RoleOutput}
 	case OpGemvPair, OpPrefillQ8Pair:
 		// Two weight matrices and their shared input; the outputs are buf[3]
@@ -479,13 +411,13 @@ func opRoles(code, route uint32) [3]OpRole {
 	case OpGemvQ8_1:
 		// Weights, Q8_1 digits, and their block scales; the output is buf[3].
 		return [3]OpRole{RoleWeight, RoleActivation, RoleScratch}
-	case OpRMSNorm, OpRMSNormHeads, OpRMSNormBatch, OpRMSNormHeadsBatch:
+	case OpRMSNorm, OpRMSNormHeads:
 		return [3]OpRole{RoleActivation, RoleWeight, RoleOutput}
 	case OpL2Norm:
 		return [3]OpRole{RoleActivation, RoleUnused, RoleOutput}
 	case OpGatedRMSNorm:
 		return [3]OpRole{RoleActivation, RoleWeight, RoleActivation}
-	case OpRoPE, OpRoPEBatch, OpScale:
+	case OpRoPE, OpScale:
 		return [3]OpRole{RoleAccumulator, RoleUnused, RoleUnused}
 	case OpAttention:
 		if route == RouteAttentionPaged {
@@ -518,7 +450,7 @@ func opRoles(code, route uint32) [3]OpRole {
 			return [3]OpRole{RoleWeight, RoleOutput, RoleTable}
 		}
 		return [3]OpRole{RoleWeight, RoleOutput, RoleUnused}
-	case OpKVWrite, OpKVWriteBatch:
+	case OpKVWrite:
 		// k, v, k cache, v cache.
 		return [3]OpRole{RoleActivation, RoleActivation, RolePool}
 	case OpGemm:
@@ -530,16 +462,8 @@ func opRoles(code, route uint32) [3]OpRole {
 		// The exact slot list is in AddRecurrentChunkAt: state in, state out,
 		// then the per-token inputs.
 		return [3]OpRole{RoleState, RoleState, RoleActivation}
-	case OpEmbeddingBatch:
-		return [3]OpRole{RoleWeight, RoleOutput, RoleTable}
 	case OpCastF16, OpCastBF16, OpDequantF16:
 		return [3]OpRole{RoleActivation, RoleOutput, RoleUnused}
-	case OpKVWritePaged, OpKVWriteBatchPaged:
-		// k, v, k pool, v pool, table.
-		return [3]OpRole{RoleActivation, RoleActivation, RolePool}
-	case OpAttentionPaged, OpAttentionPrefillPaged:
-		// q, k pool, v pool, out, scores, table.
-		return [3]OpRole{RoleActivation, RolePool, RolePool}
 	case OpMoERoute:
 		if route == RouteMoERouteSelected {
 			// logits, then the selected ids and normalized weights.
@@ -547,7 +471,7 @@ func opRoles(code, route uint32) [3]OpRole {
 		}
 		// activation first, then the expert weights.
 		return [3]OpRole{RoleActivation, RoleWeight, RoleWeight}
-	case OpMoEGateUp, OpMoEGateUpGroupedWS:
+	case OpMoEGateUp:
 		if route == RouteMoESelected {
 			// norm, ids, gate weights, up weights.
 			return [3]OpRole{RoleActivation, RoleControl, RoleWeight}
@@ -594,10 +518,7 @@ func opRoles(code, route uint32) [3]OpRole {
 		// residual in place, expert rows, routing weights; the shared expert,
 		// the sublayer gate, and the next mixer's norm/quant outputs follow.
 		return [3]OpRole{RoleAccumulator, RoleActivation, RoleControl}
-	case OpMoERouteSelected:
-		// logits, then the selected ids and normalized weights.
-		return [3]OpRole{RoleActivation, RoleControl, RoleOutput}
-	case OpMoEDown, OpMoEDownGroupedWS:
+	case OpMoEDown:
 		if route == RouteMoESelected {
 			// act, ids, down weights, out.
 			return [3]OpRole{RoleActivation, RoleControl, RoleWeight}
@@ -606,32 +527,9 @@ func opRoles(code, route uint32) [3]OpRole {
 		return [3]OpRole{RoleActivation, RoleWeight, RoleControl}
 	case OpMoEReduceAdd:
 		return [3]OpRole{RoleAccumulator, RoleOutput, RoleWeight}
-	case OpMoEGateUpSelected:
-		// norm, ids, gate weights; the id list is routing control data.
-		return [3]OpRole{RoleActivation, RoleControl, RoleWeight}
-	case OpMoEDownSelected:
-		// act, ids, down weights.
-		return [3]OpRole{RoleActivation, RoleControl, RoleWeight}
 	case OpMoESharedAdd:
 		// x, shared-expert output, gate vector.
 		return [3]OpRole{RoleAccumulator, RoleActivation, RoleWeight}
-	case OpMoEGateUpQ8:
-		// int8 norm tile, its block scales, gate weights; up weights follow.
-		return [3]OpRole{RoleActivation, RoleScratch, RoleWeight}
-	case OpMoEDownQ8:
-		// int8 SwiGLU tile, its block scales, down weights.
-		return [3]OpRole{RoleActivation, RoleScratch, RoleWeight}
-	case OpMoEGateUpMMQ:
-		// The int8 WMMA route reads the same slots as the dp4a route.
-		return [3]OpRole{RoleActivation, RoleScratch, RoleWeight}
-	case OpMoEDownMMQ:
-		return [3]OpRole{RoleActivation, RoleScratch, RoleWeight}
-	case OpMoEGateUpF16:
-		// F16 norm tile, gate weights, up weights; counts and assignments follow.
-		return [3]OpRole{RoleActivation, RoleWeight, RoleWeight}
-	case OpMoEDownF16:
-		// F16 SwiGLU tile, down weights, counts.
-		return [3]OpRole{RoleActivation, RoleWeight, RoleControl}
 	case OpGemmSwiglu, OpGemmSwigluQ8Tiled:
 		// gate weights, up weights, x (or Q8_1 digits), out.
 		return [3]OpRole{RoleWeight, RoleWeight, RoleActivation}

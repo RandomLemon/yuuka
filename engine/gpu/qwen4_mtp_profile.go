@@ -65,11 +65,7 @@ func qwen4VerifyProfileDType(code uint32, u uint32) (string, bool) {
 	switch code {
 	case hip.OpGemv, hip.OpGemm, hip.OpLMHead, hip.OpGemvQ8_1,
 		hip.OpGemmSwiglu, hip.OpGemvResidual, hip.OpGemvPair,
-		hip.OpPrefillQ8Pair, hip.OpMoEGateUp, hip.OpMoEDown,
-		hip.OpMoEGateUpSelected, hip.OpMoEDownSelected,
-		hip.OpMoEGateUpQ8, hip.OpMoEDownQ8,
-		hip.OpMoEGateUpMMQ, hip.OpMoEDownMMQ,
-		hip.OpMoEGateUpF16, hip.OpMoEDownF16:
+		hip.OpPrefillQ8Pair, hip.OpMoEGateUp, hip.OpMoEDown:
 		return tensor.DType(u).String(), true
 	default:
 		return "", false

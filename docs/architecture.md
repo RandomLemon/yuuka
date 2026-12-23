@@ -451,7 +451,7 @@ Event -> Go completion -> sampling/streaming
   (`MOE_GATE_UP_*`, `MOE_DOWN_*`, `LM_HEAD_WS`) are deprecated but still
   dispatch through the same validators for the compatibility window; the Go
   planner emits the base opcode plus the route, so a new route no longer adds
-  an opcode. A later bump removes the deprecated values.
+  an opcode. ABI 51 later removed the deprecated values.
 - ABI 34 routes the remaining variant families: `GEMV`, `RMSNORM`,
   `RMSNORM_HEADS`, `ROPE`, and `EMBEDDING` take their `*_BATCH` route,
   `KV_WRITE` takes `YUUKA_ROUTE_KV_WRITE_{BATCH,PAGED,PAGED_BATCH}`,
@@ -461,7 +461,7 @@ Event -> Go completion -> sampling/streaming
   `ROPE_BATCH`, `KV_WRITE_BATCH`, `EMBEDDING_BATCH`, `KV_WRITE_PAGED`,
   `KV_WRITE_BATCH_PAGED`, `ATTENTION_PAGED`, `ATTENTION_PREFILL_PAGED`,
   `MOE_ROUTE_SELECTED`) stay declared and dispatch unchanged for the ABI 34
-  compatibility window. Plan-add also rejects a nonzero reserved word, which
+  compatibility window (removed in ABI 51). Plan-add also rejects a nonzero reserved word, which
   ABI 33 documented as required. The graph-capture policy is per route for the
   three opcodes whose dense and paged forms differ.
 
@@ -498,6 +498,22 @@ Event -> Go completion -> sampling/streaming
   input and output may share a buffer range; every other writable overlap is
   rejected. `Options.DisablePrefillHCCombineNorm` selects the split pair for
   A/B measurement.
+- ABI 51 removes all 22 variant opcodes deprecated in ABI 33 and ABI 34
+  (`GEMV_BATCH`, `RMSNORM_BATCH`, `RMSNORM_HEADS_BATCH`, `ROPE_BATCH`,
+  `KV_WRITE_BATCH`, `EMBEDDING_BATCH`, `KV_WRITE_PAGED`, `ATTENTION_PAGED`,
+  `KV_WRITE_BATCH_PAGED`, `ATTENTION_PREFILL_PAGED`, `MOE_ROUTE_SELECTED`,
+  `MOE_GATE_UP_SELECTED`, `MOE_DOWN_SELECTED`, `MOE_GATE_UP_Q8`,
+  `MOE_DOWN_Q8`, `MOE_GATE_UP_MMQ`, `MOE_DOWN_MMQ`, `LM_HEAD_WS`,
+  `MOE_GATE_UP_GROUPED_WS`, `MOE_DOWN_GROUPED_WS`, `MOE_GATE_UP_F16`, and
+  `MOE_DOWN_F16`). Their numeric values `17..21`, `24`, `26..29`, `44..45`,
+  `47..51`, `67..69`, and `71..72` are permanently retired and must never be
+  reused; surviving opcode numbers are not renumbered. Callers must submit the
+  base opcode plus its route selector. `kOpDesc` keeps null placeholder rows at
+  the retired indices and `yuuka_plan_add` rejects each retired code with
+  `YUUKA_ERR_UNSUPPORTED` and an `unknown op code` message. Go's `opinfo` maps
+  the holes to `unknown` and zero buffer roles. The direct C entry points
+  `yuuka_gemv_batch` and `yuuka_lm_head_ws` remain available and construct the
+  base opcode plus route internally.
 - ABI 50 adds `YUUKA_ROUTE_PREFILL_PAIR_WIDE` (route 1) on the existing
   `PREFILL_Q8_0_PAIR` opcode. Route 1 computes 32 channels of both beta and
   alpha matrices per wave (64 outputs), shares one activation operand across

@@ -12,7 +12,7 @@
 extern "C" {
 #endif
 
-#define YUUKA_HIP_ABI_VERSION 50
+#define YUUKA_HIP_ABI_VERSION 51
 
 #if defined(_WIN32)
 #define YUUKA_API __declspec(dllexport)
@@ -117,39 +117,29 @@ typedef enum yuuka_op_code {
     YUUKA_OP_KV_WRITE = 14,
     YUUKA_OP_RMSNORM_HEADS = 15,
     YUUKA_OP_GEMM = 16,
-    /* Deprecated in ABI 34: use GEMV route YUUKA_ROUTE_GEMV_BATCH. Kept for the ABI 34
-     * compatibility window; a later bump removes it. */
-    YUUKA_OP_GEMV_BATCH = 17,
-    /* Deprecated in ABI 34: use RMSNORM route YUUKA_ROUTE_RMSNORM_BATCH. Kept for the ABI 34
-     * compatibility window; a later bump removes it. */
-    YUUKA_OP_RMSNORM_BATCH = 18,
-    /* Deprecated in ABI 34: use RMSNORM_HEADS route YUUKA_ROUTE_RMSNORM_HEADS_BATCH. Kept for the
-     * ABI 34 compatibility window; a later bump removes it. */
-    YUUKA_OP_RMSNORM_HEADS_BATCH = 19,
-    /* Deprecated in ABI 34: use ROPE route YUUKA_ROUTE_ROPE_BATCH. Kept for the ABI 34
-     * compatibility window; a later bump removes it. */
-    YUUKA_OP_ROPE_BATCH = 20,
-    /* Deprecated in ABI 34: use KV_WRITE route YUUKA_ROUTE_KV_WRITE_BATCH. Kept for the ABI 34
-     * compatibility window; a later bump removes it. */
-    YUUKA_OP_KV_WRITE_BATCH = 21,
+    /* Code 17 retired in ABI 51 (was GEMV_BATCH); use YUUKA_OP_GEMV
+     * with route YUUKA_ROUTE_GEMV_BATCH. Never reuse value 17. */
+    /* Code 18 retired in ABI 51 (was RMSNORM_BATCH); use YUUKA_OP_RMSNORM
+     * with route YUUKA_ROUTE_RMSNORM_BATCH. Never reuse value 18. */
+    /* Code 19 retired in ABI 51 (was RMSNORM_HEADS_BATCH); use YUUKA_OP_RMSNORM_HEADS
+     * with route YUUKA_ROUTE_RMSNORM_HEADS_BATCH. Never reuse value 19. */
+    /* Code 20 retired in ABI 51 (was ROPE_BATCH); use YUUKA_OP_ROPE
+     * with route YUUKA_ROUTE_ROPE_BATCH. Never reuse value 20. */
+    /* Code 21 retired in ABI 51 (was KV_WRITE_BATCH); use YUUKA_OP_KV_WRITE
+     * with route YUUKA_ROUTE_KV_WRITE_BATCH. Never reuse value 21. */
     YUUKA_OP_ATTENTION_PREFILL = 22,
     YUUKA_OP_RECURRENT_CHUNK = 23,
-    /* Deprecated in ABI 34: use EMBEDDING route YUUKA_ROUTE_EMBEDDING_BATCH. Kept for the ABI 34
-     * compatibility window; a later bump removes it. */
-    YUUKA_OP_EMBEDDING_BATCH = 24,
+    /* Code 24 retired in ABI 51 (was EMBEDDING_BATCH); use YUUKA_OP_EMBEDDING
+     * with route YUUKA_ROUTE_EMBEDDING_BATCH. Never reuse value 24. */
     YUUKA_OP_CAST_F16 = 25,
-    /* Deprecated in ABI 34: use KV_WRITE route YUUKA_ROUTE_KV_WRITE_PAGED. Kept for the ABI 34
-     * compatibility window; a later bump removes it. */
-    YUUKA_OP_KV_WRITE_PAGED = 26,
-    /* Deprecated in ABI 34: use ATTENTION route YUUKA_ROUTE_ATTENTION_PAGED. Kept for the ABI 34
-     * compatibility window; a later bump removes it. */
-    YUUKA_OP_ATTENTION_PAGED = 27,
-    /* Deprecated in ABI 34: use KV_WRITE route YUUKA_ROUTE_KV_WRITE_PAGED_BATCH. Kept for the ABI
-     * 34 compatibility window; a later bump removes it. */
-    YUUKA_OP_KV_WRITE_BATCH_PAGED = 28,
-    /* Deprecated in ABI 34: use ATTENTION_PREFILL route YUUKA_ROUTE_ATTENTION_PREFILL_PAGED. Kept
-     * for the ABI 34 compatibility window; a later bump removes it. */
-    YUUKA_OP_ATTENTION_PREFILL_PAGED = 29,
+    /* Code 26 retired in ABI 51 (was KV_WRITE_PAGED); use YUUKA_OP_KV_WRITE
+     * with route YUUKA_ROUTE_KV_WRITE_PAGED. Never reuse value 26. */
+    /* Code 27 retired in ABI 51 (was ATTENTION_PAGED); use YUUKA_OP_ATTENTION
+     * with route YUUKA_ROUTE_ATTENTION_PAGED. Never reuse value 27. */
+    /* Code 28 retired in ABI 51 (was KV_WRITE_BATCH_PAGED); use YUUKA_OP_KV_WRITE
+     * with route YUUKA_ROUTE_KV_WRITE_PAGED_BATCH. Never reuse value 28. */
+    /* Code 29 retired in ABI 51 (was ATTENTION_PREFILL_PAGED); use YUUKA_OP_ATTENTION_PREFILL
+     * with route YUUKA_ROUTE_ATTENTION_PREFILL_PAGED. Never reuse value 29. */
     YUUKA_OP_MOE_ROUTE = 30,
     YUUKA_OP_MOE_GATE_UP = 31,
     YUUKA_OP_MOE_DOWN = 32,
@@ -164,28 +154,21 @@ typedef enum yuuka_op_code {
     YUUKA_OP_GEMV_RESIDUAL = 41,
     YUUKA_OP_GEMV_PAIR = 42,
     YUUKA_OP_SILU_MUL_QUANT_Q8_1 = 43,
-    /* Deprecated in ABI 33: use MOE_GATE_UP route YUUKA_ROUTE_MOE_SELECTED. Kept for the ABI 33
-     * compatibility window; a later bump removes it. */
-    YUUKA_OP_MOE_GATE_UP_SELECTED = 44,
-    /* Deprecated in ABI 33: use MOE_DOWN route YUUKA_ROUTE_MOE_SELECTED. Kept for the ABI 33
-     * compatibility window; a later bump removes it. */
-    YUUKA_OP_MOE_DOWN_SELECTED = 45,
+    /* Code 44 retired in ABI 51 (was MOE_GATE_UP_SELECTED); use YUUKA_OP_MOE_GATE_UP
+     * with route YUUKA_ROUTE_MOE_SELECTED. Never reuse value 44. */
+    /* Code 45 retired in ABI 51 (was MOE_DOWN_SELECTED); use YUUKA_OP_MOE_DOWN
+     * with route YUUKA_ROUTE_MOE_SELECTED. Never reuse value 45. */
     YUUKA_OP_MOE_SHARED_ADD = 46,
-    /* Deprecated in ABI 33: use MOE_GATE_UP route YUUKA_ROUTE_MOE_Q8. Kept for the ABI 33
-     * compatibility window; a later bump removes it. */
-    YUUKA_OP_MOE_GATE_UP_Q8 = 47,
-    /* Deprecated in ABI 33: use MOE_DOWN route YUUKA_ROUTE_MOE_Q8. Kept for the ABI 33
-     * compatibility window; a later bump removes it. */
-    YUUKA_OP_MOE_DOWN_Q8 = 48,
-    /* Deprecated in ABI 33: use MOE_GATE_UP route YUUKA_ROUTE_MOE_MMQ. Kept for the ABI 33
-     * compatibility window; a later bump removes it. */
-    YUUKA_OP_MOE_GATE_UP_MMQ = 49,
-    /* Deprecated in ABI 33: use MOE_DOWN route YUUKA_ROUTE_MOE_MMQ. Kept for the ABI 33
-     * compatibility window; a later bump removes it. */
-    YUUKA_OP_MOE_DOWN_MMQ = 50,
-    /* Deprecated in ABI 34: use MOE_ROUTE route YUUKA_ROUTE_MOE_ROUTE_SELECTED. Kept for the ABI
-     * 34 compatibility window; a later bump removes it. */
-    YUUKA_OP_MOE_ROUTE_SELECTED = 51,
+    /* Code 47 retired in ABI 51 (was MOE_GATE_UP_Q8); use YUUKA_OP_MOE_GATE_UP
+     * with route YUUKA_ROUTE_MOE_Q8. Never reuse value 47. */
+    /* Code 48 retired in ABI 51 (was MOE_DOWN_Q8); use YUUKA_OP_MOE_DOWN
+     * with route YUUKA_ROUTE_MOE_Q8. Never reuse value 48. */
+    /* Code 49 retired in ABI 51 (was MOE_GATE_UP_MMQ); use YUUKA_OP_MOE_GATE_UP
+     * with route YUUKA_ROUTE_MOE_MMQ. Never reuse value 49. */
+    /* Code 50 retired in ABI 51 (was MOE_DOWN_MMQ); use YUUKA_OP_MOE_DOWN
+     * with route YUUKA_ROUTE_MOE_MMQ. Never reuse value 50. */
+    /* Code 51 retired in ABI 51 (was MOE_ROUTE_SELECTED); use YUUKA_OP_MOE_ROUTE
+     * with route YUUKA_ROUTE_MOE_ROUTE_SELECTED. Never reuse value 51. */
     YUUKA_OP_PREFILL_Q8_0_PAIR = 52,
     YUUKA_OP_HC_REPLICATE = 53,
     YUUKA_OP_HC_NORM = 54,
@@ -201,22 +184,17 @@ typedef enum yuuka_op_code {
     YUUKA_OP_CAST_BF16 = 64,
     YUUKA_OP_HC_WRITE_NORM = 65,
     YUUKA_OP_HC_UP_READ_MIX = 66,
-    /* Deprecated in ABI 33: use LM_HEAD route YUUKA_ROUTE_LM_HEAD_WIDE. Kept for the ABI 33
-     * compatibility window; a later bump removes it. */
-    YUUKA_OP_LM_HEAD_WS = 67,
-    /* Deprecated in ABI 33: use MOE_GATE_UP route YUUKA_ROUTE_MOE_GROUPED_WS. Kept for the ABI 33
-     * compatibility window; a later bump removes it. */
-    YUUKA_OP_MOE_GATE_UP_GROUPED_WS = 68,
-    /* Deprecated in ABI 33: use MOE_DOWN route YUUKA_ROUTE_MOE_GROUPED_WS. Kept for the ABI 33
-     * compatibility window; a later bump removes it. */
-    YUUKA_OP_MOE_DOWN_GROUPED_WS = 69,
+    /* Code 67 retired in ABI 51 (was LM_HEAD_WS); use YUUKA_OP_LM_HEAD
+     * with route YUUKA_ROUTE_LM_HEAD_WIDE. Never reuse value 67. */
+    /* Code 68 retired in ABI 51 (was MOE_GATE_UP_GROUPED_WS); use YUUKA_OP_MOE_GATE_UP
+     * with route YUUKA_ROUTE_MOE_GROUPED_WS. Never reuse value 68. */
+    /* Code 69 retired in ABI 51 (was MOE_DOWN_GROUPED_WS); use YUUKA_OP_MOE_DOWN
+     * with route YUUKA_ROUTE_MOE_GROUPED_WS. Never reuse value 69. */
     YUUKA_OP_ARGMAX = 70,
-    /* Deprecated in ABI 33: use MOE_GATE_UP route YUUKA_ROUTE_MOE_F16. Kept for the ABI 33
-     * compatibility window; a later bump removes it. */
-    YUUKA_OP_MOE_GATE_UP_F16 = 71,
-    /* Deprecated in ABI 33: use MOE_DOWN route YUUKA_ROUTE_MOE_F16. Kept for the ABI 33
-     * compatibility window; a later bump removes it. */
-    YUUKA_OP_MOE_DOWN_F16 = 72,
+    /* Code 71 retired in ABI 51 (was MOE_GATE_UP_F16); use YUUKA_OP_MOE_GATE_UP
+     * with route YUUKA_ROUTE_MOE_F16. Never reuse value 71. */
+    /* Code 72 retired in ABI 51 (was MOE_DOWN_F16); use YUUKA_OP_MOE_DOWN
+     * with route YUUKA_ROUTE_MOE_F16. Never reuse value 72. */
     YUUKA_OP_HC_UP_READ_MIX_Q8 = 73,
     YUUKA_OP_HC_NORM_QUANT_Q8 = 74,
     YUUKA_OP_MOE_REDUCE_HC_COMBINE_Q8 = 75,

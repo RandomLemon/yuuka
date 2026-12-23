@@ -592,13 +592,6 @@ static yuuka_status dispatch_kv_write_paged_rows(const yuuka_op & op, const OpCo
     return YUUKA_OK;
 }
 
-yuuka_status dispatch_kv_write_paged(const yuuka_op & op, const OpContext & ctx) {
-    // The deprecated single-row and batch opcodes differ only in whether n[1]
-    // carries a row count.
-    return dispatch_kv_write_paged_rows(
-        op, ctx, op.code == YUUKA_OP_KV_WRITE_PAGED ? 1 : op.n[1]);
-}
-
 yuuka_status dispatch_attention_paged(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
     const uint32_t position = ctx.position;

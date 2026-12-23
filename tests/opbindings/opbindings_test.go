@@ -18,35 +18,6 @@ var nativeOnly = map[string]string{
 	"YUUKA_OP_DEQUANT_F16": "native-only device decoder for operator tests and benchmark fixtures; the Go runtime has no consumer",
 }
 
-// deprecated lists opcodes that ABI 33 and ABI 34 keep for the compatibility
-// window but no longer expect to be constructed by the Go bridge: each is
-// replaced by its base opcode plus a route selector. A later ABI bump removes
-// them.
-var deprecated = map[string]string{
-	"YUUKA_OP_MOE_GATE_UP_SELECTED":    "YUUKA_OP_MOE_GATE_UP route YUUKA_ROUTE_MOE_SELECTED",
-	"YUUKA_OP_MOE_DOWN_SELECTED":       "YUUKA_OP_MOE_DOWN route YUUKA_ROUTE_MOE_SELECTED",
-	"YUUKA_OP_MOE_GATE_UP_Q8":          "YUUKA_OP_MOE_GATE_UP route YUUKA_ROUTE_MOE_Q8",
-	"YUUKA_OP_MOE_DOWN_Q8":             "YUUKA_OP_MOE_DOWN route YUUKA_ROUTE_MOE_Q8",
-	"YUUKA_OP_MOE_GATE_UP_MMQ":         "YUUKA_OP_MOE_GATE_UP route YUUKA_ROUTE_MOE_MMQ",
-	"YUUKA_OP_MOE_DOWN_MMQ":            "YUUKA_OP_MOE_DOWN route YUUKA_ROUTE_MOE_MMQ",
-	"YUUKA_OP_MOE_GATE_UP_GROUPED_WS":  "YUUKA_OP_MOE_GATE_UP route YUUKA_ROUTE_MOE_GROUPED_WS",
-	"YUUKA_OP_MOE_DOWN_GROUPED_WS":     "YUUKA_OP_MOE_DOWN route YUUKA_ROUTE_MOE_GROUPED_WS",
-	"YUUKA_OP_MOE_GATE_UP_F16":         "YUUKA_OP_MOE_GATE_UP route YUUKA_ROUTE_MOE_F16",
-	"YUUKA_OP_MOE_DOWN_F16":            "YUUKA_OP_MOE_DOWN route YUUKA_ROUTE_MOE_F16",
-	"YUUKA_OP_LM_HEAD_WS":              "YUUKA_OP_LM_HEAD route YUUKA_ROUTE_LM_HEAD_WIDE",
-	"YUUKA_OP_GEMV_BATCH":              "YUUKA_OP_GEMV route YUUKA_ROUTE_GEMV_BATCH",
-	"YUUKA_OP_RMSNORM_BATCH":           "YUUKA_OP_RMSNORM route YUUKA_ROUTE_RMSNORM_BATCH",
-	"YUUKA_OP_RMSNORM_HEADS_BATCH":     "YUUKA_OP_RMSNORM_HEADS route YUUKA_ROUTE_RMSNORM_HEADS_BATCH",
-	"YUUKA_OP_ROPE_BATCH":              "YUUKA_OP_ROPE route YUUKA_ROUTE_ROPE_BATCH",
-	"YUUKA_OP_KV_WRITE_BATCH":          "YUUKA_OP_KV_WRITE route YUUKA_ROUTE_KV_WRITE_BATCH",
-	"YUUKA_OP_EMBEDDING_BATCH":         "YUUKA_OP_EMBEDDING route YUUKA_ROUTE_EMBEDDING_BATCH",
-	"YUUKA_OP_KV_WRITE_PAGED":          "YUUKA_OP_KV_WRITE route YUUKA_ROUTE_KV_WRITE_PAGED",
-	"YUUKA_OP_ATTENTION_PAGED":         "YUUKA_OP_ATTENTION route YUUKA_ROUTE_ATTENTION_PAGED",
-	"YUUKA_OP_KV_WRITE_BATCH_PAGED":    "YUUKA_OP_KV_WRITE route YUUKA_ROUTE_KV_WRITE_PAGED_BATCH",
-	"YUUKA_OP_ATTENTION_PREFILL_PAGED": "YUUKA_OP_ATTENTION_PREFILL route YUUKA_ROUTE_ATTENTION_PREFILL_PAGED",
-	"YUUKA_OP_MOE_ROUTE_SELECTED":      "YUUKA_OP_MOE_ROUTE route YUUKA_ROUTE_MOE_ROUTE_SELECTED",
-}
-
 var opcodeRE = regexp.MustCompile(`(?m)^\s*(YUUKA_OP_[A-Z0-9_]+)\s*=`)
 
 // TestEveryOpcodeHasGoBinding fails when the header declares an opcode that the
@@ -59,8 +30,8 @@ func TestEveryOpcodeHasGoBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	opcodes := opcodeRE.FindAllStringSubmatch(string(header), -1)
-	if len(opcodes) < 75 {
-		t.Fatalf("parsed %d opcodes from %s, want at least 75", len(opcodes), headerPath)
+	if len(opcodes) < 55 {
+		t.Fatalf("parsed %d opcodes from %s, want at least 55 active ABI 51 opcodes", len(opcodes), headerPath)
 	}
 	declared := make(map[string]bool, len(opcodes))
 	for _, match := range opcodes {
@@ -107,15 +78,6 @@ func TestEveryOpcodeHasGoBinding(t *testing.T) {
 	}
 	for _, match := range opcodes {
 		op := match[1]
-		if reason, ok := deprecated[op]; ok {
-			if strings.TrimSpace(reason) == "" {
-				t.Errorf("%s is deprecated-listed without a reason", op)
-			}
-			if bound[op] {
-				t.Errorf("%s is deprecated but backend/hip still binds it; emit %s instead", op, reason)
-			}
-			continue
-		}
 		reason, allowlisted := nativeOnly[op]
 		if allowlisted {
 			if strings.TrimSpace(reason) == "" {

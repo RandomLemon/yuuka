@@ -8,15 +8,32 @@ import (
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
-// TestOpNameAndRolesCoverABI checks that every op code the C ABI declares has
-// a name and a recorded first-slot role. A new code without an entry would make
-// the attribution tables silent about it, so this fails instead.
+// TestOpNameAndRolesCoverABI checks that every active op code has a name and a
+// recorded first-slot role and that ABI 51 retired holes stay unassigned. A new
+// code without an entry would make the attribution tables silent about it.
 func TestOpNameAndRolesCoverABI(t *testing.T) {
 	if MaxOpCode < 44 {
 		t.Fatalf("shadow covers op codes up to %d, want at least 44", MaxOpCode)
 	}
+	// Codes retired by ABI 51 keep their numeric holes and must stay unnamed
+	// with no buffer roles so a typo cannot silently address a live opcode.
+	retired := map[uint32]bool{
+		17: true, 18: true, 19: true, 20: true, 21: true, 24: true,
+		26: true, 27: true, 28: true, 29: true, 44: true, 45: true,
+		47: true, 48: true, 49: true, 50: true, 51: true, 67: true,
+		68: true, 69: true, 71: true, 72: true,
+	}
 	names := make(map[string]uint32, MaxOpCode)
 	for code := uint32(1); code <= MaxOpCode; code++ {
+		if retired[code] {
+			if name := OpName(code); name != "unknown" {
+				t.Errorf("retired op code %d has name %q, want unknown", code, name)
+			}
+			if roles := opRoles(code, 0); roles != [3]OpRole{} {
+				t.Errorf("retired op code %d has roles %v, want zero", code, roles)
+			}
+			continue
+		}
 		name := OpName(code)
 		if name == "" || name == "unknown" {
 			t.Errorf("op code %d has no name", code)

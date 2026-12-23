@@ -125,10 +125,13 @@ never read a dtype field are listed explicitly in the test and their
 out-of-range probe is accepted, so an opcode that starts reading the field
 fails the test until the list is updated.
 
-The route selector has its own native gate: `tests/hip/route_test.cpp` runs
-each deprecated variant opcode and its base+route form on identical inputs and
-requires byte-identical output, and rejects an unknown route and a nonzero
-reserved word at plan-add.
+The route selector has native admission coverage in `tests/hip/route_test.cpp`
+(rejects unknown or cross-family routes and a nonzero reserved word at plan-add)
+and execution coverage across the native GEMV, paged, prefill
+attention/recurrent, LM head, and MoE suites, which submit base opcodes plus
+routes. `tests/hip/plan_validation_test.cpp` additionally requires every one of
+the 22 numeric codes retired by ABI 51 to fail `yuuka_plan_add` with
+`YUUKA_ERR_UNSUPPORTED` and an `unknown op code` message.
 
 Each stage compares against an independent implementation and records its
 tolerance in the test.
