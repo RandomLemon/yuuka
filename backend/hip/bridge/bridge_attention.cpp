@@ -671,74 +671,44 @@ yuuka_status dispatch_attention_prefill_paged(const yuuka_op & op, const OpConte
     return YUUKA_OK;
 }
 
-yuuka_status validate_recurrent_token(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_recurrent_token_plan_op(*op);
-                    return status;
+yuuka_status validate_recurrent_token(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_recurrent_token_plan_op(*op);
 }
 
-yuuka_status validate_conv_l2norm(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_conv_l2norm_plan_op(*op);
-                    return status;
+yuuka_status validate_conv_l2norm(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_conv_l2norm_plan_op(*op);
 }
 
-yuuka_status validate_kv_write_paged(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_kv_write_paged_plan_op(*op, false);
-                    return status;
+yuuka_status validate_kv_write_paged(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_kv_write_paged_plan_op(*op, false);
 }
 
-yuuka_status validate_kv_write_batch_paged(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_kv_write_paged_plan_op(*op, true);
-                    return status;
+yuuka_status validate_kv_write_batch_paged(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_kv_write_paged_plan_op(*op, true);
 }
 
-yuuka_status validate_attention_paged(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_attention_paged_plan_op(*op);
-                    return status;
+yuuka_status validate_attention_paged(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_attention_paged_plan_op(*op);
 }
 
-yuuka_status validate_attention_prefill_paged(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_attention_prefill_paged_plan_op(*op);
-                    return status;
+yuuka_status validate_attention_prefill_paged(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_attention_prefill_paged_plan_op(*op);
 }
 
-yuuka_status validate_attention(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_attention_plan_op(*op);
-                    return status;
+yuuka_status validate_attention(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_attention_plan_op(*op);
 }
 
-yuuka_status validate_conv1d(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_conv1d_plan_op(*op);
-                    return status;
+yuuka_status validate_conv1d(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_conv1d_plan_op(*op);
 }
 
-yuuka_status validate_gdn(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_gdn_plan_op(*op);
-                    return status;
+yuuka_status validate_gdn(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_gdn_plan_op(*op);
 }
 
-yuuka_status validate_kv_write(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_kv_write_plan_op(*op);
-                    return status;
+yuuka_status validate_kv_write(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_kv_write_plan_op(*op);
 }
 
 

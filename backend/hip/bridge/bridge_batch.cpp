@@ -118,7 +118,7 @@ yuuka_status validate_attention_prefill_plan_op(const yuuka_op & op) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT, "prefill attention buffer %d is null", i);
         }
     }
-    const uint64_t q_stride = heads * (op.u[3] != 0 ? head_dim : 2 * head_dim);
+    const uint64_t q_stride = heads * 2 * head_dim;
     const uint64_t o_stride = heads * head_dim;
     if (!range_elements(op.buf[0], op.off[0], rows, q_stride, q_stride) ||
         !range_elements(op.buf[3], op.off[3], rows, o_stride, o_stride) ||
@@ -400,51 +400,32 @@ yuuka_status dispatch_embedding_batch(const yuuka_op & op, const OpContext & ctx
     return YUUKA_OK;
 }
 
-yuuka_status validate_rmsnorm_batch(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_batch_norm_plan_op(*op);
-                    return status;
+yuuka_status validate_rmsnorm_batch(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_batch_norm_plan_op(*op);
 }
 
-yuuka_status validate_rmsnorm_heads_batch(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_batch_heads_plan_op(*op);
-                    return status;
+yuuka_status validate_rmsnorm_heads_batch(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_batch_heads_plan_op(*op);
 }
 
-yuuka_status validate_rope_batch(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_rope_batch_plan_op(*op);
-                    return status;
+yuuka_status validate_rope_batch(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_rope_batch_plan_op(*op);
 }
 
-yuuka_status validate_kv_write_batch(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_kv_write_batch_plan_op(*op);
-                    return status;
+yuuka_status validate_kv_write_batch(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_kv_write_batch_plan_op(*op);
 }
 
-yuuka_status validate_attention_prefill(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_attention_prefill_plan_op(*op);
-                    return status;
+yuuka_status validate_attention_prefill(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_attention_prefill_plan_op(*op);
 }
 
-yuuka_status validate_recurrent_chunk(const yuuka_op * op, bool gfx1151) {
-    (void)gfx1151;
+yuuka_status validate_recurrent_chunk(const yuuka_op * op, bool /*gfx1151*/) {
     return validate_recurrent_chunk_plan_op(*op);
 }
 
-yuuka_status validate_embedding_batch(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_embedding_batch_plan_op(*op);
-                    return status;
+yuuka_status validate_embedding_batch(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_embedding_batch_plan_op(*op);
 }
 
 

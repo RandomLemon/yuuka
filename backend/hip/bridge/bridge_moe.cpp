@@ -1379,116 +1379,68 @@ yuuka_status dispatch_moe_down_f16(const yuuka_op & op, const OpContext & ctx) {
     return YUUKA_OK;
 }
 
-yuuka_status validate_moe_route(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_moe_route_plan_op(*op);
-                    return status;
+yuuka_status validate_moe_route(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_moe_route_plan_op(*op);
 }
 
-yuuka_status validate_moe_route_selected(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_moe_route_selected_plan_op(*op);
-                    return status;
+yuuka_status validate_moe_route_selected(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_moe_route_selected_plan_op(*op);
 }
 
-yuuka_status validate_moe_gate_up(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_moe_gate_up_plan_op(*op);
-                    return status;
+yuuka_status validate_moe_gate_up(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_moe_gate_up_plan_op(*op);
 }
 
-yuuka_status validate_moe_down(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_moe_down_plan_op(*op);
-                    return status;
+yuuka_status validate_moe_down(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_moe_down_plan_op(*op);
 }
 
-yuuka_status validate_moe_gate_up_grouped_ws(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_moe_gate_up_plan_op(*op);
-                    return status;
+yuuka_status validate_moe_gate_up_grouped_ws(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_moe_gate_up_plan_op(*op);
 }
 
-yuuka_status validate_moe_down_grouped_ws(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_moe_down_plan_op(*op);
-                    return status;
+yuuka_status validate_moe_down_grouped_ws(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_moe_down_plan_op(*op);
 }
 
-yuuka_status validate_moe_reduce_add(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_moe_reduce_plan_op(*op);
-                    return status;
+yuuka_status validate_moe_reduce_add(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_moe_reduce_plan_op(*op);
 }
 
-yuuka_status validate_moe_gate_up_selected(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_moe_gate_up_selected_plan_op(*op);
-                    return status;
+yuuka_status validate_moe_gate_up_selected(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_moe_gate_up_selected_plan_op(*op);
 }
 
-yuuka_status validate_moe_down_selected(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_moe_down_selected_plan_op(*op);
-                    return status;
+yuuka_status validate_moe_down_selected(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_moe_down_selected_plan_op(*op);
 }
 
-yuuka_status validate_moe_shared_add(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_moe_shared_add_plan_op(*op);
-                    return status;
+yuuka_status validate_moe_shared_add(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_moe_shared_add_plan_op(*op);
 }
 
-yuuka_status validate_moe_gate_up_q8(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_moe_gate_up_q8_plan_op(*op);
-                    return status;
+yuuka_status validate_moe_gate_up_q8(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_moe_gate_up_q8_plan_op(*op);
 }
 
-yuuka_status validate_moe_down_q8(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_moe_down_q8_plan_op(*op);
-                    return status;
+yuuka_status validate_moe_down_q8(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_moe_down_q8_plan_op(*op);
 }
 
-yuuka_status validate_moe_gate_up_mmq(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_moe_gate_up_mmq_plan_op(*op);
-                    return status;
+yuuka_status validate_moe_gate_up_mmq(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_moe_gate_up_mmq_plan_op(*op);
 }
 
-yuuka_status validate_moe_down_mmq(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_moe_down_mmq_plan_op(*op);
-                    return status;
+yuuka_status validate_moe_down_mmq(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_moe_down_mmq_plan_op(*op);
 }
 
-yuuka_status validate_moe_gate_up_f16(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_moe_gate_up_f16_plan_op(*op);
-                    return status;
+yuuka_status validate_moe_gate_up_f16(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_moe_gate_up_f16_plan_op(*op);
 }
 
-yuuka_status validate_moe_down_f16(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_moe_down_f16_plan_op(*op);
-                    return status;
+yuuka_status validate_moe_down_f16(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_moe_down_f16_plan_op(*op);
 }
 
 

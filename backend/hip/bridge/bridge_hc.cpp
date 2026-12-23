@@ -841,36 +841,23 @@ yuuka_status dispatch_hc_write_combine(const yuuka_op & op, const OpContext & ct
                 return YUUKA_OK;
 }
 
-yuuka_status validate_ple_dequant(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_ple_plan_op(*op);
-                    return status;
+yuuka_status validate_ple_dequant(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_ple_plan_op(*op);
 }
 
-yuuka_status validate_qsa_indexer_write(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_qsa_plan_op(*op);
-                    return status;
+yuuka_status validate_qsa_indexer_write(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_qsa_plan_op(*op);
 }
 
-yuuka_status validate_hc_replicate(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_hc_plan_op(*op);
-                    return status;
-}
-
-yuuka_status validate_hc_concat(const yuuka_op * op, bool gfx1151) {
-    (void)gfx1151;
+yuuka_status validate_hc_replicate(const yuuka_op * op, bool /*gfx1151*/) {
     return validate_hc_plan_op(*op);
 }
 
-yuuka_status validate_moe_reduce_hc_combine_q8(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_hc_plan_op(*op);
-                    return status;
+yuuka_status validate_hc_concat(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_hc_plan_op(*op);
+}
+
+yuuka_status validate_moe_reduce_hc_combine_q8(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_hc_plan_op(*op);
 }
 

@@ -714,22 +714,11 @@ yuuka_status dispatch_gemm_swiglu_q8_tiled(const yuuka_op & op, const OpContext 
 }
 
 yuuka_status dispatch_gemm(const yuuka_op & op, const OpContext & ctx) {
-    yuuka_stream * owner = ctx.owner;
-    const uint32_t position = ctx.position;
-    yuuka_status status = launch_gemm_dispatch(op, owner, position);
-    if (status != YUUKA_OK) {
-        return status;
-    }
-    return YUUKA_OK;
+    return launch_gemm_dispatch(op, ctx.owner, ctx.position);
 }
 
 yuuka_status dispatch_gemm_swiglu(const yuuka_op & op, const OpContext & ctx) {
-    const hipStream_t stream = ctx.owner->stream;
-    yuuka_status status = launch_gemm_swiglu_dispatch(op, stream);
-    if (status != YUUKA_OK) {
-        return status;
-    }
-    return YUUKA_OK;
+    return launch_gemm_swiglu_dispatch(op, ctx.owner->stream);
 }
 
 yuuka_status validate_gemm(const yuuka_op * op, bool gfx1151) {
@@ -746,10 +735,7 @@ yuuka_status validate_gemm(const yuuka_op * op, bool gfx1151) {
                     return status;
 }
 
-yuuka_status validate_gemm_swiglu(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_gemm_swiglu_plan_op(*op);
-                    return status;
+yuuka_status validate_gemm_swiglu(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_gemm_swiglu_plan_op(*op);
 }
 

@@ -655,30 +655,15 @@ yuuka_status launch_gemv_dispatch(yuuka_op const & op, hipStream_t stream) {
 }
 
 yuuka_status dispatch_gemv(const yuuka_op & op, const OpContext & ctx) {
-    const hipStream_t stream = ctx.owner->stream;
-    yuuka_status status = launch_gemv_dispatch(op, stream);
-    if (status != YUUKA_OK) {
-        return status;
-    }
-    return YUUKA_OK;
+    return launch_gemv_dispatch(op, ctx.owner->stream);
 }
 
 yuuka_status dispatch_lm_head(const yuuka_op & op, const OpContext & ctx) {
-    const hipStream_t stream = ctx.owner->stream;
-    yuuka_status status = launch_lm_head_dispatch(op, stream);
-    if (status != YUUKA_OK) {
-        return status;
-    }
-    return YUUKA_OK;
+    return launch_lm_head_dispatch(op, ctx.owner->stream);
 }
 
 yuuka_status dispatch_lm_head_ws(const yuuka_op & op, const OpContext & ctx) {
-    const hipStream_t stream = ctx.owner->stream;
-    yuuka_status status = launch_lm_head_ws_dispatch(op, stream);
-    if (status != YUUKA_OK) {
-        return status;
-    }
-    return YUUKA_OK;
+    return launch_lm_head_ws_dispatch(op, ctx.owner->stream);
 }
 
 yuuka_status dispatch_gemv_q8_1(const yuuka_op & op, const OpContext & ctx) {
@@ -697,12 +682,7 @@ yuuka_status dispatch_gemv_q8_1(const yuuka_op & op, const OpContext & ctx) {
 }
 
 yuuka_status dispatch_gemv_batch(const yuuka_op & op, const OpContext & ctx) {
-    const hipStream_t stream = ctx.owner->stream;
-    yuuka_status status = launch_gemv_batch_dispatch(op, stream);
-    if (status != YUUKA_OK) {
-        return status;
-    }
-    return YUUKA_OK;
+    return launch_gemv_batch_dispatch(op, ctx.owner->stream);
 }
 
 yuuka_status dispatch_quant_q8_1(const yuuka_op & op, const OpContext & ctx) {
@@ -772,78 +752,48 @@ yuuka_status dispatch_prefill_q8_0_pair(const yuuka_op & op, const OpContext & c
                 return YUUKA_OK;
 }
 
-yuuka_status validate_gemv(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_gemv_plan_op(*op, false);
-                    return status;
+yuuka_status validate_gemv(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_gemv_plan_op(*op, false);
 }
 
-yuuka_status validate_gemv_batch(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_gemv_plan_op(*op, true);
-                    return status;
+yuuka_status validate_gemv_batch(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_gemv_plan_op(*op, true);
 }
 
-yuuka_status validate_quant_q8_1(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_quantize_plan_op(*op);
-                    return status;
+yuuka_status validate_quant_q8_1(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_quantize_plan_op(*op);
 }
 
-yuuka_status validate_silu_mul_quant_q8_1(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_silu_mul_quantize_plan_op(*op);
-                    return status;
+yuuka_status validate_silu_mul_quant_q8_1(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_silu_mul_quantize_plan_op(*op);
 }
 
-yuuka_status validate_lm_head(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_lm_head_plan_op(*op);
-                    return status;
+yuuka_status validate_lm_head(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_lm_head_plan_op(*op);
 }
 
-yuuka_status validate_lm_head_ws(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_lm_head_ws_plan_op(*op);
-                    return status;
+yuuka_status validate_lm_head_ws(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_lm_head_ws_plan_op(*op);
 }
 
-yuuka_status validate_gemv_q8_1(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_gemv_i8_plan_op(*op);
-                    return status;
+yuuka_status validate_gemv_q8_1(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_gemv_i8_plan_op(*op);
 }
 
-yuuka_status validate_gemv_residual(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_gemv_residual_plan_op(*op);
-                    return status;
+yuuka_status validate_gemv_residual(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_gemv_residual_plan_op(*op);
 }
 
-yuuka_status validate_gemv_pair(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_gemv_pair_plan_op(*op);
-                    return status;
+yuuka_status validate_gemv_pair(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_gemv_pair_plan_op(*op);
 }
 
 yuuka_status validate_prefill_q8_0_pair(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
     if (!gfx1151) {
-                        return fail(YUUKA_ERR_UNSUPPORTED, "prefill narrow pair requires gfx1151");
-                    }
-                    status = validate_prefill_q8_0_pair(*op);
-                    return status;
+        return fail(YUUKA_ERR_UNSUPPORTED, "prefill narrow pair requires gfx1151");
+    }
+    return validate_prefill_q8_0_pair(*op);
 }
-
 
 // Route selectors on LM_HEAD: the streaming and wide-streaming forms share the
 // opcode and differ only in the launch strategy.

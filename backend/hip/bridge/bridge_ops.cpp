@@ -436,18 +436,12 @@ yuuka_status dispatch_embedding(const yuuka_op & op, const OpContext & ctx) {
                 return YUUKA_OK;
 }
 
-yuuka_status validate_embedding(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_embedding_plan_op(*op);
-                    return status;
+yuuka_status validate_embedding(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_embedding_plan_op(*op);
 }
 
-yuuka_status validate_cast_f16(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_cast_plan_op(*op);
-                    return status;
+yuuka_status validate_cast_f16(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_cast_plan_op(*op);
 }
 
 yuuka_status validate_cast_bf16(const yuuka_op * op, bool gfx1151) {
@@ -460,46 +454,28 @@ yuuka_status validate_cast_bf16(const yuuka_op * op, bool gfx1151) {
                     return status;
 }
 
-yuuka_status validate_dequant_f16(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_dequant_plan_op(*op);
-                    return status;
+yuuka_status validate_dequant_f16(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_dequant_plan_op(*op);
 }
 
-yuuka_status validate_rmsnorm(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_rmsnorm_plan_op(*op);
-                    return status;
+yuuka_status validate_rmsnorm(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_rmsnorm_plan_op(*op);
 }
 
-yuuka_status validate_l2norm(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_l2norm_plan_op(*op);
-                    return status;
+yuuka_status validate_l2norm(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_l2norm_plan_op(*op);
 }
 
-yuuka_status validate_gated_rmsnorm(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_gated_rmsnorm_plan_op(*op);
-                    return status;
+yuuka_status validate_gated_rmsnorm(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_gated_rmsnorm_plan_op(*op);
 }
 
-yuuka_status validate_rmsnorm_heads(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_rmsnorm_heads_plan_op(*op);
-                    return status;
+yuuka_status validate_rmsnorm_heads(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_rmsnorm_heads_plan_op(*op);
 }
 
-yuuka_status validate_rope(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_rope_plan_op(*op);
-                    return status;
+yuuka_status validate_rope(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_rope_plan_op(*op);
 }
 
 yuuka_status validate_silu_mul(const yuuka_op * op, bool gfx1151) {
@@ -538,25 +514,16 @@ yuuka_status validate_silu_mul(const yuuka_op * op, bool gfx1151) {
     return YUUKA_OK;
 }
 
-yuuka_status validate_add(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_elementwise_plan_op(*op, 2);
-                    return status;
+yuuka_status validate_add(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_elementwise_plan_op(*op, 2);
 }
 
-yuuka_status validate_scale(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_elementwise_plan_op(*op, 1);
-                    return status;
+yuuka_status validate_scale(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_elementwise_plan_op(*op, 1);
 }
 
-yuuka_status validate_argmax(const yuuka_op * op, bool gfx1151) {
-    yuuka_status status = YUUKA_OK;
-    (void)gfx1151;
-    status = validate_argmax_plan_op(*op);
-                    return status;
+yuuka_status validate_argmax(const yuuka_op * op, bool /*gfx1151*/) {
+    return validate_argmax_plan_op(*op);
 }
 
 

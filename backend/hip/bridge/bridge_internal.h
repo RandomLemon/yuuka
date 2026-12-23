@@ -139,7 +139,7 @@ uint64_t paged_blocks(uint64_t capacity, uint64_t block_size);
 yuuka_status validate_plan_spans(const yuuka_op & op, std::initializer_list<plan_span> spans);
 qsa_extent qsa_dimensions(const yuuka_op & op);
 
-// One validator and one dispatcher per opcode, referenced by the table in bridge.cpp.
+// Validators and dispatchers referenced by the opcode table in bridge.cpp; entries may be shared across opcodes.
 yuuka_status dispatch_add(const yuuka_op & op, const OpContext & ctx);
 yuuka_status dispatch_argmax(const yuuka_op & op, const OpContext & ctx);
 yuuka_status dispatch_attention(const yuuka_op & op, const OpContext & ctx);
