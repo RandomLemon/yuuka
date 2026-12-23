@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 )
 
@@ -159,7 +160,7 @@ func (c *PrefixCache) Lookup(prompt []int32) *Match {
 		if best != nil && len(entry.tokens) <= len(best.tokens) {
 			continue
 		}
-		if equalTokens(entry.tokens, prompt[:len(entry.tokens)]) {
+		if slices.Equal(entry.tokens, prompt[:len(entry.tokens)]) {
 			best = entry
 		}
 	}
@@ -314,16 +315,4 @@ func (c *PrefixCache) removeLocked(entry *prefixEntry, eviction bool) {
 	if eviction {
 		c.evicted++
 	}
-}
-
-func equalTokens(a, b []int32) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }

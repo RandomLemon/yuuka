@@ -287,26 +287,11 @@ func resolveOperationNames(info hip.OpInfo, names map[uintptr]string) (tensorNam
 				continue
 			}
 			if name := names[info.Bufs[slot]]; name != "" {
-				return leafTensorName(name), name
+				return qwen4ProfileLeafName(name), name
 			}
 		}
 	}
 	return "?", "?"
-}
-
-// leafTensorName removes the "blk.N." prefix so the per-layer copies of one
-// projection aggregate together.
-func leafTensorName(name string) string {
-	if bracket := strings.IndexByte(name, '['); bracket >= 0 {
-		return name[:bracket]
-	}
-	if !strings.HasPrefix(name, "blk.") {
-		return name
-	}
-	if dot := strings.Index(name[len("blk."):], "."); dot >= 0 {
-		return name[len("blk.")+dot+1:]
-	}
-	return name
 }
 
 // operationTraffic returns the bytes an operation is expected to move, whether

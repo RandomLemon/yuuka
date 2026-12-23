@@ -5,6 +5,7 @@ package gpu
 import (
 	"math"
 	"os"
+	"slices"
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/tensor"
@@ -91,7 +92,7 @@ func TestGPUMoEMmqMatchesQ8(t *testing.T) {
 		if err := rt.Close(); err != nil {
 			t.Fatal(err)
 		}
-		if !equalTokens(got, want) {
+		if !slices.Equal(got, want) {
 			t.Fatalf("%s route tokens %v, want %v", route, got, want)
 		}
 	}

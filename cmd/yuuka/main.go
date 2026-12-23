@@ -98,10 +98,6 @@ func requestNPU(enabled bool) {
 	fmt.Fprintf(os.Stderr, "npu: %s; execution device %s\n", reason, device)
 }
 
-func load(path string) (*loadedModel, error) {
-	return loadWithShards(path, nil)
-}
-
 func loadWithShards(path string, shards []string) (*loadedModel, error) {
 	if path == "" {
 		return nil, errors.New("--model is required")

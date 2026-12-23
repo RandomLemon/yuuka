@@ -69,11 +69,6 @@ func (w qwen4WeightSpec) q8ReencodeGeometry() (uint64, uint64, int64, error) {
 	return uint64(w.rows) * rowBytes, rowBytes, w.rows, nil
 }
 
-func validateQwen4ModelSupport(reader *gguf.Reader, model *qwen4exp.Model, blockSize int) error {
-	_, err := qwen4Weights(reader, model, blockSize)
-	return err
-}
-
 // qwen4Weights describes the exact device uploads. A single list drives
 // capability checks, admission, and residency.
 func qwen4Weights(reader *gguf.Reader, model *qwen4exp.Model, blockSize int) ([]qwen4WeightSpec, error) {

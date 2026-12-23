@@ -3,6 +3,7 @@ package memory
 import (
 	"bytes"
 	"errors"
+	"slices"
 	"testing"
 )
 
@@ -51,7 +52,7 @@ func TestPrefixLookupAndRelease(t *testing.T) {
 	if match == nil {
 		t.Fatal("expected prefix hit")
 	}
-	if !equalTokens(match.Tokens, prefix) {
+	if !slices.Equal(match.Tokens, prefix) {
 		t.Fatalf("match tokens = %v, want %v", match.Tokens, prefix)
 	}
 	if !bytes.Equal(match.State, state) {

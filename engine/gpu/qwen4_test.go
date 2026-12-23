@@ -137,14 +137,15 @@ func qwen4CPUTrace(t *testing.T, model *qwen4exp.Model, state *qwen4exp.State, t
 func TestQwen4ValidateAndMemoryGate(t *testing.T) {
 	qwen4RequireHIP(t)
 	reader, model := qwen4Fixture(t)
-	qwen4OK(t, validateQwen4ModelSupport(reader, model, 16))
-	if err := validateQwen4ModelSupport(reader, model, 15); err == nil || !strings.Contains(err.Error(), "ratio 4") {
+	_, err := qwen4Weights(reader, model, 16)
+	qwen4OK(t, err)
+	if _, err := qwen4Weights(reader, model, 15); err == nil || !strings.Contains(err.Error(), "ratio 4") {
 		t.Fatalf("wanted compression ratio rejection, got %v", err)
 	}
 	for _, dtype := range []tensor.DType{tensor.IQ3XXS, tensor.Q2_0} {
 		saved := model.Embedding.DType
 		model.Embedding.DType = dtype
-		err := validateQwen4ModelSupport(reader, model, 16)
+		_, err := qwen4Weights(reader, model, 16)
 		model.Embedding.DType = saved
 		if err == nil || !strings.Contains(err.Error(), "unsupported HIP dtype") {
 			t.Fatalf("wanted dense dtype %v rejection, got %v", dtype, err)

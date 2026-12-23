@@ -12,6 +12,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -388,7 +389,7 @@ func TestGPUMoEGoldenDecodePrefixes(t *testing.T) {
 				t.Fatalf("prefix %d decode: %v", prompt, err)
 			}
 		}
-		if !equalTokens(tokens, want[prompt]) {
+		if !slices.Equal(tokens, want[prompt]) {
 			t.Fatalf("prefix %d greedy tokens %v, want %v", prompt, tokens, want[prompt])
 		}
 		t.Logf("prefix %d greedy tokens %v", prompt, tokens)

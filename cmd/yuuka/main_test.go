@@ -80,7 +80,7 @@ func TestCPUEngineAcceptsKVFormatForQwen35(t *testing.T) {
 	if err := fixture.WriteTinyQwen35(path); err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := load(path)
+	loaded, err := loadWithShards(path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +99,7 @@ func TestCPUEngineLoadsQwen35MoE(t *testing.T) {
 	if err := fixture.WriteTinyQwen35MoE(path); err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := load(path)
+	loaded, err := loadWithShards(path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestQwen4CPUCommands(t *testing.T) {
 }
 
 func TestQwen4StopsOnBothIDs(t *testing.T) {
-	l, err := load(writeFlashNextFixture(t))
+	l, err := loadWithShards(writeFlashNextFixture(t), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

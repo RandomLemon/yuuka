@@ -5,6 +5,7 @@ package gpu
 import (
 	"math"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -109,10 +110,10 @@ func TestGPUMoEGoldenGeneration(t *testing.T) {
 		}
 	}
 	want := []int32{11751, 11, 264, 3177} // " Paris, a city"
-	if !equalTokens(cpuTokens, want) {
+	if !slices.Equal(cpuTokens, want) {
 		t.Fatalf("cpu tokens %v, want %v", cpuTokens, want)
 	}
-	if !equalTokens(gpuTokens, want) {
+	if !slices.Equal(gpuTokens, want) {
 		t.Fatalf("gpu tokens %v, want %v (max first-logit diff %.6g)",
 			gpuTokens, want, diff)
 	}
@@ -222,7 +223,7 @@ func TestGPUMoEChunkedPrefill(t *testing.T) {
 			}
 		}
 	}
-	if !equalTokens(gpuTokens, cpuTokens) {
+	if !slices.Equal(gpuTokens, cpuTokens) {
 		t.Fatalf("chunked prefill continuation %v, cpu %v", gpuTokens, cpuTokens)
 	}
 	t.Logf("chunked prefill continuation %v", gpuTokens)
@@ -298,7 +299,7 @@ func TestGPUMoEPrefillGreedyContinuity(t *testing.T) {
 			t.Fatalf("prefix %d produced %d/%d greedy tokens", n, len(got.tokens),
 				len(want.tokens))
 		}
-		if !equalTokens(got.tokens, want.tokens) {
+		if !slices.Equal(got.tokens, want.tokens) {
 			t.Errorf("prefix %d greedy tokens %v, tiled control %v", n, got.tokens,
 				want.tokens)
 			failed = true
@@ -331,16 +332,4 @@ func TestGPUMoEPrefillGreedyContinuity(t *testing.T) {
 	if failed {
 		t.FailNow()
 	}
-}
-
-func equalTokens(a, b []int32) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }
