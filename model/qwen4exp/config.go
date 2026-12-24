@@ -428,3 +428,12 @@ func (c *Config) HCWidth() int64      { return c.hcWidth }
 func (c *Config) QueryWidth() int64   { return c.queryWidth }
 func (c *Config) KVWidth() int64      { return c.kvWidth }
 func (c *Config) IndexerWidth() int64 { return c.indexerWidth }
+
+// DefaultStopTokens returns the model-specific stop tokens beyond the
+// tokenizer EOS (currently the PLE end-of-sequence token when configured).
+func (c *Config) DefaultStopTokens() []int32 {
+	if c == nil || c.PLE.EOSTokenID <= 0 {
+		return nil
+	}
+	return []int32{int32(c.PLE.EOSTokenID)}
+}

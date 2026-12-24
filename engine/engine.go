@@ -12,6 +12,13 @@ import (
 	"github.com/yuuka-ai/yuuka/tokenizer/stream"
 )
 
+// DefaultStopTokenProvider is an optional Runtime capability returning
+// model-specific stop tokens (such as the qwen4exp PLE EOS) that are merged
+// alongside tokenizer EOS unless IgnoreEOS is set.
+type DefaultStopTokenProvider interface {
+	DefaultStopTokens() []int32
+}
+
 // ErrStop is returned by an OnToken callback to terminate generation cleanly.
 var ErrStop = errors.New("generation stopped by callback")
 
@@ -116,6 +123,21 @@ type Engine struct {
 	Sampler   *Sampler
 }
 
+// stopSet merges runtime default stop tokens (when not ignoring EOS) into
+// the caller's explicit stops and the tokenizer EOS. Caller slices are not
+// modified.
+func (e *Engine) stopSet(stopTokens []int32, ignoreEOS bool) map[int32]struct{} {
+	stops := stopTokens
+	if !ignoreEOS {
+		if p, ok := e.Runtime.(DefaultStopTokenProvider); ok {
+			if def := p.DefaultStopTokens(); len(def) > 0 {
+				stops = append(append([]int32(nil), stopTokens...), def...)
+			}
+		}
+	}
+	return StopSet(stops, e.Tokenizer.EOSToken(), ignoreEOS)
+}
+
 // Close releases the runtime. It is idempotent.
 func (e *Engine) Close() error {
 	if e == nil || e.Runtime == nil {
@@ -187,7 +209,7 @@ func (e *Engine) Generate(ctx context.Context, prompt []int32, opts GenerateOpti
 		result.PromptTokensPS = float64(len(prompt)) / result.PrefillTime.Seconds()
 	}
 
-	stops := StopSet(opts.StopTokens, e.Tokenizer.EOSToken(), opts.IgnoreEOS)
+	stops := e.stopSet(opts.StopTokens, opts.IgnoreEOS)
 
 	text := &stream.Decoder{}
 	result.Tokens = make([]int32, 0, opts.MaxTokens)

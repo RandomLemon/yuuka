@@ -88,11 +88,16 @@ func newGenerationTask(
 	mtpMaxDraft int,
 	collectText bool,
 	queue *StreamQueue,
+	defaultStops ...[]int32,
 ) *generationTask {
 	if started.IsZero() {
 		started = time.Now()
 	}
-	stopSet := engine.StopSet(stops, tok.EOSToken(), ignoreEOS)
+	mergedStops := stops
+	if !ignoreEOS && len(defaultStops) > 0 && len(defaultStops[0]) > 0 {
+		mergedStops = append(append([]int32(nil), stops...), defaultStops[0]...)
+	}
+	stopSet := engine.StopSet(mergedStops, tok.EOSToken(), ignoreEOS)
 	task := &generationTask{
 		id:            id,
 		prompt:        prompt,

@@ -36,9 +36,18 @@ func (r *Qwen4Runtime) isClosed() bool {
 	return r.closed
 }
 
+// DefaultStopTokens implements engine.DefaultStopTokenProvider.
+func (r *Qwen4Runtime) DefaultStopTokens() []int32 {
+	if r == nil || r.model == nil {
+		return nil
+	}
+	return r.model.DefaultStopTokens()
+}
+
 var _ engine.Runtime = (*Qwen4Runtime)(nil)
 var _ engine.SpeculativeRuntime = (*Qwen4Runtime)(nil)
 var _ engine.MTPRuntime = (*Qwen4Runtime)(nil)
+var _ engine.DefaultStopTokenProvider = (*Qwen4Runtime)(nil)
 
 // NewQwen4Runtime opens a single request with the default F16 KV format.
 func NewQwen4Runtime(model *qwen4exp.Model, capacity int) (*Qwen4Runtime, error) {

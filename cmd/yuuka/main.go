@@ -154,13 +154,6 @@ func (l *loadedModel) cpuEngine(capacity int, sampler *engine.Sampler, format qw
 	return enginecpu.NewEngineWithKVFormat(l.qwen, l.tokenizer, capacity, sampler, format)
 }
 
-func (l *loadedModel) generationOptions(opts engine.GenerateOptions) engine.GenerateOptions {
-	if l.qwen4 != nil && !opts.IgnoreEOS {
-		opts.StopTokens = append(opts.StopTokens, int32(l.qwen4.Config.PLE.EOSTokenID))
-	}
-	return opts
-}
-
 func parseShardPaths(value string) []string {
 	var paths []string
 	for _, part := range strings.Split(value, ",") {
@@ -399,14 +392,14 @@ func runGenerate(args []string) error {
 	if *speculative {
 		spec = &engine.SpeculativeOptions{MaxDraft: *specDraft, MinMatch: *specMin}
 	}
-	result, err := runner.Generate(ctx, ids, l.generationOptions(engine.GenerateOptions{
+	result, err := runner.Generate(ctx, ids, engine.GenerateOptions{
 		MaxTokens:   *maxTokens,
 		Speculative: spec,
 		OnToken: func(_ int32, delta string) error {
 			_, err := io.WriteString(os.Stdout, delta)
 			return err
 		},
-	}))
+	})
 	if err != nil {
 		return wrapRunGenerateError(err)
 	}
@@ -494,11 +487,11 @@ func runBench(args []string) error {
 		spec = &engine.SpeculativeOptions{MaxDraft: *specDraft, MinMatch: *specMin}
 	}
 	run := func() (*engine.GenerateResult, error) {
-		return runner.Generate(context.Background(), ids, l.generationOptions(engine.GenerateOptions{
+		return runner.Generate(context.Background(), ids, engine.GenerateOptions{
 			MaxTokens:   *decodeTokens,
 			IgnoreEOS:   true,
 			Speculative: spec,
-		}))
+		})
 	}
 	for range *warmup {
 		if _, err := run(); err != nil {

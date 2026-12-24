@@ -770,7 +770,7 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 		Prompt:      ids,
 		MaxTokens:   maxTokens,
 		Sampler:     sampler,
-		StopTokens:  append(slices.Clone(s.model.defaultStopTokens), req.StopTokenIDs...),
+		StopTokens:  append(slices.Clone(req.StopTokenIDs), nil...),
 		StopStrings: req.Stop,
 		MTP:         mtp,
 	}

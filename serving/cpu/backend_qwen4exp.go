@@ -52,6 +52,14 @@ func (b *Qwen4ExpBackend) EffectiveConfig() map[string]any {
 	return out
 }
 
+// DefaultStopTokens implements serving.DefaultStopTokenProvider.
+func (b *Qwen4ExpBackend) DefaultStopTokens() []int32 {
+	if b == nil || b.model == nil || b.model.Config == nil {
+		return nil
+	}
+	return b.model.Config.DefaultStopTokens()
+}
+
 // KVFormat returns the main KV storage format.
 func (b *Qwen4ExpBackend) KVFormat() memory.KVFormat { return b.pool.Format() }
 

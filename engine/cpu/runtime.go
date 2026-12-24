@@ -87,6 +87,14 @@ func (r *Runtime) RestoreState(data []byte, position int) error {
 	return r.state.SetPos(position)
 }
 
+// DefaultStopTokens implements engine.DefaultStopTokenProvider for qwen4exp.
+func (r *Qwen4Runtime) DefaultStopTokens() []int32 {
+	if r == nil || r.model == nil || r.model.Config == nil {
+		return nil
+	}
+	return r.model.Config.DefaultStopTokens()
+}
+
 // Qwen4Runtime executes one Qwen3.8-Flash-Next request against the CPU
 // reference model.
 type Qwen4Runtime struct {

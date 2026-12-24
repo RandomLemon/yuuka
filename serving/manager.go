@@ -455,7 +455,7 @@ func (m *Manager) build(req Request, maxTokens int, started time.Time) (*managed
 	}
 	task := newGenerationTask(req.ID, req.Prompt, maxTokens, seq, req.Sampler, m.tok,
 		req.StopTokens, req.StopStrings, req.IgnoreEOS, m.cache != nil, logits, state, cached, req.Sink,
-		started, mtp, mtpMaxDraft, req.CollectText || req.Sink == nil, req.StreamQueue)
+		started, mtp, mtpMaxDraft, req.CollectText || req.Sink == nil, req.StreamQueue, backendDefaultStops(m.backend))
 	return &managedTask{generationTask: task, manager: m, table: table}, nil
 }
 
@@ -660,6 +660,14 @@ func (t *managedTask) result() *Result {
 		PrefixCacheHit: t.initialHit,
 		PrefixTokens:   t.prefixTokens,
 	}
+}
+
+// backendDefaultStops returns optional model default stops from a backend.
+func backendDefaultStops(b Backend) []int32 {
+	if p, ok := b.(DefaultStopTokenProvider); ok {
+		return p.DefaultStopTokens()
+	}
+	return nil
 }
 
 // PurgePrefixCache invalidates all cached prefix entries and frees their

@@ -12,10 +12,11 @@ import (
 
 // Compile-time checks that CPU reference runtimes satisfy engine interfaces.
 var (
-	_ engine.Runtime            = (*Runtime)(nil)
-	_ engine.SpeculativeRuntime = (*Runtime)(nil)
-	_ engine.Runtime            = (*Qwen4Runtime)(nil)
-	_ engine.SpeculativeRuntime = (*Qwen4Runtime)(nil)
+	_ engine.Runtime                  = (*Runtime)(nil)
+	_ engine.SpeculativeRuntime       = (*Runtime)(nil)
+	_ engine.Runtime                  = (*Qwen4Runtime)(nil)
+	_ engine.SpeculativeRuntime       = (*Qwen4Runtime)(nil)
+	_ engine.DefaultStopTokenProvider = (*Qwen4Runtime)(nil)
 )
 
 // NewEngine creates a CPU reference engine with a KV cache in DefaultKVFormat.

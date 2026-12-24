@@ -16,6 +16,13 @@ import (
 // JSON-safe summary of effective runtime settings for /healthz and /metrics.
 // Values must be scalars or []string of non-sensitive names (never env values,
 // model weights, or filesystem paths).
+// DefaultStopTokenProvider is an optional Backend capability returning
+// model-specific stop tokens (such as the qwen4exp PLE EOS) merged into task
+// stop sets unless IgnoreEOS is requested.
+type DefaultStopTokenProvider interface {
+	DefaultStopTokens() []int32
+}
+
 type EffectiveConfigReporter interface {
 	EffectiveConfig() map[string]any
 }

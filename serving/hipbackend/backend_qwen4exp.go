@@ -76,6 +76,14 @@ func (b *Qwen4ExpGPUBackend) CopyBlock(dst, src int) error { return b.model.Copy
 // Close releases the device model and KV pools.
 func (b *Qwen4ExpGPUBackend) Close() error { return b.model.Close() }
 
+// DefaultStopTokens implements serving.DefaultStopTokenProvider.
+func (b *Qwen4ExpGPUBackend) DefaultStopTokens() []int32 {
+	if b == nil || b.model == nil {
+		return nil
+	}
+	return b.model.DefaultStopTokens()
+}
+
 // MTPAvailable reports whether the loaded qwen4exp model has a draft block.
 func (b *Qwen4ExpGPUBackend) MTPAvailable() bool { return b.model.HasMTP() }
 

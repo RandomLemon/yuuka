@@ -123,7 +123,7 @@ func (e *Engine) generateSpeculative(ctx context.Context, prompt []int32, opts G
 	result.PrefillTime = time.Since(started)
 	result.PromptTokensPS = float64(len(prompt)) / result.PrefillTime.Seconds()
 
-	stops := StopSet(opts.StopTokens, e.Tokenizer.EOSToken(), opts.IgnoreEOS)
+	stops := e.stopSet(opts.StopTokens, opts.IgnoreEOS)
 	text := &stream.Decoder{}
 	result.Tokens = make([]int32, 0, opts.MaxTokens)
 	history := append([]int32(nil), prompt...)
@@ -299,7 +299,7 @@ func (e *Engine) generateMTP(ctx context.Context, prompt []int32, opts GenerateO
 	rt MTPRuntime, so SpeculativeOptions) (*GenerateResult, error) {
 	started := time.Now()
 	result := &GenerateResult{PromptTokens: len(prompt)}
-	stops := StopSet(opts.StopTokens, e.Tokenizer.EOSToken(), opts.IgnoreEOS)
+	stops := e.stopSet(opts.StopTokens, opts.IgnoreEOS)
 	text := &stream.Decoder{}
 	result.Tokens = make([]int32, 0, opts.MaxTokens)
 	firstTokenAt := time.Time{}

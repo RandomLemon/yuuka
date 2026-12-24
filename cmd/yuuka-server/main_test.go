@@ -750,8 +750,8 @@ func TestQwen4ServerChatCompletionsAndStream(t *testing.T) {
 
 	m := model.qwen4
 	eot := int32(m.Config.PLE.EOSTokenID)
-	if tok.EOSToken() == eot || !slices.Equal(model.defaultStopTokens, []int32{eot}) {
-		t.Fatalf("expected distinct tokenizer and PLE stop IDs, got %d and %v", tok.EOSToken(), model.defaultStopTokens)
+	if tok.EOSToken() == eot || !slices.Equal(model.qwen4.Config.DefaultStopTokens(), []int32{eot}) {
+		t.Fatalf("expected distinct tokenizer and PLE stop IDs, got %d and %v", tok.EOSToken(), model.qwen4.Config.DefaultStopTokens())
 	}
 	prompt, err := tok.RenderChat([]tokenizer.Message{{Role: "user", Content: "Hello"}},
 		tokenizer.ChatOptions{AddGenerationPrompt: true})

@@ -853,6 +853,15 @@ func (m *Qwen4Model) MTPSessionBytes() uint64 {
 // VocabSize returns the model vocabulary size.
 func (m *Qwen4Model) VocabSize() int { return int(m.config.VocabSize) }
 
+// DefaultStopTokens returns the model-specific stop tokens beyond tokenizer
+// EOS (the PLE EOS token when configured).
+func (m *Qwen4Model) DefaultStopTokens() []int32 {
+	if m == nil || m.config == nil {
+		return nil
+	}
+	return m.config.DefaultStopTokens()
+}
+
 // DeviceArchitecture returns the device's architecture name.
 func (m *Qwen4Model) DeviceArchitecture() string { return m.device.Info().GCNArch }
 

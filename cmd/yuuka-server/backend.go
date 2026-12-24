@@ -11,12 +11,11 @@ import (
 )
 
 type loadedServerModel struct {
-	arch              string
-	contextLength     int
-	vocabSize         int
-	defaultStopTokens []int32
-	qwen35            *qwen35.Model
-	qwen4             *qwen4exp.Model
+	arch          string
+	contextLength int
+	vocabSize     int
+	qwen35        *qwen35.Model
+	qwen4         *qwen4exp.Model
 }
 
 func loadServerModel(reader *gguf.Reader) (*loadedServerModel, error) {
@@ -42,7 +41,6 @@ func loadServerModel(reader *gguf.Reader) (*loadedServerModel, error) {
 		return &loadedServerModel{
 			arch: arch, contextLength: int(model.Config.ContextLength),
 			vocabSize: int(model.Config.VocabSize), qwen4: model,
-			defaultStopTokens: []int32{int32(model.Config.PLE.EOSTokenID)},
 		}, nil
 	default:
 		return nil, fmt.Errorf("server: unsupported model architecture %q", arch)

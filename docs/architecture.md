@@ -1187,6 +1187,19 @@ policy. CPU-specific `engine.Engine` constructors
 assertions live in `engine/cpu` (`engine/cpu -> engine` is the legal
 implementation direction, never `engine -> engine/cpu`).
 
+Model-specific default stop tokens are exposed via the optional
+`DefaultStopTokens() []int32` provider interfaces (`engine.DefaultStopTokenProvider`
+on `Runtime` implementations and `serving.DefaultStopTokenProvider` on
+`Backend` implementations), with `qwen4exp.Config.DefaultStopTokens()` as the
+single source of the PLE EOS token. `engine` (`Generate` and all speculative
+paths via `Engine.stopSet`) and `serving` task construction merge those tokens
+into the explicit stop set alongside tokenizer EOS unless `IgnoreEOS` is set
+(caller stop slices are cloned, never mutated). CLI and server no longer patch
+stop lists themselves; tests exercise direct `engine.NewWithRuntime` and
+`serving.NewManager` generation (`TestEngineMergesRuntimeDefaultStopTokens`,
+`TestServingMergesBackendDefaultStopTokens`) and real CPU qwen4 forward
+(`TestQwen4StopsOnBothIDs`).
+
 CPU reference execution state ownership is separated from model definitions.
 Root packages `model/qwen35` and `model/qwen4exp` hold only `Config`, loader and
 weight structs/types, logical weight bindings, `KVFormat`, and (for qwen4exp)

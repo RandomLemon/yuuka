@@ -179,7 +179,7 @@ func TestQwen4StopsOnBothIDs(t *testing.T) {
 		}
 		for _, ignore := range []bool{false, true} {
 			result, err := runner.Generate(t.Context(), prompt,
-				l.generationOptions(engine.GenerateOptions{MaxTokens: 1, IgnoreEOS: ignore}))
+				engine.GenerateOptions{MaxTokens: 1, IgnoreEOS: ignore})
 			if err != nil {
 				t.Fatal(err)
 			}
