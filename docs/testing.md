@@ -971,6 +971,13 @@ safety evidence comes from bounds validators, negative CTest suites, C++
 `-Wall -Wextra -Werror`, and buffer/plan lifetime tests rather than a claimed
 ASan CI job.
 
+Real-model tests that compare greedy decode against the llama.cpp-derived
+reference (`TestRealQwen4ExpGPUDecode`) require a prebuilt `strix-llama.cpp`
+tree with `build/bin/libllama.so` and `libggml-base.so`; by default they look in
+`$HOME/strix-llama.cpp`, or in `YUUKA_TEST_LLAMA_ROOT` when set. Tier-2 real-model
+gates are explicitly opt-in via `YUUKA_TEST_QWEN4_FAST_NUMERICS=1` and
+`YUUKA_TEST_QWEN4_PACKED_HC_DOWN=1` alongside `YUUKA_TEST_QWEN4_MODEL`.
+
 Tests that require a real model or a GPU are opt-in. They skip with a clear
 message when the prerequisite is absent and must never silently pass. Large
 model files are not committed to the repository; deterministic tiny GGUF
