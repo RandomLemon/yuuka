@@ -123,7 +123,7 @@ Admission policy:
 | `--kv-blocks` | derived | Total KV blocks; the default includes headroom per request for prefix copies and cache entries |
 | `--max-concurrency` | 4 | Maximum active requests |
 | `--max-queue` | 64 | Maximum pending requests |
-| `--prefill-chunk` | 512 | Prompt tokens per prefill opportunity (`0` selects shared `modelload.RecommendedPrefillChunk`; negative rejected) |
+| `--prefill-chunk` | 512 (`modelload.DefaultPrefillChunk`) | Prompt tokens per prefill opportunity (`0` selects shared `modelload.RecommendedPrefillChunk`; negative rejected) |
 | `--prefill-exact` | false | Keep the tier-1 bitwise `qwen4exp` prefill route instead of the fast default |
 | `--no-packed-hc-down` | false | Keep the original HC down projections for `qwen4exp` HIP prefill |
 | `--request-timeout` | 5m | Per-request deadline, including queue wait |
@@ -148,6 +148,15 @@ The HTTP request body limit is 8 MiB; larger bodies return HTTP 413 with
 data after the request object is rejected with `invalid_request`. Effective
 limits are reported in the `limits` object of `/healthz` and as `yuuka_*` gauges
 on `/metrics`. Rejected requests include an opaque request ID.
+
+`Request.StopTokens` and explicit `StopStrings` combine with tokenizer EOS
+unless `IgnoreEOS` is set. Backends may also implement the optional
+`DefaultStopTokens() []int32` provider interface (`serving.DefaultStopTokenProvider`):
+task construction merges those model-specific stop tokens (for `qwen4exp` the
+PLE EOS from `Config.DefaultStopTokens()`, implemented by both `serving/cpu` and
+`serving/hipbackend` qwen4 backends) into the stop set when `IgnoreEOS` is false.
+CLI and server no longer patch PLE EOS into `StopTokens` themselves; direct
+`engine.NewWithRuntime` and `serving.NewManager` callers get the same stop set.
 
 `/healthz` also includes `effective_config` (merged `Manager.EffectiveConfig()`
 plus `server_backend`, `mtp_draft`, and `configured_graph`): `engine_backend`,

@@ -71,6 +71,7 @@ go test -race ./...
 python3 -B -m unittest discover -s bench/prefill-compare -p '*_test.py'
 python3 scripts/gen_opinfo.py --check
 python3 scripts/gen_quant_traits.py --check
+python3 scripts/check_doc_consistency.py
 go test -run . ./tests/opbindings ./tests/kernelpolicy
 
 if [ "$quick" -eq 1 ] && [ "$hip" -eq 0 ]; then

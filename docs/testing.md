@@ -569,11 +569,9 @@ legacy, fused row-split default, and chunkwise WY fallback arms at 128, 512,
 and 2048 rows. For P5.5, `YUUKA_QWEN4_NO_QSA_DENSE_SPLIT=1` (or
 `Options.DisablePrefillQSADenseSplit`) selects ABI 48 route 2, keeping the
 whole-window QSA choice for the attribution A/B and the real-model large-chunk
-gate, `YUUKA_QWEN4_NO_DENSE_LARGE_RASTER=1` restores the four-block wide dense
-raster order in the attribution benchmark and native tile-invariance test, and
-`YUUKA_QWEN4_PREFILL_ROW_LIMIT=<rows>` admits the 16384-row measurement
-ceiling in `yuuka` and `yuuka-server` for the long-context chunk sweeps and
-attribution cells. For P5.6,
+gate, `Options.DisableDenseLargeRaster` (from `YUUKA_QWEN4_NO_DENSE_LARGE_RASTER=1`
+parsed once at `OpenQwen4`, or plain wide F16 `n[3]` directly in native tests)
+restores the four-block wide dense raster order for A/B comparison,
 `YUUKA_QWEN4_NO_SHARED_EXPERT_OVERLAP=1` (or
 `Options.DisablePrefillSharedExpertOverlap`) keeps the Q8_0 shared expert
 serial on the main stream for the attribution A/B and the bitwise real-model
@@ -931,6 +929,7 @@ does not require the native shared library.
 ```bash
 scripts/check_clean_build.sh                   # Go/CPU tiers (workspace snapshot)
 scripts/check_clean_build.sh --hip             # + CMake build, CTest, HIP Go tier
+scripts/check_clean_build.sh --hip --quick     # fast CTest subset (-LE slow), no real-model run
 scripts/check_clean_build.sh --head [--hip]    # test HEAD archive instead
 ```
 
@@ -942,14 +941,35 @@ instead; CI runs on a clean checkout, so both modes check the same tree there.
 
 The CPU tier runs `gofmt -l` over the snapshot's Go files, `go vet ./...`,
 `go vet -tags hip ./...`, `go vet -tags 'hip profile' ./...`, `go build ./...`,
-`go test -race ./...`, and the standard-library-only unit tests for the
+`go test -race ./...`, the standard-library-only unit tests for the
 `interleave.py` harness via `python3 -B -m unittest discover -s
-bench/prefill-compare -p '*_test.py'`. The
-`--hip` tier additionally runs `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release`,
-`cmake --build build -j"$(nproc)"`, `ctest --test-dir build -j4
---output-on-failure`, `go build -tags hip ./...`, `go test -race -short -tags
-hip ./...`, and, when `YUUKA_TEST_QWEN4_MODEL` is set, `go test -race -tags hip
-./engine/gpu -run 'TestRealQwen4ExpGPU'`.
+bench/prefill-compare -p '*_test.py'`, both generator consistency gates
+(`python3 scripts/gen_opinfo.py --check` and `python3
+scripts/gen_quant_traits.py --check`), the documentation consistency check
+(`python3 scripts/check_doc_consistency.py`: ABI version parity, `yuuka_op`
+field order, `ops.def` active opcode table, retired-comment scan, AGENTS.md §3
+bounds, doc index and relative links), and explicit
+`go test -run . ./tests/opbindings ./tests/kernelpolicy` (pure Go, no cgo, so
+route/trait/ABI parity and layer/env/LDFLAGS safety gates run on CPU-only PRs).
+The `--hip` tier builds the native library and C tests first, runs CTest, then
+sources `scripts/hip_env.sh` for the snapshot `build` directory (setting
+`CGO_LDFLAGS` so cgo links and loads the just-built `.so`, never a stale one)
+before `go build -tags hip ./...` and `go test -race -short -tags hip ./...`.
+When `YUUKA_TEST_QWEN4_MODEL` is set and `--quick` is not passed it also runs
+`go test -race -tags hip ./engine/gpu -run 'TestRealQwen4ExpGPU'`. `--hip
+--quick` runs `ctest -LE slow` (27 fast tests excluding the 7 `slow`-labeled
+kernel suites; full CTest has 34 tests) and skips the real-model run.
+
+Negative and concurrency coverage in the native suite includes
+`hip_plan_span_validation` (offset/span/overlap and launcher parameter negative
+cases), `hip_plan_lifetime` (buffer release/retain and close-status contract),
+`hip_plan_parallel` (side-stream range submission and failure joins), and
+`hip_plan_validation` (route/flag/range rejections); Go concurrency tests run
+under `go test -race` and `go test -race -short -tags hip` in the gates. Native
+CMake targets do not currently wire AddressSanitizer by default; native memory
+safety evidence comes from bounds validators, negative CTest suites, C++
+`-Wall -Wextra -Werror`, and buffer/plan lifetime tests rather than a claimed
+ASan CI job.
 
 Tests that require a real model or a GPU are opt-in. They skip with a clear
 message when the prerequisite is absent and must never silently pass. Large
@@ -965,6 +985,124 @@ correctness binary. Run them explicitly:
 go test -tags 'hip profile' -run TestGPUProfile -v ./engine/gpu
 go test -tags 'hip profile' -run '^$' -bench BenchmarkRealQwen4 ./engine/gpu
 ```
+
+### 10.1 Linking `libyuuka_hip` from Go and build-directory overrides
+
+Go cgo link directives are centralized in exactly one file,
+`backend/hip/hip_link.go` (`#cgo LDFLAGS: -L${SRCDIR}/../../build -lyuuka_hip
+-Wl,-rpath,${SRCDIR}/../../build`); other `backend/hip/*.go` files carry only
+`#cgo CFLAGS` include paths (enforced by
+`tests/kernelpolicy.TestSingleCgoLinkDirectiveFile`). That single default
+fallback supports `cmake -S . -B build && cmake --build build` followed by
+plain `go test -tags hip ./...` with no environment variables.
+
+Because cgo evaluates external `CGO_LDFLAGS` **before** `#cgo LDFLAGS`, an
+override `-L<dir>` and `-Wl,-rpath,<dir>` precede the default paths at link time
+and in ELF `RUNPATH`. To guarantee tests link and load the `.so` you just built
+after editing C++ code, use one of these supported flows:
+
+1. Recommended script (CMake build + CTest + HIP Go tests against fresh `.so`):
+
+   ```bash
+   scripts/build_and_test_hip.sh                                # build/ default
+   scripts/build_and_test_hip.sh --build-dir out --arch native  # custom -B dir, native arch
+   scripts/build_and_test_hip.sh --skip-ctest -- -run TestFoo ./backend/hip/
+   ```
+
+2. Manual environment override for an existing build tree or install prefix:
+
+   ```bash
+   source scripts/hip_env.sh build          # or an absolute out/ dir, or install prefix
+   go test -tags hip ./backend/hip/
+   ```
+
+   `hip_env.sh` exports `CGO_LDFLAGS="-L<abs_lib> -lyuuka_hip
+   -Wl,-rpath,<abs_lib>"`, `YUUKA_HIP_LIB_DIR`, and prepends `pkgconfig` to
+   `PKG_CONFIG_PATH`. `CGO_LDFLAGS` can also be passed directly for one-off
+   builds.
+
+3. pkg-config (`yuuka_hip.pc` is generated by CMake both in the build tree at
+   `build/pkgconfig/yuuka_hip.pc` and for installation): set
+   `PKG_CONFIG_PATH` to that directory and use `#cgo pkg-config: yuuka_hip`.
+   Installed headers live in `<prefix>/include/yuuka/` and the install `.pc`
+   exports both `-I${includedir}` (`#include <yuuka/yuuka_hip.h>`) and
+   `-I${includedir}/yuuka` (`#include "yuuka_hip.h"`).
+
+4. `cmake --install` distribution without source-tree paths: install headers
+   to `${CMAKE_INSTALL_INCLUDEDIR}/yuuka/` and library to
+   `${CMAKE_INSTALL_LIBDIR}` (`cmake --install build --prefix /path/prefix`).
+   The installed library carries no source/build `RUNPATH`, and the install
+   `.pc` uses `prefix=${pcfiledir}/../..` so relocating the prefix works. For a
+   self-contained binary directory layout `bin/app` + `lib/libyuuka_hip.so`
+   build with literal `$ORIGIN` single-quoted:
+   `CGO_LDFLAGS='-Wl,-rpath,$ORIGIN/../lib' PKG_CONFIG_PATH=/path/prefix/lib/pkgconfig go build ...`
+   (`$ORIGIN` must not be expanded by the shell). By default installed `.pc`
+   `Libs` omits rpath so the packager or runtime environment controls library
+   search; setting rpath explicitly is shown above.
+
+`CMAKE_HIP_ARCHITECTURES` may be `gfx1151`, `native`, unset, or a semicolon list
+such as `gfx1151;...`. For `native`/unset the feature gate resolves host agents
+with `rocm_agent_enumerator` so gfx1151-only feature macros are enabled iff a
+gfx1151 agent is present (the list string `gfx1151` works identically); those
+five feature macros live on the `yuuka_gfx1151_features` interface target via
+`target_compile_definitions` linked by the library and any direct-source
+targets (no source-file `COMPILE_DEFINITIONS` overwrites).
+
+Verified locally on gfx1151 (ROCm 10.1 / HIP 7.16): source `build/` default
+link; custom build dir with `CMAKE_HIP_ARCHITECTURES=native` (gfx1151 features
+enabled with no compiled-out warning) linked via `hip_env.sh` (`ldd` showed
+that custom directory's `libyuuka_hip.so`); `cmake --install` to a temporary
+prefix compiled a `#cgo pkg-config: yuuka_hip` program reporting `abi=53` and a
+relocated copy ran from `/tmp` via `$ORIGIN/../lib` rpath; and
+`scripts/build_and_test_hip.sh` rebuilt and relinked `libyuuka_hip.so` after
+touching a bridge source before running Go tests.
+
+### 10.2 PR CI gates, fork safety, and required checks
+
+`ci.yml` runs on every PR and push to `main` on hosted `ubuntu-latest` (pure CPU,
+no ROCm): it executes `scripts/check_clean_build.sh` (CPU tiers above,
+including `go vet -tags hip`). Limitation: hosted CPU runners cannot link
+`libyuuka_hip.so` or run CTest without installing ROCm; native compilation and
+ABI linking are covered by `hip.yml` on the self-hosted gfx1151 host.
+
+`hip.yml` (`gfx1151 native and HIP tests`) triggers on `workflow_dispatch`
+(optional `quick` boolean and reviewed `pr_ref`), nightly `schedule`, and
+`pull_request` (`opened`, `synchronize`, `reopened`, `labeled`). Safety rules:
+
+- Job-level `if` allows `pull_request` events onto the self-hosted runner only
+  when `head.repo.full_name == github.repository` (same-repo branch PRs), or
+  for a `labeled` event whose label is `run-hip`. Fork PR open/synchronize
+  events never start a runner job (`permissions: contents: read` only).
+- Same-repo automatic PR runs execute `check_clean_build.sh --hip --quick`
+  (fast CTest subset + `go test -race -short -tags hip`, no secrets, no long
+  benchmarks or real-model runs). A job-level timeout of 90 minutes and a
+  `concurrency` group (`cancel-in-progress: false`) serialize GPU access on
+  the shared runner. Long benchmarks stay in separate benchmark workflows and
+  never block PRs.
+- Fork PRs require a maintainer to review the diff and either add the
+  `run-hip` label or run `workflow_dispatch` with a reviewed `pr_ref`. Fork
+  label runs execute the full native CTest and HIP Go suites **without any
+  repository secrets** (`YUUKA_TEST_*` explicitly empty so the real-model run
+  skips with an explicit message). Secrets are passed only as `env` on the
+  full-tier step restricted to non-PR or same-repo-PR events and are never
+  echoed by scripts. `pull_request_target` is deliberately not used because
+  checking out untrusted fork code in that context risks token/secrets
+  exposure. `tests/kernelpolicy.TestHIPWorkflowForkSafety` pins these workflow
+  invariants.
+- On failure the workflow uploads `build/Testing/Temporary/` logs for 7 days
+  and prints local reproduction commands (`scripts/check_clean_build.sh
+  --hip` and `scripts/build_and_test_hip.sh`).
+
+Making the GPU gate required is a repository setting (not expressible in
+workflow YAML): in GitHub go to **Settings -> Rules -> Rulesets** (or
+**Settings -> Branches -> Add branch protection rule**) for `main`, enable
+**Require status checks to pass before merging**, search and add the exact job
+check name `gfx1151 native and HIP tests`, and save. Note that a required GPU
+check on a fork PR stays pending until a maintainer applies `run-hip` or
+dispatches the workflow after review; branch admins may merge reviewed fork
+PRs with override if policy allows. `tests/opbindings`, `tests/kernelpolicy`,
+generator `--check`, and `go vet -tags hip` all run in the PR-blocking CPU
+`ci.yml` gate without GPU hardware.
 
 ### 10.1 Execution tiers and `-short` scope
 

@@ -308,7 +308,7 @@ typedef enum yuuka_route {
 
 /* Pre-built MoE work-tile descriptor and deterministic 16-byte-aligned table
  * layout produced by MOE_ROUTE (when buf[8] is non-null) and consumed by
- * MOE_GATE_UP_MMQ (buf[10]) and MOE_DOWN_MMQ (buf[8]).
+ * _MOE_GATE_UP (route YUUKA_ROUTE_MOE_MMQ) (buf[10]) and _MOE_DOWN (route YUUKA_ROUTE_MOE_MMQ) (buf[8]).
  *
  * Layout inside the single packed descriptor buffer:
  *   [0, 16)         int32_t tile_counts[4] = {n_small16, n_large32, n_large64, 0}
@@ -1046,11 +1046,11 @@ YUUKA_API yuuka_status yuuka_gemv_batch(yuuka_stream * stream, yuuka_buffer * ou
  *                   buf4 shared_gate, buf5 shared_norm; n={hidden,rows,used};
  *                   u[0]=0 accumulates, 1 overwrites; u[1]=shared_gate dtype
  *                   (F32 default or BF16).
- *   MOE_GATE_UP_SELECTED: buf0 norm [rows,hidden], buf1 ids int32[rows*used],
+ *   _MOE_GATE_UP (route YUUKA_ROUTE_MOE_SELECTED): buf0 norm [rows,hidden], buf1 ids int32[rows*used],
  *                   buf2 gate_exps, buf3 up_exps, buf4 act [rows*used,ffn]
  *                   holding silu(gate)*up; n={hidden,ffn,rows,used,experts};
  *                   u[0] is the single dtype of both expert matrices
- *   MOE_DOWN_SELECTED:    buf0 act [rows*used,ffn], buf1 ids int32[rows*used],
+ *   _MOE_DOWN (route YUUKA_ROUTE_MOE_SELECTED):    buf0 act [rows*used,ffn], buf1 ids int32[rows*used],
  *                   buf2 down_exps, buf3 out [rows*used,hidden];
  *                   n={ffn,hidden,rows,used,experts}; u[0]=dtype
  *   MOE_SHARED_ADD: buf0 x [rows,hidden], buf1 src [rows,hidden], buf2 gate
@@ -1065,12 +1065,12 @@ YUUKA_API yuuka_status yuuka_gemv_batch(yuuka_stream * stream, yuuka_buffer * ou
  * be multiples of 256, and the K width of each op must be a multiple of 256. The
  * grouped assignment inputs are the MOE_ROUTE outputs. Gate/up accepts optional
  * offsets in buf9 and down accepts optional offsets in buf7.
- *   MOE_GATE_UP_Q8: buf0 norm_qs int8[rows,hidden], buf1 norm_ds
+ *   _MOE_GATE_UP (route YUUKA_ROUTE_MOE_Q8): buf0 norm_qs int8[rows,hidden], buf1 norm_ds
  *                   float2[rows,hidden/32], buf2 gate_exps, buf3 up_exps,
  *                   buf4 counts, buf5 assign_rows, buf6 assign_slots,
  *                   buf7 gate_out [rows*used,ffn], buf8 up_out [rows*used,ffn];
  *                   n={hidden,ffn,rows,experts,used}; u[0]=dtype
- *   MOE_DOWN_Q8: buf0 act_qs int8[rows*used,ffn], buf1 act_ds
+ *   _MOE_DOWN (route YUUKA_ROUTE_MOE_Q8): buf0 act_qs int8[rows*used,ffn], buf1 act_ds
  *                float2[rows*used,ffn/32], buf2 down_exps, buf3 counts,
  *                buf4 assign_rows, buf5 assign_slots, buf6 out [rows*used,hidden];
  *                n={ffn,hidden,rows,experts,used}; u[0]=dtype
@@ -1085,7 +1085,7 @@ YUUKA_API yuuka_status yuuka_gemv_batch(yuuka_stream * stream, yuuka_buffer * ou
  * The assignment inputs are the MOE_ROUTE outputs. n[5] is
  * the assignment tile width, one of 16, 32, 64, 128, and it is a plan-build-time
  * dispatch decision, not a runtime option.
- *   MOE_GATE_UP_MMQ: buf0 norm_qs int8[rows,hidden], buf1 norm_ds
+ *   _MOE_GATE_UP (route YUUKA_ROUTE_MOE_MMQ): buf0 norm_qs int8[rows,hidden], buf1 norm_ds
  *                    float2[rows,hidden/32], buf2 gate_exps, buf3 up_exps,
  *                    buf4 counts, buf5 assign_rows, buf6 assign_slots,
  *                    optional buf9 offsets, optional buf10 work-tile descriptors;
@@ -1097,7 +1097,7 @@ YUUKA_API yuuka_status yuuka_gemv_batch(yuuka_stream * stream, yuuka_buffer * ou
  *                    u[1]=SWIGLU_Q8 (1): buf7 int8[rows*used,ffn] (aligned
  *                    to 16 bytes), buf8 float2[rows*used,ffn/32] (aligned to
  *                    8 bytes). The two outputs must not overlap other spans.
- *   MOE_DOWN_MMQ: buf0 act_qs int8[rows*used,ffn], buf1 act_ds
+ *   _MOE_DOWN (route YUUKA_ROUTE_MOE_MMQ): buf0 act_qs int8[rows*used,ffn], buf1 act_ds
  *                 float2[rows*used,ffn/32], buf2 down_exps, buf3 counts,
  *                 buf4 assign_rows, buf5 assign_slots, buf6 out [rows*used,hidden]
  *                 (FP32, or BF16 when YUUKA_OP_FLAG_MOE_OUT_BF16 is set),
@@ -1116,7 +1116,7 @@ YUUKA_API yuuka_status yuuka_gemv_batch(yuuka_stream * stream, yuuka_buffer * ou
  * 16-row padded (padding entries -1), buf[7] holds the F16 work-tile
  * descriptors from MOE_ROUTE, and one workgroup runs one (expert, token tile,
  * channel tile) item.
- *   MOE_GATE_UP_F16: buf0 norm uint16[rows,hidden], buf1 gate_exps,
+ *   _MOE_GATE_UP (route YUUKA_ROUTE_MOE_F16): buf0 norm uint16[rows,hidden], buf1 gate_exps,
  *                    buf2 up_exps, buf3 counts, buf4 assign_rows,
  *                    buf5 out uint16[rows*used,ffn] (compact assignment order;
  *                    padded_rows*ffn when tiled), buf6 offsets, optional buf7 F16
@@ -1126,7 +1126,7 @@ YUUKA_API yuuka_status yuuka_gemv_batch(yuuka_stream * stream, yuuka_buffer * ou
  *                    YUUKA_OP_FLAG_MOE_F16_TILES (exclusive), plus
  *                    YUUKA_OP_FLAG_MOE_F16_WIDE with the tiled route for the
  *                    512-thread 128+128 channel output tile.
- *   MOE_DOWN_F16: buf0 act uint16[rows*used,ffn] (padded_rows*ffn when tiled),
+ *   _MOE_DOWN (route YUUKA_ROUTE_MOE_F16): buf0 act uint16[rows*used,ffn] (padded_rows*ffn when tiled),
  *                 buf1 down_exps, buf2 counts, buf3 assign_rows,
  *                 buf4 assign_slots, buf5 out float[rows*used,hidden] (or uint16
  *                 when YUUKA_OP_FLAG_MOE_OUT_F16 is set), buf6 offsets, optional

@@ -589,7 +589,7 @@ a shared activation tile. On gfx1151 at 128 rows or more it accepts equal-shaped
 Q8_0, BF16, F16, F32, Q4_K, Q5_K, Q6_K, or IQ4_XS recurrent weights when the
 hidden width meets the dtype's K alignment and the rank is 16-aligned; every
 generic path decodes the same F16 operands and keeps the single-matrix WMMA
-accumulation order. ABI 50 adds route 1
+accumulation order. ABI 50 added route 1
 (`YUUKA_ROUTE_PREFILL_PAIR_WIDE`, `Options.DisablePrefillPairWide` /
 `YUUKA_QWEN4_NO_PREFILL_PAIR_WIDE=1` opt-out): one warp computes 32 channels of
 both matrices (64 outputs) per 16-row panel, sharing one activation operand
@@ -1930,6 +1930,21 @@ committed swap are joined into the returned error. Benchmark-only route setters
 made while more than one session is active on the model (`m.active > 1`) so
 concurrent multi-session serving never races model-global route switches.
 
+
+Current ABI version is **53** (`YUUKA_HIP_ABI_VERSION`): the authoritative
+current opcode/route/validation table is in `architecture.md` §6.1 and
+`ops.def`, and historical per-ABI notes are archived in `abi-changelog.md`.
+
+Native plan validators enforce explicit buffer/span/alignment/overlap rules at
+`off[i]` (`architecture.md` §6.1 lists which rules belong to `yuuka_plan_add`
+versus route validators; `ops.def` `Roles` are exported Go planner metadata).
+rocBLAS handles are stream-owned: `yuuka_stream` holds one handle per BLAS
+workspace (`blas_f16`, `bf16_blas`, `attn_blas`) created lazily with
+`rocblas_set_stream` bound once at creation, so concurrent streams never race
+on `rocblas_set_stream` or share handle state; destroy status is checked on
+stream destruction. The rocBLAS `GEMM` route (`op.u[1] == YUUKA_GEMM_PATH_BLAS`)
+is excluded from graph capture by `op_is_graph_capturable`, so replay never
+depends on BLAS library capture support.
 
 ### Kernel policy boundaries (ABI 53)
 

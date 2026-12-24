@@ -12,6 +12,15 @@ is the source of truth for how work is performed. If the two conflict, resolve
 the conflict explicitly and update the affected document; do not leave code and
 documentation inconsistent.
 
+Therefore:
+
+- `go build ./...`, `go test ./...`, and `cmake` are expected to work.
+- The HIP Go packages require `-tags hip` and a built `libyuuka_hip.so`.
+- Do not claim later-phase behavior or performance that has no checked-in
+  evidence.
+- The default starting point for new work is the first incomplete item in the
+  phase order of section 8, unless the user assigns a specific slice.
+
 ## 2. Project summary
 
 `yuuka` is a from-scratch LLM inference framework for AMD **gfx1151**
@@ -30,236 +39,28 @@ First target:
 
 ## 3. Current repository state
 
-The repository contains an end-to-end single-node implementation:
+The repository implements end-to-end single-node inference for three model
+architectures on CPU reference and gfx1151 HIP backends: `qwen35` (dense hybrid
+DeltaNet/attention), `qwen35moe` (hybrid MoE), and `qwen4exp` (hybrid MoE with
+QSA sparse attention, hyper-connections, and PLE embeddings). Supported scope:
 
-- Go module and package layout for GGUF, tokenizer, tensor, model, engine,
-  scheduler, memory, serving, backends, CLI, and server.
-- Pure Go GGUF reader with validation and mmap-backed tensor storage.
-- Qwen3.5 (`qwen35`) tokenizer, chat rendering, CPU reference forward pass, and
-  golden token tests.
-- CPU reference forward pass for the Qwen3.6 hybrid MoE layout (`qwen35moe`),
-  including top-k routed experts and a shared expert, validated on a real
-  Qwen3.6-35B-A3B IQ2_XXS GGUF. CPU dequantization for `IQ2_XXS`, `IQ2_XS`,
-  `IQ2_S`, `IQ3_S`, and `IQ1_M` is included, and the HIP MoE expert kernels and
-  `yuuka_dequant_f16` decode the same codebooks on the device.
-- HIP C ABI, plan executor, and kernels for the full `qwen35` and `qwen35moe`
-  decode and chunked prefill graphs. MoE prefill runs the grouped expert
-  kernels, which have an int8 `dp4a` form over a Q8_1 activation tile for the
-  IQ2_XXS/IQ2_XS/IQ2_S/IQ3_S experts, an FP32 form for every other dtype and shape,
-  the int8 WMMA (`moe_gate_up_mmq` / `moe_down_mmq`) form for the K-quant and IQ
-  expert dtypes, and the F16 WMMA (`moe_gate_up_pair_f16` / `moe_down_f16`)
-  prefill route for Q4_K/Q5_K/Q6_K/Q8_0 experts at 128 or more rows. The int8
-  WMMA form is the measured default at the tile table of
-  `SelectMoEPrefillPath` (`Options.ForceMoEQ8` keeps the `dp4a` route for A/B),
-  and the F16 form is the measured `qwen4exp` gfx1151 default
-  (`Options.DisableMoEPrefillF16` keeps int8 for A/B); MoE decode runs the
-  selected-expert kernels. The F16 expert route keeps each wave's sixteen output
-  rows' packed codes in registers and stages only the activation tile in LDS
-  (`Options.MoEF16ReferenceRoute` keeps the LDS weight-block form for A/B and
-  for the native bit-exactness comparison); the two forms are bit-identical on
-  every bucket shape the native tile-invariance test covers. The `qwen4exp`
-  tiled route defaults to the ABI 43 512-thread wide output tile with one-stage
-  activation/weight prefetch and LDS IQ2/IQ3 codebook tables;
-  `Options.DisableMoEF16Wide` keeps the 256-thread tiled arm for A/B.
-- rocWMMA/rocBLAS prefill GEMM, an int8 MMQ prefill GEMM for K-quant weights, a
-  streaming prefill LM head over a row block of up to 16 rows, causal GQA Flash
-  Attention, and chunked prefill.
-- Paged KV, iteration-level continuous scheduling, prefix caching, and opt-in
-  HIP Graph replay.
-- `yuuka` CLI and OpenAI-compatible `yuuka-server`.
-- Native CTest coverage for the ABI, quantized GEMV, operators, GEMM, prefill
-  (including the LM head dtypes, the wide F16 dense tile and its tile
-  invariance, and the fused SSM convolution's bit-identity), paged KV/graph,
-  embedding, and the MoE kernels with their tile-invariance test.
+- Pure-Go GGUF loading, `qwen35`/`qwen4exp` tokenizers and chat templates, CPU
+  reference forward passes, and HIP decode and chunked prefill graphs.
+- Quantized weight execution directly from packed GGUF layouts (including
+  K-quants, Q8_0, Q4_0/Q5_0, and supported IQ codebooks) and IQ expert routes;
+  packed weights are not expanded to FP16 for decode.
+- Paged KV, iteration-level continuous scheduling, prefix caching (including
+  MTP-ready prefix snapshots), opt-in HIP Graph decode replay, and greedy MTP
+  speculative decoding on `qwen4exp` (CLI single-request and server).
+- `yuuka` CLI and an OpenAI-compatible `yuuka-server` with SSE streaming,
+  admission/KV reservation, bounded cancellation, and configurable HTTP and
+  stream-write timeouts.
 
-The HIP planner executes `qwen35moe` decode and chunked prefill with grouped
-expert kernels for prefill and selected-expert kernels for decode; expert
-tensors may use any dtype in F32/F16/Q4_0/Q5_0/Q8_0/Q4_K/Q5_K/Q6_K or the
-IQ2_XXS/IQ2_XS/IQ2_S/IQ3_S codebooks and the `IQ1_M` FP32 grouped path, which only the MoE kernels and
-`yuuka_dequant_f16` decode on the device. The `qwen4exp` F16 prefill route
-decodes Q4_K/Q5_K/Q6_K/Q8_0 experts on the fly, so no materialized F16 expert
-copy is required; the original Q6_K weights serve both prefill and decode.
-`Options.ReencodePrefillQ8` is the opt-in fallback for a future codebook
-without a bespoke prefill kernel: it re-encodes packed non-Q8_0 dense prefill
-and routed-expert matrices to Q8_0 at load, reports and admits the extra
-`PrefillReencodeBytes`, and leaves decode on the original weights. The `qwen4exp` fast prefill
-route also takes the wide F16 WMMA dense GEMM (256 output channels by 128
-tokens with a 512-thread block, plus a 128-channel reference tile,
-Q8_0/BF16/F16/Q4_K/Q5_K/Q6_K/IQ4_XS weights decoded on the fly, an optional
-cached F16 activation copy, and a magic-number Q8_0 decode) for the measured
-dense projection classes; its default kernel prefetches one K64 activation/weight
-stage into registers with a `sched_barrier` and groups four channel blocks per
-token tile on outputs of at least 16 channel blocks, while
-`Options.DisablePrefillDensePrefetch` keeps the pre-P5.1 loop and launch order
-for A/B. The route also takes the paired
-Q8_0 beta/alpha projection, and the Q8_0 hyper-connection fusions
-(`HC_NORM_QUANT_Q8` for norm/inject/Q8_1 and `HC_UP_READ_MIX_Q8` for the
-Q8_0/Q6_K up projection plus read-mix); these are gfx1151-only selections with
-explicit opt-outs. The production `HC_UP_READ_MIX_Q8` epilogue stages
-16-token chunks of residual rows and sigmoid gates through the reused 32 KiB
-stage LDS, reduces the four streams per 32-channel row with coalesced float4
-loads and stores in the legacy sum order, and folds `hc_scale_silu` into its
-FP32 input stage where the split path applies it; both routes are
-bit-identical, and `Options.DisablePrefillHCMixRetile` /
-`YUUKA_QWEN4_NO_HC_MIX_RETILE=1` restore the pre-P5.2 lane-shuffle epilogue and
-standalone scaled-SiLU pass for A/B. Fast prefill submissions cover up to 2048
-rows; above 512 rows the Q8_0 hyper-connection residual update and the mix that
-consumes it run
-as adjacent 512-row blocks, and the FP32 router tile serves partial 64-row
-blocks. The router's block raster order keeps the 2 MiB weight matrix resident
-for submissions up to 512 rows and the activation resident above that; the
-Q8_0/IQ4 int8 MMQ epilogue skips the absent minimum scale slot. The fast 8:1
-F16 QSA route runs the software-pipelined packed tile (ABI 46,
-`QSA_ATTENTION` route 0): dense windows cover 16 query rows by two query heads
-per 256-thread block and sparse windows pack four query rows over the union of
-their selected blocks, with eight waves computing the QK quarters and PV
-strips, transposed V in LDS, the union mask read from LDS, next K/V tile
-registers prefetched one step ahead, and LDS-only barriers that do not drain
-the prefetch. `Options.DisablePrefillQSAPipeline` /
-`YUUKA_QWEN4_NO_QSA_PIPELINE=1` and ABI 46 `YUUKA_ROUTE_QSA_LEGACY` keep the
-pre-P5.3 dense WMMA route and four-query sparse tile for A/B. The single-row
-tile stays the fallback and the A/B arm (`Options.DisableQSAPacked`, ABI 30),
-the packed two-row attention
-variant remains recorded as rejected, and aligned F16 selection shares its
-staged key tile across strips of two or more rows. The pre-P5.3 four-query
-packed tile uses 198 VGPR / 30,152 B LDS; the P5.3 dense/sparse pipeline tiles
-use 182/187 VGPR and 26,368/34,612 B static LDS.
-The fast gfx1151 qwen4exp recurrent route runs the fused per-value-head
-row-split prefill kernel (ABI 47, `RECURRENT_CHUNK` route 1): one 256-thread
-block per value head splits the 128 value columns into sixteen columns per
-wave, each lane holding two adjacent value columns and one of four 32-row key
-slices in registers; the q/k L2 normalization, gate activations, four-token
-window LDS staging with three prefetched windows in registers, state walk, and
-gated RMSNorm epilogue run in one launch. Its arithmetic matches the prepared
-split-register route bit for bit, including the lane-0 reduction partials and
-scale order; `Options.DisablePrefillGDNRowSplit` /
-`YUUKA_QWEN4_NO_GDN_ROWSPLIT=1` keep the prepared route for A/B, and the
-chunkwise WY route remains the scratch-buffer fallback. The kernel uses 172
-VGPR, 54 SGPR, 24,128 B static LDS, and zero spills.
-The P5.5 long-context evaluation kept the production `qwen4FastPrefillRowCap`
-at 2048 because 4096/8192/14208-row submissions measured slower per token at
-8192 and 32768 depth, and added `qwen4MaxPrefillChunk` (16384) as the
-measurement ceiling admitted through `Options.PrefillRowLimit` or
-`YUUKA_QWEN4_PREFILL_ROW_LIMIT`. Chunk growth is checked against the
-incremental UMA budget with a capped reserve, and a resize invalidates the
-cached slot and tail plans. On a window that crosses the QSA selection budget,
-route 0 splits the pre-budget rows into a dense pipeline launch and the
-remaining rows into a sparse packed launch, bit-identical to separate launches;
-ABI 48 adds `YUUKA_ROUTE_QSA_PIPE_UNSPLIT` (route 2) and
-`Options.DisablePrefillQSADenseSplit` / `YUUKA_QWEN4_NO_QSA_DENSE_SPLIT=1` for
-A/B. The wide F16 dense GEMM uses an all-channel raster group when the F16
-activation exceeds 24 MiB (`YUUKA_QWEN4_NO_DENSE_LARGE_RASTER=1` keeps the
-four-block rule), the mixed-quant wide dense table covers up to 16384 rows, and
-the router tile, GDN row-pair convolution, and packed BF16 HC GEMM admit up to
-16384 rows. Both P5.5 routes are bit-identical natively and on the real model
-and reduce long-context wall time at depth 8192.
-The P5.6 shared-expert overlap adds ABI 49 plan side-stream ranges:
-`yuuka_plan_add_parallel` registers ordered, non-overlapping `[begin, end)`
-operation ranges that run on a caller-owned side stream between plan-owned
-fork/join events, and the main stream waits for the join before the join
-operation; plain execute/capture remains a serial fallback, while
-`yuuka_plan_execute_parallel`, `yuuka_plan_execute_profiled_parallel`, and
-`yuuka_graph_create_parallel` schedule or capture the ranges. The Go wrapper
-exposes `Plan.AddParallel`, `ExecuteParallel`, `ExecuteProfiledParallel`,
-`CaptureGraphParallel`, and `ParallelRanges`. On the gfx1151 fast qwen4exp route
-the Q8_0 shared expert's gate/up and down operations run as one side range per
-layer while the routed experts run on the main stream; the subIn quantization
-stays on the main stream so routed int8 plans reuse its staging without a
-cross-stream write hazard, and the reduction waits on the join. The schedule is
-bit-identical to the serial plan order and is the default with
-`Options.DisablePrefillSharedExpertOverlap` /
-`YUUKA_QWEN4_NO_SHARED_EXPERT_OVERLAP=1` as the A/B opt-out; UMA contention
-limits the measured wall gain to roughly 1-14 ms per prefill depending on row
-count even though the serial shared-expert cell is 20.4 ms at 2048 rows and
-70.9 ms at 8192 rows.
-P6 adds ABI 50's `YUUKA_ROUTE_PREFILL_PAIR_WIDE` on `PREFILL_Q8_0_PAIR`: route 1
-computes 32 channels of both beta and alpha matrices per wave with four WMMA
-accumulators that share one activation operand, keeps panel-local accumulator
-arrays, and decodes generic weight spans directly into the WMMA operand layout
-with a half-word bit copy. The planner schedules the pair before the other GDN
-projections and selects route 1 when the rank is 32-aligned except for Q8_0
-arms below 1024 rows, where route 0 is measured faster; both routes are
-bit-identical natively and on the real model. On the GSQ checkpoint at 2048
-rows the 30 paired ops move from 14.61-15.67 ms to 8.38-8.58 ms (target <= 8-9
-ms met), with a -8.90 ms median pairwise wall delta; `Options.DisablePrefillPairWide`
-/ `YUUKA_QWEN4_NO_PREFILL_PAIR_WIDE=1` keep route 0 for A/B. The
-`MOE_REDUCE_HC_COMBINE_Q8` F16 expert-row path now reads eight columns per lane
-with a 16-byte nontemporal load unpacked into two float4 accumulators, keeping
-the per-column arithmetic bit-identical to the four-column fallback. Routed
-down rows default to `YUUKA_OP_FLAG_MOE_OUT_F16` on the gfx1151 fast route when
-the fused reduce is active (`Options.DisablePrefillMoEOutF16` /
-`YUUKA_QWEN4_NO_MOE_OUT_F16=1` keep FP32 rows): at 2048 rows the three-pair
-median moves down 72.16 -> 65.01 ms, reduce 64.22 -> 52.36 ms, and wall
--18.04 ms (median pairwise), with the fast-route top-10, greedy, and PPL gates
-passing and the recorded cosine range 0.988-0.997. The F16 rows are the round-to-nearest image
-of the FP32 rows, so they are not bit-identical; repeated prefill is exact and
-`TestRealQwen4ExpPrefillMoEOutF16Numerics` gates the fast-route numerics.
-The `qwen4exp` fast prefill route also fuses the routed-expert reduce, the gated
-shared expert, the hyper-connection residual update, and the next mixer's
-norm/Q8_1/injection into one pass (`MOE_REDUCE_HC_COMBINE_Q8`, ABI 28), which is
-bit-identical to the three ops it replaces and keeps the 512-row block
-scheduling; the injection weight layout in `u[2]` covers Q8_0 and
-Q4_K/Q5_K/Q6_K so the mixed outlier layer also keeps the fused pass, sharing
-the `decode_span4` per-value arithmetic of `HC_NORM_QUANT_Q8`.
-`Options.DisablePrefillReduceCombine` restores the three passes for
-A/B measurement. The route also fuses the gated delta-net four-tap depthwise
-convolution into the wide F16 input projection's epilogue (ABI 31): the
-projection convolves tokens 3..31 of every 32-token tile from its stage LDS and
-leaves the boundary rows raw for the recurrent op's patch pass, whose arithmetic
-is shared with the standalone convolution, so the fused and split routes are
-bit-identical; `Options.DisablePrefillSSMConv` keeps the split route.
-The `qwen4exp` MTP speculative decode loop keeps the target and draft indexer
-checkpoints on device, rebuilds the emitted draft KV with the batched
-key/value/indexer-key plan while restoring the next draft position and pending
-target hidden row to the fresh-prompt convention, chains draft tokens on the
-device through a token slot and per-step token array with one event wait and one
-download per chain, and runs the two-to-sixteen-row verify block on a dedicated
-small-batch route:
-packed-span multi-row projections for every streaming-aligned dense shape, fused
-hyper-connection norm/injection, the selected-expert MoE route with a multi-row
-selected router, the multi-row pair (packed-span for rows 2..5 and the
-streaming-tile pair form for rows 6..16) for shared-expert SwiGLU and
-beta/alpha, and the packed four-query QSA tile past the selection
-budget. With `Options.EnableGraph`, the draft step is also captured as a HIP
-Graph whose embedding reads the device token slot and whose trailing ABI 36
-`DYNAMIC_ADVANCE` op increments the device position per replay, with fallback
-to the plain draft plans on capture or parameter-upload failure. The compact MoE
-router emits assignments in ascending routing-slot
-order so the F16 WMMA expert route is deterministic across runs, and the MTP
-prompt target plan replays its final row through the plain-prefill cropped path
-so prompt logits match plain prefill. `Qwen4Runtime` implements
-`engine.MTPRuntime` so the engine's single-request `Generate` path uses this
-loop, with `SpeculativeOptions.DisableMTP` keeping the prompt-lookup fallback;
-`Options.MTPAdaptiveDepth` backs off from depth 4 on the acceptance gate and
-probes depth 2 at long contexts using measured cycle rates. The serving layer
-adds `MTPSequence` (`SnapshotMTP`)/`MTPBackend` (`MTPPrefixReady`),
-`Request.MTP`, and `Options.MTPCheckpointBudgetBytes`: a greedy MTP request
-reserves its per-session checkpoint/draft-state bytes before admission, reuses
-only MTP-ready prefix entries (copying the last cached block so the draft KV row
-at position-1 stays private and resuming exact or suffix prompts; plain-only
-snapshots miss and prefill fresh), and runs one verification band per scheduler
-decode opportunity; `yuuka-server --mtp-draft` and `--mtp-checkpoint-mb` enable
-it.
-`Options.DisableVerifyStreaming`, `Options.DisableMoEVerifySelected`,
-`Options.MoEVerifySelected`, and `Options.DisableQSAPacked` remain the A/B
-switches; the `YUUKA_QWEN4_MTP_PROFILE=1` diagnostic splits verify, draft, and
-rebuild attribution by opcode, route, shape, row count, and projection.
-
-Not yet implemented: model architectures other than `qwen35`, `qwen35moe`, and
-`qwen4exp`; NPU execution (the probe is diagnostic); quantization presets
-outside the documented set; speculative decoding for non-greedy sampling; and
-fused mixed-shape multi-request batching.
-See `docs/README.md` for release scope and `docs/benchmarks.md` for measured
-status.
-
-Therefore:
-
-- `go build ./...`, `go test ./...`, and `cmake` are expected to work.
-- The HIP Go packages require `-tags hip` and a built `libyuuka_hip.so`.
-- Do not claim later-phase behavior or performance that has no checked-in
-  evidence.
-- The default starting point for new work is the first incomplete item in the
-  phase order of section 8, unless the user assigns a specific slice.
+Not yet implemented: other model architectures; NPU execution (the NPU probe is
+diagnostic only); speculative decoding for non-greedy sampling; and fused
+multi-request batched kernel execution. Detailed kernel routes, ABI contracts,
+measurement thresholds, and benchmark history are maintained in the owning
+documents listed in section 4 rather than repeated here.
 
 ## 4. Source-of-truth documents
 

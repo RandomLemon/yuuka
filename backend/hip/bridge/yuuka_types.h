@@ -87,11 +87,11 @@ typedef enum yuuka_dtype {
 #define YUUKA_OP_FLAG_MOE_SELECTED_FP32 0x800u
 // HC_NORM / HC_WRITE_NORM fused injection reads Q8_0 weights instead of BF16.
 #define YUUKA_OP_FLAG_HC_INJECT_Q8 0x1000u
-/* MOE_GATE_UP_F16 / MOE_DOWN_F16 run the LDS weight-block reference route
+/* _MOE_GATE_UP (route YUUKA_ROUTE_MOE_F16) / _MOE_DOWN (route YUUKA_ROUTE_MOE_F16) run the LDS weight-block reference route
  * instead of the register-resident production route. Bit-exactness oracle and
  * A/B measurement only; no production session sets it. */
 #define YUUKA_OP_FLAG_MOE_F16_REFERENCE 0x2000u
-/* MOE_DOWN_F16 writes its [rows*used, hidden] output as F16 instead of FP32.
+/* _MOE_DOWN (route YUUKA_ROUTE_MOE_F16) writes its [rows*used, hidden] output as F16 instead of FP32.
  * The F16 rows are the round-to-nearest image of the FP32 rows. */
 #define YUUKA_OP_FLAG_MOE_OUT_F16 0x4000u
 /* GEMM path F16_128 reads buf1 as a pre-converted F16 activation copy of
@@ -119,7 +119,7 @@ typedef enum yuuka_dtype {
 #define YUUKA_OP_FLAG_SSM_CONV_APPLIED 0x40000u
 /* MOE_ROUTE with compact offsets writes buckets padded to 16 rows (padding
  * entries have rows and slots -1 and weights 0) and emits F16 WMMA work-tile
- * descriptors into buf[9]; MOE_GATE_UP_F16 and MOE_DOWN_F16 consume the padded
+ * descriptors into buf[9]; _MOE_GATE_UP (route YUUKA_ROUTE_MOE_F16) and _MOE_DOWN (route YUUKA_ROUTE_MOE_F16) consume the padded
  * buckets and the descriptor buffer in buf[7]. The unpadded form remains the
  * bit-exactness oracle and the A/B arm. */
 #define YUUKA_OP_FLAG_MOE_F16_TILES 0x80000u
@@ -186,7 +186,7 @@ typedef enum yuuka_dtype {
  * F16 values are the round-to-nearest image of the FP32 rows the split route
  * would consume, so the up/read-mix result is bit-identical. */
 #define YUUKA_OP_FLAG_HC_INPUT_F16 0x40000000u
-/* MOE_GATE_UP_F16 / MOE_DOWN_F16 with YUUKA_OP_FLAG_MOE_F16_TILES run the
+/* _MOE_GATE_UP (route YUUKA_ROUTE_MOE_F16) / _MOE_DOWN (route YUUKA_ROUTE_MOE_F16) with YUUKA_OP_FLAG_MOE_F16_TILES run the
  * wide 512-thread output tile: 128 gate plus 128 up channels or 256 down
  * channels per workgroup. The per-wave accumulator tile and K order are
  * unchanged, so the wide route is bit-identical to the 256-thread tiled route.

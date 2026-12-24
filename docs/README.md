@@ -15,10 +15,16 @@ optional HIP Graph replay, a CLI, and an OpenAI-compatible server. The CPU
 reference path is the default; the HIP path requires the native shared library
 and a `-tags hip` Go build.
 
-The CLI also supports `qwen4exp` inspection, CPU and HIP generation, and
+The CLI also supports `qwen4exp` inspection, CPU and HIP generation (including
+greedy MTP speculative decoding via the `engine.MTPRuntime` loop), and
 single-request benchmarking. The HIP runtime uses chunked prefill and
 supports opt-in decode graph replay through `--graph`. The server serves
-`qwen4exp` on both backends with prefix caching.
+`qwen4exp` on both CPU and HIP backends with prefix caching (including
+MTP-aware prefix snapshot reuse), opt-in HIP Graph decode replay via `--graph`,
+and greedy MTP decoding via `--mtp-draft` with `--mtp-checkpoint-mb` admission
+budgeting. Assembly (model loading, CPU/HIP runtime and serving backend
+factories) is centralized in `internal/modelload` for both `yuuka` and
+`yuuka-server`.
 
 Model architectures, quantization types, and KV formats outside the sets
 defined in [gguf.md](gguf.md) and [kernels.md](kernels.md) are rejected
@@ -90,7 +96,8 @@ and NPU Linux runtime support are not assumed from marketing specifications.
 
 | Document | Contents | Primary audience |
 | --- | --- | --- |
-| [architecture.md](architecture.md) | Layered design, core interfaces, Go/HIP boundary, memory model, key decisions | All contributors |
+| [architecture.md](architecture.md) | Layered design, core interfaces, Go/HIP boundary, current ABI contract, memory model | All contributors |
+| [abi-changelog.md](abi-changelog.md) | Historical per-ABI feature chronicle (reference archive; current contract lives in `architecture.md` §6.1) | ABI / bridge contributors |
 | [gguf.md](gguf.md) | GGUF reader contract, metadata mapping, tokenizer, quantization and architecture scope | Runtime and model contributors |
 | [kernels.md](kernels.md) | Operator families, supported dtypes, selection rules, fusion, numerics | Kernel contributors |
 | [serving.md](serving.md) | Scheduler, continuous batching, paged KV cache, HIP Graph, API and observability | Runtime and service contributors |

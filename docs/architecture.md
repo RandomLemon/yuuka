@@ -214,13 +214,21 @@ translation units include instead of the full ABI header:
 typedef struct yuuka_op {
     uint32_t code;
     uint32_t flags;
-    yuuka_buffer * buf[16];
-    uint64_t off[16];
+    /* YUUKA_ROUTE_* selector for opcodes whose launch strategy is shared. */
+    uint32_t route;
+    /* Reserved for pointer alignment; must be zero. */
+    uint32_t reserved;
+    yuuka_buffer * buf[YUUKA_OP_BUF_SLOTS];
+    uint64_t off[YUUKA_OP_BUF_SLOTS];
     uint64_t n[6];
     uint32_t u[4];
     float f[4];
 } yuuka_op;
 ```
+
+Here `YUUKA_OP_BUF_SLOTS = 16`; `sizeof(yuuka_op)` is 352 bytes on 64-bit with
+`route` at offset 8 and `reserved` required to be zero at `yuuka_plan_add`. The
+definition in `backend/hip/bridge/yuuka_hip.h` is the authoritative source.
 
 The planner appends validated operations to a cached plan and submits the plan
 or a step of it; Go never sees C++ objects, and a rejected operation is not
@@ -621,6 +629,14 @@ Event -> Go completion -> sampling/streaming
 
 ### 6.1 ABI rules
 
+Current ABI version is **53** (`YUUKA_HIP_ABI_VERSION` in
+`backend/hip/bridge/yuuka_hip.h`). Historical ABI changes from earlier
+versions (including the retired ABI 51 variant opcodes and per-version feature
+introductions) are archived in [abi-changelog.md](abi-changelog.md); the rules
+and table below describe only the current contract.
+
+**C boundary, layout, and metadata single source:**
+
 - Compile HIP/C++ into a standalone shared library with a stable C ABI.
 - Expose opaque handles and explicit status codes. Do not expose C++ objects,
   templates, or STL types to Go. `libyuuka_hip.so` exports only `yuuka_*` entry
@@ -629,292 +645,171 @@ Event -> Go completion -> sampling/streaming
   kernel-handle and registration data objects.
 - Version the ABI and reject incompatible libraries at startup. Go
   `RequiredABI` is `uint32(C.YUUKA_HIP_ABI_VERSION)` (never a hand-written
-  literal).
+  literal). Fallible C entry points return `yuuka_status` with error detail via
+  `yuuka_last_error()` (simple query getters return their scalar values per
+  header); no C++ exception crosses the boundary.
+
+- `yuuka_op` has fixed 64-bit layout: `sizeof(yuuka_op)` is **352 bytes**,
+  `route` at offset **8**, `YUUKA_OP_BUF_SLOTS = 16`, and fields `code`,
+  `flags`, `route`, `reserved`, `buf[16]`, `off[16]`, `n[6]`, `u[4]`, `f[4]`
+  (compile-time `static_assert` on `sizeof`/`offsetof` in `bridge.cpp`). The
+  struct definition in §4 and header comments are descriptive; the header is
+  authoritative.
 - Opcode, route, short-name, base buffer-role, and capture metadata live in one
   source file, `backend/hip/bridge/ops.def`. C++ expands it with X-macros into
   `constexpr OpDesc kOpDesc[]` (`bridge.cpp`), which carries `code` and is
   checked at compile time by `static_assert` (slot index == `code` for every
-  row, null `validate`/`dispatch` pairs for unassigned slots 0 and retired ABI
-  51 holes, paired non-null pointers for active rows, and fixed `sizeof`/
-  `offsetof` layout for `yuuka_op` (352 bytes on 64-bit with `route` at 8) and
-  `yuuka_device_info` (416 bytes)). Go constants, route constants,
+  row, null `validate`/`dispatch` pairs for unassigned slot 0 and retired holes,
+  paired non-null pointers for active rows). Go constants, route constants,
   `opFlagTail`, name tables, and role tables are generated into
-  `backend/hip/opinfo_gen.go` by `scripts/gen_opinfo.py` (run via
-  `go generate` from `backend/hip` or directly; `--check` verifies freshness)
-  with `Op*`/`Route*`/`opFlagTail` bound directly to `C.YUUKA_*` constants and
-  retired holes left as `unknown` with zero roles. `MOE_ROUTE` buffer roles
-  reflect its actual first three slots (`logits`, selected expert `ids` as
-  `RoleControl`, routing `weights` output) on both default and selected routes.
-  The pure-Go `tests/opbindings` parity test cross-checks `ops.def`, header
-  enums, generated Go constants/tables, C++ static assertions, and
-  `gen_opinfo.py --check`.
+  `backend/hip/opinfo_gen.go` by `scripts/gen_opinfo.py` (`go generate` in
+  `backend/hip` or direct; `--check` verifies freshness) with `Op*`/`Route*`/
+  `opFlagTail` bound directly to `C.YUUKA_*` constants and retired holes mapped
+  to `unknown` with zero roles. Quantization route traits live separately in
+  `quant_traits.def` -> `backend/hip/quant_traits_gen.go` (`gen_quant_traits.py`).
+  The pure-Go `tests/opbindings` parity tests cross-check `ops.def`,
+  `quant_traits.def`, header enums, generated Go tables, and C++ static
+  assertions without requiring cgo.
+
+**Plan construction and validation contract (`yuuka_plan_add`):**
+
+- `yuuka_plan_add` rejects a null plan or op and non-zero `op.reserved` with
+  `YUUKA_ERR_INVALID_ARGUMENT`; it rejects unknown, unassigned, or retired hole
+  codes (`desc.validate == nullptr`) with `YUUKA_ERR_UNSUPPORTED` and an
+  `unknown op code` message. `YUUKA_OP_FLAG_HC_PACKED_INPUT` is accepted only
+  on `GEMM`. A rejected operation is **never appended** to the plan.
+- Non-zero `op.route` selects a route belonging to the base `code` (base
+  `route == 0` selects the base route; a route id that is not valid for that
+  base opcode fails its route validator with an explicit error). Validators
+  (`kOpDesc[code].validate(op, gfx1151)`) check required buffer handles,
+  dimensions, dtype/quantization alignment, `off[i]` byte spans against buffer
+  sizes (overflow-checked), alignment, and slot overlap/in-place rules.
+  Buffer `Roles` in `ops.def` (`R0..R2` per base and per route) are exported to
+  Go `OpInfo.Roles` as planner metadata; native validators enforce the actual
+  per-slot pointer/span/writability preconditions rather than trusting a label.
+- Valid kernel launch parameters and device pointers stay inside the backend;
+  Go sees only opaque handles, validated plan records, and typed builders.
 - Wide fused Go plan builders take typed `Args` structs rather than positional
   buffer and `offsets [N]uint64` arrays: `HCWriteNormQuantArgs`
   (`AddHCWriteNormQuantQ8`), `HCUpReadMixArgs` (`AddHCUpReadMixQ8`), and
   `MoEReduceHCCombineArgs` (`AddMoEReduceHCCombineQ8`) pair every operand as a
   named `hip.BufferSlot{Buf, Off}` and select variants with enums
   (`Q8ActivationLayout`, `HCRestageMode`, `HCUpReadMixInput`,
-  `MoEExpertRowFormat`, and `HCMixVariant` routes). The former wide `Mode`,
-  `TiledMode`, and positional-offset overloads are removed; callers build
-  `BufferSlot` fields directly without assembling offset arrays.
+  `MoEExpertRowFormat`, and `HCMixVariant` routes).
 - Plan shadow consistency and field bounds: when `yuuka_plan_add` backfills
   `YUUKA_OP_FLAG_HC_PACKED_INPUT` onto the preceding producer op, Go `Plan.add`
   mirrors that flag into `p.ops[n-2].Flags` after a successful append so
   `Plan.Ops()` matches the flags the native plan executes; `Plan.Close` clears
   `p.ops` and parallel-range shadow state. `setOpFields` returns an
   `ErrInvalidArgument` error instead of panicking on over-length `n`/`u`/`f`/
-  buffer slices (limits 6/4/4/16) or an `offsets` slice shorter than the buffer
-  list.
-- Keep kernel launch parameters and device pointers inside the backend; Go sees
-  handles, sizes, and status values.
-- ABI 21 reports packed BF16 HC down support for the opened device and native
-  build through `yuuka_device_info`.
-- ABI 22 adds the packed HC activation flag to the existing packed HC down GEMM.
-  The plan validates and marks its preceding norm when the GEMM is appended.
-- ABI 23 adds the F16 WMMA routed-expert prefill ops `MOE_GATE_UP_F16` and
-  `MOE_DOWN_F16` with their compact-assignment argument layouts.
-- ABI 24 adds the wide F16 dense GEMM path `YUUKA_GEMM_PATH_F16_128` to the
-  existing `GEMM` opcode. It takes Q8_0, BF16, F16, Q4_K, Q5_K, Q6_K, or IQ4_XS weights with FP32
-  activations at 128 or more rows.
-- ABI 27 adds the two flags of the Phase 7 register-resident routed-expert
-  route on the existing `MOE_GATE_UP_F16` / `MOE_DOWN_F16` opcodes:
-  `YUUKA_OP_FLAG_MOE_F16_REFERENCE` selects the LDS weight-block reference
-  route and `YUUKA_OP_FLAG_MOE_OUT_F16` writes the down rows as F16. No opcode
-  was added.
-- ABI 28 adds `MOE_REDUCE_HC_COMBINE_Q8`, the Phase 7 fusion of the
-  routed-expert reduce, the hyper-connection residual update, and the next
-  mixer's norm, Q8_1 quantization, and injection into one pass over the expert
-  rows. It reuses `YUUKA_OP_FLAG_MOE_OUT_F16` for F16 expert rows, carries
-  the norm-operand selection in `u[1]`, and selects the injection weight layout
-  (Q8_0 default, or Q4_K/Q5_K/Q6_K) in `u[2]`.
-- ABI 29 adds `YUUKA_OP_FLAG_F16_ACT` to the wide F16 dense GEMM path: buf1 is
-  a pre-converted F16 activation copy, and `u[2]`/`u[3]` select the 128- or
-  256-channel tile and the 256- or 512-thread wave layout. The F16 copy is the
-  round-to-nearest image of the FP32 activations, so the route stays
-  bit-identical to the FP32-activation form.
-- ABI 30 adds `YUUKA_OP_FLAG_QSA_SINGLE_ROW` to `QSA_ATTENTION`: the 8:1 group
-  keeps the single-row sparse WMMA tile instead of the four-query packed tile.
-  No opcode was added.
-- ABI 31 adds the fused SSM convolution. `YUUKA_OP_FLAG_SSM_CONV` lets the wide
-  F16 dense GEMM epilogue apply the four-tap depthwise convolution and write the
-  raw tile-boundary rows and the FP32 taps through the extra buffer slots;
-  `YUUKA_OP_FLAG_SSM_CONV_APPLIED` lets `RECURRENT_CHUNK` patch that projection's
-  boundary rows and skip the standalone convolution. No opcode was added.
-- ABI 32 removes `yuuka_gemm_mmq_packed`, the benchmark-only predecoded Q6_K
-  entry point. Its packed tile layout had no production producer or consumer;
-  the `yuuka_q6k_prepack` benchmark prototype and the packed sweep cells were
-  removed with it. No opcode was added or removed.
-- ABI 25 adds the Qwen4 Q8_0 `HC_NORM_QUANT_Q8` and `HC_UP_READ_MIX_Q8` prefill
-  hyper-connection ops. The chunk-policy and QSA
-  work above it is plan-level selection and reuses existing opcodes.
-- ABI 33 adds the `route` selector to `yuuka_op` (with a reserved alignment
-  word) and expresses the MoE expert and LM head variants as routes on their
-  base opcodes: `MOE_GATE_UP`/`MOE_DOWN` take `YUUKA_ROUTE_MOE_{GROUPED,
-  GROUPED_WS,Q8,MMQ,F16,SELECTED}`, and `LM_HEAD` takes
-  `YUUKA_ROUTE_LM_HEAD_{STREAMING,WIDE}`. The eleven variant opcodes
-  (`MOE_GATE_UP_*`, `MOE_DOWN_*`, `LM_HEAD_WS`) are deprecated but still
-  dispatch through the same validators for the compatibility window; the Go
-  planner emits the base opcode plus the route, so a new route no longer adds
-  an opcode. ABI 51 later removed the deprecated values.
-- ABI 34 routes the remaining variant families: `GEMV`, `RMSNORM`,
-  `RMSNORM_HEADS`, `ROPE`, and `EMBEDDING` take their `*_BATCH` route,
-  `KV_WRITE` takes `YUUKA_ROUTE_KV_WRITE_{BATCH,PAGED,PAGED_BATCH}`,
-  `ATTENTION` and `ATTENTION_PREFILL` take their `PAGED` route, and
-  `MOE_ROUTE` takes `YUUKA_ROUTE_MOE_ROUTE_SELECTED`. The eleven variant
-  opcodes they replace (`GEMV_BATCH`, `RMSNORM_BATCH`, `RMSNORM_HEADS_BATCH`,
-  `ROPE_BATCH`, `KV_WRITE_BATCH`, `EMBEDDING_BATCH`, `KV_WRITE_PAGED`,
-  `KV_WRITE_BATCH_PAGED`, `ATTENTION_PAGED`, `ATTENTION_PREFILL_PAGED`,
-  `MOE_ROUTE_SELECTED`) stay declared and dispatch unchanged for the ABI 34
-  compatibility window (removed in ABI 51). Plan-add also rejects a nonzero reserved word, which
-  ABI 33 documented as required. The graph-capture policy is per route for the
-  three opcodes whose dense and paged forms differ.
+  `off` slices.
+- Kernel launcher policy boundary: `.hip` kernels and bridge production
+  sources read **zero** environment variables (`tests/kernelpolicy` static
+  gate), and every launch receives explicit variant, tile, split-count, and
+  order parameters. Former C-side overrides and measured schedules are
+  validated by `yuuka_plan_add` in explicit plan fields:
+  F32 `GEMM` `u[2]` router grid order (`0` measured row/column cutoff at 512
+  rows, `1` force row-major, `2` force column-major; `u[3]=0`); plain
+  non-epilogue wide F16 `GEMM` `n[3]` dense large-raster opt-out (`0` or `1`,
+  and `0` on fused SSM conv and other paths); MMQ `GEMM` `u[2]` direct Q8
+  tile-J override (`0`/`32`/`64`) and `u[3]` swizzle override (`0` auto policy
+  table, `1` force on, `2` force off); `RECURRENT_CHUNK` `u[2]` GDN K4 row-pair
+  opt-out (`0` allow, `1` disable; `u[3]=0`); non-fused MMQ `MOE_GATE_UP` `u[2]`
+  direct-all schedule (`0` flat, `1` direct-all; `u[3]=0`, ignored on fused
+  `SWIGLU_Q8` which always passes `0`).
+  Measured shape tables live in Go `SelectMoEMMQDirectAll`
+  (`backend/hip/route_policy.go`) and host `mmq_policy.cpp`
+  (`mmq_direct_q8_tile_j`/`mmq_direct_swizzle`); paged prefill attention split
+  counts come from host `attention_prefill_measured_splits` (or explicit
+  `PREFILL_SPLIT_*` flags). `position` in the `.hip` attention launcher is
+  used only for KV window addressing, never for kernel variant choice.
 
-- ABI 35 adds `HC_CONCAT`, the batched FP32 interleave that builds the MTP
-  draft block's `[rows*streams, 2*hidden]` input from `[rows,hidden]`
-  normalized token embeddings and shifted `[rows,streams,hidden]` target
-  hidden rows. It lets MTP prefill write draft KV in row blocks instead of one
-  full draft-block step per prompt token.
-- ABI 36 adds `DYNAMIC_ADVANCE`, the graph-only device update of the dynamic
-  position slot by `n[0]` with no buffer slots. The MTP draft-step graph uses it
-  to chain position updates without host scalar arguments; direct execution
-  without the graph parameter buffer is rejected.
-- ABI 37 adds the padded-bucket F16 routed-expert schedule.
-  `YUUKA_OP_FLAG_MOE_F16_TILES` makes `MOE_ROUTE` write 16-row-padded compact
-  buckets (padding rows are -1 with zero weights) and an occupied
-  `(expert, token-tile)` descriptor list into `buf[9]`, using the new
-  `yuuka_moe_f16_tiles_layout` helper; `MOE_GATE_UP_F16` and `MOE_DOWN_F16`
-  consume the padded buckets and the `buf[7]` descriptor list, one workgroup per
-  `(expert, token tile, channel tile)`. `YUUKA_OP_FLAG_MOE_LEGACY_SCATTER`
-  restores the one-thread-per-expert ordered scatter for A/B measurement, and
-  `yuuka_moe_padded_rows` gives the padded assignment-buffer bound. No opcode
-  was added and the unpadded route remains the bit-exactness oracle.
-- ABI 38 adds `YUUKA_OP_FLAG_F32_ROUTER_LEGACY` on the F32 2048->256 GEMM on
-  path AUTO or WMMA for 1..4096 rows. It keeps the legacy 64x64 FP32 router
-  tile instead of the wide 104x256 tile selected from 256 rows. Both tiles keep
-  one ascending-K FP32 accumulator per output and are bit-identical; the flag is
-  an A/B measurement switch and adds no opcode.
-- ABI 39 adds `HC_WRITE_NORM_QUANT_Q8` (opcode 78), the prefill-only fusion of
-  `HC_WRITE_COMBINE` and `HC_NORM_QUANT_Q8`: one workgroup updates a
-  four-stream residual row, stages it in LDS, reduces the per-stream norm
-  scales, and emits the Q8_1 digits, block scales, and next-mixer injection
-  gates with the split kernels' arithmetic and reduction order. The updated
-  residual and every output are bit-identical to the split pair. The injection
-  input and output may share a buffer range; every other writable overlap is
-  rejected. `Options.DisablePrefillHCCombineNorm` selects the split pair for
-  A/B measurement.
-- ABI 51 removes all 22 variant opcodes deprecated in ABI 33 and ABI 34
-  (`GEMV_BATCH`, `RMSNORM_BATCH`, `RMSNORM_HEADS_BATCH`, `ROPE_BATCH`,
-  `KV_WRITE_BATCH`, `EMBEDDING_BATCH`, `KV_WRITE_PAGED`, `ATTENTION_PAGED`,
-  `KV_WRITE_BATCH_PAGED`, `ATTENTION_PREFILL_PAGED`, `MOE_ROUTE_SELECTED`,
-  `MOE_GATE_UP_SELECTED`, `MOE_DOWN_SELECTED`, `MOE_GATE_UP_Q8`,
-  `MOE_DOWN_Q8`, `MOE_GATE_UP_MMQ`, `MOE_DOWN_MMQ`, `LM_HEAD_WS`,
-  `MOE_GATE_UP_GROUPED_WS`, `MOE_DOWN_GROUPED_WS`, `MOE_GATE_UP_F16`, and
-  `MOE_DOWN_F16`). Their numeric values `17..21`, `24`, `26..29`, `44..45`,
-  `47..51`, `67..69`, and `71..72` are permanently retired and must never be
-  reused; surviving opcode numbers are not renumbered. Callers must submit the
-  base opcode plus its route selector. `kOpDesc` keeps null placeholder rows at
-  the retired indices and `yuuka_plan_add` rejects each retired code with
-  `YUUKA_ERR_UNSUPPORTED` and an `unknown op code` message. Go's `opinfo` maps
-  the holes to `unknown` and zero buffer roles. The direct C entry points
-  `yuuka_gemv_batch` and `yuuka_lm_head_ws` remain available and construct the
-  base opcode plus route internally.
-- ABI 50 adds `YUUKA_ROUTE_PREFILL_PAIR_WIDE` (route 1) on the existing
-  `PREFILL_Q8_0_PAIR` opcode. Route 1 computes 32 channels of both beta and
-  alpha matrices per wave (64 outputs), shares one activation operand across
-  four WMMA accumulators, uses panel-local accumulator arrays, and packs
-  generic decoded weight spans directly into the WMMA operand layout; it
-  requires a rank divisible by 32 and supports every dense dtype the op
-  accepts. Route 0 keeps the 16-channel-per-matrix paired kernel; both routes
-  are bit-identical. `Options.DisablePrefillPairWide` /
-  `YUUKA_QWEN4_NO_PREFILL_PAIR_WIDE=1` keep route 0 for A/B. The same release
-  makes the fast-route fused-reduce F16 expert rows (existing
-  `YUUKA_OP_FLAG_MOE_OUT_F16`) the default with a vectorized half-read reduce;
-  `Options.DisablePrefillMoEOutF16` / `YUUKA_QWEN4_NO_MOE_OUT_F16=1` keep FP32
-  expert rows for A/B. No new opcode is added.
-- ABI 49 adds optional side-stream plan ranges. `yuuka_plan_add_parallel(plan,
-  begin, end, join)` registers ordered, non-overlapping operation ranges whose
-  ops run on a caller-owned side stream between plan-owned fork/join events;
-  the main stream waits for the range's join event before operation `join`.
-  Ranges must contain no tail operations and the join operation must not be
-  tail; join and end must be within the current plan. The plan owns the
-  per-range events and the caller owns both streams;
-  `yuuka_plan_execute_parallel`, `yuuka_plan_execute_profiled_parallel`, and
-  `yuuka_graph_create_parallel` execute or capture the schedule, while the
-  plain `yuuka_plan_execute` and `yuuka_graph_create` entries run every op
-  serially in plan order as a bit-identical fallback. The Go wrapper exposes
-  `Plan.AddParallel`, `ExecuteParallel`, `ExecuteProfiledParallel`,
-  `CaptureGraphParallel`, and `ParallelRanges`. The qwen4exp fast route uses
-  one range per layer to overlap the Q8_0 shared expert gate/up and down
-  projections with the routed experts;
-  `Options.DisablePrefillSharedExpertOverlap` /
-  `YUUKA_QWEN4_NO_SHARED_EXPERT_OVERLAP=1` keep the serial schedule for A/B.
-- ABI 48 adds `YUUKA_ROUTE_QSA_PIPE_UNSPLIT` (route 2) on `QSA_ATTENTION`.
-  It keeps the P5.3 software-pipelined dense and sparse packed tiles but runs
-  a window that crosses the selection budget through one whole-window dense or
-  sparse launch. Route 0 now splits the pre-budget rows of such a window (when
-  both sides have at least 64 rows) into a dense pipeline launch and the
-  remaining rows into a sparse packed launch, which is bit-identical to the
-  separate launches. `Options.DisablePrefillQSADenseSplit` /
-  `YUUKA_QWEN4_NO_QSA_DENSE_SPLIT=1` select route 2 for A/B measurement.
-- ABI 47 adds `YUUKA_ROUTE_GDN_ROWSPLIT` on `RECURRENT_CHUNK`. Route 1 runs
-  the fused per-value-head row-split recurrence with one 256-thread block per
-  value head, two value columns per lane over four 32-row key slices, four-token
-  windows staged in LDS with three windows prefetched in registers, fused q/k
-  L2 normalization and gate activations, and the fused gated RMSNorm epilogue.
-  Its arithmetic is bit-identical to the prepared split-register route. Route 1
-  requires state=128, an 8-byte aligned state offset, and no chunk/prepared
-  scratch slots; route 0 keeps the existing chunkwise, prepared, and
-  split-register selection. `Options.DisablePrefillGDNRowSplit` /
-  `YUUKA_QWEN4_NO_GDN_ROWSPLIT=1` keep the prepared route 0 for A/B, and the
-  chunkwise WY route remains selectable through buf12.
-- ABI 46 adds `YUUKA_ROUTE_QSA_LEGACY` on `QSA_ATTENTION`. Route 0 runs the
-  P5.3 software-pipelined packed F16 tiles on the fast 8:1 256-wide prefill
-  route: dense windows use 16 query rows by two heads per block and sparse
-  windows pack four query rows over their selected-block union, with 16-key
-  tiles, transposed V in LDS, next K/V registers prefetched one tile ahead,
-  S(next) overlapped with PV(cur), softmax(next) overlapped with staging
-  V(next)/K(next+1), and LDS-only barriers. Route 1 keeps the pre-P5.3 dense
-  WMMA route and four-query sparse tile for A/B measurement; the two routes have
-  different rounding. Unknown QSA routes and a nonzero route on the selector or
-  indexer ops are rejected at plan-add time. `Options.DisablePrefillQSAPipeline`
-  / `YUUKA_QWEN4_NO_QSA_PIPELINE=1` select the legacy route.
-- ABI 45 adds `YUUKA_ROUTE_HC_MIX_LEGACY` on `HC_UP_READ_MIX_Q8` and
-  `YUUKA_HC_MIX_INPUT_SCALED_SILU` as its `u[1]` input selector. Route 0 stages
-  16-token chunks of sigmoid gates and residual rows in the reused 32 KiB LDS
-  and computes each 32-channel row with coalesced float4 loads/stores in the
-  legacy four-stream reduction order; route 1 keeps the pre-P5.2 lane-shuffle
-  epilogue, and `u[1]=1` folds `hc_scaled_silu(value, f[0])` into the FP32 input
-  stage. Both routes and both input modes are bit-identical; the production
-  route falls back to the legacy epilogue for a non-16-byte-aligned scales
-  pointer. `Options.DisablePrefillHCMixRetile` /
-  `YUUKA_QWEN4_NO_HC_MIX_RETILE=1` restore the legacy epilogue and standalone
-  `HC_SCALE_SILU` pass for A/B.
-- ABI 44 adds `YUUKA_ROUTE_GEMM_F16_LEGACY` on the wide F16 dense GEMM
-  path. The default route runs the register-prefetched wide kernel: the next
-  K64 activation tile and decoded weight spans are loaded/decoded into
-  registers while the current stage's WMMA chain runs, with a `sched_barrier`
-  before the matrix work and a commit at the stage boundary. Wide outputs with
-  at least 16 256-channel blocks group four channel blocks per token tile in
-  block order, while narrower outputs keep the weight-fastest order. The legacy
-  route keeps the pre-P5.1 loop and launch order; both are bit-identical.
-  `Options.DisablePrefillDensePrefetch` / `YUUKA_QWEN4_NO_DENSE_PREFETCH=1`
-  selects the legacy route for A/B.
-- ABI 43 adds `YUUKA_OP_FLAG_MOE_F16_WIDE` for the 512-thread wide-output
-  F16 routed-expert tile on the tiled route: gate/up covers 128 gate plus 128
-  up channels and down covers 256 hidden channels, sharing one activation
-  stage across twice the output rows while keeping the per-wave accumulator
-  tile and K order. The wide path prefetches one activation and packed IQ
-  weight stage ahead, hoists the block scale, stages the IQ2/IQ3 codebook and
-  sign-mask tables in LDS, and shares the 16-value IQ span decode between both
-  half-waves; the result is bit-identical to the 256-thread tiled arm.
-  `Options.DisableMoEF16Wide` / `YUUKA_QWEN4_NO_MOE_F16_WIDE=1` restores the
-  narrow tiled route for A/B.
-- ABI 42 adds the W8A8 blocked Q8_0 WMMA GEMM and short-tail kernel for tiled
-  Q8 activations, plus `YUUKA_OP_FLAG_MMQ_TILED_LEGACY`,
-  `YUUKA_OP_FLAG_MMQ_SILU_F16`, `YUUKA_OP_FLAG_Q8_TILED_OUT`, and
-  `YUUKA_OP_FLAG_HC_INPUT_F16`. With `MMQ_TILED_ACT`, `GEMM` path MMQ with
-  Q8_0 weights now dispatches the blocked kernel by default; the legacy flag
-  keeps the direct tiled tile for A/B, the SILU flag fuses the HC scaled-SiLU
-  F16 epilogue, and the HC flag makes `HC_UP_READ_MIX_Q8` read F16 low-rank
-  rows. The tiled-output flag extends `QUANT_Q8_1`, `SILU_MUL_QUANT_Q8_1`,
-  `HC_NORM_QUANT_Q8`, `HC_WRITE_NORM_QUANT_Q8`, and
-  `MOE_REDUCE_HC_COMBINE_Q8` to write the 576-byte tiled layout directly while
-  leaving the validated row-major scale buffer unwritten. Every native W8A8,
-  tiled-producer, and F16 consumer output is bit-identical to the split route,
-  and `Options.DisablePrefillW8A8` selects the P2.4 route for A/B.
-- ABI 41 adds `GEMM_SWIGLU_Q8_TILED` (opcode 79), the fused Q8_0 shared-expert
-  gate/up MMQ pair writing `silu(gate*x)*up` directly in the 576-byte tiled Q8
-  activation layout (16 tokens x 32 values: two 256-byte WMMA-fragment halves
-  plus 16 FP32 scales), and `YUUKA_OP_FLAG_MMQ_TILED_ACT` on the Q8_0 MMQ GEMM
-  to consume that layout without a row-major Q8_1 pass. The pair's quantized
-  tile and the tiled consumer's FP32 output are bit-identical to the split
-  MMQ pair, `SILU_MUL`, `QUANT_Q8_1`, and row-major MMQ route. The same ABI
-  adds `YUUKA_OP_FLAG_SWIGLU_OUT_F16` and `YUUKA_OP_FLAG_SILU_OUT_F16` so the
-  shared-expert SwiGLU producer can write the down projection's F16 activation
-  directly, matching `CAST_F16` byte for byte.
-  `Options.DisablePrefillSharedExpertFusion` selects the split route for A/B
-  measurement.
-- ABI 40 adds `YUUKA_OP_FLAG_ATTN_NORM_ROPE` and
-  `YUUKA_OP_FLAG_ATTN_KV_STORE` to the wide F16 dense GEMM. The first fuses
-  per-head RMSNorm and RoPE into the query and indexer query projection
-  epilogues; the second fuses the paged KV store, alone for the value
-  projection and with the norm/RoPE mode for the key projection. The epilogues
-  reproduce the split reduction order and RoPE arithmetic bit for bit, write
-  F32/F16 KV rows as 16-byte vectors or Q8_0 rows through the split per-block
-  quantization, and read the execution position so they are excluded from
-  graph capture. `Options.DisablePrefillAttentionFusion` selects the split
-  passes for A/B measurement. The 128-wide indexer key projection and its block
-  pooling remain split.
-ABI 17 lets a prefill HC norm write a packed BF16 copy alongside its FP32
-output. ABI 19 lets both HC norm forms accumulate the four-channel injection
-gate from the exact FP32 normalized registers into a caller-owned ping-pong
-buffer, and lets the norm omit its FP32 copy when that fused injection is
-active. The planner alternates the two injection buffers so a single plan
-operation reads one and writes the other. The fused up/mix operation writes the
-mixed row into the existing plan buffer. Compact MoE tiling and native sparse
-QSA reuse device-local LDS within their existing operations. The operator and
-dispatch details are described in the
-[kernel contracts](kernels.md#57-hyper-connections).
+**Graph capture eligibility (evaluated by `op_is_graph_capturable` in `bridge.cpp`):**
+
+- The `CapturePolicy` column in `ops.def` is the base capture policy:
+  `Replay` allows graph capture; `Never` never captures; `QSARow1` captures
+  only when query rows == 1; `Route` delegates to
+  `route_is_graph_capturable(op)` for the selected route. Even for `Replay`
+  base rows, `GEMM` is non-capturable when it carries
+  `YUUKA_OP_FLAG_ATTN_NORM_ROPE` or `YUUKA_OP_FLAG_ATTN_KV_STORE` (epilogues read
+  the execution position without a dynamic-parameter kernel form) or uses the
+  rocBLAS route (`op.u[1] == YUUKA_GEMM_PATH_BLAS`); attention epilogues and
+  other position-dependent ops therefore run via non-captured execution or
+  dedicated device position ops such as `DYNAMIC_ADVANCE` (§6.2).
+
+**Active base opcodes and base buffer roles (generated from `ops.def`; verified by `scripts/check_doc_consistency.py`):**
+
+Route 0 is always the base opcode's default route. Non-zero routes are listed
+with their `op.route` numeric value and `ops.def` short name; full C route
+constant names (`YUUKA_ROUTE_*`) are defined in `yuuka_hip.h` and mirrored as
+`Route*` Go constants.
+
+| Code | Base opcode | Non-zero routes (`route` value: short name) | Capture policy | Base `buf[0..2]` roles |
+| ---: | --- | --- | --- | --- |
+| 1 | `"gemv"` (`YUUKA_OP_GEMV`) | 1: `gemv_batch` | `Replay` | weight, activation, output |
+| 2 | `"rmsnorm"` (`YUUKA_OP_RMSNORM`) | 1: `rmsnorm_batch` | `Replay` | activation, weight, output |
+| 3 | `"l2norm"` (`YUUKA_OP_L2NORM`) | — (route 0 only) | `Replay` | activation, none, output |
+| 4 | `"gated_rmsnorm"` (`YUUKA_OP_GATED_RMSNORM`) | — (route 0 only) | `Replay` | activation, weight, activation |
+| 5 | `"rope"` (`YUUKA_OP_ROPE`) | 1: `rope_batch` | `Route` | accumulator, none, none |
+| 6 | `"attention"` (`YUUKA_OP_ATTENTION`) | 1: `attention_paged` | `Route` | activation, activation, activation |
+| 7 | `"conv1d"` (`YUUKA_OP_CONV1D`) | — (route 0 only) | `Replay` | state, weight, activation |
+| 8 | `"gdn"` (`YUUKA_OP_GDN`) | — (route 0 only) | `Replay` | state, activation, activation |
+| 9 | `"silu_mul"` (`YUUKA_OP_SILU_MUL`) | — (route 0 only) | `Replay` | activation, activation, output |
+| 10 | `"add"` (`YUUKA_OP_ADD`) | — (route 0 only) | `Replay` | accumulator, activation, none |
+| 11 | `"copy"` (`YUUKA_OP_COPY`) | — (route 0 only) | `Replay` | output, activation, none |
+| 12 | `"scale"` (`YUUKA_OP_SCALE`) | — (route 0 only) | `Replay` | accumulator, none, none |
+| 13 | `"embedding"` (`YUUKA_OP_EMBEDDING`) | 1: `embedding_batch` | `Replay` | weight, output, none |
+| 14 | `"kv_write"` (`YUUKA_OP_KV_WRITE`) | 1: `kv_write_batch`<br>2: `kv_write_paged`<br>3: `kv_write_batch_paged` | `Route` | activation, activation, pool |
+| 15 | `"rmsnorm_heads"` (`YUUKA_OP_RMSNORM_HEADS`) | 1: `rmsnorm_heads_batch` | `Replay` | activation, weight, output |
+| 16 | `"gemm"` (`YUUKA_OP_GEMM`) | — (route 0 only) | `Replay` | weight, activation, output |
+| 22 | `"attention_prefill"` (`YUUKA_OP_ATTENTION_PREFILL`) | 1: `attention_prefill_paged` | `Never` | activation, pool, pool |
+| 23 | `"recurrent_chunk"` (`YUUKA_OP_RECURRENT_CHUNK`) | — (route 0 only) | `Replay` | state, state, activation |
+| 25 | `"cast_f16"` (`YUUKA_OP_CAST_F16`) | — (route 0 only) | `Replay` | activation, output, none |
+| 30 | `"moe_route"` (`YUUKA_OP_MOE_ROUTE`) | 1: `moe_route_selected` | `Replay` | activation, control, output |
+| 31 | `"moe_gate_up"` (`YUUKA_OP_MOE_GATE_UP`) | 1: `moe_gate_up_grouped_ws`<br>2: `moe_gate_up_q8`<br>3: `moe_gate_up_mmq`<br>4: `moe_gate_up_f16`<br>5: `moe_gate_up_selected` | `Replay` | activation, weight, weight |
+| 32 | `"moe_down"` (`YUUKA_OP_MOE_DOWN`) | 1: `moe_down_grouped_ws`<br>2: `moe_down_q8`<br>3: `moe_down_mmq`<br>4: `moe_down_f16`<br>5: `moe_down_selected` | `Replay` | activation, weight, control |
+| 33 | `"moe_reduce_add"` (`YUUKA_OP_MOE_REDUCE_ADD`) | — (route 0 only) | `Replay` | accumulator, output, weight |
+| 34 | `"gemm_swiglu"` (`YUUKA_OP_GEMM_SWIGLU`) | — (route 0 only) | `Replay` | weight, weight, activation |
+| 35 | `"dequant_f16"` (`YUUKA_OP_DEQUANT_F16`) | — (route 0 only) | `Replay` | activation, output, none |
+| 36 | `"quant_q8_1"` (`YUUKA_OP_QUANT_Q8_1`) | — (route 0 only) | `Replay` | activation, output, output |
+| 37 | `"lm_head"` (`YUUKA_OP_LM_HEAD`) | 1: `lm_head_ws` | `Replay` | weight, activation, output |
+| 38 | `"gemv_q8_1"` (`YUUKA_OP_GEMV_Q8_1`) | — (route 0 only) | `Replay` | weight, activation, scratch |
+| 39 | `"recurrent_token"` (`YUUKA_OP_RECURRENT_TOKEN`) | — (route 0 only) | `Replay` | state, activation, activation |
+| 40 | `"conv_l2norm"` (`YUUKA_OP_CONV_L2NORM`) | — (route 0 only) | `Replay` | state, weight, activation |
+| 41 | `"gemv_residual"` (`YUUKA_OP_GEMV_RESIDUAL`) | — (route 0 only) | `Replay` | weight, activation, output |
+| 42 | `"gemv_pair"` (`YUUKA_OP_GEMV_PAIR`) | — (route 0 only) | `Replay` | weight, weight, activation |
+| 43 | `"silu_mul_quant_q8_1"` (`YUUKA_OP_SILU_MUL_QUANT_Q8_1`) | — (route 0 only) | `Replay` | activation, activation, output |
+| 46 | `"moe_shared_add"` (`YUUKA_OP_MOE_SHARED_ADD`) | — (route 0 only) | `Replay` | accumulator, activation, weight |
+| 52 | `"prefill_q8_0_pair"` (`YUUKA_OP_PREFILL_Q8_0_PAIR`) | — (route 0 only) | `Replay` | weight, weight, activation |
+| 53 | `"hc_replicate"` (`YUUKA_OP_HC_REPLICATE`) | — (route 0 only) | `Replay` | activation, output, none |
+| 54 | `"hc_norm"` (`YUUKA_OP_HC_NORM`) | — (route 0 only) | `Replay` | activation, weight, output |
+| 55 | `"hc_scale_silu"` (`YUUKA_OP_HC_SCALE_SILU`) | — (route 0 only) | `Replay` | accumulator, none, none |
+| 56 | `"hc_read_mix"` (`YUUKA_OP_HC_READ_MIX`) | — (route 0 only) | `Replay` | activation, activation, output |
+| 57 | `"hc_write_combine"` (`YUUKA_OP_HC_WRITE_COMBINE`) | — (route 0 only) | `Replay` | accumulator, activation, activation |
+| 58 | `"ple_dequant"` (`YUUKA_OP_PLE_DEQUANT`) | — (route 0 only) | `Replay` | weight, output, none |
+| 59 | `"ple_gate_mul"` (`YUUKA_OP_PLE_GATE_MUL`) | — (route 0 only) | `Replay` | activation, activation, activation |
+| 60 | `"ple_conv_add"` (`YUUKA_OP_PLE_CONV_ADD`) | — (route 0 only) | `Replay` | accumulator, activation, activation |
+| 61 | `"qsa_indexer_write"` (`YUUKA_OP_QSA_INDEXER_WRITE`) | — (route 0 only) | `QSARow1` | activation, weight, state |
+| 62 | `"qsa_select"` (`YUUKA_OP_QSA_SELECT`) | — (route 0 only) | `QSARow1` | activation, pool, table |
+| 63 | `"qsa_attention"` (`YUUKA_OP_QSA_ATTENTION`) | — (route 0 only) | `QSARow1` | activation, pool, pool |
+| 64 | `"cast_bf16"` (`YUUKA_OP_CAST_BF16`) | — (route 0 only) | `Replay` | activation, output, none |
+| 65 | `"hc_write_norm"` (`YUUKA_OP_HC_WRITE_NORM`) | — (route 0 only) | `Replay` | accumulator, activation, activation |
+| 66 | `"hc_up_read_mix"` (`YUUKA_OP_HC_UP_READ_MIX`) | — (route 0 only) | `Replay` | weight, activation, activation |
+| 70 | `"argmax"` (`YUUKA_OP_ARGMAX`) | — (route 0 only) | `Replay` | activation, output, output |
+| 73 | `"hc_up_read_mix_q8"` (`YUUKA_OP_HC_UP_READ_MIX_Q8`) | — (route 0 only) | `Replay` | output, activation, weight |
+| 74 | `"hc_norm_quant_q8"` (`YUUKA_OP_HC_NORM_QUANT_Q8`) | — (route 0 only) | `Replay` | activation, weight, weight |
+| 75 | `"moe_reduce_hc_combine_q8"` (`YUUKA_OP_MOE_REDUCE_HC_COMBINE_Q8`) | — (route 0 only) | `Replay` | accumulator, activation, control |
+| 76 | `"hc_concat"` (`YUUKA_OP_HC_CONCAT`) | — (route 0 only) | `Replay` | activation, activation, output |
+| 77 | `"dynamic_advance"` (`YUUKA_OP_DYNAMIC_ADVANCE`) | — (route 0 only) | `Replay` | none, none, none |
+| 78 | `"hc_write_norm_quant_q8"` (`YUUKA_OP_HC_WRITE_NORM_QUANT_Q8`) | — (route 0 only) | `Replay` | accumulator, activation, activation |
+| 79 | `"gemm_swiglu_q8_tiled"` (`YUUKA_OP_GEMM_SWIGLU_Q8_TILED`) | — (route 0 only) | `Replay` | weight, weight, activation |
+
+Per-kernel dtype support, alignment floors, route-specific flags, and fusion
+contracts are owned by [kernels.md](kernels.md) and must not be duplicated as
+separate numbers here. Plan execution, side-stream parallel ranges
+(`yuuka_plan_add_parallel` / `yuuka_plan_execute_parallel*`), submission error
+cleanup, `yuuka_dynamic_set`, and handle/buffer lifetime rules are specified in
+§6.2 below.
 
 ### 6.2 Memory safety rules
 
@@ -949,30 +844,7 @@ dispatch details are described in the
   synchronization. Removing the per-stream pinned staging eliminates both the
   back-to-back host-staging overwrite race and the `hipHostFree` implicit
   device synchronization previously triggered by `yuuka_stream_destroy`.
-- ABI 53 removes every remaining C-side environment read and launcher-embedded
-  model-coordinate / position branches without changing `yuuka_op` layout
-  (`sizeof(yuuka_op)` stays 352 bytes, `route` at offset 8). Explicit plan
-  fields carry the former overrides and schedule variants, validated by
-  `yuuka_plan_add`: F32 `GEMM` `u[2]` router grid order (0 measured row/column
-  cutoff at 512 rows, 1 force row-major, 2 force column-major; `u[3]=0`); plain
-  non-epilogue wide F16 `GEMM` `n[3]` dense large-raster opt-out (`0` or `1`, and
-  must be `0` on fused SSM conv and other paths); MMQ `GEMM` `u[2]` direct Q8
-  tile-J override (`0`/`32`/`64`) and `u[3]` swizzle override (`0` auto policy
-  table, `1` force on, `2` force off); `RECURRENT_CHUNK` `u[2]` GDN K4 row-pair
-  opt-out (`0` allow, `1` disable; `u[3]=0`); MMQ `MOE_GATE_UP` `u[2]` direct-all
-  schedule (`0` flat schedule, `1` direct-all on non-fused SPLIT only, `u[3]=0`).
-  Kernel launchers now only execute the passed variant/tile/split/order params.
-  The IQ2_XXS `2048->512`, `rows=512`, `tile_j=32` direct-all schedule special
-  case moved out of `moe_mmq.hip` into Go `SelectMoEMMQDirectAll`
-  (`backend/hip/route_policy.go`) emitting `u[2]=1`; the Q4_K/Q5_K and Q6_K
-  swizzle tables moved into `mmq_policy.cpp` `mmq_direct_swizzle` (pure host
-  policy, override via `u[3]`). Paged prefill attention split count is computed
-  by host dispatch policy `attention_prefill_measured_splits` (or explicit
-  `PREFILL_SPLIT_*` flags) and passed to `launch_attention_prefill_paged_f32` as
-  a plain split count, so the `.hip` launcher has no position-dependent variant
-  choice. Paged prefill attention is non-capturable (`Never` capture policy), so
-  HIP Graph replay is unaffected and behavior remains bit-identical for every
-  position and explicit `PREFILL_SPLIT_*` flag.
+
 
 - ABI 52 lifetime contract: `yuuka_buffer_free`, `yuuka_device_close`,
   `yuuka_stream_destroy`, `yuuka_event_destroy`, `yuuka_graph_destroy`, and
