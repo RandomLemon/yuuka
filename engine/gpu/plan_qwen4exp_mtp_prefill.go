@@ -16,7 +16,7 @@ import (
 // from the target hidden states, not from this block's output. The plan
 // therefore stops after writing the draft KV pools at the executed position
 // for rows rows.
-func (m *Qwen4Model) buildMTPPrefillPlan(s *Qwen4Session, rows int) (_ *hip.Plan, err error) {
+func (m *Qwen4Model) buildMTPPrefillPlan(bc *qwen4PlanBuildContext, s *Qwen4Session, rows int) (_ *hip.Plan, err error) {
 	c := m.config
 	if c.MTPCompressRatio == 0 || c.NextNPredictLayers == 0 {
 		return nil, fmt.Errorf("gpu: qwen4exp model has no MTP draft block")
@@ -65,10 +65,10 @@ func (m *Qwen4Model) buildMTPPrefillPlan(s *Qwen4Session, rows int) (_ *hip.Plan
 		2*hidden, hidden, n*hc, eh.dtype, hip.GemmAuto); err != nil {
 		return nil, fmt.Errorf("gpu: MTP prefill eh_proj: %w", err)
 	}
-	if _, err := m.addPrefillHCMix(p, prefix+"hc_attn_", n, false, nil, false); err != nil {
+	if _, err := m.addPrefillHCMix(bc, p, prefix+"hc_attn_", n, false, nil, false); err != nil {
 		return nil, fmt.Errorf("gpu: MTP prefill attention HC mix: %w", err)
 	}
-	if err := m.addQwen4Projections(p, pf.subIn, 0, hidden, n, false,
+	if err := m.addQwen4Projections(bc, p, pf.subIn, 0, hidden, n, false,
 		qwen4Projection{name: prefix + "attn_k.weight", out: pf.k, width: m.width.kv},
 		qwen4Projection{name: prefix + "attn_v.weight", out: pf.v, width: m.width.kv},
 		qwen4Projection{name: prefix + "indexer.k_proj.weight", out: pf.idxK, width: c.IndexerHeadDim},

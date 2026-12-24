@@ -128,11 +128,13 @@ func (r *Qwen4Runtime) SetPrefillChunk(rows int) error {
 
 // SetMoEVerifySelected toggles the small-batch selected-expert verify route for
 // subsequent submissions. It invalidates cached prefill plans.
+// Benchmark-only override; rejected while more than one session shares the model.
 func (r *Qwen4Runtime) SetMoEVerifySelected(enabled bool) error {
 	return r.model.SetMoEVerifySelected(enabled)
 }
 
 // SetMTPAdaptiveDepth toggles the acceptance-adaptive MTP draft length.
+// Benchmark-only override; rejected while more than one session shares the model.
 func (r *Qwen4Runtime) SetMTPAdaptiveDepth(enabled bool) error {
 	return r.model.SetMTPAdaptiveDepth(enabled)
 }

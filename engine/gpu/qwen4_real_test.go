@@ -87,11 +87,11 @@ func TestRealQwen4ExpGPUPackedHCDown(t *testing.T) {
 		logits, err := r.Forward(tokens)
 		qwen4OK(t, err)
 		selected := false
-		for rows, plan := range r.session.prefillPlans {
+		for key, plan := range r.session.prefillPlans {
 			for _, op := range plan.Ops() {
 				if op.Code == hip.OpGemm && packedIDs[op.Bufs[0]] {
-					if rows < 32 {
-						t.Fatalf("packed HC down selected for a %d-row plan", rows)
+					if key.Rows < 32 {
+						t.Fatalf("packed HC down selected for a %d-row plan", key.Rows)
 					}
 					selected = true
 				}
@@ -1230,10 +1230,8 @@ func TestRealQwen4ExpPrefillGDNRowSplitBitwise(t *testing.T) {
 		logits, err := r.Forward(stream[2048:2560])
 		qwen4OK(t, err)
 		out.logits["depth=2048 chunk=512"] = slices.Clone(logits)
-		for _, plans := range []map[int]*hip.Plan{
-			r.session.prefillPlans, r.session.prefillPlansAlt, r.session.logitsPlans,
-		} {
-			for _, plan := range plans {
+		{
+			for _, plan := range r.session.prefillPlans {
 				for _, op := range plan.Ops() {
 					if op.Code == hip.OpRecurrentChunk {
 						out.routes[op.Route]++
@@ -1493,10 +1491,9 @@ func TestRealQwen4ExpPrefillLargeChunk(t *testing.T) {
 		qwen4OK(t, err)
 		var rows []int
 		var routes []uint32
-		for _, plans := range []map[int]*hip.Plan{
-			r.session.prefillPlans, r.session.prefillPlansAlt,
-		} {
-			for planRows, plan := range plans {
+		{
+			for key, plan := range r.session.prefillPlans {
+				planRows := key.Rows
 				if planRows == 1 {
 					continue
 				}
@@ -1656,7 +1653,7 @@ func TestRealQwen4ExpPrefillSharedOverlapBitwise(t *testing.T) {
 			logits, err := r.Forward(stream[:n])
 			qwen4OK(t, err)
 			out.logits[n] = slices.Clone(logits)
-			plan := r.session.prefillPlans[n]
+			plan := r.session.prefillPlans[prefillPlanKey{Mode: prefillLastLogit, Slot: 0, Rows: n}]
 			if plan == nil {
 				t.Fatalf("missing prefill plan for %d rows", n)
 			}
@@ -1770,7 +1767,7 @@ func TestRealQwen4ExpPrefillMoEOutF16Numerics(t *testing.T) {
 				qwen4OK(t, err)
 			}
 			out.greedy[n] = greedy
-			plan := r.session.prefillPlans[n]
+			plan := r.session.prefillPlans[prefillPlanKey{Mode: prefillLastLogit, Slot: 0, Rows: n}]
 			if plan == nil {
 				t.Fatalf("missing prefill plan for %d rows", n)
 			}
@@ -1919,7 +1916,7 @@ func TestRealQwen4ExpPrefillPairWideBitwise(t *testing.T) {
 			logits, err := r.Forward(stream[:n])
 			qwen4OK(t, err)
 			out.logits[n] = slices.Clone(logits)
-			plan := r.session.prefillPlans[n]
+			plan := r.session.prefillPlans[prefillPlanKey{Mode: prefillLastLogit, Slot: 0, Rows: n}]
 			if plan == nil {
 				t.Fatalf("missing prefill plan for %d rows", n)
 			}

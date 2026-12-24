@@ -74,7 +74,7 @@ func TestQwen4PrefillSharedOverlapEligibleAndPlan(t *testing.T) {
 		}
 	}
 	fast := model(Qwen4ExpOptions{PrefillFastNumerics: true}, nil)
-	if !fast.qwen4PrefillSharedOverlapEligible(rows, hidden, shared,
+	if !fast.qwen4PrefillSharedOverlapEligible(&qwen4PlanBuildContext{}, rows, hidden, shared,
 		tensor.Q8_0, tensor.Q8_0, tensor.Q8_0) {
 		t.Fatal("Q8_0 shared expert is not overlap-eligible")
 	}
@@ -109,7 +109,7 @@ func TestQwen4PrefillSharedOverlapEligibleAndPlan(t *testing.T) {
 		}), rows, tensor.F16, tensor.F16, tensor.Q8_0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := tc.m.qwen4PrefillSharedOverlapEligible(tc.rows, hidden, shared,
+			if got := tc.m.qwen4PrefillSharedOverlapEligible(&qwen4PlanBuildContext{}, tc.rows, hidden, shared,
 				tc.gate, tc.up, tc.down); got != tc.want {
 				t.Fatalf("overlap eligible = %t, want %t", got, tc.want)
 			}
@@ -120,7 +120,7 @@ func TestQwen4PrefillSharedOverlapEligibleAndPlan(t *testing.T) {
 		p, err := device.NewPlan()
 		qwen4OK(t, err)
 		t.Cleanup(func() { qwen4OK(t, p.Close()) })
-		plan, err := fast.addQwen4PrefillSharedExpertPlan(p, "blk.0.", rows, false, overlap)
+		plan, err := fast.addQwen4PrefillSharedExpertPlan(&qwen4PlanBuildContext{}, p, "blk.0.", rows, false, overlap)
 		qwen4OK(t, err)
 		return p, plan
 	}
@@ -163,7 +163,7 @@ func TestQwen4PrefillSharedOverlapEligibleAndPlan(t *testing.T) {
 	badPlan, err := device.NewPlan()
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, badPlan.Close()) }()
-	if _, err := bad.addQwen4PrefillSharedExpertPlan(badPlan, "blk.0.", rows, false, true); err == nil ||
+	if _, err := bad.addQwen4PrefillSharedExpertPlan(&qwen4PlanBuildContext{}, badPlan, "blk.0.", rows, false, true); err == nil ||
 		!strings.Contains(err.Error(), "requires the Q8_0 shared pair") {
 		t.Fatalf("non-Q8 overlap error = %v", err)
 	}

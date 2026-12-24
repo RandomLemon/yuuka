@@ -84,7 +84,7 @@ func TestQwen4PrefillGDNRowSplit(t *testing.T) {
 		{"not fast", m(Options{}, Qwen4ExpOptions{}, c), 512, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := test.m.qwen4PrefillGDNRowSplitEligible(test.rows); got != test.want {
+			if got := test.m.qwen4PrefillGDNRowSplitEligible(&qwen4PlanBuildContext{}, test.rows); got != test.want {
 				t.Fatalf("qwen4PrefillGDNRowSplitEligible(%d) = %t, want %t",
 					test.rows, got, test.want)
 			}
@@ -93,7 +93,7 @@ func TestQwen4PrefillGDNRowSplit(t *testing.T) {
 	other := *c
 	other.SSMStateSize = 64
 	if m(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true}, &other).
-		qwen4PrefillGDNRowSplitEligible(512) {
+		qwen4PrefillGDNRowSplitEligible(&qwen4PlanBuildContext{}, 512) {
 		t.Fatal("row-split recurrent route selected for a 64-wide state")
 	}
 }

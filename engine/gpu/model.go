@@ -510,6 +510,9 @@ type Model struct {
 	prefillRows  int
 	prefillGen   int64
 	prefillAll   []*hip.Buffer
+	// prefillAllocHook is a test-only fault-injection hook for configurePrefill
+	// buffer allocations (nil uses allocTransient/device.Alloc).
+	prefillAllocHook func(uint64) (*hip.Buffer, error)
 
 	specLogits *hip.Buffer
 
@@ -851,16 +854,11 @@ func (m *Model) configurePrefill(rows int) error {
 	if rows == m.prefillRows && m.prefill.x != nil {
 		return nil
 	}
-	var closeErr error
-	for i := len(m.prefillAll) - 1; i >= 0; i-- {
-		closeErr = errors.Join(closeErr, m.prefillAll[i].Close())
-	}
-	m.prefillAll = nil
-	if closeErr != nil {
-		return fmt.Errorf("close previous prefill buffers: %w", closeErr)
-	}
+	// Build into a fresh local struct and local buffer slice so a failure never
+	// closes or partially overwrites the live prefill buffers or cached plans.
+	next := prefillActivations{}
 	cfg := m.config
-	p := &m.prefill
+	p := &next
 	ffnWidth := m.ffnWidth()
 	maxWidth := cfg.HiddenSize
 	for _, width := range []int{ffnWidth, cfg.HeadCount * cfg.HeadDim, cfg.SSMInnerSize} {
@@ -948,8 +946,8 @@ func (m *Model) configurePrefill(rows int) error {
 		bytes := uint64(rows) * uint64(cfg.HeadCount) * uint64(values) * 4
 		entries = append(entries, bufferSpec{&p.attentionSplit, bytes})
 	}
-	m.attentionBlasEnabled = m.attentionBlasCapable
-	if m.attentionBlasEnabled {
+	nextBlasEnabled := m.attentionBlasCapable
+	if nextBlasEnabled {
 		// Per-chunk reusable FP16 Q/K/V, attention-score, and PV matrices.
 		// The bound keeps the default path from reserving an unbounded amount
 		// of device memory for large KV pools.
@@ -958,7 +956,7 @@ func (m *Model) configurePrefill(rows int) error {
 		scoreElems := uint64(cfg.HeadCount) * uint64(rows) * uint64(m.capacity)
 		bytes := 6*qElems + 4*kvElems + 6*scoreElems
 		if bytes > maxAttentionBlasScratch {
-			m.attentionBlasEnabled = false
+			nextBlasEnabled = false
 		} else {
 			entries = append(entries, bufferSpec{&p.attentionBlas, bytes})
 		}
@@ -968,16 +966,39 @@ func (m *Model) configurePrefill(rows int) error {
 	entries = append(entries,
 		bufferSpec{&p.xQ8, uint64(rows) * uint64(maxOutWidth)},
 		bufferSpec{&p.xDS, uint64(rows) * ((uint64(maxOutWidth) + 31) / 32) * 8})
+	allocFn := m.allocTransient
+	if m.prefillAllocHook != nil {
+		allocFn = m.prefillAllocHook
+	}
+	nextAll := make([]*hip.Buffer, 0, len(entries))
 	for _, entry := range entries {
-		buf, err := m.allocTransient(entry.bytes)
+		buf, err := allocFn(entry.bytes)
 		if err != nil {
-			return fmt.Errorf("allocate prefill chunk buffer: %w", err)
+			closeErr := closePrefillBufferList(nextAll)
+			return fmt.Errorf("allocate prefill chunk buffer: %w", errors.Join(err, closeErr))
 		}
 		*entry.target = buf
-		m.prefillAll = append(m.prefillAll, buf)
+		nextAll = append(nextAll, buf)
 	}
+	// Sync model stream before releasing old buffers (old cached plans are
+	// invalidated by prefillGen only once new workspace is swapped in).
+	if err := m.stream.Synchronize(); err != nil {
+		return errors.Join(err, closePrefillBufferList(nextAll))
+	}
+	oldAll := m.prefillAll
+	m.prefill = next
+	m.prefillAll = nextAll
+	m.attentionBlasEnabled = nextBlasEnabled
 	m.prefillRows = rows
 	m.prefillGen++
+
+	var closeErr error
+	for i := len(oldAll) - 1; i >= 0; i-- {
+		closeErr = errors.Join(closeErr, oldAll[i].Close())
+	}
+	if closeErr != nil {
+		return fmt.Errorf("prefill resize committed but closing old prefill buffers failed: %w", closeErr)
+	}
 	return nil
 }
 

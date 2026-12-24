@@ -345,7 +345,7 @@ func (s *Qwen4Session) mtpDraftChainLocked(limit int) ([]int32, *qwen4MTPCheckpo
 		return nil, nil, err
 	}
 	if s.mtpPlan == nil {
-		plan, err := m.buildMTPPlan(s)
+		plan, err := m.buildMTPPlan(&qwen4PlanBuildContext{}, s)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -367,7 +367,7 @@ func (s *Qwen4Session) mtpDraftChainLocked(limit int) ([]int32, *qwen4MTPCheckpo
 		}
 	}
 	if s.mtpChainPlan == nil {
-		plan, err := m.buildMTPChainPlan(s)
+		plan, err := m.buildMTPChainPlan(&qwen4PlanBuildContext{}, s)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -387,7 +387,7 @@ func (s *Qwen4Session) ensureMTPGraphLocked() error {
 	if s.dyn == nil {
 		return nil
 	}
-	plan, err := s.model.buildMTPGraphPlan(s)
+	plan, err := s.model.buildMTPGraphPlan(&qwen4PlanBuildContext{}, s)
 	if err != nil {
 		return err
 	}
@@ -997,7 +997,7 @@ func (s *Qwen4Session) mtpCycleLocked(ctx context.Context, anchor int32, limit i
 	}
 	if len(verifyOps) != 0 {
 		prof.profiledVerify = true
-		printQwen4VerifyProfile(os.Stderr, s, len(drafts), verifyOps, s.logitsPlans[len(drafts)])
+		printQwen4VerifyProfile(os.Stderr, s, len(drafts), verifyOps, s.prefillPlans[prefillPlanKey{Mode: prefillAllLogits, Slot: 0, Rows: len(drafts)}])
 	}
 	prof.tVerify += time.Since(ts)
 	a, correction := 0, int32(-1)

@@ -43,7 +43,7 @@ func TestQwen4PrefillQSADenseSplitPlan(t *testing.T) {
 		defer func() { qwen4OK(t, r.Close()) }()
 		_, err = r.Forward(qwen4Tokens(qwen4FastPrefillMinRows))
 		qwen4OK(t, err)
-		plan := r.session.prefillPlans[qwen4FastPrefillMinRows]
+		plan := r.session.prefillPlans[prefillPlanKey{Mode: prefillLastLogit, Slot: 0, Rows: qwen4FastPrefillMinRows}]
 		if plan == nil {
 			t.Fatal("missing cached prefill plan")
 		}

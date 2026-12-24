@@ -26,7 +26,6 @@ func TestQwen4FastTailPrefillRoutes(t *testing.T) {
 		return &Qwen4Model{
 			opts:        qwen4ModelOpts(Options{}, opts),
 			prefillRows: qwen4FastPrefillRowCap,
-			planMode:    prefillLastLogit,
 		}
 	}
 	fast := base(Qwen4ExpOptions{PrefillFastNumerics: true})
@@ -73,15 +72,15 @@ func TestQwen4FastTailPrefillRoutes(t *testing.T) {
 	if !fast.fastTailRows(65, 512) {
 		t.Fatal("fastTailRows rejected the enabled tail")
 	}
-	fast.planMode = prefillTailLogit
-	if !fast.fastTailPrefill(65) {
+	bcTail := &qwen4PlanBuildContext{Mode: prefillTailLogit}
+	bcLast := &qwen4PlanBuildContext{Mode: prefillLastLogit}
+	if !fast.fastTailPrefill(bcTail, 65) {
 		t.Fatal("fastTailPrefill rejected the tail plan mode")
 	}
-	if fast.fastTailPrefill(qwen4FastPrefillMinRows) || fast.fastTailPrefill(qwen4FastTailMinRows-1) {
+	if fast.fastTailPrefill(bcTail, qwen4FastPrefillMinRows) || fast.fastTailPrefill(bcTail, qwen4FastTailMinRows-1) {
 		t.Fatal("fastTailPrefill accepted rows outside 16..127")
 	}
-	fast.planMode = prefillLastLogit
-	if fast.fastTailPrefill(65) {
+	if fast.fastTailPrefill(bcLast, 65) {
 		t.Fatal("fastTailPrefill accepted a normal last-logit plan")
 	}
 	if fast.fastPrefill(65) {
@@ -94,26 +93,24 @@ func TestQwen4FastTailPrefillRoutes(t *testing.T) {
 	tail := &Qwen4Model{
 		opts:        qwen4ModelOpts(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true}),
 		prefillRows: qwen4FastPrefillRowCap,
-		planMode:    prefillTailLogit,
 	}
-	if got := fast.selectQwen4PrefillPath(tensor.Q8_0, 64, 2048, 12288); got != hip.PrefillBatchedGemv {
+	if got := fast.selectQwen4PrefillPath(bcLast, tensor.Q8_0, 64, 2048, 12288); got != hip.PrefillBatchedGemv {
 		t.Fatalf("tier-1 tail path = %s, want batched-gemv", got)
 	}
-	if got := tail.selectQwen4PrefillPath(tensor.Q8_0, 64, 2048, 12288); got != hip.PrefillMMQ {
+	if got := tail.selectQwen4PrefillPath(bcTail, tensor.Q8_0, 64, 2048, 12288); got != hip.PrefillMMQ {
 		t.Fatalf("fast tail path = %s, want mmq", got)
 	}
 	optedOut := &Qwen4Model{
 		opts:        qwen4ModelOpts(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true, DisablePrefillTailFast: true}),
 		prefillRows: qwen4FastPrefillRowCap,
-		planMode:    prefillTailLogit,
 	}
-	if got := optedOut.selectQwen4PrefillPath(tensor.Q8_0, 64, 2048, 12288); got != hip.PrefillBatchedGemv {
+	if got := optedOut.selectQwen4PrefillPath(bcTail, tensor.Q8_0, 64, 2048, 12288); got != hip.PrefillBatchedGemv {
 		t.Fatalf("opted-out tail path = %s, want batched-gemv", got)
 	}
-	if got := tail.selectQwen4PrefillPath(tensor.Q8_0, qwen4FastTailMinRows-1, 2048, 12288); got == hip.PrefillMMQ {
+	if got := tail.selectQwen4PrefillPath(bcTail, tensor.Q8_0, qwen4FastTailMinRows-1, 2048, 12288); got == hip.PrefillMMQ {
 		t.Fatalf("below the tail floor took mmq: %s", got)
 	}
-	if got := tail.selectQwen4PrefillPath(tensor.Q8_0, qwen4FastPrefillMinRows, 2048, 12288); got != hip.PrefillMMQ {
+	if got := tail.selectQwen4PrefillPath(bcTail, tensor.Q8_0, qwen4FastPrefillMinRows, 2048, 12288); got != hip.PrefillMMQ {
 		t.Fatalf("128-row fast route = %s, want mmq", got)
 	}
 }
@@ -255,7 +252,7 @@ func TestRealQwen4ExpPrefillFastTailNumerics(t *testing.T) {
 	standalone, err := r.session.Prefill(stream[:65], true)
 	qwen4OK(t, err)
 	standalone = slices.Clone(standalone)
-	if len(r.session.tailPlans) != 0 || len(r.session.tailPlansAlt) != 0 {
+	if countPlanKeys(r.session.prefillPlans, prefillTailLogit, -1) != 0 {
 		t.Fatal("standalone 65-row prompt built a fast tail plan")
 	}
 	r.model.opts.DisablePrefillTailFast = true

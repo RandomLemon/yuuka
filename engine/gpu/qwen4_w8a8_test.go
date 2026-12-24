@@ -78,33 +78,33 @@ func TestQwen4PrefillHCW8A8(t *testing.T) {
 		}
 	}
 	fast := makeModel(Qwen4ExpOptions{PrefillFastNumerics: true}, false)
-	if !fast.qwen4PrefillHCW8A8Eligible("", 0, rows, width, rank) {
+	if !fast.qwen4PrefillHCW8A8Eligible(&qwen4PlanBuildContext{}, "", 0, rows, width, rank) {
 		t.Fatal("HC W8A8 route not eligible for the Qwen4 fast Q8_0 shape")
 	}
-	if !fast.qwen4PrefillHCW8A8Eligible("", 512, rows, width, rank) {
+	if !fast.qwen4PrefillHCW8A8Eligible(&qwen4PlanBuildContext{}, "", 512, rows, width, rank) {
 		t.Fatal("HC W8A8 route not eligible at the second row block")
 	}
-	if fast.qwen4PrefillHCW8A8Eligible("", 0, 96, width, rank) {
+	if fast.qwen4PrefillHCW8A8Eligible(&qwen4PlanBuildContext{}, "", 0, 96, width, rank) {
 		t.Fatal("HC W8A8 route admitted below the fast row floor")
 	}
 	if makeModel(Qwen4ExpOptions{PrefillFastNumerics: true, DisablePrefillW8A8: true}, false).
-		qwen4PrefillHCW8A8Eligible("", 0, rows, width, rank) {
+		qwen4PrefillHCW8A8Eligible(&qwen4PlanBuildContext{}, "", 0, rows, width, rank) {
 		t.Fatal("HC W8A8 route ignored DisablePrefillW8A8")
 	}
 	if makeModel(Qwen4ExpOptions{PrefillFastNumerics: true}, true).
-		qwen4PrefillHCW8A8Eligible("", 0, rows, width, rank) {
+		qwen4PrefillHCW8A8Eligible(&qwen4PlanBuildContext{}, "", 0, rows, width, rank) {
 		t.Fatal("HC W8A8 route admitted with short tiled scratch")
 	}
 	noRank := makeModel(Qwen4ExpOptions{PrefillFastNumerics: true}, false)
 	noRank.prefill.hcLowRank = nil
-	if noRank.qwen4PrefillHCW8A8Eligible("", 0, rows, width, rank) {
+	if noRank.qwen4PrefillHCW8A8Eligible(&qwen4PlanBuildContext{}, "", 0, rows, width, rank) {
 		t.Fatal("HC W8A8 route admitted without low-rank output scratch")
 	}
 	build := func(m *Qwen4Model, row0, n int64) []hip.OpInfo {
 		plan, err := device.NewPlan()
 		qwen4OK(t, err)
 		t.Cleanup(func() { qwen4OK(t, plan.Close()) })
-		qwen4OK(t, m.addQwen4HCMixQ8Rows(plan, &m.prefill.qwen4Activations, "", row0, n, false))
+		qwen4OK(t, m.addQwen4HCMixQ8Rows(&qwen4PlanBuildContext{}, plan, &m.prefill.qwen4Activations, "", row0, n, false))
 		return plan.Ops()
 	}
 	ops := build(fast, 512, rows)
@@ -233,7 +233,7 @@ func TestQwen4PrefillGenericW8A8Plan(t *testing.T) {
 		plan, err := device.NewPlan()
 		qwen4OK(t, err)
 		t.Cleanup(func() { qwen4OK(t, plan.Close()) })
-		qwen4OK(t, m.addQwen4ProjectionsQ8(plan, x, 0, nIn, rows, qs, ds, ready,
+		qwen4OK(t, m.addQwen4ProjectionsQ8(&qwen4PlanBuildContext{}, plan, x, 0, nIn, rows, qs, ds, ready,
 			qwen4Projection{name: "w", out: out, width: nOut}))
 		return plan.Ops()
 	}

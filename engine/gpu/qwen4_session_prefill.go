@@ -89,12 +89,14 @@ func (p *qwen4PLEPool) run(items []qwen4PLEWorkItem) {
 
 func (s *Qwen4Session) closePrefillPlans() error {
 	var err error
-	for _, plans := range []map[int]*hip.Plan{s.prefillPlans, s.prefillPlansAlt, s.logitsPlans, s.tailPlans, s.tailPlansAlt, s.mtpTargetPlans, s.mtpPrefillPlans} {
-		for _, plan := range plans {
-			err = errors.Join(err, plan.Close())
-		}
+	for _, plan := range s.prefillPlans {
+		err = errors.Join(err, plan.Close())
 	}
-	s.prefillPlans, s.prefillPlansAlt, s.logitsPlans, s.tailPlans, s.tailPlansAlt, s.mtpTargetPlans, s.mtpPrefillPlans = nil, nil, nil, nil, nil, nil, nil
+	for _, plan := range s.diagPlans {
+		err = errors.Join(err, plan.Close())
+	}
+	s.prefillPlans = nil
+	s.diagPlans = nil
 	return err
 }
 
@@ -106,100 +108,76 @@ func (s *Qwen4Session) syncPrefillPlans() error {
 	return s.closePrefillPlans()
 }
 
-// prefillPlan returns the cached chunk plan of one staging slot. Slot 1 reads
-// the alternate token and PLE buffers so a chunk can be staged while the other
-// slot runs.
+// prefillPlan returns the cached plan for the exact (mode, slot, rows) key. Every
+// mode and slot gets its own key so slot-0 and slot-1 plans (which bind different
+// token/PLE buffers) or different output modes can never alias one entry.
+// Diagnostic builds (model.moeDiag != nil) go to a separate diagPlans map and
+// never touch the production cache.
 func (s *Qwen4Session) prefillPlan(n int, mode prefillOutput, slot int) (*hip.Plan, error) {
-	if mode == prefillAllLogits {
-		// The all-logits plan is cached per row count: the speculative verify
-		// varies its row block with the chosen draft depth, and rebuilding the
-		// large plan on every depth change dominated the cycle.
-		if p := s.logitsPlans[n]; p != nil {
+	// Always reconcile prefillGen before consulting the cache so no caller path
+	// can fetch a cached plan after a model workspace/route resize.
+	if err := s.syncPrefillPlans(); err != nil {
+		return nil, err
+	}
+	key := prefillPlanKey{Mode: mode, Slot: slot, Rows: n}
+	return s.cachedOrBuildPlan(key, func(bc *qwen4PlanBuildContext) (*hip.Plan, error) {
+		p, err := s.model.buildPrefillPlan(bc, s)
+		if err != nil {
+			return nil, fmt.Errorf("gpu: build qwen4exp prefill plan (%d rows, mode %d, slot %d): %w", n, mode, slot, err)
+		}
+		return p, nil
+	})
+}
+
+// cachedOrBuildPlan looks up key in production prefillPlans or, when model.moeDiag
+// is set, in the isolated diagPlans map, building and caching via build on miss.
+func (s *Qwen4Session) cachedOrBuildPlan(key prefillPlanKey, build func(*qwen4PlanBuildContext) (*hip.Plan, error)) (*hip.Plan, error) {
+	diag := s.model.moeDiag
+	if diag != nil {
+		dkey := diagPlanKey{
+			key: key, dumpLayer: diag.dumpLayer, dumpActive: diag.dumpActive, countsBuf: diag.countsDst,
+		}
+		if p := s.diagPlans[dkey]; p != nil {
 			return p, nil
 		}
-		p, err := s.model.buildPrefillPlan(s, n, mode, slot)
+		bc := &qwen4PlanBuildContext{Mode: key.Mode, Slot: key.Slot, Rows: key.Rows, Diag: diag}
+		p, err := build(bc)
 		if err != nil {
-			return nil, fmt.Errorf("gpu: build qwen4exp all-logits plan for %d rows: %w", n, err)
+			return nil, err
 		}
-		if s.logitsPlans == nil {
-			s.logitsPlans = make(map[int]*hip.Plan)
+		if s.diagPlans == nil {
+			s.diagPlans = make(map[diagPlanKey]*hip.Plan)
 		}
-		s.logitsPlans[n] = p
+		s.diagPlans[dkey] = p
 		return p, nil
 	}
-	if mode == prefillLastLogitFullFFN {
-		if p := s.mtpTargetPlans[n]; p != nil {
-			return p, nil
-		}
-		p, err := s.model.buildPrefillPlan(s, n, mode, slot)
-		if err != nil {
-			return nil, fmt.Errorf("gpu: build qwen4exp MTP target plan for %d rows: %w", n, err)
-		}
-		if s.mtpTargetPlans == nil {
-			s.mtpTargetPlans = make(map[int]*hip.Plan)
-		}
-		s.mtpTargetPlans[n] = p
+	if p := s.prefillPlans[key]; p != nil {
 		return p, nil
 	}
-	if mode == prefillTailLogit {
-		plans := s.tailPlans
-		if slot == 1 {
-			plans = s.tailPlansAlt
-		}
-		if p := plans[n]; p != nil {
-			return p, nil
-		}
-		p, err := s.model.buildPrefillPlan(s, n, mode, slot)
-		if err != nil {
-			return nil, fmt.Errorf("gpu: build qwen4exp fast tail plan for %d rows: %w", n, err)
-		}
-		if plans == nil {
-			plans = make(map[int]*hip.Plan)
-			if slot == 1 {
-				s.tailPlansAlt = plans
-			} else {
-				s.tailPlans = plans
-			}
-		}
-		plans[n] = p
-		return p, nil
-	}
-	plans := s.prefillPlans
-	if slot == 1 {
-		plans = s.prefillPlansAlt
-	}
-	if mode == prefillLastLogit && plans[n] != nil {
-		return plans[n], nil
-	}
-	p, err := s.model.buildPrefillPlan(s, n, mode, slot)
+	bc := &qwen4PlanBuildContext{Mode: key.Mode, Slot: key.Slot, Rows: key.Rows}
+	p, err := build(bc)
 	if err != nil {
-		return nil, fmt.Errorf("gpu: build qwen4exp prefill plan for %d rows: %w", n, err)
+		return nil, err
 	}
-	if plans == nil {
-		plans = make(map[int]*hip.Plan)
-		if slot == 1 {
-			s.prefillPlansAlt = plans
-		} else {
-			s.prefillPlans = plans
-		}
+	if s.prefillPlans == nil {
+		s.prefillPlans = make(map[prefillPlanKey]*hip.Plan)
 	}
-	plans[n] = p
+	s.prefillPlans[key] = p
 	return p, nil
 }
 
 func (s *Qwen4Session) mtpPrefillPlan(rows int) (*hip.Plan, error) {
-	if p := s.mtpPrefillPlans[rows]; p != nil {
+	if err := s.syncPrefillPlans(); err != nil {
+		return nil, err
+	}
+	key := prefillPlanKey{Mode: prefillLastLogit, Slot: 0, Rows: rows, MTP: true}
+	return s.cachedOrBuildPlan(key, func(bc *qwen4PlanBuildContext) (*hip.Plan, error) {
+		p, err := s.model.buildMTPPrefillPlan(bc, s, rows)
+		if err != nil {
+			return nil, fmt.Errorf("gpu: build qwen4exp MTP prefill plan for %d rows: %w", rows, err)
+		}
 		return p, nil
-	}
-	p, err := s.model.buildMTPPrefillPlan(s, rows)
-	if err != nil {
-		return nil, fmt.Errorf("gpu: build qwen4exp MTP prefill plan for %d rows: %w", rows, err)
-	}
-	if s.mtpPrefillPlans == nil {
-		s.mtpPrefillPlans = make(map[int]*hip.Plan)
-	}
-	s.mtpPrefillPlans[rows] = p
-	return p, nil
+	})
 }
 
 func (m *Qwen4Model) gatherPLERange(dst []byte, tokens []int32, rowSize int, prev []int32, rowIDs []uint64) error {

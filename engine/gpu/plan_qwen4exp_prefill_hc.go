@@ -92,8 +92,8 @@ func (m *Qwen4Model) usePrefillHCWriteNormQuant(prefix string, rows int64) bool 
 // qwen4PrefillW8A8Available reports whether the fast gfx1151 prefill route may
 // use the P3 W8A8 tiled Q8 kernels. DisablePrefillW8A8 keeps the P2.4
 // row-major/direct route for A/B measurement.
-func (m *Qwen4Model) qwen4PrefillW8A8Available(rows int64) bool {
-	if m.opts.DisablePrefillW8A8 || m.device == nil || !m.fastPrefillOrTail(rows) {
+func (m *Qwen4Model) qwen4PrefillW8A8Available(bc *qwen4PlanBuildContext, rows int64) bool {
+	if m.opts.DisablePrefillW8A8 || m.device == nil || !m.fastPrefillOrTail(bc, rows) {
 		return false
 	}
 	arch, _, _ := strings.Cut(m.DeviceArchitecture(), ":")
@@ -105,8 +105,8 @@ func (m *Qwen4Model) qwen4PrefillW8A8Available(rows int64) bool {
 // F16-input up/read-mix. Every Q8 hyper-connection projection must be Q8_0,
 // the row block must be at least the fused Q8 floor, and the scratch must hold
 // the tiled activation span at this block's offset.
-func (m *Qwen4Model) qwen4PrefillHCW8A8Eligible(prefix string, row0, rows, width, rank int64) bool {
-	if !m.qwen4PrefillW8A8Available(rows) || rows < 96 || row0 < 0 ||
+func (m *Qwen4Model) qwen4PrefillHCW8A8Eligible(bc *qwen4PlanBuildContext, prefix string, row0, rows, width, rank int64) bool {
+	if !m.qwen4PrefillW8A8Available(bc, rows) || rows < 96 || row0 < 0 ||
 		width <= 0 || rank <= 0 || width%128 != 0 || rank%128 != 0 {
 		return false
 	}
@@ -143,7 +143,7 @@ func (m *Qwen4Model) qwen4PrefillHCW8A8Eligible(prefix string, row0, rows, width
 // per (row,stream); the fused up/read-mix rebuilds each stream lane from the
 // residual, that scale, and the stream norm weights, so the FP32 normalized
 // matrix and the up-projection gates are never materialized.
-func (m *Qwen4Model) addQwen4HCMixQ8(p *hip.Plan, a *qwen4Activations, prefix string, rows int64,
+func (m *Qwen4Model) addQwen4HCMixQ8(bc *qwen4PlanBuildContext, p *hip.Plan, a *qwen4Activations, prefix string, rows int64,
 	residualOff uint64, inject bool) error {
 	if !inject {
 		return fmt.Errorf("gpu: %s fused Q8 hyper-connection mix needs the injection gates", prefix)
@@ -153,7 +153,7 @@ func (m *Qwen4Model) addQwen4HCMixQ8(p *hip.Plan, a *qwen4Activations, prefix st
 	}
 	// The unpaired mix keeps one launch for the whole chunk. The paired updater
 	// drives addQwen4HCMixQ8Rows per block.
-	return m.addQwen4HCMixQ8Rows(p, a, prefix, 0, rows, false)
+	return m.addQwen4HCMixQ8Rows(bc, p, a, prefix, 0, rows, false)
 }
 
 // addQwen4HCMixQ8Rows is addQwen4HCMixQ8 for rows rows starting at row0. It
@@ -161,9 +161,9 @@ func (m *Qwen4Model) addQwen4HCMixQ8(p *hip.Plan, a *qwen4Activations, prefix st
 // be submitted as one cache-resident block. normReady reports that the fused
 // reduce/combine op already produced this mixer's norm scales, Q8_1 digits, and
 // injection gates, so the norm/quant launch is skipped.
-func (m *Qwen4Model) addQwen4HCMixQ8Rows(p *hip.Plan, a *qwen4Activations, prefix string,
+func (m *Qwen4Model) addQwen4HCMixQ8Rows(bc *qwen4PlanBuildContext, p *hip.Plan, a *qwen4Activations, prefix string,
 	row0, rows int64, normReady bool) error {
-	return m.addQwen4HCMixQ8RowsUpdate(p, a, prefix, row0, rows, normReady, nil)
+	return m.addQwen4HCMixQ8RowsUpdate(bc, p, a, prefix, row0, rows, normReady, nil)
 }
 
 // addQwen4HCMixQ8RowsUpdate is addQwen4HCMixQ8Rows with an optional pending
@@ -171,7 +171,7 @@ func (m *Qwen4Model) addQwen4HCMixQ8Rows(p *hip.Plan, a *qwen4Activations, prefi
 // following norm/quant/inject run as the fused HC_WRITE_NORM_QUANT_Q8 op when
 // the route is admitted; the split write-combine and norm/quant remain the
 // fallback and the A/B arm.
-func (m *Qwen4Model) addQwen4HCMixQ8RowsUpdate(p *hip.Plan, a *qwen4Activations, prefix string,
+func (m *Qwen4Model) addQwen4HCMixQ8RowsUpdate(bc *qwen4PlanBuildContext, p *hip.Plan, a *qwen4Activations, prefix string,
 	row0, rows int64, normReady bool, update *qwen4HCUpdate) error {
 	pf, c := &m.prefill, m.config
 	width := m.width.hc
@@ -186,7 +186,7 @@ func (m *Qwen4Model) addQwen4HCMixQ8RowsUpdate(p *hip.Plan, a *qwen4Activations,
 	lowBytes := uint64(row0) * uint64(c.HCLowRank) * 4
 	lowF16Bytes := uint64(row0) * uint64(c.HCLowRank) * 2
 	subBytes := uint64(row0) * uint64(c.HiddenSize) * 4
-	tiledHC := m.qwen4PrefillHCW8A8Eligible(prefix, row0, rows, width, c.HCLowRank)
+	tiledHC := m.qwen4PrefillHCW8A8Eligible(bc, prefix, row0, rows, width, c.HCLowRank)
 	if update != nil && normReady {
 		return fmt.Errorf("gpu: %s hyper-connection update cannot combine with a ready norm", prefix)
 	}
@@ -394,7 +394,7 @@ func (m *Qwen4Model) qwen4ReduceCombineTile(rows int64) (block int64, count int)
 // starting at row0: the weighted routed-expert sum with the gated shared
 // expert, the residual update of the sublayer whose gates are in inject, and
 // the next mixer's norm scales, Q8_1 digits, and injection gates.
-func (m *Qwen4Model) addQwen4ReduceCombineRows(p *hip.Plan, layerPrefix, nextPrefix string,
+func (m *Qwen4Model) addQwen4ReduceCombineRows(bc *qwen4PlanBuildContext, p *hip.Plan, layerPrefix, nextPrefix string,
 	row0, rows int64, inject, nextInject *hip.Buffer, expertF16 bool) error {
 	pf, c := &m.prefill, m.config
 	width, h, u := m.width.hc, c.HiddenSize, c.ExpertUsedCount
@@ -408,7 +408,7 @@ func (m *Qwen4Model) addQwen4ReduceCombineRows(p *hip.Plan, layerPrefix, nextPre
 	// norm operand: the norm pass re-reads the residual row instead of taking it
 	// from the LDS stage.
 	stageRow := !m.runtimeEnv.ReduceCombineRestage
-	tiledHC := m.qwen4PrefillHCW8A8Eligible(nextPrefix, row0, rows, width, c.HCLowRank)
+	tiledHC := m.qwen4PrefillHCW8A8Eligible(bc, nextPrefix, row0, rows, width, c.HCLowRank)
 	layout := hip.Q8RowMajorLayout
 	if tiledHC {
 		layout = hip.Q8TiledLayout
@@ -450,7 +450,7 @@ func (m *Qwen4Model) addQwen4ReduceCombineRows(p *hip.Plan, layerPrefix, nextPre
 // hyper-connection mix that consumes it as one row-block loop, and returns the
 // next mixer's injection gates. It replaces the reduce, the deferred residual
 // update, and the norm/quantize launch of the next layer.
-func (m *Qwen4Model) addQwen4PrefillReduceCombine(p *hip.Plan, layerPrefix, nextPrefix string,
+func (m *Qwen4Model) addQwen4PrefillReduceCombine(bc *qwen4PlanBuildContext, p *hip.Plan, layerPrefix, nextPrefix string,
 	rows int64, activeInject *hip.Buffer, expertF16 bool) (*hip.Buffer, error) {
 	pf := &m.prefill
 	nextInject := m.otherInject(activeInject)
@@ -461,11 +461,11 @@ func (m *Qwen4Model) addQwen4PrefillReduceCombine(p *hip.Plan, layerPrefix, next
 		if n <= 0 {
 			break
 		}
-		if err := m.addQwen4ReduceCombineRows(p, layerPrefix, nextPrefix, row, n,
+		if err := m.addQwen4ReduceCombineRows(bc, p, layerPrefix, nextPrefix, row, n,
 			activeInject, nextInject, expertF16); err != nil {
 			return nil, err
 		}
-		if err := m.addQwen4HCMixQ8Rows(p, &pf.qwen4Activations, nextPrefix, row, n, true); err != nil {
+		if err := m.addQwen4HCMixQ8Rows(bc, p, &pf.qwen4Activations, nextPrefix, row, n, true); err != nil {
 			return nil, err
 		}
 	}
@@ -477,14 +477,14 @@ func (m *Qwen4Model) addQwen4PrefillReduceCombine(p *hip.Plan, layerPrefix, next
 // the two operations run as adjacent 512-row blocks so the producer's residual
 // block is still cache-resident for the norm, down, and up/mix that consume it;
 // below the bound both keep their historical single launch.
-func (m *Qwen4Model) addQwen4PrefillHCMixAfterUpdate(p *hip.Plan, prefix string, rows int64,
+func (m *Qwen4Model) addQwen4PrefillHCMixAfterUpdate(bc *qwen4PlanBuildContext, p *hip.Plan, prefix string, rows int64,
 	update qwen4HCUpdate, normReady bool, readyInject *hip.Buffer, recon bool) (*hip.Buffer, error) {
 	pf, c := &m.prefill, m.config
 	if rows <= qwen4HCMixTileMaxRows || normReady || update.inject == nil ||
 		!m.usePrefillHCFusionQ8(prefix, rows) {
 		if !normReady && update.inject != nil && m.usePrefillHCFusionQ8(prefix, rows) &&
 			!m.usePrefillHCFusion(prefix, rows) {
-			if err := m.addQwen4HCMixQ8RowsUpdate(p, &pf.qwen4Activations, prefix, 0, rows,
+			if err := m.addQwen4HCMixQ8RowsUpdate(bc, p, &pf.qwen4Activations, prefix, 0, rows,
 				false, &update); err != nil {
 				return nil, err
 			}
@@ -494,7 +494,7 @@ func (m *Qwen4Model) addQwen4PrefillHCMixAfterUpdate(p *hip.Plan, prefix string,
 			update.residualOff, update.subOff, update.injectOff, c.HiddenSize, c.HCCount, rows); err != nil {
 			return nil, err
 		}
-		return m.addPrefillHCMix(p, prefix, rows, normReady, readyInject, recon)
+		return m.addPrefillHCMix(bc, p, prefix, rows, normReady, readyInject, recon)
 	}
 	blockRows, blocks := qwen4HCMixTile(rows)
 	for i := range blocks {
@@ -503,7 +503,7 @@ func (m *Qwen4Model) addQwen4PrefillHCMixAfterUpdate(p *hip.Plan, prefix string,
 		if n <= 0 {
 			break
 		}
-		if err := m.addQwen4HCMixQ8RowsUpdate(p, &pf.qwen4Activations, prefix, row, n, false,
+		if err := m.addQwen4HCMixQ8RowsUpdate(bc, p, &pf.qwen4Activations, prefix, row, n, false,
 			&update); err != nil {
 			return nil, err
 		}
@@ -549,12 +549,12 @@ func (m *Qwen4Model) otherInject(active *hip.Buffer) *hip.Buffer {
 // means the preceding residual update already wrote the norm; readyInject is
 // the fused injection output of that update. recon is only valid when the
 // residual is not modified between the producer and this mix.
-func (m *Qwen4Model) addPrefillHCMix(p *hip.Plan, prefix string, rows int64,
+func (m *Qwen4Model) addPrefillHCMix(bc *qwen4PlanBuildContext, p *hip.Plan, prefix string, rows int64,
 	normReady bool, readyInject *hip.Buffer, recon bool) (*hip.Buffer, error) {
 	pf, c := &m.prefill, m.config
 	if !m.usePrefillHCFusion(prefix, rows) {
-		fuseInject := m.fastPrefillOrTail(rows) || m.verifyStreamingRows(rows)
-		if err := m.addQwen4HCMix(p, &pf.qwen4Activations, prefix, rows, 0, true, fuseInject); err != nil {
+		fuseInject := m.fastPrefillOrTail(bc, rows) || m.verifyStreamingRows(bc, rows)
+		if err := m.addQwen4HCMix(bc, p, &pf.qwen4Activations, prefix, rows, 0, true, fuseInject); err != nil {
 			return nil, err
 		}
 		return pf.hcInject, nil
@@ -611,7 +611,7 @@ func (m *Qwen4Model) addPrefillHCMix(p *hip.Plan, prefix string, rows int64,
 	}
 	// Injection gates keep FP32 activations unless the norm kernel fused them.
 	if !injectReady {
-		if err := m.addQwen4Projections(p, pf.hcNorm, 0, width, rows, false,
+		if err := m.addQwen4Projections(bc, p, pf.hcNorm, 0, width, rows, false,
 			qwen4Projection{name: prefix + "inject.weight", out: pf.hcInject, width: c.HCCount}); err != nil {
 			return nil, err
 		}

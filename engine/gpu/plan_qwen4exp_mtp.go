@@ -11,8 +11,8 @@ import (
 
 // buildMTPPlan builds the single-row MTP draft step using the host token
 // passed to Plan.Execute.
-func (m *Qwen4Model) buildMTPPlan(s *Qwen4Session) (*hip.Plan, error) {
-	return m.buildMTPPlanMode(s, false)
+func (m *Qwen4Model) buildMTPPlan(bc *qwen4PlanBuildContext, s *Qwen4Session) (*hip.Plan, error) {
+	return m.buildMTPPlanMode(bc, s, false)
 }
 
 // buildMTPChainPlan builds the draft step whose embedding reads the token from
@@ -20,8 +20,8 @@ func (m *Qwen4Model) buildMTPPlan(s *Qwen4Session) (*hip.Plan, error) {
 // with this plan, copying each step's device argmax into the next step's input
 // slot so the draft chain needs neither a host token round trip nor a host
 // synchronization between steps.
-func (m *Qwen4Model) buildMTPChainPlan(s *Qwen4Session) (*hip.Plan, error) {
-	return m.buildMTPPlanMode(s, true)
+func (m *Qwen4Model) buildMTPChainPlan(bc *qwen4PlanBuildContext, s *Qwen4Session) (*hip.Plan, error) {
+	return m.buildMTPPlanMode(bc, s, true)
 }
 
 // buildMTPGraphPlan builds the host-token draft step plus the device position
@@ -30,8 +30,8 @@ func (m *Qwen4Model) buildMTPChainPlan(s *Qwen4Session) (*hip.Plan, error) {
 // read the dynamic position slot. The advance op increments that position at
 // the end of each replay so consecutive graph launches chain the draft state
 // without a host update.
-func (m *Qwen4Model) buildMTPGraphPlan(s *Qwen4Session) (*hip.Plan, error) {
-	p, err := m.buildMTPPlanMode(s, false)
+func (m *Qwen4Model) buildMTPGraphPlan(bc *qwen4PlanBuildContext, s *Qwen4Session) (*hip.Plan, error) {
+	p, err := m.buildMTPPlanMode(bc, s, false)
 	if err != nil {
 		return nil, err
 	}
@@ -47,7 +47,7 @@ func (m *Qwen4Model) buildMTPGraphPlan(s *Qwen4Session) (*hip.Plan, error) {
 // the bound draft block at the plan position so its own KV and indexer track
 // advance. The h_nextn copy runs before MarkTail so it is available even when
 // the head is skipped.
-func (m *Qwen4Model) buildMTPPlanMode(s *Qwen4Session, deviceToken bool) (_ *hip.Plan, err error) {
+func (m *Qwen4Model) buildMTPPlanMode(bc *qwen4PlanBuildContext, s *Qwen4Session, deviceToken bool) (_ *hip.Plan, err error) {
 	if m.config.MTPCompressRatio == 0 || m.config.NextNPredictLayers == 0 {
 		return nil, fmt.Errorf("gpu: qwen4exp model has no MTP draft block")
 	}
@@ -106,7 +106,7 @@ func (m *Qwen4Model) buildMTPPlanMode(s *Qwen4Session, deviceToken bool) (_ *hip
 	} else if err := p.AddGemvBatchAt(eh.buf, 0, a.mtpConcat, 0, a.residual, 0, 2*hidden, hidden, hc, eh.dtype); err != nil {
 		return nil, fmt.Errorf("gpu: qwen4exp MTP eh_proj: %w", err)
 	}
-	if err := m.addQwen4HCMix(p, a, prefix+"hc_attn_", 1, 0, true, false); err != nil {
+	if err := m.addQwen4HCMix(bc, p, a, prefix+"hc_attn_", 1, 0, true, false); err != nil {
 		return nil, err
 	}
 	if err := m.addQwen4QSA(p, s, block, prefix, c.MTPCompressRatio); err != nil {
@@ -115,7 +115,7 @@ func (m *Qwen4Model) buildMTPPlanMode(s *Qwen4Session, deviceToken bool) (_ *hip
 	if err := p.AddHCWriteCombineAt(a.residual, a.subOut, a.hcInject, 0, 0, 0, hidden, hc, 1); err != nil {
 		return nil, fmt.Errorf("gpu: %sattention HC write: %w", prefix, err)
 	}
-	if err := m.addQwen4HCMix(p, a, prefix+"hc_ffn_", 1, 0, true, false); err != nil {
+	if err := m.addQwen4HCMix(bc, p, a, prefix+"hc_ffn_", 1, 0, true, false); err != nil {
 		return nil, err
 	}
 	if err := m.addQwen4MoE(p, a, prefix); err != nil {
@@ -128,7 +128,7 @@ func (m *Qwen4Model) buildMTPPlanMode(s *Qwen4Session, deviceToken bool) (_ *hip
 		return nil, fmt.Errorf("gpu: %s h_nextn copy: %w", prefix, err)
 	}
 	p.MarkTail()
-	if err := m.addQwen4HCMix(p, a, prefix+"nextn.hc_head_", 1, 0, false, false); err != nil {
+	if err := m.addQwen4HCMix(bc, p, a, prefix+"nextn.hc_head_", 1, 0, false, false); err != nil {
 		return nil, err
 	}
 	if err := m.addDecodeMatvec(p, m.outputName, a.subIn, a.logits, hidden, c.VocabSize); err != nil {

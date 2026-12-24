@@ -127,16 +127,13 @@ type Qwen4Model struct {
 	prefillBufs          []*hip.Buffer
 	prefillRows          int
 	prefillGen           uint64
+	prefillAllocHook     func(uint64) (*hip.Buffer, error) // test-only allocation failure injection
 	specLogits           *hip.Buffer
 	prefillBLAS          bool
 	disableLastLayerCrop bool
 	rowLimit             int
-	// planMode is the output mode of the prefill plan currently being built.
-	// Plan construction is serialized by the model lock; the verify route
-	// selector reads it to apply only to all-logits verify plans.
-	planMode      prefillOutput
-	moeDiag       *qwen4MoEDiag
-	prefillEvents [2]*hip.Event
+	moeDiag              *qwen4MoEDiag
+	prefillEvents        [2]*hip.Event
 }
 
 // prefillTokens returns the token staging buffer of a prefill slot.
@@ -874,7 +871,13 @@ func (m *Qwen4Model) DeviceArchitecture() string { return m.device.Info().GCNArc
 func (m *Qwen4Model) SetPackedHCDown(enabled bool) error {
 	m.stepMu.Lock()
 	defer m.stepMu.Unlock()
-	if m.closed || (enabled && len(m.packedHCDown) == 0) {
+	if m.closed {
+		return fmt.Errorf("gpu: packed HC down requires an open model with packed weights")
+	}
+	if m.active > 1 {
+		return fmt.Errorf("gpu: SetPackedHCDown is a benchmark-only route override and requires a single session (active sessions: %d); use Qwen4ExpOptions at Open for shared/serving models", m.active)
+	}
+	if enabled && len(m.packedHCDown) == 0 {
 		return fmt.Errorf("gpu: packed HC down requires an open model with packed weights")
 	}
 	if m.opts.PackedHCDown != enabled {
@@ -894,6 +897,9 @@ func (m *Qwen4Model) SetMoEVerifySelected(enabled bool) error {
 	if m.closed {
 		return fmt.Errorf("gpu: qwen4exp model is closed")
 	}
+	if m.active > 1 {
+		return fmt.Errorf("gpu: SetMoEVerifySelected is a benchmark-only route override and requires a single session (active sessions: %d); use Qwen4ExpOptions at Open for shared/serving models", m.active)
+	}
 	moE, grouped := enabled, !enabled
 	if m.opts.MoEVerifySelected != moE || m.opts.DisableMoEVerifySelected != grouped {
 		m.opts.MoEVerifySelected = moE
@@ -910,6 +916,9 @@ func (m *Qwen4Model) SetMTPAdaptiveDepth(enabled bool) error {
 	defer m.stepMu.Unlock()
 	if m.closed {
 		return fmt.Errorf("gpu: qwen4exp model is closed")
+	}
+	if m.active > 1 {
+		return fmt.Errorf("gpu: SetMTPAdaptiveDepth is a benchmark-only route override and requires a single session (active sessions: %d); use Qwen4ExpOptions at Open for shared/serving models", m.active)
 	}
 	m.opts.MTPAdaptiveDepth = enabled
 	return nil

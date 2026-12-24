@@ -44,7 +44,7 @@ func (m *Qwen4Model) addDecodeMatvecAt(p *hip.Plan, name string, x *hip.Buffer, 
 	return nil
 }
 
-func (m *Qwen4Model) buildDecodePlan(s *Qwen4Session, trace bool) (_ *hip.Plan, err error) {
+func (m *Qwen4Model) buildDecodePlan(bc *qwen4PlanBuildContext, s *Qwen4Session, trace bool) (_ *hip.Plan, err error) {
 	p, err := m.device.NewPlan()
 	if err != nil {
 		return nil, err
@@ -69,11 +69,11 @@ func (m *Qwen4Model) buildDecodePlan(s *Qwen4Session, trace bool) (_ *hip.Plan, 
 	for i, ratio := range c.CompressRatios {
 		prefix := fmt.Sprintf("blk.%d.", i)
 		if s.pleConv[i] != nil {
-			if err := m.addQwen4PLE(p, s.pleConv[i], a, prefix, 1); err != nil {
+			if err := m.addQwen4PLE(bc, p, s.pleConv[i], a, prefix, 1); err != nil {
 				return nil, fmt.Errorf("gpu: %sPLE: %w", prefix, err)
 			}
 		}
-		if err := m.addQwen4HCMix(p, a, prefix+"hc_attn_", 1, 0, true, false); err != nil {
+		if err := m.addQwen4HCMix(bc, p, a, prefix+"hc_attn_", 1, 0, true, false); err != nil {
 			return nil, err
 		}
 		if ratio == 0 {
@@ -87,7 +87,7 @@ func (m *Qwen4Model) buildDecodePlan(s *Qwen4Session, trace bool) (_ *hip.Plan, 
 		if err := p.AddHCWriteCombineAt(a.residual, a.subOut, a.hcInject, 0, 0, 0, hidden, c.HCCount, 1); err != nil {
 			return nil, fmt.Errorf("gpu: %sattention HC write: %w", prefix, err)
 		}
-		if err := m.addQwen4HCMix(p, a, prefix+"hc_ffn_", 1, 0, true, false); err != nil {
+		if err := m.addQwen4HCMix(bc, p, a, prefix+"hc_ffn_", 1, 0, true, false); err != nil {
 			return nil, err
 		}
 		if err := m.addQwen4MoE(p, a, prefix); err != nil {
@@ -109,7 +109,7 @@ func (m *Qwen4Model) buildDecodePlan(s *Qwen4Session, trace bool) (_ *hip.Plan, 
 		}
 	}
 	p.MarkTail()
-	if err := m.addQwen4HCMix(p, a, "output_hc_", 1, 0, false, false); err != nil {
+	if err := m.addQwen4HCMix(bc, p, a, "output_hc_", 1, 0, false, false); err != nil {
 		return nil, err
 	}
 	if err := m.addDecodeMatvec(p, m.outputName, a.subIn, a.logits, hidden, c.VocabSize); err != nil {
@@ -118,10 +118,10 @@ func (m *Qwen4Model) buildDecodePlan(s *Qwen4Session, trace bool) (_ *hip.Plan, 
 	return p, nil
 }
 
-func (m *Qwen4Model) addQwen4HCMix(p *hip.Plan, a *qwen4Activations, prefix string, rows int64, residualOff uint64, inject bool, fuseInject bool) error {
+func (m *Qwen4Model) addQwen4HCMix(bc *qwen4PlanBuildContext, p *hip.Plan, a *qwen4Activations, prefix string, rows int64, residualOff uint64, inject bool, fuseInject bool) error {
 	c, width := m.config, m.width.hc
 	if m.usePrefillHCFusionQ8(prefix, rows) {
-		return m.addQwen4HCMixQ8(p, a, prefix, rows, residualOff, inject)
+		return m.addQwen4HCMixQ8(bc, p, a, prefix, rows, residualOff, inject)
 	}
 	injectWeight := m.weights[prefix+"inject.weight"]
 	fuseInject = fuseInject && inject &&
@@ -142,21 +142,21 @@ func (m *Qwen4Model) addQwen4HCMix(p *hip.Plan, a *qwen4Activations, prefix stri
 		projections = append([]qwen4Projection{{name: prefix + "inject.weight", out: a.hcInject, width: c.HCCount}}, projections...)
 	}
 	return errors.Join(
-		m.addQwen4Projections(p, a.hcNorm, 0, width, rows, false, projections...),
+		m.addQwen4Projections(bc, p, a.hcNorm, 0, width, rows, false, projections...),
 		p.AddHCScaleSiLUAt(a.hcLowRank, 0, rows*c.HCLowRank, 1/float32(c.HCCount)),
-		m.addQwen4Projections(p, a.hcLowRank, 0, c.HCLowRank, rows, false, qwen4Projection{name: prefix + "up.weight", out: a.hcGate, width: width}),
+		m.addQwen4Projections(bc, p, a.hcLowRank, 0, c.HCLowRank, rows, false, qwen4Projection{name: prefix + "up.weight", out: a.hcGate, width: width}),
 		p.AddHCReadMixAt(a.hcNorm, a.hcGate, a.subIn, 0, 0, 0, c.HiddenSize, c.HCCount, rows),
 	)
 }
 
-func (m *Qwen4Model) addQwen4PLE(p *hip.Plan, history *hip.Buffer, a *qwen4Activations, prefix string, rows int64) error {
+func (m *Qwen4Model) addQwen4PLE(bc *qwen4PlanBuildContext, p *hip.Plan, history *hip.Buffer, a *qwen4Activations, prefix string, rows int64) error {
 	c := m.config
 	w := func(name string) *hip.Buffer { return m.weights[prefix+name].buf }
 	eps := float32(c.RMSNormEps)
 	conv := m.weights[prefix+"ple_conv1d.weight"]
 	return errors.Join(
 		p.AddPLEDequantAt(a.pleStaged, a.pleEmb, 0, 0, c.HiddenSize, rows, m.pleTable.DType),
-		m.addQwen4Projections(p, a.pleEmb, 0, c.HiddenSize, rows, false,
+		m.addQwen4Projections(bc, p, a.pleEmb, 0, c.HiddenSize, rows, false,
 			qwen4Projection{name: prefix + "ple_key.weight", out: a.pleKey, width: m.width.hc},
 			qwen4Projection{name: prefix + "ple_value.weight", out: a.pleValue, width: c.HiddenSize}),
 		p.AddHCNormAt(a.pleKey, w("ple_norm_key.weight"), a.pleKey, 0, 0, 0, c.HiddenSize, c.HCCount, rows, eps),

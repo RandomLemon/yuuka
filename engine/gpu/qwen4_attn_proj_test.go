@@ -64,13 +64,13 @@ func TestQwen4PrefillAttentionEpilogueEligible(t *testing.T) {
 			512, false, false, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := test.m.usePrefillAttnQueryFusion("blk.0.", test.rows); got != test.query {
+			if got := test.m.usePrefillAttnQueryFusion(&qwen4PlanBuildContext{}, "blk.0.", test.rows); got != test.query {
 				t.Fatalf("query fusion = %t, want %t", got, test.query)
 			}
-			if got := test.m.usePrefillAttnIndexerQueryFusion("blk.0.", test.rows); got != test.idxQ {
+			if got := test.m.usePrefillAttnIndexerQueryFusion(&qwen4PlanBuildContext{}, "blk.0.", test.rows); got != test.idxQ {
 				t.Fatalf("indexer query fusion = %t, want %t", got, test.idxQ)
 			}
-			if got := test.m.usePrefillAttnKVFusion("blk.0.", test.rows, 512); got != test.kv {
+			if got := test.m.usePrefillAttnKVFusion(&qwen4PlanBuildContext{}, "blk.0.", test.rows, 512); got != test.kv {
 				t.Fatalf("key/value fusion = %t, want %t", got, test.kv)
 			}
 		})
@@ -80,9 +80,9 @@ func TestQwen4PrefillAttentionEpilogueEligible(t *testing.T) {
 		other.RoPEDim = 128
 		m := model(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true})
 		m.config = &other
-		if m.usePrefillAttnQueryFusion("blk.0.", 512) ||
-			m.usePrefillAttnIndexerQueryFusion("blk.0.", 512) ||
-			m.usePrefillAttnKVFusion("blk.0.", 512, 512) {
+		if m.usePrefillAttnQueryFusion(&qwen4PlanBuildContext{}, "blk.0.", 512) ||
+			m.usePrefillAttnIndexerQueryFusion(&qwen4PlanBuildContext{}, "blk.0.", 512) ||
+			m.usePrefillAttnKVFusion(&qwen4PlanBuildContext{}, "blk.0.", 512, 512) {
 			t.Fatal("fused attention projection selected for a 128-wide rotation")
 		}
 	})
@@ -91,14 +91,14 @@ func TestQwen4PrefillAttentionEpilogueEligible(t *testing.T) {
 		other.IndexerHeadDim = 192
 		m := model(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true})
 		m.config = &other
-		if m.usePrefillAttnIndexerQueryFusion("blk.0.", 512) {
+		if m.usePrefillAttnIndexerQueryFusion(&qwen4PlanBuildContext{}, "blk.0.", 512) {
 			t.Fatal("indexer query fusion selected for a non-256-tiling head width")
 		}
 	})
 	t.Run("unsupported KV dtype", func(t *testing.T) {
 		m := model(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true})
 		m.kvType = tensor.BF16
-		if m.usePrefillAttnKVFusion("blk.0.", 512, 512) {
+		if m.usePrefillAttnKVFusion(&qwen4PlanBuildContext{}, "blk.0.", 512, 512) {
 			t.Fatal("key/value fusion selected for an unsupported KV dtype")
 		}
 	})
@@ -145,7 +145,7 @@ func TestQwen4PrefillAttentionEpiloguePlan(t *testing.T) {
 		mode: hip.AttentionProjectionNormRope, normWeight: norm,
 		headDim: 256, headStride: 512, rotDim: 64, eps: 1e-6, ropeBase: 1e7,
 	}
-	qwen4OK(t, m.addQwen4ProjectionsQ8(plan, x, 0, nIn, rows,
+	qwen4OK(t, m.addQwen4ProjectionsQ8(&qwen4PlanBuildContext{}, plan, x, 0, nIn, rows,
 		alloc(uint64(rows*nIn)), alloc(uint64(rows*(nIn/32))*8), false,
 		qwen4Projection{name: "w", out: out, width: nOut, attn: epi}))
 	ops := plan.Ops()

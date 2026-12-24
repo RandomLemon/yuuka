@@ -765,7 +765,9 @@ serve decode, prefill below 32 rows, and projections outside the packed shape.
 `Options.DisablePackedHCDown` keeps the original layout at model open.
 `Options.PackedHCDown` requires the packed route and errors if eligibility or
 admission fails. `SetPackedHCDown` switches subsequent prefill plans when both
-layouts are resident. Model close releases both layouts.
+layouts are resident, and is a benchmark-only model-global override rejected
+with an error while more than one session is active on the shared model
+(serving callers use `Options` at `Open`). Model close releases both layouts.
 
 The prefill output tail is an `N >> M` shape with a small row block. It uses the
 streaming matvec whenever the row count, dtype, K alignment, and the output
@@ -1882,3 +1884,40 @@ A kernel is not complete until:
 - [ ] The planner selects it, and each quantized family has a measured fallback.
 - [ ] It is integrated into an end-to-end model run.
 - [ ] It does not regress a previously accepted shape class.
+
+
+### Plan cache identity and prefill workspace resize atomicity
+
+`Qwen4Session` caches production prefill plans in one
+`map[prefillPlanKey]*hip.Plan` where `prefillPlanKey` is `{Mode, Slot, Rows, MTP}`:
+output mode (`prefillLastLogit`, `prefillAllLogits`, `prefillTailLogit`,
+`prefillLastLogitFullFFN`), staging slot (slot 0 vs slot 1 bind different
+token/PLE buffers), exact row count, and whether the plan is the MTP draft
+prefill graph. `prefillPlan` and `mtpPrefillPlan` reconcile `model.prefillGen`
+(synchronizing cached plans via `syncPrefillPlans`) before consulting the cache,
+so no path can fetch a plan built against a previous workspace or route option.
+`prefillPlanKey` entries never depend on an ambient build-mode field: helpers
+that choose routes by output mode or diagnostic dump/count switches receive an
+explicit `*qwen4PlanBuildContext` (`Mode`, `Slot`, `Rows`, `Diag`) parameter
+threaded from the builder, replacing the former temporary `model.planMode`
+field (now removed).
+
+Diagnostic/measurement builds (`model.moeDiag != nil` with dump-layer or routing
+counts destinations) are cached in a separate session `diagPlans` map keyed by
+`diagPlanKey` (including dump layer/flag and counts buffer identity), never in
+production `prefillPlans`. `model.prefillGen` advances only when shared prefill
+workspace or model route options actually change (successful `SetPrefillChunk`,
+or `SetPackedHCDown`/`SetMoEVerifySelected` value changes; `SetMTPAdaptiveDepth`
+does not touch prefill plans and does not bump it).
+
+Prefill workspace resize is atomic on both HIP model families: `qwen35`
+`Model.configurePrefill` and `qwen4exp` `SetPrefillChunk` allocate the complete
+new workspace into local temporaries first (a failed allocation closes only
+those temporaries and leaves old buffers, `prefillRows`, `prefillGen`, `usage`,
+and session plan caches untouched and executable), synchronize the model stream
+before releasing old buffers, then swap the new workspace/usage and bump
+`prefillGen` once before closing old buffers. Old-buffer close failures after a
+committed swap are joined into the returned error. Benchmark-only route setters
+(`SetPackedHCDown`, `SetMoEVerifySelected`, `SetMTPAdaptiveDepth`) reject calls
+made while more than one session is active on the model (`m.active > 1`) so
+concurrent multi-session serving never races model-global route switches.

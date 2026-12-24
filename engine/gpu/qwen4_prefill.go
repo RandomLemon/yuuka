@@ -81,10 +81,14 @@ func qwen4QSAPrefillStripRows(rows, capacity, tableCapacity, ratio, topK int64, 
 }
 
 func (m *Qwen4Model) prefillSpecs(rows int) []bufferSpec {
+	return m.prefillSpecsInto(&m.prefill, rows)
+}
+
+func (m *Qwen4Model) prefillSpecsInto(p *qwen4PrefillBuffers, rows int) []bufferSpec {
 	if rows <= 1 {
 		return nil
 	}
-	p, c, w := &m.prefill, m.config, m.width
+	c, w := m.config, m.width
 	r := int64(rows)
 	var specs []bufferSpec
 	add := func(dst **hip.Buffer, bytes uint64) {
@@ -218,32 +222,74 @@ func (m *Qwen4Model) prefillLogitBytes(rows int) uint64 {
 	return uint64(maxSpecDraft*m.config.VocabSize) * 4
 }
 
-func (m *Qwen4Model) allocatePrefill(rows int, specs []bufferSpec) (err error) {
-	defer func() {
-		if err != nil {
-			err = errors.Join(err, m.releasePrefill(false))
+// closePrefillBufferList closes a list of partially allocated prefill buffers
+// and joins cleanup errors (used only for temporary pre-swap allocations).
+func closePrefillBufferList(list []*hip.Buffer, extra ...*hip.Buffer) error {
+	var err error
+	for i := len(list) - 1; i >= 0; i-- {
+		err = errors.Join(err, list[i].Close())
+	}
+	for _, buf := range extra {
+		if buf != nil {
+			err = errors.Join(err, buf.Close())
 		}
-	}()
-	for _, spec := range specs {
-		buf, err := m.device.Alloc(spec.bytes)
-		if err != nil {
-			return fmt.Errorf("gpu: allocate qwen4exp prefill: %w", err)
+	}
+	return err
+}
+
+// allocPrefillInto allocates a complete new prefill buffer set into local
+// temporaries without mutating any model field. On any allocation failure it
+// closes every temporary buffer (and any new logits buffer) and returns the
+// joined error, leaving existing model buffers and plans intact.
+func (m *Qwen4Model) allocPrefillInto(rows int, allocLogits bool, specs []bufferSpec) (
+	bufs qwen4PrefillBuffers, list []*hip.Buffer, newLogits *hip.Buffer, err error) {
+	internal := m.prefillSpecsInto(&bufs, rows)
+	if len(specs) != len(internal) {
+		return bufs, nil, nil, fmt.Errorf("gpu: qwen4exp prefill spec count mismatch %d vs %d", len(specs), len(internal))
+	}
+	allocFn := m.device.Alloc
+	if m.prefillAllocHook != nil {
+		allocFn = m.prefillAllocHook
+	}
+	for _, spec := range internal {
+		buf, aerr := allocFn(spec.bytes)
+		if aerr != nil {
+			return bufs, nil, nil, fmt.Errorf("gpu: allocate qwen4exp prefill: %w",
+				errors.Join(aerr, closePrefillBufferList(list)))
 		}
 		*spec.target = buf
-		m.prefillBufs = append(m.prefillBufs, buf)
-	}
-	if rows > 1 && m.specLogits == nil {
-		m.specLogits, err = m.device.Alloc(m.prefillLogitBytes(rows))
-		if err != nil {
-			return fmt.Errorf("gpu: allocate qwen4exp prefill logits: %w", err)
-		}
+		list = append(list, buf)
 	}
 	// The grouped gate rows also hold the one-row selected expert output.
-	m.prefill.moeAct = m.prefill.moeGate
+	bufs.moeAct = bufs.moeGate
+	if allocLogits {
+		newLogits, err = allocFn(m.prefillLogitBytes(rows))
+		if err != nil {
+			return bufs, nil, nil, fmt.Errorf("gpu: allocate qwen4exp prefill logits: %w",
+				errors.Join(err, closePrefillBufferList(list)))
+		}
+	}
+	return bufs, list, newLogits, nil
+}
+
+// allocatePrefill allocates a fresh workspace set and installs it into a model
+// whose prefill workspace is empty (model Open). Failure leaves m unchanged.
+func (m *Qwen4Model) allocatePrefill(rows int, specs []bufferSpec) (err error) {
+	bufs, list, newLogits, err := m.allocPrefillInto(rows, rows > 1 && m.specLogits == nil, specs)
+	if err != nil {
+		return err
+	}
+	m.prefill = bufs
+	m.prefillBufs = list
+	if newLogits != nil {
+		m.specLogits = newLogits
+	}
 	m.prefillRows = rows
 	return nil
 }
 
+// releasePrefill closes the current prefill buffers on model teardown. SetPrefillChunk
+// never calls this before a replacement is ready; it swaps atomically instead.
 func (m *Qwen4Model) releasePrefill(keepLogits bool) error {
 	var err error
 	for _, buf := range m.prefillBufs {
@@ -266,8 +312,10 @@ func (m *Qwen4Model) PrefillChunk() int {
 	return m.prefillRows
 }
 
-// SetPrefillChunk resizes the shared scratch. Sessions rebuild their cached
-// chunk plans at their next submission.
+// SetPrefillChunk resizes the shared scratch atomically: new buffers are
+// allocated into temporaries and old buffers are closed only after a successful
+// swap and prefillGen increment. A failed resize leaves the old workspace, usage,
+// and cached plans live and unchanged. Sessions rebuild plans at next submission.
 func (m *Qwen4Model) SetPrefillChunk(rows int) error {
 	m.stepMu.Lock()
 	defer m.stepMu.Unlock()
@@ -300,19 +348,40 @@ func (m *Qwen4Model) SetPrefillChunk(rows int) error {
 	if err := checkQwen4PrefillResize(m.usage, next, available, m.device.Info().TotalMemory); err != nil {
 		return err
 	}
-	if err := m.stream.Synchronize(); err != nil {
+	// Allocate the new workspace into local temporaries BEFORE touching old
+	// buffers, cached plans, usage, or prefillGen. On failure old plans and
+	// buffers remain fully live and unchanged.
+	nextBufs, nextList, nextLogits, err := m.allocPrefillInto(rows, rows > 1 && m.specLogits == nil, specs)
+	if err != nil {
 		return err
 	}
-	m.prefillGen++
-	m.usage.TotalDeviceBytes -= m.usage.PrefillBytes
-	m.usage.PrefillBytes = 0
-	if err := m.releasePrefill(rows > 1); err != nil {
-		return errors.Join(err, m.releasePrefill(false))
+	// Synchronize before releasing old buffers so in-flight GPU work on the old
+	// workspace completes before its memory is freed or swapped out.
+	if err := m.synchronizeStreams(); err != nil {
+		return errors.Join(err, closePrefillBufferList(nextList, nextLogits))
 	}
-	if err := m.allocatePrefill(rows, specs); err != nil {
-		return err
+	oldBufs := m.prefillBufs
+	oldLogits := m.specLogits
+	m.prefill = nextBufs
+	m.prefillBufs = nextList
+	m.prefillRows = rows
+	if nextLogits != nil {
+		m.specLogits = nextLogits
+	} else if rows <= 1 {
+		m.specLogits = nil
 	}
 	m.usage = next
+	m.prefillGen++
+
+	// Old cached session plans are invalidated by prefillGen on their next use;
+	// close old buffers only after the swap and generation advance.
+	closeErr := closePrefillBufferList(oldBufs)
+	if rows <= 1 && oldLogits != nil {
+		closeErr = errors.Join(closeErr, oldLogits.Close())
+	}
+	if closeErr != nil {
+		return fmt.Errorf("gpu: prefill resize committed but closing old buffers failed: %w", closeErr)
+	}
 	return nil
 }
 

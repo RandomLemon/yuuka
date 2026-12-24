@@ -414,9 +414,9 @@ func TestQwen4FusedMTPPrefillMatchesCPU(t *testing.T) {
 	qwen4OK(t, err)
 	qwen4Compare(t, got, want, 5e-3)
 	planned := 0
-	for rows, plan := range gpu.session.prefillPlans {
-		if rows > qwen4PrefillRowCap {
-			t.Fatalf("%d-row plan exceeds the prefill cap", rows)
+	for key, plan := range gpu.session.prefillPlans {
+		if key.Rows > qwen4PrefillRowCap {
+			t.Fatalf("%d-row plan exceeds the prefill cap", key.Rows)
 		}
 		for _, op := range plan.Ops() {
 			if op.Code == hip.OpGemv && op.Route == hip.RouteGemvBatch &&
@@ -696,7 +696,7 @@ func TestQwen4GPUChunkedPrefillMatrix(t *testing.T) {
 					}
 				})
 			}
-			oldPlan := r.session.prefillPlans[r.PrefillChunk()]
+			oldPlan := r.session.prefillPlans[prefillPlanKey{Mode: prefillLastLogit, Slot: 0, Rows: r.PrefillChunk()}]
 			qwen4OK(t, r.SetPrefillChunk(1))
 			qwen4OK(t, r.session.Reset())
 			wantRows, err := r.PrefillLogits(prompt[:17])
@@ -935,7 +935,7 @@ func TestQwen4PrefillReencodeQ8(t *testing.T) {
 	for _, w := range reencoded.model.prefillWeights {
 		reencodedIDs[w.buf.ID()] = true
 	}
-	prefillPlan := reencoded.session.prefillPlans[qwen4FastPrefillMinRows]
+	prefillPlan := reencoded.session.prefillPlans[prefillPlanKey{Mode: prefillLastLogit, Slot: 0, Rows: qwen4FastPrefillMinRows}]
 	if prefillPlan == nil {
 		t.Fatal("missing cached prefill plan")
 	}
@@ -1208,10 +1208,10 @@ func TestQwen4PrefillHCMixedInject(t *testing.T) {
 		return out
 	}
 	want := execute(func(p *hip.Plan) error {
-		return m.addQwen4HCMix(p, &pf.qwen4Activations, "", rows, 0, true, m.fastPrefill(rows))
+		return m.addQwen4HCMix(&qwen4PlanBuildContext{}, p, &pf.qwen4Activations, "", rows, 0, true, m.fastPrefill(rows))
 	})
 	got := execute(func(p *hip.Plan) error {
-		_, err := m.addPrefillHCMix(p, "", rows, false, nil, true)
+		_, err := m.addPrefillHCMix(&qwen4PlanBuildContext{}, p, "", rows, false, nil, true)
 		return err
 	})
 	qwen4Compare(t, got, want, 1e-5)
@@ -1264,16 +1264,16 @@ func TestSelectQwen4PrefillPath(t *testing.T) {
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
-			if got := tier1.selectQwen4PrefillPath(test.dtype, test.rows, test.in, test.out); got != test.want {
+			if got := tier1.selectQwen4PrefillPath(&qwen4PlanBuildContext{}, test.dtype, test.rows, test.in, test.out); got != test.want {
 				t.Fatalf("tier-1 prefill path = %s, want %s", got, test.want)
 			}
-			if got := tier2.selectQwen4PrefillPath(test.dtype, test.rows, test.in, test.out); got != test.fast {
+			if got := tier2.selectQwen4PrefillPath(&qwen4PlanBuildContext{}, test.dtype, test.rows, test.in, test.out); got != test.fast {
 				t.Fatalf("tier-2 prefill path = %s, want %s", got, test.fast)
 			}
 		})
 	}
 	t.Run("dense multi-row disabled", func(t *testing.T) {
-		if got := blocked.selectQwen4PrefillPath(tensor.Q8_0, 512, 512, 2048); got != hip.PrefillBatchedGemv {
+		if got := blocked.selectQwen4PrefillPath(&qwen4PlanBuildContext{}, tensor.Q8_0, 512, 512, 2048); got != hip.PrefillBatchedGemv {
 			t.Fatalf("blocked prefill path = %s, want %s", got, hip.PrefillBatchedGemv)
 		}
 	})
@@ -1376,7 +1376,7 @@ func TestQwen4PrefillSSMConvEligible(t *testing.T) {
 			512, 2048, 8192, tensor.Q8_0, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := test.m.qwen4PrefillSSMConvEligible(test.rows, test.dtype, test.in, test.out); got != test.want {
+			if got := test.m.qwen4PrefillSSMConvEligible(&qwen4PlanBuildContext{}, test.rows, test.dtype, test.in, test.out); got != test.want {
 				t.Fatalf("qwen4PrefillSSMConvEligible = %t, want %t", got, test.want)
 			}
 		})
@@ -1387,7 +1387,7 @@ func TestQwen4PrefillSSMConvEligible(t *testing.T) {
 		m := &Qwen4Model{device: device, config: &other, opts: qwen4ModelOpts(Options{}, Qwen4ExpOptions{
 			PrefillFastNumerics: true,
 		})}
-		if m.qwen4PrefillSSMConvEligible(512, tensor.Q8_0, 2048, 8192) {
+		if m.qwen4PrefillSSMConvEligible(&qwen4PlanBuildContext{}, 512, tensor.Q8_0, 2048, 8192) {
 			t.Fatal("fused SSM convolution selected for a three-tap kernel")
 		}
 	})
@@ -1397,7 +1397,7 @@ func TestQwen4PrefillSSMConvEligible(t *testing.T) {
 		m := &Qwen4Model{device: device, config: &other, opts: qwen4ModelOpts(Options{}, Qwen4ExpOptions{
 			PrefillFastNumerics: true,
 		})}
-		if m.qwen4PrefillSSMConvEligible(512, tensor.Q8_0, 2048, 8192) {
+		if m.qwen4PrefillSSMConvEligible(&qwen4PlanBuildContext{}, 512, tensor.Q8_0, 2048, 8192) {
 			t.Fatal("fused SSM convolution selected for a 64-state recurrence")
 		}
 	})
@@ -1443,7 +1443,7 @@ func TestQwen4PrefillSSMConvPlan(t *testing.T) {
 	qwen4OK(t, err)
 	t.Cleanup(func() { qwen4OK(t, plan.Close()) })
 	conv := &qwen4SSMConv{raw: raw, weights: taps}
-	qwen4OK(t, m.addQwen4ProjectionsQ8(plan, x, 0, nIn, rows, alloc(uint64(rows*nIn)),
+	qwen4OK(t, m.addQwen4ProjectionsQ8(&qwen4PlanBuildContext{}, plan, x, 0, nIn, rows, alloc(uint64(rows*nIn)),
 		alloc(uint64(rows*(nIn/32))*8), false,
 		qwen4Projection{name: "w", out: out, width: nOut, ssmConv: conv}))
 	ops := plan.Ops()
@@ -1482,7 +1482,7 @@ func TestQwen4PrefillSSMConvPlan(t *testing.T) {
 	legacyPlan, err := device.NewPlan()
 	qwen4OK(t, err)
 	t.Cleanup(func() { qwen4OK(t, legacyPlan.Close()) })
-	qwen4OK(t, legacyModel.addQwen4ProjectionsQ8(legacyPlan, x, 0, nIn, rows,
+	qwen4OK(t, legacyModel.addQwen4ProjectionsQ8(&qwen4PlanBuildContext{}, legacyPlan, x, 0, nIn, rows,
 		alloc(uint64(rows*nIn)), alloc(uint64(rows*(nIn/32))*8), false,
 		qwen4Projection{name: "w", out: out, width: nOut, ssmConv: conv}))
 	var legacyGEMMs int
@@ -1523,7 +1523,7 @@ func TestQwen4SharedQuantizesSubIn(t *testing.T) {
 		{"below fast row floor", fast, qwen4FastPrefillMinRows - 1, tensor.Q8_0, tensor.Q8_0, 2048, 512, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := test.m.qwen4SharedQuantizesSubIn(test.rows, test.hidden, test.width, test.gate, test.up); got != test.want {
+			if got := test.m.qwen4SharedQuantizesSubIn(&qwen4PlanBuildContext{}, test.rows, test.hidden, test.width, test.gate, test.up); got != test.want {
 				t.Fatalf("qwen4SharedQuantizesSubIn = %t, want %t", got, test.want)
 			}
 		})
@@ -1559,7 +1559,7 @@ func TestQwen4ProjectionsQ8Reuse(t *testing.T) {
 		plan, err := device.NewPlan()
 		qwen4OK(t, err)
 		t.Cleanup(func() { qwen4OK(t, plan.Close()) })
-		qwen4OK(t, m.addQwen4ProjectionsQ8(plan, x, 0, nIn, rows, qs, ds, ready,
+		qwen4OK(t, m.addQwen4ProjectionsQ8(&qwen4PlanBuildContext{}, plan, x, 0, nIn, rows, qs, ds, ready,
 			qwen4Projection{name: "w", out: out, width: nOut}))
 		return plan.Ops()
 	}
@@ -1618,10 +1618,10 @@ func TestQwen4FastPrefillRows(t *testing.T) {
 	if qwen4FastPrefillRowCap < qwen4FastPrefillMinRows {
 		t.Fatalf("fast row cap %d is below the row floor %d", qwen4FastPrefillRowCap, qwen4FastPrefillMinRows)
 	}
-	if got := fast.selectQwen4PrefillPath(tensor.Q8_0, qwen4FastPrefillMinRows-1, 2048, 12288); got == hip.PrefillMMQ {
+	if got := fast.selectQwen4PrefillPath(&qwen4PlanBuildContext{}, tensor.Q8_0, qwen4FastPrefillMinRows-1, 2048, 12288); got == hip.PrefillMMQ {
 		t.Fatalf("Q8_0 at %d rows took the int8 route", qwen4FastPrefillMinRows-1)
 	}
-	if got := fast.selectQwen4PrefillPath(tensor.Q8_0, qwen4FastPrefillMinRows, 2048, 12288); got != hip.PrefillMMQ {
+	if got := fast.selectQwen4PrefillPath(&qwen4PlanBuildContext{}, tensor.Q8_0, qwen4FastPrefillMinRows, 2048, 12288); got != hip.PrefillMMQ {
 		t.Fatalf("Q8_0 at %d rows took %s, want %s", qwen4FastPrefillMinRows, got, hip.PrefillMMQ)
 	}
 }

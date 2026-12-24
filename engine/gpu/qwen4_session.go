@@ -68,13 +68,8 @@ type Qwen4Session struct {
 	mtpPending               []float32
 	mtpTargetPending         []float32
 	mtpLastToken             int32
-	prefillPlans             map[int]*hip.Plan
-	prefillPlansAlt          map[int]*hip.Plan
-	logitsPlans              map[int]*hip.Plan
-	tailPlans                map[int]*hip.Plan
-	tailPlansAlt             map[int]*hip.Plan
-	mtpTargetPlans           map[int]*hip.Plan
-	mtpPrefillPlans          map[int]*hip.Plan
+	prefillPlans             map[prefillPlanKey]*hip.Plan
+	diagPlans                map[diagPlanKey]*hip.Plan
 	prefillGen               uint64
 	graph                    *hip.Graph
 	graphTried, graphEnabled bool
@@ -163,7 +158,7 @@ func (m *Qwen4Model) NewSession(table *memory.Table, position int, state []byte,
 	} else if err := s.reset(); err != nil {
 		return nil, err
 	}
-	if s.plan, err = m.buildDecodePlan(s, false); err != nil {
+	if s.plan, err = m.buildDecodePlan(&qwen4PlanBuildContext{}, s, false); err != nil {
 		return nil, err
 	}
 	if opts.TraceQSASelection {
@@ -184,7 +179,7 @@ func (m *Qwen4Model) NewSession(table *memory.Table, position int, state []byte,
 				return nil, err
 			}
 		}
-		if s.tracePlan, err = m.buildDecodePlan(s, true); err != nil {
+		if s.tracePlan, err = m.buildDecodePlan(&qwen4PlanBuildContext{}, s, true); err != nil {
 			return nil, err
 		}
 	}
@@ -584,7 +579,7 @@ func (s *Qwen4Session) mtpStepLocked(token int32, pos int, hNextn []float32, wan
 func (s *Qwen4Session) mtpStepPreparedLocked(token int32, pos int, wantLogits, downloadHidden bool) ([]float32, []float32, error) {
 	m := s.model
 	if s.mtpPlan == nil {
-		plan, err := m.buildMTPPlan(s)
+		plan, err := m.buildMTPPlan(&qwen4PlanBuildContext{}, s)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -651,7 +646,7 @@ func (s *Qwen4Session) mtpStepDraftTokenRunLocked(token int32, pos int, src *hip
 		}
 	}
 	if s.mtpPlan == nil {
-		plan, err := m.buildMTPPlan(s)
+		plan, err := m.buildMTPPlan(&qwen4PlanBuildContext{}, s)
 		if err != nil {
 			return 0, nil, err
 		}

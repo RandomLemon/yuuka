@@ -122,7 +122,7 @@ func dumpQwen4MoELayerSnapshot(
 	}
 	prevDiag := r.model.moeDiag
 	r.model.moeDiag = &qwen4MoEDiag{dumpLayer: layerIdx, dumpActive: true}
-	plan, err := r.model.buildPrefillPlan(r.session, rows, prefillLastLogit, 0)
+	plan, err := r.model.buildPrefillPlan(&qwen4PlanBuildContext{Mode: prefillLastLogit, Slot: 0, Rows: rows, Diag: r.model.moeDiag}, r.session)
 	r.model.moeDiag = prevDiag
 	require(err)
 	defer func() { require(plan.Close()) }()
@@ -287,7 +287,7 @@ func capturePerLayerMoECounts(b testing.TB, r *Qwen4Runtime, tokens []int32, pre
 	}
 	prevDiag := r.model.moeDiag
 	r.model.moeDiag = &qwen4MoEDiag{countsDst: countsBuf}
-	plan, err := r.model.buildPrefillPlan(r.session, rows, prefillLastLogit, 0)
+	plan, err := r.model.buildPrefillPlan(&qwen4PlanBuildContext{Mode: prefillLastLogit, Slot: 0, Rows: rows, Diag: r.model.moeDiag}, r.session)
 	r.model.moeDiag = prevDiag
 	require(err)
 	defer func() { require(plan.Close()) }()
@@ -883,7 +883,7 @@ func BenchmarkRealQwen4GPUAttribution(b *testing.B) {
 				if prefix > 0 {
 					label = fmt.Sprintf("%s_at_%d", label, prefix)
 				}
-				logProfile(label, rows, ops, r.session.prefillPlans[rows], wall, perLayerCounts)
+				logProfile(label, rows, ops, r.session.prefillPlans[prefillPlanKey{Mode: prefillLastLogit, Slot: 0, Rows: rows}], wall, perLayerCounts)
 				if rowIdx == len(rowsForPrefix(prefix))-1 {
 					start = time.Now()
 					ops, err = r.ProfileStep(next)

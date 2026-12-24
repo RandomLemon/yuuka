@@ -82,7 +82,7 @@ func TestQwen4PrefillSharedExpertEligible(t *testing.T) {
 	}
 	for _, test := range q8Cases {
 		t.Run(test.name, func(t *testing.T) {
-			if got := test.m.qwen4PrefillSharedQ8PairEligible(test.rows, test.hidden, test.width,
+			if got := test.m.qwen4PrefillSharedQ8PairEligible(&qwen4PlanBuildContext{}, test.rows, test.hidden, test.width,
 				test.gate, test.up, test.down); got != test.want {
 				t.Fatalf("shared Q8 pair eligible = %t, want %t", got, test.want)
 			}
@@ -91,7 +91,7 @@ func TestQwen4PrefillSharedExpertEligible(t *testing.T) {
 	t.Run("tiny shared staging", func(t *testing.T) {
 		m := model(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true}, nil)
 		m.prefill.sharedQ8 = alloc(tiled - 1)
-		if m.qwen4PrefillSharedQ8PairEligible(rows, hidden, shared,
+		if m.qwen4PrefillSharedQ8PairEligible(&qwen4PlanBuildContext{}, rows, hidden, shared,
 			tensor.Q8_0, tensor.Q8_0, tensor.Q8_0) {
 			t.Fatal("shared Q8 pair admitted with too-small tiled staging")
 		}
@@ -120,7 +120,7 @@ func TestQwen4PrefillSharedExpertEligible(t *testing.T) {
 	}
 	for _, test := range f16Cases {
 		t.Run(test.name, func(t *testing.T) {
-			if got := test.m.qwen4PrefillSharedF16Eligible(test.rows, hidden, test.shared, test.down); got != test.want {
+			if got := test.m.qwen4PrefillSharedF16Eligible(&qwen4PlanBuildContext{}, test.rows, hidden, test.shared, test.down); got != test.want {
 				t.Fatalf("shared F16 output eligible = %t, want %t", got, test.want)
 			}
 		})
@@ -128,7 +128,7 @@ func TestQwen4PrefillSharedExpertEligible(t *testing.T) {
 	t.Run("tiny F16 staging", func(t *testing.T) {
 		m := model(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true}, kQuant)
 		m.prefill.xF16 = alloc(uint64(rows*shared)*2 - 1)
-		if m.qwen4PrefillSharedF16Eligible(rows, hidden, shared, tensor.Q4_K) {
+		if m.qwen4PrefillSharedF16Eligible(&qwen4PlanBuildContext{}, rows, hidden, shared, tensor.Q4_K) {
 			t.Fatal("shared F16 output admitted with too-small F16 staging")
 		}
 	})
@@ -190,7 +190,7 @@ func TestQwen4PrefillSharedExpertPlan(t *testing.T) {
 		plan, err := device.NewPlan()
 		qwen4OK(t, err)
 		t.Cleanup(func() { qwen4OK(t, plan.Close()) })
-		ready, err := m.addQwen4PrefillSharedExpert(plan, "blk.0.", rows, false)
+		ready, err := m.addQwen4PrefillSharedExpert(&qwen4PlanBuildContext{}, plan, "blk.0.", rows, false)
 		qwen4OK(t, err)
 		return plan.Ops(), ready
 	}
