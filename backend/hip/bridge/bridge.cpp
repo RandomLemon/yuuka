@@ -132,23 +132,52 @@ void retain_buffer(yuuka_buffer * buf) {
     buf->refs.fetch_add(1, std::memory_order_relaxed);
 }
 
-void release_buffer(yuuka_buffer * buf) {
+yuuka_status release_buffer(yuuka_buffer * buf) {
     if (buf == nullptr) {
-        return;
+        return YUUKA_OK;
     }
     if (buf->refs.fetch_sub(1, std::memory_order_acq_rel) != 1) {
-        return;
+        return YUUKA_OK;
     }
     DeviceGuard device_guard(buf->device_index);
+    yuuka_status result = YUUKA_OK;
     if (buf->ptr != nullptr) {
         const hipError_t err = hipFree(buf->ptr);
         if (err != hipSuccess) {
-            set_error("hipFree: %s", hip_error(err));
+            result = fail(YUUKA_ERR_DEVICE, "hipFree: %s", hip_error(err));
         }
         buf->ptr = nullptr;
     }
     delete buf;
+    return result;
 }
+
+// CleanupErrors remembers the first failing cleanup status and its message so
+// later failures in a multi-resource destructor cannot overwrite the cause
+// reported to the caller.
+struct CleanupErrors {
+    yuuka_status first = YUUKA_OK;
+    char msg[512] = {};
+
+    void record(yuuka_status st) {
+        if (st != YUUKA_OK && first == YUUKA_OK) {
+            first = st;
+            std::snprintf(msg, sizeof(msg), "%s", yuuka_last_error());
+        }
+    }
+    void hip(hipError_t err, const char * what) {
+        if (err != hipSuccess) {
+            fail(YUUKA_ERR_DEVICE, "%s: %s", what, hip_error(err));
+            record(YUUKA_ERR_DEVICE);
+        }
+    }
+    yuuka_status finish() const {
+        if (first != YUUKA_OK) {
+            return fail(first, "%s", msg);
+        }
+        return YUUKA_OK;
+    }
+};
 
 // BufferRefList accumulates buffer references with strong exception safety:
 // each entry is pushed before its ref is retained, so an allocation failure
@@ -166,7 +195,7 @@ struct BufferRefList {
     }
     void release_all() noexcept {
         for (yuuka_buffer * buf : refs) {
-            release_buffer(buf);
+            (void)release_buffer(buf);
         }
         refs.clear();
     }
@@ -799,8 +828,11 @@ YUUKA_API yuuka_status yuuka_device_open(int32_t index, yuuka_device ** out) {
     });
 }
 
-YUUKA_API void yuuka_device_close(yuuka_device * dev) {
-    delete dev;
+YUUKA_API yuuka_status yuuka_device_close(yuuka_device * dev) {
+    return guard([&]() -> yuuka_status {
+        delete dev;
+        return YUUKA_OK;
+    });
 }
 
 YUUKA_API yuuka_status yuuka_device_info_get(const yuuka_device * dev,
@@ -857,15 +889,16 @@ YUUKA_API yuuka_status yuuka_buffer_alloc(yuuka_device * dev, uint64_t bytes,
     });
 }
 
-YUUKA_API void yuuka_buffer_free(yuuka_buffer * buf) {
-    if (buf == nullptr) {
-        return;
-    }
-    if (buf->released.exchange(true, std::memory_order_acq_rel)) {
-        set_error("buffer is already released");
-        return;
-    }
-    release_buffer(buf);
+YUUKA_API yuuka_status yuuka_buffer_free(yuuka_buffer * buf) {
+    return guard([&]() -> yuuka_status {
+        if (buf == nullptr) {
+            return YUUKA_OK;
+        }
+        if (buf->released.exchange(true, std::memory_order_acq_rel)) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "buffer is already released");
+        }
+        return release_buffer(buf);
+    });
 }
 
 YUUKA_API uint64_t yuuka_buffer_size(const yuuka_buffer * buf) {
@@ -914,32 +947,30 @@ YUUKA_API yuuka_status yuuka_stream_create(yuuka_device * dev, yuuka_stream ** o
     });
 }
 
-YUUKA_API void yuuka_stream_destroy(yuuka_stream * stream) {
-    if (stream == nullptr) {
-        return;
-    }
-    if (stream->bf16_blas != nullptr) {
-        const hipError_t err = hipStreamSynchronize(stream->stream);
-        const int status = yuuka::destroy_gemm_blas_handle(stream->bf16_blas);
-        if (err != hipSuccess) {
-            set_error("BF16 rocBLAS stream synchronize: %s", hip_error(err));
-        } else if (status != 0) {
-            set_error("BF16 rocBLAS handle destruction failed with status %d", status);
+YUUKA_API yuuka_status yuuka_stream_destroy(yuuka_stream * stream) {
+    return guard([&]() -> yuuka_status {
+        if (stream == nullptr) {
+            return YUUKA_OK;
         }
-    }
-    if (stream->stream != nullptr) {
-        hipError_t err = hipStreamDestroy(stream->stream);
-        if (err != hipSuccess) {
-            set_error("hipStreamDestroy: %s", hip_error(err));
+        DeviceGuard device_guard(stream->device_index);
+        CleanupErrors cleanup;
+        if (stream->bf16_blas != nullptr) {
+            cleanup.hip(hipStreamSynchronize(stream->stream), "BF16 rocBLAS stream synchronize");
+            const int status = yuuka::destroy_gemm_blas_handle(stream->bf16_blas);
+            if (status != 0) {
+                cleanup.record(fail(YUUKA_ERR_DEVICE,
+                                    "BF16 rocBLAS handle destruction failed with status %d", status));
+            }
         }
-    }
-    if (stream->dynamic_staging != nullptr) {
-        hipError_t err = hipHostFree(stream->dynamic_staging);
-        if (err != hipSuccess) {
-            set_error("hipHostFree: %s", hip_error(err));
+        if (stream->stream != nullptr) {
+            cleanup.hip(hipStreamDestroy(stream->stream), "hipStreamDestroy");
         }
-    }
-    delete stream;
+        if (stream->dynamic_staging != nullptr) {
+            cleanup.hip(hipHostFree(stream->dynamic_staging), "hipHostFree");
+        }
+        delete stream;
+        return cleanup.finish();
+    });
 }
 
 YUUKA_API yuuka_status yuuka_stream_synchronize(yuuka_stream * stream) {
@@ -976,17 +1007,18 @@ YUUKA_API yuuka_status yuuka_event_create(yuuka_device * dev, yuuka_event ** out
     });
 }
 
-YUUKA_API void yuuka_event_destroy(yuuka_event * event) {
-    if (event == nullptr) {
-        return;
-    }
-    if (event->event != nullptr) {
-        hipError_t err = hipEventDestroy(event->event);
-        if (err != hipSuccess) {
-            set_error("hipEventDestroy: %s", hip_error(err));
+YUUKA_API yuuka_status yuuka_event_destroy(yuuka_event * event) {
+    return guard([&]() -> yuuka_status {
+        if (event == nullptr) {
+            return YUUKA_OK;
         }
-    }
-    delete event;
+        CleanupErrors cleanup;
+        if (event->event != nullptr) {
+            cleanup.hip(hipEventDestroy(event->event), "hipEventDestroy");
+        }
+        delete event;
+        return cleanup.finish();
+    });
 }
 
 YUUKA_API yuuka_status yuuka_event_wait(yuuka_event * event) {
@@ -1521,21 +1553,25 @@ YUUKA_API yuuka_status yuuka_graph_replay(yuuka_graph * graph, yuuka_stream * st
     });
 }
 
-YUUKA_API void yuuka_graph_destroy(yuuka_graph * graph) {
-    if (graph == nullptr) {
-        return;
-    }
-    if (graph->exec != nullptr) {
-        (void)hipGraphExecDestroy(graph->exec);
-    }
-    if (graph->graph != nullptr) {
-        (void)hipGraphDestroy(graph->graph);
-    }
-    for (yuuka_buffer * buf : graph->bound_buffers) {
-        release_buffer(buf);
-    }
-    graph->bound_buffers.clear();
-    delete graph;
+YUUKA_API yuuka_status yuuka_graph_destroy(yuuka_graph * graph) {
+    return guard([&]() -> yuuka_status {
+        if (graph == nullptr) {
+            return YUUKA_OK;
+        }
+        CleanupErrors cleanup;
+        if (graph->exec != nullptr) {
+            cleanup.hip(hipGraphExecDestroy(graph->exec), "hipGraphExecDestroy");
+        }
+        if (graph->graph != nullptr) {
+            cleanup.hip(hipGraphDestroy(graph->graph), "hipGraphDestroy");
+        }
+        for (yuuka_buffer * buf : graph->bound_buffers) {
+            cleanup.record(release_buffer(buf));
+        }
+        graph->bound_buffers.clear();
+        delete graph;
+        return cleanup.finish();
+    });
 }
 
 YUUKA_API yuuka_status yuuka_plan_create(yuuka_device * dev, yuuka_plan ** out) {
@@ -1555,34 +1591,32 @@ YUUKA_API yuuka_status yuuka_plan_create(yuuka_device * dev, yuuka_plan ** out) 
     });
 }
 
-YUUKA_API void yuuka_plan_destroy(yuuka_plan * plan) {
-    if (plan == nullptr) {
-        return;
-    }
-    DeviceGuard device_guard(plan->device_index);
-    for (const parallel_range & range : plan->parallel) {
-        if (range.fork_event != nullptr) {
-            const hipError_t err = hipEventDestroy(range.fork_event);
-            if (err != hipSuccess) {
-                set_error("parallel fork event destroy: %s", hip_error(err));
+YUUKA_API yuuka_status yuuka_plan_destroy(yuuka_plan * plan) {
+    return guard([&]() -> yuuka_status {
+        if (plan == nullptr) {
+            return YUUKA_OK;
+        }
+        DeviceGuard device_guard(plan->device_index);
+        CleanupErrors cleanup;
+        for (const parallel_range & range : plan->parallel) {
+            if (range.fork_event != nullptr) {
+                cleanup.hip(hipEventDestroy(range.fork_event), "parallel fork event destroy");
+            }
+            if (range.join_event != nullptr) {
+                cleanup.hip(hipEventDestroy(range.join_event), "parallel join event destroy");
             }
         }
-        if (range.join_event != nullptr) {
-            const hipError_t err = hipEventDestroy(range.join_event);
-            if (err != hipSuccess) {
-                set_error("parallel join event destroy: %s", hip_error(err));
+        for (const yuuka_op & op : plan->ops) {
+            for (int i = 0; i < YUUKA_OP_BUF_SLOTS; ++i) {
+                if (op.buf[i] != nullptr && op.buf[i]->ptr != nullptr) {
+                    cleanup.record(release_buffer(op.buf[i]));
+                }
             }
         }
-    }
-    for (const yuuka_op & op : plan->ops) {
-        for (int i = 0; i < YUUKA_OP_BUF_SLOTS; ++i) {
-            if (op.buf[i] != nullptr && op.buf[i]->ptr != nullptr) {
-                release_buffer(op.buf[i]);
-            }
-        }
-    }
-    plan->ops.clear();
-    delete plan;
+        plan->ops.clear();
+        delete plan;
+        return cleanup.finish();
+    });
 }
 
 YUUKA_API yuuka_status yuuka_plan_add_parallel(yuuka_plan * plan, uint64_t begin,

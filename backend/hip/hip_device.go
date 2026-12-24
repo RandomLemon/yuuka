@@ -58,12 +58,19 @@ func (d *Device) isClosed() bool {
 }
 
 // RequiredABI is the shared-library ABI this package was compiled against.
-const RequiredABI = 51
+const RequiredABI = uint32(C.YUUKA_HIP_ABI_VERSION)
+
+func checkABI(got uint32) error {
+	if got != RequiredABI {
+		return fmt.Errorf("hip: shared library ABI %d, want %d", got, RequiredABI)
+	}
+	return nil
+}
 
 // Open opens a HIP device by index after checking the library ABI version.
 func Open(index int) (*Device, error) {
-	if got := ABIVersion(); got != RequiredABI {
-		return nil, fmt.Errorf("hip: shared library ABI %d, want %d", got, RequiredABI)
+	if err := checkABI(ABIVersion()); err != nil {
+		return nil, err
 	}
 	var ptr *C.yuuka_device
 	if err := status(C.yuuka_device_open(C.int32_t(index), &ptr), "device_open"); err != nil {
@@ -71,7 +78,7 @@ func Open(index int) (*Device, error) {
 	}
 	var info C.yuuka_device_info
 	if err := status(C.yuuka_device_info_get(ptr, &info), "device_info"); err != nil {
-		C.yuuka_device_close(ptr)
+		_ = C.yuuka_device_close(ptr)
 		return nil, err
 	}
 	d := &Device{
@@ -106,9 +113,9 @@ func (d *Device) Close() error {
 	if d.closed {
 		return nil
 	}
-	C.yuuka_device_close(d.ptr)
+	st := C.yuuka_device_close(d.ptr)
 	d.closed = true
-	return nil
+	return status(st, "device_close")
 }
 
 // ABIVersion returns the shared library ABI version.
@@ -166,8 +173,9 @@ func (b *Buffer) ID() uintptr {
 	return uintptr(unsafe.Pointer(b.ptr))
 }
 
-// Close releases the caller's buffer handle exactly once. It is idempotent
-// and safe to call concurrently with other operations on the same handle.
+// Close releases the caller's buffer handle once and reports any cleanup
+// error from the first call. Subsequent calls return nil. It is safe to call
+// concurrently with other operations on the same handle.
 func (b *Buffer) Close() error {
 	if b == nil {
 		return nil
@@ -177,9 +185,9 @@ func (b *Buffer) Close() error {
 	if b.closed {
 		return nil
 	}
-	C.yuuka_buffer_free(b.ptr)
+	st := C.yuuka_buffer_free(b.ptr)
 	b.closed = true
-	return nil
+	return status(st, "buffer_free")
 }
 
 // Upload copies host bytes into a device buffer synchronously.
@@ -387,9 +395,9 @@ func (s *Stream) Close() error {
 	if s.closed {
 		return nil
 	}
-	C.yuuka_stream_destroy(s.ptr)
+	st := C.yuuka_stream_destroy(s.ptr)
 	s.closed = true
-	return nil
+	return status(st, "stream_destroy")
 }
 
 // Event signals completion of submitted work.
@@ -445,9 +453,9 @@ func (e *Event) Close() error {
 	if e.closed {
 		return nil
 	}
-	C.yuuka_event_destroy(e.ptr)
+	st := C.yuuka_event_destroy(e.ptr)
 	e.closed = true
-	return nil
+	return status(st, "event_destroy")
 }
 
 func status(st C.yuuka_status, what string) error {

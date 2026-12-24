@@ -189,10 +189,13 @@ typedef struct yuuka_op {
 The planner appends validated operations to a cached plan and submits the plan
 or a step of it; Go never sees C++ objects, and a rejected operation is not
 appended. Buffers and events are caller-owned opaque handles with explicit
-release; a plan's optional side-stream ranges own only their per-range fork and
-join events, and the caller supplies the side stream to the parallel execute
-and graph-capture calls. The Go wrapper maps each status to an error and keeps
-the ABI version check at device open.
+release; a plan retains every bound buffer slot from `yuuka_plan_add` until
+`yuuka_plan_destroy`, and a graph retains every captured slot plus the
+`dynamic` buffer until `yuuka_graph_destroy`. A plan's optional side-stream
+ranges own only their per-range fork and join events, and the caller supplies
+the side stream to the parallel execute and graph-capture calls. The Go wrapper
+maps each status to an error and keeps the ABI version check at device open
+(`RequiredABI` is bound to `C.YUUKA_HIP_ABI_VERSION`).
 
 **Model and tensor contract.** The model layer exposes typed weight structs
 built from GGUF tensor descriptors;
@@ -220,8 +223,14 @@ These contracts must be explicit in every implementation:
   constructed, not implicitly per operator.
 - **Replay validity.** Graph replay must validate buffer addresses, shapes, and
   block-table parameters before reuse, or fall back to normal submission.
-- **Idempotent cleanup.** `Close` on a runtime, session, or plan must release its
-  resources exactly once, including partially initialized plans.
+- **Idempotent cleanup.** `Close` on a runtime, session, plan, graph, buffer,
+  stream, or event destroys native handles at most once. In Go, the first `Close`
+  returns any cleanup error from the native destructor and marks the handle
+  closed; subsequent `Close` calls return `nil`. Native destructors return
+  `YUUKA_OK` or the first cleanup status (preserving its context message) and
+  return `YUUKA_OK` for a null handle. Callers must synchronize the relevant
+  stream before closing handles whose GPU work may still be pending; closing
+  does not implicitly run a full-device synchronization.
 
 ### 4.2 Planning model
 
@@ -662,6 +671,16 @@ dispatch details are described in the
   only be reused once the transfer that reads it has completed.
 - Every path that can fail after partial allocation must have a cleanup path
   that releases all acquired buffers and streams.
+- ABI 52 lifetime contract: `yuuka_buffer_free`, `yuuka_device_close`,
+  `yuuka_stream_destroy`, `yuuka_event_destroy`, `yuuka_graph_destroy`, and
+  `yuuka_plan_destroy` return `yuuka_status`. `yuuka_buffer_free` marks the
+  buffer `released` and drops only the caller's reference; device memory is
+  freed when the last plan/graph reference releases it. Executing, profiling,
+  capturing, or replaying against a buffer after its caller freed it fails
+  with `YUUKA_ERR_INVALID_ARGUMENT` without dereferencing freed host memory or
+  touching the allocation; graphs also reject replay after the caller frees
+  `dynamic`. `hipFree`, buffer/stream/event/plan creation, and destruction
+  restore the thread's previous current HIP device on exit.
 
 ### 6.3 Target abstractions
 
@@ -784,8 +803,11 @@ measurements or a scope change recorded in the same change.
 1. **Buffer and event ownership syntax.** Buffers are caller-owned opaque C
    handles with explicit release; the Go wrapper makes `Close` idempotent. An
    event represents one submission, and `Wait` may be called more than once;
-   implementations must make it idempotent after completion. Plans do not own
-   bound buffers, and the design does not require an arena allocator.
+   implementations must make it idempotent after completion. Plans and graphs
+   retain bound buffers (reference-counted handle lifetime, not ownership
+   transfer) so their device addresses stay allocated, and reject execution or
+   replay once a caller frees a bound handle; the design does not require an
+   arena allocator.
 2. **Allocation policy per class.** Weights, activations, KV, and recurrent
    state are device allocations; mapped host memory is measured but is not a
    default path. Upload strategy follows the measurements required by section

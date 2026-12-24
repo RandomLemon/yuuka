@@ -140,6 +140,41 @@ int test_graph_released_buffers(context & ctx) {
     return 0;
 }
 
+int test_abi52_destructors(context & ctx) {
+    CHECK(YUUKA_HIP_ABI_VERSION == 52);
+    CHECK(yuuka_abi_version() == 52);
+    CHECK(yuuka_buffer_free(nullptr) == YUUKA_OK);
+    CHECK(yuuka_device_close(nullptr) == YUUKA_OK);
+    CHECK(yuuka_stream_destroy(nullptr) == YUUKA_OK);
+    CHECK(yuuka_event_destroy(nullptr) == YUUKA_OK);
+    CHECK(yuuka_graph_destroy(nullptr) == YUUKA_OK);
+    CHECK(yuuka_plan_destroy(nullptr) == YUUKA_OK);
+
+    int before = -1, after = -1;
+    CHECK(hipGetDevice(&before) == hipSuccess);
+    yuuka_buffer * b = upload(ctx, nullptr, 64);
+    CHECK(b != nullptr);
+    yuuka_plan * plan = nullptr;
+    CHECK(yuuka_plan_create(ctx.device, &plan) == YUUKA_OK);
+    yuuka_op op{};
+    op.code = YUUKA_OP_COPY;
+    op.buf[0] = b;
+    op.buf[1] = b;
+    op.n[0] = 4;
+    CHECK(yuuka_plan_add(plan, &op) == YUUKA_OK);
+
+    CHECK(yuuka_buffer_free(b) == YUUKA_OK);
+    // Second free is rejected explicitly while the plan retains the handle.
+    CHECK(yuuka_buffer_free(b) == YUUKA_ERR_INVALID_ARGUMENT);
+    CHECK(std::strlen(yuuka_last_error()) > 0);
+    CHECK(hipGetDevice(&after) == hipSuccess);
+    CHECK(after == before);
+    CHECK(yuuka_plan_destroy(plan) == YUUKA_OK);
+    CHECK(hipGetDevice(&after) == hipSuccess);
+    CHECK(after == before);
+    return 0;
+}
+
 } // namespace
 
 int main() {
@@ -150,6 +185,7 @@ int main() {
     int rc = test_error_paths(ctx);
     if (rc == 0) rc = test_buffer_retain(ctx);
     if (rc == 0) rc = test_graph_released_buffers(ctx);
+    if (rc == 0) rc = test_abi52_destructors(ctx);
     teardown(ctx);
     if (rc == 0) {
         std::printf("plan lifetime and error paths: pass\n");

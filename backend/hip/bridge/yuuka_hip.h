@@ -12,7 +12,7 @@
 extern "C" {
 #endif
 
-#define YUUKA_HIP_ABI_VERSION 51
+#define YUUKA_HIP_ABI_VERSION 52
 
 #if defined(_WIN32)
 #define YUUKA_API __declspec(dllexport)
@@ -48,9 +48,15 @@ YUUKA_API uint32_t yuuka_abi_version(void);
 /* Returns a thread-local message for the most recent failed call. */
 YUUKA_API const char * yuuka_last_error(void);
 
+/* Destructors/free return YUUKA_OK or the first cleanup status with context in
+ * yuuka_last_error. Callers should synchronize the relevant stream before
+ * destroying streams, plans, graphs, or buffers whose work may still be
+ * pending on the device; destruction releases the caller's handle reference.
+ * Passing NULL returns YUUKA_OK. */
+
 /* Opens device index and returns a handle owned by the caller. */
 YUUKA_API yuuka_status yuuka_device_open(int32_t index, yuuka_device ** out);
-YUUKA_API void yuuka_device_close(yuuka_device * dev);
+YUUKA_API yuuka_status yuuka_device_close(yuuka_device * dev);
 YUUKA_API yuuka_status yuuka_device_info_get(const yuuka_device * dev, yuuka_device_info * info);
 
 /* Device allocations are owned by the caller, who calls yuuka_buffer_free
@@ -60,7 +66,7 @@ YUUKA_API yuuka_status yuuka_device_info_get(const yuuka_device * dev, yuuka_dev
  * frees a buffer, plan_execute, graph_create, and graph_replay referencing it
  * fail with YUUKA_ERR_INVALID_ARGUMENT without touching freed memory. */
 YUUKA_API yuuka_status yuuka_buffer_alloc(yuuka_device * dev, uint64_t bytes, yuuka_buffer ** out);
-YUUKA_API void yuuka_buffer_free(yuuka_buffer * buf);
+YUUKA_API yuuka_status yuuka_buffer_free(yuuka_buffer * buf);
 YUUKA_API uint64_t yuuka_buffer_size(const yuuka_buffer * buf);
 YUUKA_API void * yuuka_buffer_ptr(const yuuka_buffer * buf);
 
@@ -68,10 +74,10 @@ YUUKA_API void * yuuka_buffer_ptr(const yuuka_buffer * buf);
  * be waited after completion and re-recorded for a new submission; plan-owned
  * side ranges create their own internal fork and join events. */
 YUUKA_API yuuka_status yuuka_stream_create(yuuka_device * dev, yuuka_stream ** out);
-YUUKA_API void yuuka_stream_destroy(yuuka_stream * stream);
+YUUKA_API yuuka_status yuuka_stream_destroy(yuuka_stream * stream);
 YUUKA_API yuuka_status yuuka_stream_synchronize(yuuka_stream * stream);
 YUUKA_API yuuka_status yuuka_event_create(yuuka_device * dev, yuuka_event ** out);
-YUUKA_API void yuuka_event_destroy(yuuka_event * event);
+YUUKA_API yuuka_status yuuka_event_destroy(yuuka_event * event);
 YUUKA_API yuuka_status yuuka_event_wait(yuuka_event * event);
 
 /* Host transfers are synchronous with respect to the host buffer. */
@@ -1166,9 +1172,9 @@ YUUKA_API yuuka_status yuuka_graph_create(yuuka_plan * plan, yuuka_stream * stre
                                           yuuka_graph ** out);
 YUUKA_API yuuka_status yuuka_graph_replay(yuuka_graph * graph, yuuka_stream * stream,
                                           yuuka_event * completion);
-YUUKA_API void yuuka_graph_destroy(yuuka_graph * graph);
+YUUKA_API yuuka_status yuuka_graph_destroy(yuuka_graph * graph);
 YUUKA_API yuuka_status yuuka_plan_create(yuuka_device * dev, yuuka_plan ** out);
-YUUKA_API void yuuka_plan_destroy(yuuka_plan * plan);
+YUUKA_API yuuka_status yuuka_plan_destroy(yuuka_plan * plan);
 YUUKA_API yuuka_status yuuka_plan_add(yuuka_plan * plan, const yuuka_op * op);
 YUUKA_API yuuka_status yuuka_plan_execute(yuuka_plan * plan, yuuka_stream * stream,
                                           int32_t token, uint32_t position,

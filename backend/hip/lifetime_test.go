@@ -3,8 +3,46 @@
 package hip
 
 import (
+	"strings"
 	"testing"
 )
+
+func TestABI52AndCloseContracts(t *testing.T) {
+	if RequiredABI != 52 || ABIVersion() != RequiredABI {
+		t.Fatalf("ABI mismatch: RequiredABI=%d library=%d", RequiredABI, ABIVersion())
+	}
+	if err := checkABI(RequiredABI - 1); err == nil ||
+		!strings.Contains(err.Error(), "shared library ABI") {
+		t.Fatalf("ABI mismatch check must fail explicitly, got %v", err)
+	}
+	dev, err := Open(0)
+	if err != nil {
+		t.Skipf("no HIP device: %v", err)
+	}
+	s, err := dev.NewStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev, err := dev.NewEvent()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := dev.Alloc(64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := dev.NewPlan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, closer := range []interface{ Close() error }{b, p, ev, s, dev} {
+		for attempt := 0; attempt < 2; attempt++ {
+			if err := closer.Close(); err != nil {
+				t.Fatalf("closer %d close %d failed: %v", i, attempt, err)
+			}
+		}
+	}
+}
 
 func TestPlanAndGraphClosedBufferLifetime(t *testing.T) {
 	dev, err := Open(0)

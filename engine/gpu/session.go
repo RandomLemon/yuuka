@@ -220,7 +220,9 @@ func (s *Session) Prefill(tokens []int32, final bool) ([]float32, error) {
 	if s.graphFailure != nil {
 		return nil, s.graphFailure
 	}
-	s.syncPrefillPlans()
+	if err := s.syncPrefillPlans(); err != nil {
+		return nil, err
+	}
 	for start := 0; start < len(tokens); {
 		n := s.model.prefillRows
 		if remaining := len(tokens) - start; remaining < n {
@@ -281,10 +283,14 @@ func (s *Session) PrefillLogits(tokens []int32) ([][]float32, error) {
 	if s.graphFailure != nil {
 		return nil, s.graphFailure
 	}
-	s.syncPrefillPlans()
+	if err := s.syncPrefillPlans(); err != nil {
+		return nil, err
+	}
 	if s.logitsPlan == nil || s.logitsRows != len(tokens) {
 		if s.logitsPlan != nil {
-			_ = s.logitsPlan.Close()
+			if err := s.logitsPlan.Close(); err != nil {
+				return nil, fmt.Errorf("close speculative prefill plan: %w", err)
+			}
 			s.logitsPlan = nil
 		}
 		plan, err := s.model.buildPrefillPlan(s, len(tokens), prefillAllLogits)
@@ -328,20 +334,22 @@ func (s *Session) SetPosition(position int) error {
 	return nil
 }
 
-func (s *Session) syncPrefillPlans() {
+func (s *Session) syncPrefillPlans() error {
 	if s.prefillGen == s.model.prefillGen {
-		return
+		return nil
 	}
+	var err error
 	for _, plan := range s.prefillPlans {
-		_ = plan.Close()
+		err = errors.Join(err, plan.Close())
 	}
 	s.prefillPlans = make(map[int]*hip.Plan)
 	if s.logitsPlan != nil {
-		_ = s.logitsPlan.Close()
+		err = errors.Join(err, s.logitsPlan.Close())
 		s.logitsPlan = nil
 		s.logitsRows = 0
 	}
 	s.prefillGen = s.model.prefillGen
+	return err
 }
 
 func (s *Session) prefillPlan(rows int) (*hip.Plan, error) {
@@ -624,7 +632,9 @@ func (s *Session) ProfileStep(token int32) ([]hip.OpTime, error) {
 	return times, nil
 }
 
-// Close releases the session plans, state buffers, and block table references.
+// Close releases the session plans, recurrent state buffers, and device
+// block-table array buffer. It does not release the KV block table references;
+// KV block lifetime belongs to the caller/serving manager.
 func (s *Session) Close() error {
 	if s == nil {
 		return nil

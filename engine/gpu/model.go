@@ -851,10 +851,14 @@ func (m *Model) configurePrefill(rows int) error {
 	if rows == m.prefillRows && m.prefill.x != nil {
 		return nil
 	}
+	var closeErr error
 	for i := len(m.prefillAll) - 1; i >= 0; i-- {
-		_ = m.prefillAll[i].Close()
+		closeErr = errors.Join(closeErr, m.prefillAll[i].Close())
 	}
 	m.prefillAll = nil
+	if closeErr != nil {
+		return fmt.Errorf("close previous prefill buffers: %w", closeErr)
+	}
 	cfg := m.config
 	p := &m.prefill
 	ffnWidth := m.ffnWidth()

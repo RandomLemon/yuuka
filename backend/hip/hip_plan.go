@@ -431,12 +431,12 @@ func (p *Plan) Close() error {
 	if p.closed || p.ptr == nil {
 		return nil
 	}
-	C.yuuka_plan_destroy(p.ptr)
+	st := C.yuuka_plan_destroy(p.ptr)
 	p.closed = true
 	p.ops = nil
 	p.parallel = nil
 	p.buffers = nil
-	return nil
+	return status(st, "plan_destroy")
 }
 
 // Graph is a captured plan execution with device-resident dynamic parameters.
@@ -444,11 +444,11 @@ func (p *Plan) Close() error {
 // depend on the plan staying open. Replay fails explicitly once any captured
 // buffer or the dynamic buffer has been closed by the caller.
 type Graph struct {
-	mu       sync.Mutex
-	ptr      *C.yuuka_graph
-	closed   bool
-	buffers  []*Buffer
-	dynamic  *Buffer
+	mu      sync.Mutex
+	ptr     *C.yuuka_graph
+	closed  bool
+	buffers []*Buffer
+	dynamic *Buffer
 }
 
 // CaptureGraph captures and instantiates the plan's non-tail or tail ops. Ops
@@ -563,11 +563,11 @@ func (g *Graph) Close() error {
 	if g.closed || g.ptr == nil {
 		return nil
 	}
-	C.yuuka_graph_destroy(g.ptr)
+	st := C.yuuka_graph_destroy(g.ptr)
 	g.closed = true
 	g.buffers = nil
 	g.dynamic = nil
-	return nil
+	return status(st, "graph_destroy")
 }
 
 // Ops returns a copy of the plan's operation shadow in submission order. The
