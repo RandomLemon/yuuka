@@ -686,6 +686,14 @@ dispatch details are described in the
   main and side streams (destroying any partial `hipGraph_t` handles and
   reporting `EndCapture`/`hipGraphDestroy` failures with context), leaving
   both streams out of capture and subsequent execute/capture usable.
+- `yuuka_dynamic_set` (ABI 52) launches a small device kernel with by-value
+  `(token, position)` arguments instead of writing per-stream pinned host
+  staging followed by `hipMemcpyAsync`. The write is stream-ordered on the
+  supplied stream: subsequent `yuuka_graph_replay` or kernels on the same
+  stream observe it; replay on a different stream requires caller event/wait
+  synchronization. Removing the per-stream pinned staging eliminates both the
+  back-to-back host-staging overwrite race and the `hipHostFree` implicit
+  device synchronization previously triggered by `yuuka_stream_destroy`.
 - ABI 52 lifetime contract: `yuuka_buffer_free`, `yuuka_device_close`,
   `yuuka_stream_destroy`, `yuuka_event_destroy`, `yuuka_graph_destroy`, and
   `yuuka_plan_destroy` return `yuuka_status`. `yuuka_buffer_free` marks the

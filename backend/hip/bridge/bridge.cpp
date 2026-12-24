@@ -76,19 +76,6 @@ struct StreamGuard {
     StreamGuard & operator=(const StreamGuard &) = delete;
 };
 
-struct HostPtrGuard {
-    void * ptr = nullptr;
-    ~HostPtrGuard() {
-        if (ptr != nullptr) {
-            (void)hipHostFree(ptr);
-        }
-    }
-    void release() noexcept { ptr = nullptr; }
-    HostPtrGuard() = default;
-    HostPtrGuard(const HostPtrGuard &) = delete;
-    HostPtrGuard & operator=(const HostPtrGuard &) = delete;
-};
-
 struct EventGuard {
     hipEvent_t event = nullptr;
     ~EventGuard() {
@@ -1109,21 +1096,11 @@ YUUKA_API yuuka_status yuuka_stream_create(yuuka_device * dev, yuuka_stream ** o
             return fail(YUUKA_ERR_DEVICE, "hipStreamCreateWithFlags: %s", hip_error(err));
         }
         StreamGuard stream_guard{stream};
-        int32_t * dynamic_staging = nullptr;
-        err = hipHostMalloc(reinterpret_cast<void **>(&dynamic_staging),
-                            2 * sizeof(int32_t), hipHostMallocPortable);
-        if (err != hipSuccess) {
-            return fail(YUUKA_ERR_ALLOCATION, "hipHostMalloc dynamic staging: %s",
-                        hip_error(err));
-        }
-        HostPtrGuard staging_guard{dynamic_staging};
         auto created = std::make_unique<yuuka_stream>();
         created->stream = stream;
         created->device_index = dev->index;
-        created->dynamic_staging = dynamic_staging;
         *out = created.release();
         stream_guard.release();
-        staging_guard.release();
         return YUUKA_OK;
     });
 }
@@ -1145,9 +1122,6 @@ YUUKA_API yuuka_status yuuka_stream_destroy(yuuka_stream * stream) {
         }
         if (stream->stream != nullptr) {
             cleanup.hip(hipStreamDestroy(stream->stream), "hipStreamDestroy");
-        }
-        if (stream->dynamic_staging != nullptr) {
-            cleanup.hip(hipHostFree(stream->dynamic_staging), "hipHostFree");
         }
         delete stream;
         return cleanup.finish();
@@ -1345,22 +1319,24 @@ YUUKA_API yuuka_status yuuka_dynamic_set(yuuka_stream * stream, yuuka_buffer * d
         if (stream == nullptr || dynamic == nullptr) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT, "stream or dynamic buffer is null");
         }
-        if (dynamic->released.load(std::memory_order_acquire)) {
+        if (dynamic->released.load(std::memory_order_acquire) ||
+            dynamic->ptr == nullptr) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT, "dynamic buffer is released");
         }
         if (dynamic->bytes < 2 * sizeof(int32_t)) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT, "dynamic buffer must hold two int32 values");
         }
-        if (stream->dynamic_staging == nullptr) {
-            return fail(YUUKA_ERR_DEVICE, "stream has no pinned dynamic staging buffer");
+        if (stream->device_index >= 0 && dynamic->device_index >= 0 &&
+            stream->device_index != dynamic->device_index) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                        "dynamic buffer and stream belong to different devices");
         }
-        stream->dynamic_staging[0] = token;
-        stream->dynamic_staging[1] = static_cast<int32_t>(position);
-        hipError_t err = hipMemcpyAsync(dynamic->ptr, stream->dynamic_staging,
-                                        2 * sizeof(int32_t),
-                                        hipMemcpyHostToDevice, stream->stream);
+        DeviceGuard device_guard(stream->device_index);
+        const hipError_t err = yuuka::launch_dynamic_set(
+            static_cast<int32_t *>(dynamic->ptr), token, position, stream->stream);
         if (err != hipSuccess) {
-            return fail(YUUKA_ERR_DEVICE, "dynamic parameter upload: %s", hip_error(err));
+            return fail(YUUKA_ERR_DEVICE, "dynamic parameter set launch: %s",
+                        hip_error(err));
         }
         return YUUKA_OK;
     });

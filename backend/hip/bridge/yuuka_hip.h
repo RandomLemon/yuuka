@@ -94,8 +94,14 @@ YUUKA_API yuuka_status yuuka_buffer_copy(yuuka_stream * stream,
                                 const yuuka_buffer * src, uint64_t src_offset,
                                 uint64_t bytes, yuuka_event * completion);
 
-/* Uploads the two dynamic decode parameters: int32 token and int32 position.
- * Graph replay reads them from device memory so kernel arguments stay fixed. */
+/* Updates the two dynamic decode parameters (int32 token, uint32 position
+ * stored in the second int32 slot) via a small device kernel on stream with
+ * by-value arguments (no host staging buffer). The write is stream-ordered:
+ * later Graph.Replay / kernels submitted on the same stream observe the new
+ * values, while callers using a different stream for replay must synchronize
+ * the streams themselves. Because arguments are passed by value on the stream,
+ * back-to-back calls without host synchronization never overwrite unread host
+ * staging. */
 YUUKA_API yuuka_status yuuka_dynamic_set(yuuka_stream * stream, yuuka_buffer * dynamic,
                                 int32_t token, uint32_t position);
 

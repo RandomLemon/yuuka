@@ -255,7 +255,9 @@ func (d *Device) CopyBuffer(stream *Stream, dst *Buffer, dstOff uint64, src *Buf
 		src.ptr, C.uint64_t(srcOff), C.uint64_t(bytes), ev), "buffer_copy")
 }
 
-// SetDynamic uploads the token and position consumed by a captured graph.
+// SetDynamic writes the token and position consumed by a captured graph on
+// stream using a scalar device kernel. Later replays on the same stream
+// observe the values; replay on another stream requires caller sync.
 func (d *Device) SetDynamic(stream *Stream, dynamic *Buffer, token int32, position uint32) error {
 	if d.isClosed() {
 		return errors.New("hip: device is closed")

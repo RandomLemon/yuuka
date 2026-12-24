@@ -480,6 +480,11 @@ void launch_argmax_f32(const float * logits, int32_t * tokens, float * values,
 // graphs to advance a fixed-shape draft chain without a host round trip.
 hipError_t launch_dynamic_advance_f32(int32_t * dynamic, uint32_t delta,
                                       hipStream_t stream);
+// launch_dynamic_set writes token and position into dynamic[0..1] on stream
+// from by-value kernel arguments, so back-to-back calls never share host
+// staging memory and stream order alone orders updates with later replays.
+hipError_t launch_dynamic_set(int32_t * dynamic, int32_t token,
+                              uint32_t position, hipStream_t stream);
 void launch_rope_f32(float * data, int heads, int stride, int head_dim, int rot_dim,
                      int pos, float base, hipStream_t stream);
 void launch_rope_dynamic_f32(float * data, int heads, int stride, int head_dim,

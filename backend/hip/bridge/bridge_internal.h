@@ -43,9 +43,6 @@ struct yuuka_buffer {
 struct yuuka_stream {
     hipStream_t stream;
     int device_index = -1;
-    // Pinned staging for the two-int32 dynamic parameter update. Reused after
-    // the previous replay has completed; calls are serialized per stream.
-    int32_t * dynamic_staging;
     void * bf16_blas = nullptr;
     std::mutex bf16_blas_mutex{};
 };

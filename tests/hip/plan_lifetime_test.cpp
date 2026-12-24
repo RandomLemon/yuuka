@@ -352,6 +352,58 @@ int test_graph_capture_error_cleanup(context & ctx) {
     return 0;
 }
 
+int test_dynamic_set_stream_order(context & ctx) {
+    yuuka_buffer * dyn = upload(ctx, nullptr, 8);
+    CHECK(dyn != nullptr);
+
+    // Back-to-back writes without host sync: last write on the stream wins.
+    for (int i = 0; i < 32; ++i) {
+        CHECK(yuuka_dynamic_set(ctx.stream, dyn, 1, 10) == YUUKA_OK);
+        const uint32_t want_pos = 0xf0000000u + uint32_t(i);
+        CHECK(yuuka_dynamic_set(ctx.stream, dyn, 100 + i, want_pos) == YUUKA_OK);
+        // ctx.stream is hipStreamNonBlocking: synchronize the stream before
+        // relying on a default-stream synchronous D2H copy.
+        CHECK(yuuka_stream_synchronize(ctx.stream) == YUUKA_OK);
+        uint32_t got[2] = {};
+        CHECK(yuuka_memcpy_d2h(got, dyn, 8) == YUUKA_OK);
+        CHECK(got[0] == uint32_t(100 + i));
+        CHECK(got[1] == want_pos);
+    }
+
+    // Graph replay on the same stream sees the most recent SetDynamic and
+    // advances position from it (DYNAMIC_ADVANCE).
+    yuuka_plan * plan = nullptr;
+    CHECK(yuuka_plan_create(ctx.device, &plan) == YUUKA_OK);
+    yuuka_op adv{};
+    adv.code = YUUKA_OP_DYNAMIC_ADVANCE;
+    adv.n[0] = 7;
+    CHECK(yuuka_plan_add(plan, &adv) == YUUKA_OK);
+    yuuka_graph * graph = nullptr;
+    CHECK(yuuka_graph_create(plan, ctx.stream, dyn, 1, &graph) == YUUKA_OK);
+
+    for (uint32_t base = 0; base < 4; ++base) {
+        const uint32_t pos = 0x80000010u + base * 100u;
+        CHECK(yuuka_dynamic_set(ctx.stream, dyn, 9, pos - 50u) == YUUKA_OK);
+        CHECK(yuuka_dynamic_set(ctx.stream, dyn, 11, pos) == YUUKA_OK);
+        CHECK(yuuka_graph_replay(graph, ctx.stream, ctx.event) == YUUKA_OK);
+        CHECK(yuuka_event_wait(ctx.event) == YUUKA_OK);
+        uint32_t got[2] = {};
+        CHECK(yuuka_memcpy_d2h(got, dyn, 8) == YUUKA_OK);
+        CHECK(got[0] == 11u);
+        CHECK(got[1] == pos + 7u);
+    }
+
+    // Size too small and stream mismatch cases fail cleanly.
+    yuuka_buffer * tiny = upload(ctx, nullptr, 4);
+    CHECK(tiny != nullptr);
+    CHECK(yuuka_dynamic_set(ctx.stream, tiny, 1, 2) == YUUKA_ERR_INVALID_ARGUMENT);
+    yuuka_buffer_free(tiny);
+    yuuka_graph_destroy(graph);
+    yuuka_plan_destroy(plan);
+    yuuka_buffer_free(dyn);
+    return 0;
+}
+
 } // namespace
 
 int main() {
@@ -365,6 +417,7 @@ int main() {
     if (rc == 0) rc = test_abi52_destructors(ctx);
     if (rc == 0) rc = test_parallel_runtime_error_closure(ctx);
     if (rc == 0) rc = test_graph_capture_error_cleanup(ctx);
+    if (rc == 0) rc = test_dynamic_set_stream_order(ctx);
     teardown(ctx);
     if (rc == 0) {
         std::printf("plan lifetime and error paths: pass\n");

@@ -3,11 +3,68 @@
 package hip
 
 import (
+	"encoding/binary"
 	"strings"
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/tensor"
 )
+
+func TestDynamicSetStreamOrder(t *testing.T) {
+	dev, err := Open(0)
+	if err != nil {
+		t.Skipf("no HIP device: %v", err)
+	}
+	defer dev.Close()
+	s, err := dev.NewStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	dyn, err := dev.Alloc(8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dyn.Close()
+	p, err := dev.NewPlan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if err := p.AddDynamicAdvance(7); err != nil {
+		t.Fatal(err)
+	}
+	g, err := p.CaptureGraph(s, dyn, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Close()
+	for i := uint32(0); i < 16; i++ {
+		pos := 0xf0000000 + i*100
+		if err := dev.SetDynamic(s, dyn, 5, pos-1); err != nil {
+			t.Fatal(err)
+		}
+		if err := dev.SetDynamic(s, dyn, 9, pos); err != nil {
+			t.Fatal(err)
+		}
+		if err := g.Replay(s, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Synchronize(); err != nil {
+			t.Fatal(err)
+		}
+		raw := make([]byte, 8)
+		if err := dev.Download(raw, dyn); err != nil {
+			t.Fatal(err)
+		}
+		if got := binary.LittleEndian.Uint32(raw[0:4]); got != 9 {
+			t.Fatalf("token = %d, want 9", got)
+		}
+		if got := binary.LittleEndian.Uint32(raw[4:8]); got != pos+7 {
+			t.Fatalf("position = %#x, want %#x", got, pos+7)
+		}
+	}
+}
 
 func TestParallelRuntimeErrorRecordsCompletion(t *testing.T) {
 	dev, err := Open(0)

@@ -109,6 +109,27 @@ hipError_t launch_dynamic_advance_f32(int32_t * dynamic, uint32_t delta,
     return hipGetLastError();
 }
 
+namespace {
+
+__global__ void dynamic_set_kernel(int32_t * dynamic, int32_t token,
+                                   uint32_t position) {
+    if (threadIdx.x == 0 && blockIdx.x == 0) {
+        dynamic[0] = token;
+        reinterpret_cast<uint32_t *>(dynamic)[1] = position;
+    }
+}
+
+} // namespace
+
+hipError_t launch_dynamic_set(int32_t * dynamic, int32_t token,
+                              uint32_t position, hipStream_t stream) {
+    if (dynamic == nullptr) {
+        return hipErrorInvalidValue;
+    }
+    dynamic_set_kernel<<<1, 1, 0, stream>>>(dynamic, token, position);
+    return hipGetLastError();
+}
+
 void launch_argmax_f32(const float * logits, int32_t * tokens, float * values,
                        int rows, int vocab, hipStream_t stream) {
     if (logits == nullptr || tokens == nullptr || rows <= 0 || vocab <= 0) {
