@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"github.com/yuuka-ai/yuuka/backend/cpu"
 	"math"
 	"testing"
 
@@ -54,7 +55,7 @@ func packedTestRows(t *testing.T, dtype tensor.DType, width, rows, salt int) ([]
 				block[i] = byte(73*i + 31*(i/7) + 19*r + 11*b + salt)
 			}
 		}
-		mustHIP(t, tensor.DequantizeRow(decoded[r*width:][:width], dtype, row))
+		mustHIP(t, cpu.DequantizeRow(decoded[r*width:][:width], dtype, row))
 	}
 	return packed, decoded
 }

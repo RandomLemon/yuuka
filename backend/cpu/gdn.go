@@ -420,16 +420,16 @@ func NewGDNScratchStep(cfg GDNConfig) GDNScratchStep {
 // GDNStep writes one sub-layer result from a prepared input and advances the
 // caller-owned recurrent state. Buffers must match cfg.
 func GDNStep(dst, normIn []float32, w GDNWeights, st *GDNState, sc *GDNScratchStep, cfg GDNConfig) error {
-	if err := w.QKV.MatVec(sc.QKV, normIn); err != nil {
+	if err := MatVec(w.QKV, sc.QKV, normIn); err != nil {
 		return fmt.Errorf("attn_qkv: %w", err)
 	}
-	if err := w.Gate.MatVec(sc.Z, normIn); err != nil {
+	if err := MatVec(w.Gate, sc.Z, normIn); err != nil {
 		return fmt.Errorf("attn_gate: %w", err)
 	}
-	if err := w.Beta.MatVec(sc.Beta, normIn); err != nil {
+	if err := MatVec(w.Beta, sc.Beta, normIn); err != nil {
 		return fmt.Errorf("ssm_beta: %w", err)
 	}
-	if err := w.Alpha.MatVec(sc.Alpha, normIn); err != nil {
+	if err := MatVec(w.Alpha, sc.Alpha, normIn); err != nil {
 		return fmt.Errorf("ssm_alpha: %w", err)
 	}
 	for h := 0; h < cfg.SSMTimeStepRank; h++ {
@@ -474,7 +474,7 @@ func GDNStep(dst, normIn []float32, w GDNWeights, st *GDNState, sc *GDNScratchSt
 	GDNPerTokenScan(st.S, sc.Sk, sc.D, sc.Conv, sc.Alpha, sc.Beta, sc.GDN, 1,
 		cfg.SSMGroupCount, cfg.SSMTimeStepRank, stateSize, convDim)
 	GDNNormGate(sc.GDN, sc.Z, w.Norm, 1, cfg.SSMTimeStepRank, stateSize, cfg.RMSNormEps, cfg.Gate)
-	if err := w.Out.MatVec(dst, sc.GDN); err != nil {
+	if err := MatVec(w.Out, dst, sc.GDN); err != nil {
 		return fmt.Errorf("ssm_out: %w", err)
 	}
 	return nil

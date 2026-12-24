@@ -2,10 +2,8 @@ package qwen35
 
 import (
 	"fmt"
-	"math"
-
 	"github.com/yuuka-ai/yuuka/backend/cpu"
-	"github.com/yuuka-ai/yuuka/tensor"
+	"math"
 )
 
 // Forward processes tokens and returns the logits for the last token. The
@@ -110,7 +108,7 @@ func (m *Model) forwardOne(token int32, st *State, wantLogits bool, trace func(i
 	if start < 0 || end > int64(len(data)) {
 		return fmt.Errorf("embedding row for token %d is out of range", token)
 	}
-	if err := tensor.DequantizeRow(st.scratch.x, m.Embedding.DType, data[start:end]); err != nil {
+	if err := cpu.DequantizeRow(st.scratch.x, m.Embedding.DType, data[start:end]); err != nil {
 		return fmt.Errorf("embedding token %d: %w", token, err)
 	}
 
@@ -132,7 +130,7 @@ func (m *Model) forwardOne(token int32, st *State, wantLogits bool, trace func(i
 
 	cpu.RMSNorm(st.scratch.norm, st.scratch.x, m.OutputNorm, m.Config.RMSNormEps)
 	if wantLogits {
-		if err := m.Output.MatVec(st.scratch.logits, st.scratch.norm); err != nil {
+		if err := cpu.MatVec(m.Output, st.scratch.logits, st.scratch.norm); err != nil {
 			return fmt.Errorf("lm head: %w", err)
 		}
 	}
@@ -145,13 +143,13 @@ func (m *Model) forwardFullAttention(index int, layer *Layer, st *State) error {
 	s := &st.scratch
 	attn := layer.Full
 	cpu.RMSNorm(s.norm, s.x, layer.AttnNorm, cfg.RMSNormEps)
-	if err := attn.Q.MatVec(s.q, s.norm); err != nil {
+	if err := cpu.MatVec(attn.Q, s.q, s.norm); err != nil {
 		return fmt.Errorf("attn_q: %w", err)
 	}
-	if err := attn.K.MatVec(s.k, s.norm); err != nil {
+	if err := cpu.MatVec(attn.K, s.k, s.norm); err != nil {
 		return fmt.Errorf("attn_k: %w", err)
 	}
-	if err := attn.V.MatVec(s.v, s.norm); err != nil {
+	if err := cpu.MatVec(attn.V, s.v, s.norm); err != nil {
 		return fmt.Errorf("attn_v: %w", err)
 	}
 
@@ -204,7 +202,7 @@ func (m *Model) forwardFullAttention(index int, layer *Layer, st *State) error {
 			out[d] *= cpu.Sigmoid(gate[d])
 		}
 	}
-	if err := attn.O.MatVec(s.tmp, s.attn); err != nil {
+	if err := cpu.MatVec(attn.O, s.tmp, s.attn); err != nil {
 		return fmt.Errorf("attn_output: %w", err)
 	}
 	cpu.AddInPlace(s.x, s.tmp)
@@ -250,16 +248,16 @@ func (m *Model) forwardFFN(layer *Layer, st *State) error {
 	}
 	s := &st.scratch
 	cpu.RMSNorm(s.norm, s.x, layer.PostNorm, m.Config.RMSNormEps)
-	if err := layer.FFN.Gate.MatVec(s.ffnGate, s.norm); err != nil {
+	if err := cpu.MatVec(layer.FFN.Gate, s.ffnGate, s.norm); err != nil {
 		return fmt.Errorf("ffn_gate: %w", err)
 	}
-	if err := layer.FFN.Up.MatVec(s.ffnUp, s.norm); err != nil {
+	if err := cpu.MatVec(layer.FFN.Up, s.ffnUp, s.norm); err != nil {
 		return fmt.Errorf("ffn_up: %w", err)
 	}
 	for i := range s.ffnGate {
 		s.ffnGate[i] = cpu.SiLU(s.ffnGate[i]) * s.ffnUp[i]
 	}
-	if err := layer.FFN.Down.MatVec(s.tmp, s.ffnGate); err != nil {
+	if err := cpu.MatVec(layer.FFN.Down, s.tmp, s.ffnGate); err != nil {
 		return fmt.Errorf("ffn_down: %w", err)
 	}
 	cpu.AddInPlace(s.x, s.tmp)

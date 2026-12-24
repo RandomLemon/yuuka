@@ -40,7 +40,7 @@ func NewMoEScratch(cfg MoEConfig) MoEScratch {
 // MoEStep writes a routed and shared expert result from a prepared input.
 // Buffers must match cfg and the caller applies any residual update.
 func MoEStep(dst, normIn []float32, w MoEWeights, sc *MoEScratch, cfg MoEConfig) error {
-	if err := w.Router.MatVec(sc.router, normIn); err != nil {
+	if err := MatVec(w.Router, sc.router, normIn); err != nil {
 		return fmt.Errorf("ffn_gate_inp: %w", err)
 	}
 	SelectExperts(sc.router, sc.ids, sc.weights)
@@ -61,10 +61,10 @@ func MoEStep(dst, normIn []float32, w MoEWeights, sc *MoEScratch, cfg MoEConfig)
 		if err != nil {
 			return err
 		}
-		if err := gate.MatVec(sc.gate[:cfg.ExpertFFNSize], normIn); err != nil {
+		if err := MatVec(gate, sc.gate[:cfg.ExpertFFNSize], normIn); err != nil {
 			return fmt.Errorf("expert %d ffn_gate: %w", id, err)
 		}
-		if err := up.MatVec(sc.up[:cfg.ExpertFFNSize], normIn); err != nil {
+		if err := MatVec(up, sc.up[:cfg.ExpertFFNSize], normIn); err != nil {
 			return fmt.Errorf("expert %d ffn_up: %w", id, err)
 		}
 		gateOut := sc.gate[:cfg.ExpertFFNSize]
@@ -72,7 +72,7 @@ func MoEStep(dst, normIn []float32, w MoEWeights, sc *MoEScratch, cfg MoEConfig)
 		for i := range gateOut {
 			gateOut[i] = SiLU(gateOut[i]) * upOut[i]
 		}
-		if err := down.MatVec(sc.out, gateOut); err != nil {
+		if err := MatVec(down, sc.out, gateOut); err != nil {
 			return fmt.Errorf("expert %d ffn_down: %w", id, err)
 		}
 		weight := sc.weights[slot]
@@ -81,10 +81,10 @@ func MoEStep(dst, normIn []float32, w MoEWeights, sc *MoEScratch, cfg MoEConfig)
 		}
 	}
 
-	if err := w.SharedGateMat.MatVec(sc.gate[:cfg.SharedFFNSize], normIn); err != nil {
+	if err := MatVec(w.SharedGateMat, sc.gate[:cfg.SharedFFNSize], normIn); err != nil {
 		return fmt.Errorf("shared expert ffn_gate: %w", err)
 	}
-	if err := w.SharedUp.MatVec(sc.up[:cfg.SharedFFNSize], normIn); err != nil {
+	if err := MatVec(w.SharedUp, sc.up[:cfg.SharedFFNSize], normIn); err != nil {
 		return fmt.Errorf("shared expert ffn_up: %w", err)
 	}
 	sharedGateOut := sc.gate[:cfg.SharedFFNSize]
@@ -92,7 +92,7 @@ func MoEStep(dst, normIn []float32, w MoEWeights, sc *MoEScratch, cfg MoEConfig)
 	for i := range sharedGateOut {
 		sharedGateOut[i] = SiLU(sharedGateOut[i]) * sharedUpOut[i]
 	}
-	if err := w.SharedDown.MatVec(sc.out, sharedGateOut); err != nil {
+	if err := MatVec(w.SharedDown, sc.out, sharedGateOut); err != nil {
 		return fmt.Errorf("shared expert ffn_down: %w", err)
 	}
 	sharedGate := Sigmoid(Dot(w.SharedGate, normIn))

@@ -2,7 +2,6 @@ package qwen4exp
 
 import (
 	"fmt"
-
 	"github.com/yuuka-ai/yuuka/backend/cpu"
 )
 
@@ -112,7 +111,7 @@ func (m *Model) forwardOne(token int32, st *State, wantLogits bool, trace Trace)
 		if err := hcMix(s, c, m.OutputHC, false); err != nil {
 			return fmt.Errorf("output HC: %w", err)
 		}
-		if err := m.Output.MatVec(s.logits, s.in); err != nil {
+		if err := cpu.MatVec(m.Output, s.logits, s.in); err != nil {
 			return fmt.Errorf("output projection: %w", err)
 		}
 	}
@@ -193,7 +192,7 @@ func (m *Model) MTPForward(st *State, token int32, hNextn []float32, wantLogits 
 		off := k * hidden
 		copy(s.mtpConcat[:hidden], s.out)
 		copy(s.mtpConcat[hidden:], s.normalized[off:off+hidden])
-		if err := m.MTP.EHProj.MatVec(s.residual[off:off+hidden], s.mtpConcat); err != nil {
+		if err := cpu.MatVec(m.MTP.EHProj, s.residual[off:off+hidden], s.mtpConcat); err != nil {
 			return nil, nil, fmt.Errorf("MTP eh_proj: %w", err)
 		}
 	}
@@ -212,7 +211,7 @@ func (m *Model) MTPForward(st *State, token int32, hNextn []float32, wantLogits 
 	if err := hcMix(s, c, m.MTP.HeadHC, false); err != nil {
 		return nil, nil, fmt.Errorf("MTP head HC: %w", err)
 	}
-	if err := m.Output.MatVec(s.logits, s.in); err != nil {
+	if err := cpu.MatVec(m.Output, s.logits, s.in); err != nil {
 		return nil, nil, fmt.Errorf("MTP output projection: %w", err)
 	}
 	return s.logits, st.mtpNextn, nil

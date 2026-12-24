@@ -2,7 +2,6 @@ package qwen4exp
 
 import (
 	"fmt"
-
 	"github.com/yuuka-ai/yuuka/backend/cpu"
 )
 
@@ -18,17 +17,17 @@ func hcMix(s *scratch, c *Config, hc HyperConnection, write bool) error {
 	inv := 1 / float32(c.HCCount)
 	groupedNorm(s.normalized, s.residual, hc.Norm, n, float32(c.RMSNormEps))
 	if write {
-		if err := hc.Inject.MatVec(s.inject, s.normalized); err != nil {
+		if err := cpu.MatVec(hc.Inject, s.inject, s.normalized); err != nil {
 			return fmt.Errorf("HC injection: %w", err)
 		}
 	}
-	if err := hc.Down.MatVec(s.lowRank, s.normalized); err != nil {
+	if err := cpu.MatVec(hc.Down, s.lowRank, s.normalized); err != nil {
 		return fmt.Errorf("HC down: %w", err)
 	}
 	for i := range s.lowRank {
 		s.lowRank[i] = cpu.SiLU(s.lowRank[i] * inv)
 	}
-	if err := hc.Up.MatVec(s.gate, s.lowRank); err != nil {
+	if err := cpu.MatVec(hc.Up, s.gate, s.lowRank); err != nil {
 		return fmt.Errorf("HC up: %w", err)
 	}
 	clear(s.in)

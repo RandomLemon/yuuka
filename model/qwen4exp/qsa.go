@@ -3,10 +3,9 @@ package qwen4exp
 import (
 	"cmp"
 	"fmt"
+	"github.com/yuuka-ai/yuuka/backend/cpu"
 	"math"
 	"slices"
-
-	"github.com/yuuka-ai/yuuka/backend/cpu"
 )
 
 type scoredBlock struct {
@@ -54,7 +53,7 @@ func (s *State) updateIndexer(layer int, w *QSA) error {
 	if idx.length != s.Pos%ratio {
 		return fmt.Errorf("qwen4exp: indexer tail length %d disagrees with position %d", idx.length, s.Pos)
 	}
-	if err := w.IndexerK.MatVec(q.raw, s.work.in); err != nil {
+	if err := cpu.MatVec(w.IndexerK, q.raw, s.work.in); err != nil {
 		return err
 	}
 	if idx.length+1 < ratio {
@@ -92,7 +91,7 @@ func (s *State) selectQSA(layer int, w *QSA) error {
 	full := visible / ratio
 	budget := int(c.IndexerTopK) / ratio
 	dim := int(c.IndexerHeadDim)
-	if err := w.IndexerQ.MatVec(q.indexQ, s.work.in); err != nil {
+	if err := cpu.MatVec(w.IndexerQ, q.indexQ, s.work.in); err != nil {
 		return err
 	}
 	normHeads(q.indexQ, w.IndexerQNorm, int(c.IndexerHeadCount), dim, dim, float32(c.RMSNormEps))
@@ -159,13 +158,13 @@ func (s *State) qsaStep(layer int, w *QSA, trace Trace) error {
 		firstTail := len(q.selected) * s.layers[layer].ratio
 		trace.QSA(s.Pos, layer, q.selected, q.positions[firstTail:])
 	}
-	if err := w.Q.MatVec(q.q, s.work.in); err != nil {
+	if err := cpu.MatVec(w.Q, q.q, s.work.in); err != nil {
 		return err
 	}
-	if err := w.K.MatVec(q.k, s.work.in); err != nil {
+	if err := cpu.MatVec(w.K, q.k, s.work.in); err != nil {
 		return err
 	}
-	if err := w.V.MatVec(q.v, s.work.in); err != nil {
+	if err := cpu.MatVec(w.V, q.v, s.work.in); err != nil {
 		return err
 	}
 	heads, kvHeads, dim := int(c.HeadCount), int(c.KVHeadCount), int(c.HeadDim)
@@ -204,5 +203,5 @@ func (s *State) qsaStep(layer int, w *QSA, trace Trace) error {
 			out[d] *= cpu.Sigmoid(gate[d])
 		}
 	}
-	return w.O.MatVec(s.work.out, q.attn)
+	return cpu.MatVec(w.O, s.work.out, q.attn)
 }

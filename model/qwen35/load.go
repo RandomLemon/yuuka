@@ -3,6 +3,7 @@ package qwen35
 import (
 	"encoding/binary"
 	"fmt"
+	"github.com/yuuka-ai/yuuka/backend/cpu"
 	"math"
 	"slices"
 
@@ -277,7 +278,7 @@ func loadMatrix(r *gguf.Reader, name string, rows, cols int) (tensor.Matrix, err
 		return tensor.Matrix{}, fmt.Errorf("tensor %q has shape [%d,%d], want [%d,%d]",
 			name, info.Dimensions[0], info.Dimensions[1], cols, rows)
 	}
-	if !info.DType.Supported() {
+	if !cpu.Supported(info.DType) {
 		return tensor.Matrix{}, fmt.Errorf("tensor %q uses unsupported dtype %s", name, info.DType)
 	}
 	matrix, err := info.Matrix()
@@ -304,7 +305,7 @@ func loadExperts(r *gguf.Reader, name string, rows, cols, experts int) (tensor.M
 		return tensor.Matrix{}, fmt.Errorf("tensor %q has shape %s, want [%d,%d,%d]",
 			name, info.ShapeString(), cols, rows, experts)
 	}
-	if !info.DType.Supported() {
+	if !cpu.Supported(info.DType) {
 		return tensor.Matrix{}, fmt.Errorf("tensor %q uses unsupported dtype %s", name, info.DType)
 	}
 	block, err := info.DType.BlockLayout()

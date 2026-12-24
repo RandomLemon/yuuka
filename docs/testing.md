@@ -456,7 +456,7 @@ Q8_0/Q4_K/Q5_K/Q6_K injection layouts and compares bit-identically against the
 fused reduce/combine, norm/quant, and up/read-mix path.
 
 The opt-in load-time Q8_0 prefill copy is covered at three layers:
-`tensor.TestQuantizeQ8_0Row` checks the block scale and digit encoding against
+`cpu.TestQuantizeQ8_0Row` checks the block scale and digit encoding against
 `DequantizeRow` and rejects invalid widths and non-finite inputs;
 `TestQwen4PrefillReencodeAdmission` pins the resident `PrefillReencodeBytes`
 charge and its failure when a required copy does not fit; and
@@ -552,7 +552,7 @@ The Phase 7 plan's bit-exactness gates and the tests that enforce them:
 | Fused HC plan and admission | `hip_plan_validation`, `hip.TestHCWriteNormQuantPlan` | opcode 78 descriptor/rejection sweep and Go plan marshalling of the nine buffers, offsets, dtype, and stage selector |
 | Dense, QSA, expert, HC, SSM plan admission | `hip_plan_validation` | the Phase 7 flags and their rejected combinations |
 | Quantization descriptor and routes | `tensor.TestQuantTraits*`, `opbindings.TestQuantTraitsMatchNative`, `hip.TestRouteCandidateCoverage` | one descriptor across Go/HIP, every supported `(dtype, class)` has a candidate with fallback, measured tables pin their cells |
-| Load-time Q8 prefill copy | `tensor.TestQuantizeQ8_0Row`, `gpu.TestQwen4PrefillReencode*` | encoder round-trip and rejections, eligibility, admission cost, prefill/decode buffer separation and correctness |
+| Load-time Q8 prefill copy | `cpu.TestQuantizeQ8_0Row`, `gpu.TestQwen4PrefillReencode*` | encoder round-trip and rejections, eligibility, admission cost, prefill/decode buffer separation and correctness |
 
 For the P5.1 A/B measurement, `YUUKA_QWEN4_NO_DENSE_PREFETCH=1` selects the
 legacy wide F16 dense route in the attribution benchmark and real-model gates;

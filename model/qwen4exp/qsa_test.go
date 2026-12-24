@@ -1,11 +1,11 @@
 package qwen4exp
 
 import (
+	"github.com/yuuka-ai/yuuka/backend/cpu"
 	"math"
 	"slices"
 	"testing"
 
-	"github.com/yuuka-ai/yuuka/backend/cpu"
 	"github.com/yuuka-ai/yuuka/memory"
 )
 
@@ -88,7 +88,7 @@ func TestQSABoundary(t *testing.T) {
 		if trace.QSA == nil {
 			continue
 		}
-		if err := head.MatVec(st.work.logits, st.work.out); err != nil {
+		if err := cpu.MatVec(head, st.work.logits, st.work.out); err != nil {
 			t.Fatal(err)
 		}
 		// Q and K are zero, so attention is uniform over exactly the chosen

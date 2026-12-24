@@ -3,6 +3,7 @@ package gguf
 import (
 	"encoding/binary"
 	"errors"
+	"github.com/yuuka-ai/yuuka/backend/cpu"
 	"math"
 	"os"
 	"path/filepath"
@@ -243,7 +244,7 @@ func TestReaderValidF32(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := make([]float32, 2)
-	if err := matrix.MatVec(got, []float32{1, 0}); err != nil {
+	if err := cpu.MatVec(matrix, got, []float32{1, 0}); err != nil {
 		t.Fatal(err)
 	}
 	if got[0] != 1 || got[1] != 3 {

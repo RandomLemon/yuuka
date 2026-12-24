@@ -2,9 +2,9 @@ package qwen4exp
 
 import (
 	"fmt"
+	"github.com/yuuka-ai/yuuka/backend/cpu"
 	"math"
 
-	"github.com/yuuka-ai/yuuka/backend/cpu"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -48,7 +48,7 @@ func (p *PLEConfig) HashRows(dst []uint64, token int32, prev []int32) {
 
 func lookupRow(dst []float32, m tensor.Matrix, token uint64, stride uint64) error {
 	start := token * stride
-	return tensor.DequantizeRow(dst, m.DType, m.Data[start:start+stride])
+	return cpu.DequantizeRow(dst, m.DType, m.Data[start:start+stride])
 }
 
 func (m *Model) applyPLE(w *PLE, history *pleState, s *scratch, token int32) error {
@@ -65,10 +65,10 @@ func (m *Model) applyPLE(w *PLE, history *pleState, s *scratch, token int32) err
 			return fmt.Errorf("PLE table row %d: %w", row, err)
 		}
 	}
-	if err := w.Key.MatVec(p.key, p.emb); err != nil {
+	if err := cpu.MatVec(w.Key, p.key, p.emb); err != nil {
 		return err
 	}
-	if err := w.Value.MatVec(p.value, p.emb); err != nil {
+	if err := cpu.MatVec(w.Value, p.value, p.emb); err != nil {
 		return err
 	}
 

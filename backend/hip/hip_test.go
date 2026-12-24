@@ -5,6 +5,7 @@ package hip
 import (
 	"encoding/binary"
 	"errors"
+	"github.com/yuuka-ai/yuuka/backend/cpu"
 	"math"
 	"testing"
 
@@ -261,7 +262,7 @@ func TestPlanGemvQ8_0(t *testing.T) {
 	}
 	matrix := tensor.Matrix{Data: weights, Rows: nOut, Cols: nIn, DType: tensor.Q8_0}
 	want := make([]float32, nOut)
-	if err := matrix.MatVec(want, x); err != nil {
+	if err := cpu.MatVec(matrix, want, x); err != nil {
 		t.Fatal(err)
 	}
 
@@ -592,7 +593,7 @@ func TestPlanGemvBatchQ8_0(t *testing.T) {
 	matrix := tensor.Matrix{Data: weights, Rows: nOut, Cols: nIn, DType: tensor.Q8_0}
 	want := make([]float32, nOut*batch)
 	for row := 0; row < batch; row++ {
-		if err := matrix.MatVec(want[row*nOut:(row+1)*nOut], x[row*nIn:(row+1)*nIn]); err != nil {
+		if err := cpu.MatVec(matrix, want[row*nOut:(row+1)*nOut], x[row*nIn:(row+1)*nIn]); err != nil {
 			t.Fatal(err)
 		}
 	}

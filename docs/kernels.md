@@ -429,7 +429,7 @@ above the 16-row streaming matvec family:
 opts into a load-time Q8_0 copy of every packed non-Q8_0 dense prefill
 projection and routed-expert matrix, while decode keeps reading the original
 weights. The copy is built row by row through the pure-Go dequantizer and
-`tensor.QuantizeQ8_0Row` into a resident device buffer; hyper-connection
+`backend/cpu.QuantizeQ8_0Row` (`cpu.QuantizeQ8_0Row`) into a resident device buffer; hyper-connection
 weights, the router, embeddings, and the output head keep their original
 layouts. Prefill planners resolve the copy through `prefillWeight` and select
 their routes with the Q8_0 dtype, so a future codebook with a decode kernel but

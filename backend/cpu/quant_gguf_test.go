@@ -1,4 +1,4 @@
-package tensor_test
+package cpu
 
 import (
 	"bytes"
@@ -89,7 +89,7 @@ func TestQwen4PackedRowsAgainstGGML(t *testing.T) {
 			}
 			row := data[:size]
 			got, want := make([]float32, cols), make([]float32, cols)
-			if err := tensor.DequantizeRow(got, tc.dtype, row); err != nil {
+			if err := DequantizeRow(got, tc.dtype, row); err != nil {
 				t.Fatal(err)
 			}
 			fn := "dequantize_row_" + strings.ToLower(tc.dtype.String())
@@ -186,7 +186,7 @@ func TestMixedQuantIQRowsAgainstGGML(t *testing.T) {
 			}
 			row := data[:size]
 			got, want := make([]float32, cols), make([]float32, cols)
-			if err := tensor.DequantizeRow(got, tc.dtype, row); err != nil {
+			if err := DequantizeRow(got, tc.dtype, row); err != nil {
 				t.Fatal(err)
 			}
 			fn := "dequantize_row_" + strings.ToLower(tc.dtype.String())

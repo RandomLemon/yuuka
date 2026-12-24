@@ -4,6 +4,7 @@ package hip
 
 import (
 	"encoding/binary"
+	"github.com/yuuka-ai/yuuka/backend/cpu"
 	"math"
 	"math/rand"
 	"testing"
@@ -95,7 +96,7 @@ func TestPlanLMHeadMatchesDequant(t *testing.T) {
 			row := make([]float32, nIn)
 			want := make([]float32, nOut*rows)
 			for col := 0; col < nOut; col++ {
-				if err := tensor.DequantizeRow(row, tc.dtype,
+				if err := cpu.DequantizeRow(row, tc.dtype,
 					tc.weights[col*rowBytes:(col+1)*rowBytes]); err != nil {
 					t.Fatal(err)
 				}

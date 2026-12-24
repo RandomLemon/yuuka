@@ -1182,3 +1182,18 @@ measurements or a scope change recorded in the same change.
   planner selects it only when its preconditions hold.
 - **New API surface:** add it in the transport layer and map it to scheduler
   requests. Do not bypass admission or KV budgeting.
+
+
+### Tensor versus backend package responsibilities
+
+`tensor` holds backend-independent GGUF dtype and block-layout descriptors,
+`Matrix` byte views, half/BF16 bit conversions, and I-quant codebook tables.
+`Matrix.Validate()` checks block layout and byte length only; it does not test
+whether an execution kernel exists. CPU decoding, Q8_0 encoding, and reference
+matrix multiplication live in `backend/cpu` (`cpu.DequantizeRow`,
+`cpu.QuantizeQ8_0Row`, `cpu.MatVec(m, dst, x)`, `cpu.MatMul(m, dst, x, batch)`)
+with `cpu.Supported(dtype)` as the CPU capability query. No deprecated
+forwarder methods remain on `tensor.Matrix` or `tensor.DType` because Go forbids
+the import cycle `tensor -> backend/cpu -> tensor`; model CPU forward and loader
+code call `backend/cpu` directly. HIP route traits live in `backend/hip` (see
+below).

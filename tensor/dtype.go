@@ -107,7 +107,7 @@ type Block struct {
 }
 
 // BlockLayout returns the known GGML storage block for a dtype. A known layout
-// does not imply a decoding kernel; use Supported for execution support.
+// does not imply a decoding kernel; execution support is backend-specific.
 func (d DType) BlockLayout() (Block, error) {
 	if traits, ok := DTypeTraits(d); ok {
 		return traits.Block, nil
@@ -133,19 +133,6 @@ func (d DType) RowBytes(columns int64) (uint64, error) {
 		return 0, fmt.Errorf("%s row byte size overflows", d)
 	}
 	return uint64(blocks) * uint64(block.Bytes), nil
-}
-
-// Supported reports whether this build has a CPU reference decoding kernel for
-// the dtype.
-func (d DType) Supported() bool {
-	traits, ok := DTypeTraits(d)
-	return ok && traits.CPUSupported
-}
-
-// LookupSupported reports whether a packed row of this dtype can be decoded
-// for CPU embedding lookup.
-func (d DType) LookupSupported() bool {
-	return d.Supported()
 }
 
 // HIPSupported reports whether the HIP backend has kernels for the dtype.

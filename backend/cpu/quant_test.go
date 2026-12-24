@@ -1,4 +1,4 @@
-package tensor
+package cpu
 
 import (
 	"encoding/binary"
@@ -8,33 +8,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"testing"
+
+	"github.com/yuuka-ai/yuuka/tensor"
 )
 
 func putHalf(dst []byte, off int, v float32) {
-	binary.LittleEndian.PutUint16(dst[off:], Float32ToFloat16(v))
-}
-
-func TestFloat16RoundTrip(t *testing.T) {
-	values := []float32{0, 1, -1, 0.5, 65504, 6.103515625e-05, 5.960464477539063e-08, float32(math.Inf(1)), float32(math.Inf(-1))}
-	for _, v := range values {
-		half := Float32ToFloat16(v)
-		got := Float16ToFloat32(half)
-		if math.IsInf(float64(v), 0) {
-			if !math.IsInf(float64(got), int(math.Copysign(1, float64(v)))) {
-				t.Fatalf("half round trip %v -> %v", v, got)
-			}
-			continue
-		}
-		if v == 0 {
-			if got != 0 || math.Signbit(float64(got)) != math.Signbit(float64(v)) {
-				t.Fatalf("zero round trip %v -> %v", v, got)
-			}
-			continue
-		}
-		if math.Abs(float64(got-v)) > math.Abs(float64(v))*0.001 {
-			t.Fatalf("half round trip %v -> %v", v, got)
-		}
-	}
+	binary.LittleEndian.PutUint16(dst[off:], tensor.Float32ToFloat16(v))
 }
 
 func TestDequantizeQ4_0(t *testing.T) {
@@ -44,7 +23,7 @@ func TestDequantizeQ4_0(t *testing.T) {
 		src[2+i] = byte((i & 0x0f) | ((15 - i) << 4))
 	}
 	dst := make([]float32, 32)
-	if err := DequantizeRow(dst, Q4_0, src); err != nil {
+	if err := DequantizeRow(dst, tensor.Q4_0, src); err != nil {
 		t.Fatal(err)
 	}
 	for i := range 16 {
@@ -66,7 +45,7 @@ func TestDequantizeQ5_0(t *testing.T) {
 		src[6+i] = byte(i & 0x0f)
 	}
 	dst := make([]float32, 32)
-	if err := DequantizeRow(dst, Q5_0, src); err != nil {
+	if err := DequantizeRow(dst, tensor.Q5_0, src); err != nil {
 		t.Fatal(err)
 	}
 	if dst[0] != 0 {
@@ -90,7 +69,7 @@ func TestDequantizeQ8_0(t *testing.T) {
 		src[2+i] = byte(int8(i - 16))
 	}
 	dst := make([]float32, 32)
-	if err := DequantizeRow(dst, Q8_0, src); err != nil {
+	if err := DequantizeRow(dst, tensor.Q8_0, src); err != nil {
 		t.Fatal(err)
 	}
 	for i := range 32 {
@@ -116,7 +95,7 @@ func TestDequantizeQ4K(t *testing.T) {
 		src[i] = 0x01
 	}
 	dst := make([]float32, 256)
-	if err := DequantizeRow(dst, Q4_K, src); err != nil {
+	if err := DequantizeRow(dst, tensor.Q4_K, src); err != nil {
 		t.Fatal(err)
 	}
 	for i := range 256 {
@@ -143,7 +122,7 @@ func TestDequantizeQ5K(t *testing.T) {
 	// High-bit lane 0 enables +16 for the first value of every group.
 	src[16] = 0x55
 	dst := make([]float32, 256)
-	if err := DequantizeRow(dst, Q5_K, src); err != nil {
+	if err := DequantizeRow(dst, tensor.Q5_K, src); err != nil {
 		t.Fatal(err)
 	}
 	for _, i := range []int{0, 64, 128, 192} {
@@ -163,7 +142,7 @@ func TestDequantizeQ6K(t *testing.T) {
 	src[192] = 1
 	putHalf(src, 208, 1)
 	dst := make([]float32, 256)
-	if err := DequantizeRow(dst, Q6_K, src); err != nil {
+	if err := DequantizeRow(dst, tensor.Q6_K, src); err != nil {
 		t.Fatal(err)
 	}
 	if dst[0] != 15 {
@@ -174,85 +153,11 @@ func TestDequantizeQ6K(t *testing.T) {
 	}
 }
 
-func TestIQDTypeCapabilities(t *testing.T) {
-	for _, dtype := range []DType{IQ2XXS, IQ2XS, IQ2S, IQ3S, IQ1M} {
-		if !dtype.Supported() {
-			t.Fatalf("%s has no CPU decoder", dtype)
-		}
-		if dtype.HIPSupported() {
-			t.Fatalf("%s incorrectly reports a HIP kernel", dtype)
-		}
-		if !dtype.HIPMoESupported() {
-			t.Fatalf("%s has no HIP MoE kernel", dtype)
-		}
-		if _, err := dtype.BlockLayout(); err != nil {
-			t.Fatalf("%s block layout: %v", dtype, err)
-		}
-	}
-	for _, dtype := range []DType{F32, F16, Q4_0, Q5_0, Q8_0, Q4_K, Q5_K, Q6_K} {
-		if !dtype.HIPSupported() {
-			t.Fatalf("%s lost HIP support", dtype)
-		}
-		if !dtype.HIPMoESupported() {
-			t.Fatalf("%s lost HIP MoE support", dtype)
-		}
-	}
-	for _, dtype := range []DType{Q2_K, Q3_K, Q8_K, IQ1S} {
-		if dtype.HIPMoESupported() {
-			t.Fatalf("%s incorrectly reports a HIP MoE kernel", dtype)
-		}
-	}
-}
-
-// TestIQGridDigitsAreNonZero pins the precondition of the branch-free sign
-// application in the HIP IQ decoders: they negate a packed four-digit word with
-// (v ^ mask) + (mask & 0x01010101), which carries into the neighbouring byte if
-// a digit is zero. Every entry is therefore checked to hold a nonzero digit in
-// each byte, and the digits are checked to stay in signed int8 range so the int8
-// WMMA operand can carry them.
-func TestIQGridDigitsAreNonZero(t *testing.T) {
-	check := func(name string, index int, word uint64, bytes int) {
-		for j := 0; j < bytes; j++ {
-			digit := uint8(word >> (8 * j))
-			if digit == 0 {
-				t.Fatalf("%s grid[%d] byte %d is zero; the sign negate carries",
-					name, index, j)
-			}
-			if digit > 127 {
-				t.Fatalf("%s grid[%d] byte %d is %d, outside int8", name, index, j, digit)
-			}
-		}
-	}
-	for i, word := range iq2xxs_grid {
-		check("IQ2_XXS", i, word, 8)
-	}
-	for i, word := range iq2s_grid {
-		check("IQ2_S", i, word, 8)
-	}
-	for i, word := range iq2xs_grid {
-		check("IQ2_XS", i, word, 8)
-	}
-	for i, word := range iq1s_grid {
-		for j := 0; j < 8; j++ {
-			v := int8(word >> (8 * j))
-			if v < -1 || v > 1 {
-				t.Fatalf("IQ1_M grid[%d] byte %d is %d, want -1, 0, or 1", i, j, v)
-			}
-		}
-	}
-	for i, word := range iq3xxs_grid {
-		check("IQ3_XXS", i, uint64(word), 4)
-	}
-	for i, word := range iq3s_grid {
-		check("IQ3_S", i, uint64(word), 4)
-	}
-}
-
 // iqReferenceBlocks reads the shared native fixture header so the Go and native
 // IQ tests decode the same reference bytes.
 func iqReferenceBlocks(t *testing.T) map[string]string {
 	t.Helper()
-	src, err := os.ReadFile(filepath.Join("..", "tests", "hip", "iq_fixture.h"))
+	src, err := os.ReadFile(filepath.Join("..", "..", "tests", "hip", "iq_fixture.h"))
 	if err != nil {
 		t.Fatalf("read shared IQ fixtures: %v", err)
 	}
@@ -282,37 +187,37 @@ func TestDequantizeIQReference(t *testing.T) {
 	blocks := iqReferenceBlocks(t)
 	cases := []struct {
 		name  string
-		dtype DType
+		dtype tensor.DType
 		first []float32
 		sum   float32
 	}{
 		{
 			name:  "IQ2_XXS",
-			dtype: IQ2XXS,
+			dtype: tensor.IQ2XXS,
 			first: []float32{0.005362272262573242, 0.005362272262573242, 0.028822213411331177, 0.005362272262573242, -0.005362272262573242, 0.005362272262573242, -0.005362272262573242, 0.005362272262573242},
 			sum:   -0.09559527039527893,
 		},
 		{
 			name:  "IQ3_S",
-			dtype: IQ3S,
+			dtype: tensor.IQ3S,
 			first: []float32{-0.0057495832443237305, 0.013415694236755371, 0.0019165277481079102, 0.013415694236755371, 0.0019165277481079102, -0.028747916221618652, 0.0019165277481079102, 0.00958263874053955},
 			sum:   -0.0661618709564209,
 		},
 		{
 			name:  "IQ2_S",
-			dtype: IQ2S,
+			dtype: tensor.IQ2S,
 			first: []float32{0.016642197966575623, 0.0030962228775024414, 0.0030962228775024414, -0.0030962228775024414, 0.0030962228775024414, 0.016642197966575623, -0.0030962228775024414, 0.0030962228775024414},
 			sum:   -0.14647985994815826,
 		},
 		{
 			name:  "IQ2_XS",
-			dtype: IQ2XS,
+			dtype: tensor.IQ2XS,
 			first: []float32{-0.023497641086578369, -0.0075192451477050781, -0.0075192451477050781, 0.0075192451477050781, -0.0075192451477050781, -0.0075192451477050781, -0.023497641086578369, 0.0075192451477050781},
 			sum:   -0.2341811,
 		},
 		{
 			name:  "IQ1_M",
-			dtype: IQ1M,
+			dtype: tensor.IQ1M,
 			first: []float32{-0.0059213638305664062, 0.041449546813964844, -0.0059213638305664062, -0.0059213638305664062, 0.041449546813964844, -0.0059213638305664062, -0.053292274475097656, 0.041449546813964844},
 			sum:   0.23008728,
 		},
@@ -345,7 +250,7 @@ func TestDequantizeIQReference(t *testing.T) {
 
 func TestMatMulMatchesDequantizedDot(t *testing.T) {
 	const rows, cols = 3, 256
-	cases := []DType{F32, F16, Q4_0, Q5_0, Q8_0, Q4_K, Q5_K, Q6_K, IQ2XXS, IQ2XS, IQ2S, IQ3S, IQ1M}
+	cases := []tensor.DType{tensor.F32, tensor.F16, tensor.Q4_0, tensor.Q5_0, tensor.Q8_0, tensor.Q4_K, tensor.Q5_K, tensor.Q6_K, tensor.IQ2XXS, tensor.IQ2XS, tensor.IQ2S, tensor.IQ3S, tensor.IQ1M}
 	for _, dtype := range cases {
 		t.Run(dtype.String(), func(t *testing.T) {
 			block, err := dtype.BlockLayout()
@@ -360,41 +265,41 @@ func TestMatMulMatchesDequantizedDot(t *testing.T) {
 					row[i] = byte((r*37 + i*11) % 255)
 				}
 				switch dtype {
-				case F32:
+				case tensor.F32:
 					for i := range cols {
 						binary.LittleEndian.PutUint32(row[i*4:], math.Float32bits(float32(i%7)-3))
 					}
-				case F16:
+				case tensor.F16:
 					for i := range cols {
 						putHalf(row, i*2, float32(i%5)-2)
 					}
-				case Q4_0:
+				case tensor.Q4_0:
 					for i := range cols / 32 {
 						putHalf(row, i*18, 0.03125)
 					}
-				case Q5_0:
+				case tensor.Q5_0:
 					for i := range cols / 32 {
 						putHalf(row, i*22, 0.03125)
 					}
-				case Q8_0:
+				case tensor.Q8_0:
 					for i := range cols / 32 {
 						putHalf(row, i*34, 0.03125)
 					}
-				case Q4_K:
+				case tensor.Q4_K:
 					for i := 0; i < len(row); i += 144 {
 						putHalf(row, i, 0.25)
 						putHalf(row, i+2, 0.125)
 					}
-				case Q5_K:
+				case tensor.Q5_K:
 					for i := 0; i < len(row); i += 176 {
 						putHalf(row, i, 0.25)
 						putHalf(row, i+2, 0.125)
 					}
-				case Q6_K:
+				case tensor.Q6_K:
 					for i := 0; i < len(row); i += 210 {
 						putHalf(row, i+208, 0.25)
 					}
-				case IQ2XXS, IQ2S, IQ3S, IQ2XS, IQ1M:
+				case tensor.IQ2XXS, tensor.IQ2S, tensor.IQ3S, tensor.IQ2XS, tensor.IQ1M:
 					blockBytes, err := dtype.BlockLayout()
 					if err != nil {
 						t.Fatal(err)
@@ -404,7 +309,7 @@ func TestMatMulMatchesDequantizedDot(t *testing.T) {
 					}
 				}
 			}
-			m := Matrix{Data: data, Rows: rows, Cols: cols, DType: dtype}
+			m := tensor.Matrix{Data: data, Rows: rows, Cols: cols, DType: dtype}
 			x := make([]float32, cols)
 			for i := range x {
 				x[i] = float32(i%9) - 4
@@ -423,7 +328,7 @@ func TestMatMulMatchesDequantizedDot(t *testing.T) {
 				want[r] = sum
 			}
 			got := make([]float32, rows)
-			if err := m.MatVec(got, x); err != nil {
+			if err := MatVec(m, got, x); err != nil {
 				t.Fatal(err)
 			}
 			for r := range rows {
@@ -432,31 +337,6 @@ func TestMatMulMatchesDequantizedDot(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestFlashNextDTypeCapabilities(t *testing.T) {
-	for _, dtype := range []DType{BF16, Q2_0, IQ4NL, IQ4XS, IQ3XXS} {
-		wantDense := dtype != Q2_0 && dtype != IQ3XXS
-		if !dtype.Supported() || !dtype.LookupSupported() || dtype.HIPSupported() != wantDense || !dtype.HIPMoESupported() {
-			t.Errorf("%s has incorrect CPU, HIP dense, or HIP expert capabilities", dtype)
-		}
-	}
-	for _, dtype := range []DType{IQ2XXS, IQ2XS, IQ2S, IQ3S, IQ1M} {
-		if !dtype.Supported() || !dtype.LookupSupported() || dtype.HIPSupported() || !dtype.HIPMoESupported() {
-			t.Errorf("%s has incorrect CPU, HIP dense, or HIP expert capabilities", dtype)
-		}
-	}
-	if Q2_K.LookupSupported() {
-		t.Error("known layout without a decoder must not support lookup")
-	}
-}
-
-func TestBFloat16ToFloat32(t *testing.T) {
-	for _, bits := range []uint16{0, 0x8000, 1, 0x3fc0, 0xc020, 0x7f80, 0x7fc1} {
-		if got := math.Float32bits(BFloat16ToFloat32(bits)); got != uint32(bits)<<16 {
-			t.Errorf("BF16 bits %04x decoded as %08x", bits, got)
-		}
 	}
 }
 
@@ -476,17 +356,17 @@ func TestQuantizeQ8_0Row(t *testing.T) {
 	}
 	// The first block stores the FP16 scale 2/127 and the clipped digits of
 	// 2, -2, ...; the second stores -1/127 with its own scale.
-	if scale := binary.LittleEndian.Uint16(dst[:2]); scale != Float32ToFloat16(2.0/127.0) {
-		t.Fatalf("block 0 scale = %#04x, want %#04x", scale, Float32ToFloat16(2.0/127.0))
+	if scale := binary.LittleEndian.Uint16(dst[:2]); scale != tensor.Float32ToFloat16(2.0/127.0) {
+		t.Fatalf("block 0 scale = %#04x, want %#04x", scale, tensor.Float32ToFloat16(2.0/127.0))
 	}
 	if got := int8(dst[2]); got != 127 {
 		t.Fatalf("block 0 digit 0 = %d, want 127", got)
 	}
-	if scale := binary.LittleEndian.Uint16(dst[34:36]); scale != Float32ToFloat16(1.0/127.0) {
-		t.Fatalf("block 1 scale = %#04x, want %#04x", scale, Float32ToFloat16(1.0/127.0))
+	if scale := binary.LittleEndian.Uint16(dst[34:36]); scale != tensor.Float32ToFloat16(1.0/127.0) {
+		t.Fatalf("block 1 scale = %#04x, want %#04x", scale, tensor.Float32ToFloat16(1.0/127.0))
 	}
 	decoded := make([]float32, len(row))
-	if err := DequantizeRow(decoded, Q8_0, dst); err != nil {
+	if err := DequantizeRow(decoded, tensor.Q8_0, dst); err != nil {
 		t.Fatal(err)
 	}
 	for i := range row {
@@ -507,7 +387,7 @@ func TestQuantizeQ8_0Row(t *testing.T) {
 }
 
 func TestPackedCPUDecodersAndMatMul(t *testing.T) {
-	for _, dtype := range []DType{BF16, Q2_0, IQ4NL, IQ4XS, IQ3XXS, IQ2XXS, IQ2XS, IQ2S, IQ3S, IQ1M} {
+	for _, dtype := range []tensor.DType{tensor.BF16, tensor.Q2_0, tensor.IQ4NL, tensor.IQ4XS, tensor.IQ3XXS, tensor.IQ2XXS, tensor.IQ2XS, tensor.IQ2S, tensor.IQ3S, tensor.IQ1M} {
 		t.Run(dtype.String(), func(t *testing.T) {
 			layout, err := dtype.BlockLayout()
 			if err != nil {
@@ -517,7 +397,7 @@ func TestPackedCPUDecodersAndMatMul(t *testing.T) {
 			const rows, batch = 2, 3
 			for _, blocks := range []int{1, 3} {
 				cols := blocks * width
-				m := Matrix{Data: make([]byte, rows*blocks*size), Rows: rows, Cols: int64(cols), DType: dtype}
+				m := tensor.Matrix{Data: make([]byte, rows*blocks*size), Rows: rows, Cols: int64(cols), DType: dtype}
 				x := make([]float32, batch*cols)
 				for i := range x {
 					x[i] = float32((i*3)%11-5) / 8
@@ -530,7 +410,7 @@ func TestPackedCPUDecodersAndMatMul(t *testing.T) {
 					}
 					singles := make([]float32, cols)
 					for i := range blocks {
-						if dtype == BF16 {
+						if dtype == tensor.BF16 {
 							binary.LittleEndian.PutUint16(packed[i*size:], uint16(0x3f80+row*32+i*16))
 						} else {
 							putHalf(packed, i*size, float32(1+row+i)/32)
@@ -553,7 +433,7 @@ func TestPackedCPUDecodersAndMatMul(t *testing.T) {
 					}
 				}
 				got := make([]float32, batch*rows)
-				if err := m.MatMul(got, x, batch); err != nil {
+				if err := MatMul(m, got, x, batch); err != nil {
 					t.Fatal(err)
 				}
 				for i := range got {
@@ -561,7 +441,7 @@ func TestPackedCPUDecodersAndMatMul(t *testing.T) {
 						t.Fatalf("%d blocks, output %d: got %v, want %v", blocks, i, got[i], want[i])
 					}
 				}
-				if err := m.MatVec(got[:rows], x[cols:2*cols]); err != nil {
+				if err := MatVec(m, got[:rows], x[cols:2*cols]); err != nil {
 					t.Fatal(err)
 				}
 				for row := range rows {
@@ -578,8 +458,8 @@ func TestPackedCPUDecodersAndMatMul(t *testing.T) {
 				t.Error("accepted destination with the wrong width")
 			}
 			if width > 1 {
-				m := Matrix{Data: make([]byte, size), Rows: 1, Cols: int64(width - 1), DType: dtype}
-				if err := m.MatVec(make([]float32, 1), make([]float32, width-1)); err == nil {
+				m := tensor.Matrix{Data: make([]byte, size), Rows: 1, Cols: int64(width - 1), DType: dtype}
+				if err := MatVec(m, make([]float32, 1), make([]float32, width-1)); err == nil {
 					t.Error("accepted unaligned packed matrix width")
 				}
 			}

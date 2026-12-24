@@ -1,4 +1,4 @@
-package tensor
+package cpu
 
 import (
 	"encoding/binary"
@@ -6,13 +6,15 @@ import (
 	"math"
 	"runtime"
 	"sync"
+
+	"github.com/yuuka-ai/yuuka/tensor"
 )
 
 const kQuantBlock = 256
 
 // DequantizeRow expands one packed row into dst. dst must hold dstLen elements,
 // which must equal the dtype's elements for len(src).
-func DequantizeRow(dst []float32, dtype DType, src []byte) error {
+func DequantizeRow(dst []float32, dtype tensor.DType, src []byte) error {
 	block, err := dtype.BlockLayout()
 	if err != nil {
 		return err
@@ -26,63 +28,63 @@ func DequantizeRow(dst []float32, dtype DType, src []byte) error {
 		return fmt.Errorf("destination length %d, want %d", len(dst), want)
 	}
 	switch dtype {
-	case F32:
+	case tensor.F32:
 		if len(src)%4 != 0 {
 			return fmt.Errorf("F32 row length %d is not divisible by 4", len(src))
 		}
 		for i := range dst {
 			dst[i] = math.Float32frombits(binary.LittleEndian.Uint32(src[i*4:]))
 		}
-	case F16:
+	case tensor.F16:
 		for i := range dst {
-			dst[i] = Float16ToFloat32(binary.LittleEndian.Uint16(src[i*2:]))
+			dst[i] = tensor.Float16ToFloat32(binary.LittleEndian.Uint16(src[i*2:]))
 		}
-	case BF16:
+	case tensor.BF16:
 		for i := range dst {
-			dst[i] = BFloat16ToFloat32(binary.LittleEndian.Uint16(src[i*2:]))
+			dst[i] = tensor.BFloat16ToFloat32(binary.LittleEndian.Uint16(src[i*2:]))
 		}
-	case Q2_0:
+	case tensor.Q2_0:
 		dequantizeQ2_0(dst, src)
-	case IQ4NL:
+	case tensor.IQ4NL:
 		dequantizeIQ4NL(dst, src)
-	case IQ4XS:
+	case tensor.IQ4XS:
 		dequantizeIQ4XS(dst, src)
-	case IQ3XXS:
+	case tensor.IQ3XXS:
 		dequantizeIQ3XXS(dst, src)
-	case Q8_0:
+	case tensor.Q8_0:
 		dequantizeQ8_0(dst, src)
-	case Q4_0:
+	case tensor.Q4_0:
 		dequantizeQ4_0(dst, src)
-	case Q5_0:
+	case tensor.Q5_0:
 		dequantizeQ5_0(dst, src)
-	case Q4_K:
+	case tensor.Q4_K:
 		dequantizeQ4K(dst, src)
-	case Q5_K:
+	case tensor.Q5_K:
 		dequantizeQ5K(dst, src)
-	case Q6_K:
+	case tensor.Q6_K:
 		dequantizeQ6K(dst, src)
-	case IQ2XXS:
+	case tensor.IQ2XXS:
 		for off, si := 0, 0; off < len(dst); off, si = off+256, si+66 {
 			dequantizeIQ2XXSBlock(dst[off:off+256], src[si:si+66])
 		}
-	case IQ2S:
+	case tensor.IQ2S:
 		for off, si := 0, 0; off < len(dst); off, si = off+256, si+82 {
 			dequantizeIQ2SBlock(dst[off:off+256], src[si:si+82])
 		}
-	case IQ2XS:
+	case tensor.IQ2XS:
 		for off, si := 0, 0; off < len(dst); off, si = off+256, si+74 {
 			dequantizeIQ2XSBlock(dst[off:off+256], src[si:si+74])
 		}
-	case IQ3S:
+	case tensor.IQ3S:
 		for off, si := 0, 0; off < len(dst); off, si = off+256, si+110 {
 			dequantizeIQ3SBlock(dst[off:off+256], src[si:si+110])
 		}
-	case IQ1M:
+	case tensor.IQ1M:
 		for off, si := 0, 0; off < len(dst); off, si = off+256, si+56 {
 			dequantizeIQ1MBlock(dst[off:off+256], src[si:si+56])
 		}
 	default:
-		return fmt.Errorf("%w: %s", ErrUnsupportedDType, dtype)
+		return fmt.Errorf("%w: %s", tensor.ErrUnsupportedDType, dtype)
 	}
 	return nil
 }
@@ -110,7 +112,7 @@ func QuantizeQ8_0Row(dst []byte, src []float32) error {
 				amax = a
 			}
 		}
-		scale := Float32ToFloat16(amax / 127)
+		scale := tensor.Float32ToFloat16(amax / 127)
 		if scale&0x7c00 == 0x7c00 {
 			return fmt.Errorf("Q8_0 block scale overflows binary16")
 		}
@@ -135,7 +137,7 @@ func QuantizeQ8_0Row(dst []byte, src []float32) error {
 
 func dequantizeQ2_0(dst []float32, src []byte) {
 	for off, si := 0, 0; si < len(src); off, si = off+64, si+18 {
-		d := Float16ToFloat32(binary.LittleEndian.Uint16(src[si:]))
+		d := tensor.Float16ToFloat32(binary.LittleEndian.Uint16(src[si:]))
 		for j := range 64 {
 			q := (src[si+2+j/4] >> (2 * (j % 4))) & 3
 			dst[off+j] = float32(int(q)-1) * d
@@ -145,14 +147,14 @@ func dequantizeQ2_0(dst []float32, src []byte) {
 
 func dequantizeIQ4NL(dst []float32, src []byte) {
 	for off, si := 0, 0; si < len(src); off, si = off+32, si+18 {
-		d := Float16ToFloat32(binary.LittleEndian.Uint16(src[si:]))
+		d := tensor.Float16ToFloat32(binary.LittleEndian.Uint16(src[si:]))
 		dequantizeIQ4Nibbles(dst[off:off+32], src[si+2:si+18], d)
 	}
 }
 
 func dequantizeIQ4XS(dst []float32, src []byte) {
 	for off, si := 0, 0; si < len(src); off, si = off+256, si+136 {
-		d := Float16ToFloat32(binary.LittleEndian.Uint16(src[si:]))
+		d := tensor.Float16ToFloat32(binary.LittleEndian.Uint16(src[si:]))
 		scalesH := binary.LittleEndian.Uint16(src[si+2:])
 		for sub := range 8 {
 			lo := (src[si+4+sub/2] >> (4 * (sub % 2))) & 15
@@ -166,22 +168,22 @@ func dequantizeIQ4XS(dst []float32, src []byte) {
 
 func dequantizeIQ4Nibbles(dst []float32, qs []byte, scale float32) {
 	for j, q := range qs {
-		dst[j] = scale * float32(kvalues_iq4nl[q&15])
-		dst[j+16] = scale * float32(kvalues_iq4nl[q>>4])
+		dst[j] = scale * float32(tensor.IQ4NLValues()[q&15])
+		dst[j+16] = scale * float32(tensor.IQ4NLValues()[q>>4])
 	}
 }
 
 func dequantizeIQ3XXS(dst []float32, src []byte) {
 	for off, si := 0, 0; si < len(src); off, si = off+256, si+98 {
-		d := Float16ToFloat32(binary.LittleEndian.Uint16(src[si:]))
+		d := tensor.Float16ToFloat32(binary.LittleEndian.Uint16(src[si:]))
 		for sub := range 8 {
 			aux := binary.LittleEndian.Uint32(src[si+66+4*sub:])
 			scale := d * (0.5 + float32(aux>>28)) * 0.5
 			for group := range 4 {
-				signs := ksigns_iq2xs[(aux>>(7*group))&127]
+				signs := tensor.IQ2XSSigns()[(aux>>(7*group))&127]
 				out := off + sub*32 + group*8
 				for half := range 2 {
-					grid := iq3xxs_grid[src[si+2+8*sub+2*group+half]]
+					grid := tensor.IQ3XXSGrid()[src[si+2+8*sub+2*group+half]]
 					for j := range 4 {
 						sign := float32(1)
 						i := half*4 + j
@@ -199,7 +201,7 @@ func dequantizeIQ3XXS(dst []float32, src []byte) {
 // dequantizeIQ2XSBlock expands one 256-value IQ2_XS block. Each index word
 // carries the low nine bits of the codebook index and a seven-bit sign pattern.
 func dequantizeIQ2XSBlock(dst []float32, src []byte) {
-	d := Float16ToFloat32(binary.LittleEndian.Uint16(src))
+	d := tensor.Float16ToFloat32(binary.LittleEndian.Uint16(src))
 	for ib32 := 0; ib32 < 8; ib32++ {
 		s := src[66+ib32]
 		db := [2]float32{
@@ -208,8 +210,8 @@ func dequantizeIQ2XSBlock(dst []float32, src []byte) {
 		}
 		for l := 0; l < 4; l++ {
 			qs := binary.LittleEndian.Uint16(src[2+2*(4*ib32+l):])
-			grid := iq2xs_grid[qs&511]
-			signs := ksigns_iq2xs[qs>>9]
+			grid := tensor.IQ2XSGrid()[qs&511]
+			signs := tensor.IQ2XSSigns()[qs>>9]
 			out := ib32*32 + l*8
 			for j := 0; j < 8; j++ {
 				sign := float32(1)
@@ -231,7 +233,7 @@ func dequantizeIQ1MBlock(dst []float32, src []byte) {
 		sc[i] = binary.LittleEndian.Uint16(src[48+2*i:])
 	}
 	scale := (sc[0] >> 12) | ((sc[1] >> 8) & 0x00f0) | ((sc[2] >> 4) & 0x0f00) | (sc[3] & 0xf000)
-	d := Float16ToFloat32(scale)
+	d := tensor.Float16ToFloat32(scale)
 	for ib := 0; ib < 8; ib++ {
 		dl1 := d * (2*float32((sc[ib/2]>>(6*(ib%2)+0))&0x7) + 1)
 		dl2 := d * (2*float32((sc[ib/2]>>(6*(ib%2)+3))&0x7) + 1)
@@ -256,7 +258,7 @@ func dequantizeIQ1MBlock(dst []float32, src []byte) {
 			delta[3] = -0.125
 		}
 		for l := 0; l < 4; l++ {
-			grid := iq1s_grid[idx[l]]
+			grid := tensor.IQ1SGrid()[idx[l]]
 			dl := dl1
 			if l >= 2 {
 				dl = dl2
@@ -272,7 +274,7 @@ func dequantizeIQ1MBlock(dst []float32, src []byte) {
 
 func dequantizeQ4_0(dst []float32, src []byte) {
 	for off, si := 0, 0; si+18 <= len(src); off, si = off+32, si+18 {
-		d := Float16ToFloat32(binary.LittleEndian.Uint16(src[si:]))
+		d := tensor.Float16ToFloat32(binary.LittleEndian.Uint16(src[si:]))
 		for j := range 16 {
 			dst[off+j] = d * float32(int(src[si+2+j]&0x0f)-8)
 			dst[off+j+16] = d * float32(int(src[si+2+j]>>4)-8)
@@ -282,7 +284,7 @@ func dequantizeQ4_0(dst []float32, src []byte) {
 
 func dequantizeQ5_0(dst []float32, src []byte) {
 	for off, si := 0, 0; si+22 <= len(src); off, si = off+32, si+22 {
-		d := Float16ToFloat32(binary.LittleEndian.Uint16(src[si:]))
+		d := tensor.Float16ToFloat32(binary.LittleEndian.Uint16(src[si:]))
 		qh := binary.LittleEndian.Uint32(src[si+2:])
 		for j := range 16 {
 			xh0 := uint8(((qh >> uint(j)) << 4) & 0x10)
@@ -295,7 +297,7 @@ func dequantizeQ5_0(dst []float32, src []byte) {
 
 func dequantizeQ8_0(dst []float32, src []byte) {
 	for off, si := 0, 0; si+34 <= len(src); off, si = off+32, si+34 {
-		d := Float16ToFloat32(binary.LittleEndian.Uint16(src[si:]))
+		d := tensor.Float16ToFloat32(binary.LittleEndian.Uint16(src[si:]))
 		for i := 0; i < 32; i++ {
 			dst[off+i] = d * float32(int8(src[si+2+i]))
 		}
@@ -313,8 +315,8 @@ func getScaleMinK4(j int, q []byte) (uint8, uint8) {
 
 func dequantizeQ4K(dst []float32, src []byte) {
 	for off, si := 0, 0; si+144 <= len(src); off, si = off+256, si+144 {
-		d := Float16ToFloat32(binary.LittleEndian.Uint16(src[si:]))
-		dm := Float16ToFloat32(binary.LittleEndian.Uint16(src[si+2:]))
+		d := tensor.Float16ToFloat32(binary.LittleEndian.Uint16(src[si:]))
+		dm := tensor.Float16ToFloat32(binary.LittleEndian.Uint16(src[si+2:]))
 		scales := src[si+4 : si+16]
 		qs := src[si+16 : si+144]
 		is := 0
@@ -335,8 +337,8 @@ func dequantizeQ4K(dst []float32, src []byte) {
 
 func dequantizeQ5K(dst []float32, src []byte) {
 	for off, si := 0, 0; si+176 <= len(src); off, si = off+256, si+176 {
-		d := Float16ToFloat32(binary.LittleEndian.Uint16(src[si:]))
-		dm := Float16ToFloat32(binary.LittleEndian.Uint16(src[si+2:]))
+		d := tensor.Float16ToFloat32(binary.LittleEndian.Uint16(src[si:]))
+		dm := tensor.Float16ToFloat32(binary.LittleEndian.Uint16(src[si+2:]))
 		scales := src[si+4 : si+16]
 		qh := src[si+16 : si+48]
 		ql := src[si+48 : si+176]
@@ -369,15 +371,15 @@ func dequantizeQ5K(dst []float32, src []byte) {
 // dequantizeIQ2XXSBlock expands one 256-value IQ2_XXS block. The codebook and sign
 // tables are shared with the ggml reference implementation.
 func dequantizeIQ2XXSBlock(dst []float32, src []byte) {
-	d := Float16ToFloat32(binary.LittleEndian.Uint16(src))
+	d := tensor.Float16ToFloat32(binary.LittleEndian.Uint16(src))
 	for ib32 := 0; ib32 < 8; ib32++ {
 		base := 2 + 8*ib32
 		aux0 := binary.LittleEndian.Uint32(src[base:])
 		aux1 := binary.LittleEndian.Uint32(src[base+4:])
 		db := d * (0.5 + float32(aux1>>28)) * 0.25
 		for l := 0; l < 4; l++ {
-			grid := iq2xxs_grid[(aux0>>(8*l))&0xff]
-			signs := ksigns_iq2xs[(aux1>>(7*l))&127]
+			grid := tensor.IQ2XXSGrid()[(aux0>>(8*l))&0xff]
+			signs := tensor.IQ2XSSigns()[(aux1>>(7*l))&127]
 			out := ib32*32 + l*8
 			for j := 0; j < 8; j++ {
 				sign := float32(1)
@@ -392,7 +394,7 @@ func dequantizeIQ2XXSBlock(dst []float32, src []byte) {
 
 // dequantizeIQ2SBlock expands one 256-value IQ2_S block.
 func dequantizeIQ2SBlock(dst []float32, src []byte) {
-	d := Float16ToFloat32(binary.LittleEndian.Uint16(src))
+	d := tensor.Float16ToFloat32(binary.LittleEndian.Uint16(src))
 	qs := src[2:66]
 	qh := src[66:74]
 	scales := src[74:82]
@@ -402,7 +404,7 @@ func dequantizeIQ2SBlock(dst []float32, src []byte) {
 		db1 := d * (0.5 + float32(scales[ib32]>>4)) * 0.25
 		for l := 0; l < 4; l++ {
 			idx := uint16(qs[4*ib32+l]) | ((uint16(qh[ib32]) << (8 - 2*l)) & 0x300)
-			grid := iq2s_grid[idx]
+			grid := tensor.IQ2SGrid()[idx]
 			signsByte := signs[4*ib32+l]
 			db := db0
 			if l >= 2 {
@@ -422,7 +424,7 @@ func dequantizeIQ2SBlock(dst []float32, src []byte) {
 
 // dequantizeIQ3SBlock expands one 256-value IQ3_S block.
 func dequantizeIQ3SBlock(dst []float32, src []byte) {
-	d := Float16ToFloat32(binary.LittleEndian.Uint16(src))
+	d := tensor.Float16ToFloat32(binary.LittleEndian.Uint16(src))
 	qs := src[2:66]
 	qh := src[66:74]
 	signs := src[74:106]
@@ -441,8 +443,8 @@ func dequantizeIQ3SBlock(dst []float32, src []byte) {
 			for l := 0; l < 4; l++ {
 				idx1 := uint16(qs[qsOff+2*l]) | ((uint16(qh[qhOff]) << (8 - 2*l)) & 256)
 				idx2 := uint16(qs[qsOff+2*l+1]) | ((uint16(qh[qhOff]) << (7 - 2*l)) & 256)
-				grid1 := iq3s_grid[idx1]
-				grid2 := iq3s_grid[idx2]
+				grid1 := tensor.IQ3SGrid()[idx1]
+				grid2 := tensor.IQ3SGrid()[idx2]
 				signsByte := signs[signsOff+l]
 				out := ib32*32 + half*32 + l*8
 				for j := 0; j < 4; j++ {
@@ -472,7 +474,7 @@ func dequantizeQ6K(dst []float32, src []byte) {
 		ql := src[si : si+128]
 		qh := src[si+128 : si+192]
 		sc := src[si+192 : si+208]
-		d := Float16ToFloat32(binary.LittleEndian.Uint16(src[si+208:]))
+		d := tensor.Float16ToFloat32(binary.LittleEndian.Uint16(src[si+208:]))
 		for n := 0; n < 2; n++ {
 			qlN := ql[n*64:]
 			qhN := qh[n*32:]
@@ -493,51 +495,20 @@ func dequantizeQ6K(dst []float32, src []byte) {
 	}
 }
 
-// Matrix is a row-major matrix of Rows output rows, each Cols values wide.
-// Data is the packed row storage for DType; weight storage is read-only.
-type Matrix struct {
-	Data  []byte
-	Rows  int64
-	Cols  int64
-	DType DType
-}
-
-// Validate checks shape, dtype support, and byte length.
-func (m Matrix) Validate() error {
-	if !m.DType.Supported() {
-		return fmt.Errorf("%w: %s", ErrUnsupportedDType, m.DType)
-	}
-	rowBytes, err := m.DType.RowBytes(m.Cols)
-	if err != nil {
-		return err
-	}
-	if m.Rows <= 0 {
-		return fmt.Errorf("invalid row count %d", m.Rows)
-	}
-	if m.Rows > (1<<63-1)/int64(rowBytes) {
-		return fmt.Errorf("matrix byte size overflows")
-	}
-	want := m.Rows * int64(rowBytes)
-	if int64(len(m.Data)) != want {
-		return fmt.Errorf("matrix data has %d bytes, want %d", len(m.Data), want)
-	}
-	return nil
-}
-
 // MatVec computes dst = M * x. dst must hold Rows values and x must hold Cols.
-func (m Matrix) MatVec(dst, x []float32) error {
+func MatVec(m tensor.Matrix, dst, x []float32) error {
 	if int64(len(x)) != m.Cols {
 		return fmt.Errorf("input length %d, want %d", len(x), m.Cols)
 	}
 	if int64(len(dst)) != m.Rows {
 		return fmt.Errorf("output length %d, want %d", len(dst), m.Rows)
 	}
-	return m.matmul(dst, x, 1)
+	return matmul(m, dst, x, 1)
 }
 
 // MatMul computes dst[b, :] = M * x[b, :] for batch rows. x is laid out as
 // batch contiguous Cols-wide rows, and dst as batch contiguous Rows-wide rows.
-func (m Matrix) MatMul(dst, x []float32, batch int) error {
+func MatMul(m tensor.Matrix, dst, x []float32, batch int) error {
 	if batch <= 0 {
 		return fmt.Errorf("invalid batch %d", batch)
 	}
@@ -547,10 +518,13 @@ func (m Matrix) MatMul(dst, x []float32, batch int) error {
 	if int64(len(dst)) != int64(batch)*m.Rows {
 		return fmt.Errorf("output length %d, want %d", len(dst), int64(batch)*m.Rows)
 	}
-	return m.matmul(dst, x, batch)
+	return matmul(m, dst, x, batch)
 }
 
-func (m Matrix) matmul(dst, x []float32, batch int) error {
+func matmul(m tensor.Matrix, dst, x []float32, batch int) error {
+	if !Supported(m.DType) {
+		return fmt.Errorf("%w: %s", tensor.ErrUnsupportedDType, m.DType)
+	}
 	if err := m.Validate(); err != nil {
 		return err
 	}
@@ -563,7 +537,7 @@ func (m Matrix) matmul(dst, x []float32, batch int) error {
 		}
 	}
 	if workers <= 1 {
-		m.matmulRows(dst, x, batch, 0, m.Rows, rowBytes)
+		matmulRows(m, dst, x, batch, 0, m.Rows, rowBytes)
 		return nil
 	}
 	var wg sync.WaitGroup
@@ -580,20 +554,20 @@ func (m Matrix) matmul(dst, x []float32, batch int) error {
 		wg.Add(1)
 		go func(start, end int64) {
 			defer wg.Done()
-			m.matmulRows(dst, x, batch, start, end, rowBytes)
+			matmulRows(m, dst, x, batch, start, end, rowBytes)
 		}(start, end)
 	}
 	wg.Wait()
 	return nil
 }
 
-func (m Matrix) matmulRows(dst, x []float32, batch int, rowStart, rowEnd int64, rowBytes uint64) {
+func matmulRows(m tensor.Matrix, dst, x []float32, batch int, rowStart, rowEnd int64, rowBytes uint64) {
 	cols := int(m.Cols)
 	layout, _ := m.DType.BlockLayout()
 	for row := rowStart; row < rowEnd; row++ {
 		src := m.Data[int64(row)*int64(rowBytes):]
 		switch m.DType {
-		case F32:
+		case tensor.F32:
 			rowPtr := src[:cols*4]
 			for b := 0; b < batch; b++ {
 				xb := x[b*cols : (b+1)*cols]
@@ -605,47 +579,47 @@ func (m Matrix) matmulRows(dst, x []float32, batch int, rowStart, rowEnd int64, 
 				out = sum
 				dst[b*int(m.Rows)+int(row)] = out
 			}
-		case F16:
+		case tensor.F16:
 			for b := 0; b < batch; b++ {
 				xb := x[b*cols : (b+1)*cols]
 				var sum float32
 				for i := 0; i < cols; i++ {
-					sum += xb[i] * Float16ToFloat32(binary.LittleEndian.Uint16(src[i*2:]))
+					sum += xb[i] * tensor.Float16ToFloat32(binary.LittleEndian.Uint16(src[i*2:]))
 				}
 				dst[b*int(m.Rows)+int(row)] = sum
 			}
-		case BF16:
+		case tensor.BF16:
 			for b := range batch {
 				xb := x[b*cols : (b+1)*cols]
 				var sum float32
 				for i, v := range xb {
-					sum += v * BFloat16ToFloat32(binary.LittleEndian.Uint16(src[i*2:]))
+					sum += v * tensor.BFloat16ToFloat32(binary.LittleEndian.Uint16(src[i*2:]))
 				}
 				dst[b*int(m.Rows)+int(row)] = sum
 			}
-		case Q8_0:
+		case tensor.Q8_0:
 			for b := 0; b < batch; b++ {
 				xb := x[b*cols : (b+1)*cols]
 				var sum float32
 				for block, si := 0, 0; block < cols/32; block, si = block+1, si+34 {
-					d := Float16ToFloat32(binary.LittleEndian.Uint16(src[si:]))
+					d := tensor.Float16ToFloat32(binary.LittleEndian.Uint16(src[si:]))
 					for i := 0; i < 32; i++ {
 						sum += xb[block*32+i] * d * float32(int8(src[si+2+i]))
 					}
 				}
 				dst[b*int(m.Rows)+int(row)] = sum
 			}
-		case Q4_0, Q5_0:
+		case tensor.Q4_0, tensor.Q5_0:
 			var values [32]float32
 			for b := 0; b < batch; b++ {
 				xb := x[b*cols : (b+1)*cols]
 				var sum float32
 				blockBytes := 18
-				if m.DType == Q5_0 {
+				if m.DType == tensor.Q5_0 {
 					blockBytes = 22
 				}
 				for block, si := 0, 0; block < cols/32; block, si = block+1, si+blockBytes {
-					if m.DType == Q4_0 {
+					if m.DType == tensor.Q4_0 {
 						dequantizeQ4_0(values[:], src[si:si+18])
 					} else {
 						dequantizeQ5_0(values[:], src[si:si+22])
@@ -665,29 +639,29 @@ func (m Matrix) matmulRows(dst, x []float32, batch int, rowStart, rowEnd int64, 
 				for off, si := 0, 0; off < cols; off, si = off+width, si+size {
 					block := src[si : si+size]
 					switch m.DType {
-					case Q2_0:
+					case tensor.Q2_0:
 						dequantizeQ2_0(values[:width], block)
-					case IQ4NL:
+					case tensor.IQ4NL:
 						dequantizeIQ4NL(values[:width], block)
-					case IQ4XS:
+					case tensor.IQ4XS:
 						dequantizeIQ4XS(values[:width], block)
-					case IQ3XXS:
+					case tensor.IQ3XXS:
 						dequantizeIQ3XXS(values[:width], block)
-					case Q4_K:
+					case tensor.Q4_K:
 						dequantizeQ4K(values[:], block)
-					case Q5_K:
+					case tensor.Q5_K:
 						dequantizeQ5K(values[:], block)
-					case Q6_K:
+					case tensor.Q6_K:
 						dequantizeQ6K(values[:], block)
-					case IQ2XXS:
+					case tensor.IQ2XXS:
 						dequantizeIQ2XXSBlock(values[:], block)
-					case IQ2S:
+					case tensor.IQ2S:
 						dequantizeIQ2SBlock(values[:], block)
-					case IQ2XS:
+					case tensor.IQ2XS:
 						dequantizeIQ2XSBlock(values[:], block)
-					case IQ3S:
+					case tensor.IQ3S:
 						dequantizeIQ3SBlock(values[:], block)
-					case IQ1M:
+					case tensor.IQ1M:
 						dequantizeIQ1MBlock(values[:], block)
 					}
 					for i := range width {
