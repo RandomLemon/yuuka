@@ -4,8 +4,14 @@
 # it. Change the gate here, not in the workflows.
 #
 # Usage:
-#   scripts/check_clean_build.sh          # Go/CPU tiers
-#   scripts/check_clean_build.sh --hip    # also CMake, CTest, and HIP Go tests
+#   scripts/check_clean_build.sh                   # workspace snapshot, Go/CPU tiers
+#   scripts/check_clean_build.sh --hip             # workspace snapshot, + HIP tiers
+#   scripts/check_clean_build.sh --head [--hip]    # HEAD archive snapshot instead
+#
+# By default the gate copies tracked files plus untracked, non-ignored files
+# from the working tree so uncommitted changes and new files are tested.
+# --head (alias --committed) exports HEAD via git archive for CI clean-checkout
+# verification. Both modes exclude ignored build outputs from the snapshot.
 #
 # Tiers (docs/testing.md section 10.1):
 #   1. fast loop: gofmt, go vet (hip and hip,profile tag sets), build, race tests,
@@ -15,15 +21,40 @@
 #      model shard
 set -euo pipefail
 
+hip=0
+mode="workspace"
+for arg in "$@"; do
+    case "$arg" in
+        --hip) hip=1 ;;
+        --head|--committed) mode="head" ;;
+        -h|--help)
+            sed -n '2,20p' "$0"
+            exit 0
+            ;;
+        *)
+            echo "unknown argument: $arg" >&2
+            exit 2
+            ;;
+    esac
+done
+
 root="$(git rev-parse --show-toplevel)"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-echo "clean export: $tmp"
-git -C "$root" archive --format=tar HEAD | tar -x -C "$tmp"
+echo "snapshot mode: $mode -> $tmp"
+if [ "$mode" = "head" ]; then
+    git -C "$root" archive --format=tar HEAD | tar -x -C "$tmp"
+    go_files_z() { git -C "$root" ls-files -z -- '*.go'; }
+else
+    # Copy tracked and untracked non-ignored files with their relative paths.
+    git -C "$root" ls-files -z --cached --others --exclude-standard |
+        (cd "$root" && xargs -0 -r cp -a --parents --target-directory="$tmp")
+    go_files_z() { git -C "$root" ls-files -z --cached --others --exclude-standard -- '*.go'; }
+fi
 cd "$tmp"
 
-unformatted="$(gofmt -l $(git -C "$root" ls-files '*.go'))"
+unformatted="$(go_files_z | xargs -0 -r gofmt -l)"
 if [ -n "$unformatted" ]; then
     printf 'gofmt required for:\n%s\n' "$unformatted"
     exit 1
@@ -35,7 +66,7 @@ go build ./...
 go test -race ./...
 python3 -B -m unittest discover -s bench/prefill-compare -p '*_test.py'
 
-if [ "${1:-}" = "--hip" ]; then
+if [ "$hip" -eq 1 ]; then
     cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
     cmake --build build -j"$(nproc)"
     ctest --test-dir build -j4 --output-on-failure

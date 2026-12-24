@@ -927,11 +927,18 @@ build tag is required for the HIP executor and its Go binding; the default build
 does not require the native shared library.
 
 ```bash
-scripts/check_clean_build.sh          # Go/CPU tiers
-scripts/check_clean_build.sh --hip    # + CMake build, CTest, HIP Go tier
+scripts/check_clean_build.sh                   # Go/CPU tiers (workspace snapshot)
+scripts/check_clean_build.sh --hip             # + CMake build, CTest, HIP Go tier
+scripts/check_clean_build.sh --head [--hip]    # test HEAD archive instead
 ```
 
-The CPU tier runs `gofmt -l` over the tracked Go files, `go vet ./...`,
+By default the script snapshots the working tree (all tracked files plus
+untracked, non-ignored files) into a temporary directory so uncommitted edits
+and newly added files are verified, and `gofmt -l` covers that snapshot's Go
+files. Pass `--head` (alias `--committed`) to export `HEAD` with `git archive`
+instead; CI runs on a clean checkout, so both modes check the same tree there.
+
+The CPU tier runs `gofmt -l` over the snapshot's Go files, `go vet ./...`,
 `go vet -tags hip ./...`, `go vet -tags 'hip profile' ./...`, `go build ./...`,
 `go test -race ./...`, and the standard-library-only unit tests for the
 `interleave.py` harness via `python3 -B -m unittest discover -s
