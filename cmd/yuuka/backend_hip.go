@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/yuuka-ai/yuuka/cmd/internal/qwen4env"
 	"github.com/yuuka-ai/yuuka/engine"
 	"github.com/yuuka-ai/yuuka/engine/gpu"
 	"github.com/yuuka-ai/yuuka/model/qwen35"
@@ -21,17 +20,11 @@ func newHIPRuntime(l *loadedModel, capacity int, format qwen35.KVFormat, chunk c
 		EnableGraph: graph, GraphMinSteps: 1,
 	}
 	if l.qwen4 != nil {
-		ov, err := qwen4env.FromEnv()
-		if err != nil {
-			return nil, err
-		}
+		// OpenQwen4 parses and validates all runtime YUUKA_QWEN4_* env overrides
+		// once at model Open (invalid values fail Open and startup).
 		runtime, err := gpu.NewQwen4RuntimeWithOptions(l.reader, l.qwen4, capacity, opts,
 			gpu.Qwen4ExpOptions{DisablePackedHCDown: noPackedHCDown, PrefillFastNumerics: !prefillExact,
-				ReencodePrefillQ8: reencodePrefill, PrefillRowLimit: ov.PrefillRowLimit,
-				DisablePrefillSharedExpertOverlap: ov.DisableSharedExpertOverlap,
-				DisablePrefillPairWide:            ov.DisablePrefillPairWide,
-				DisablePrefillMoEOutF16:           ov.DisablePrefillMoEOutF16,
-				DisablePrefillTailFast:            ov.DisablePrefillTailFast})
+				ReencodePrefillQ8: reencodePrefill})
 		if err != nil {
 			return nil, fmt.Errorf("HIP runtime: %w", err)
 		}

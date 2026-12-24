@@ -10,13 +10,44 @@ import (
 	"github.com/yuuka-ai/yuuka/memory"
 )
 
+// GraphMode is the tri-state per-session HIP Graph capture policy.
+type GraphMode int
+
+const (
+	// GraphModeInherit resolves EnableGraph || model-level EnableGraph.
+	GraphModeInherit GraphMode = iota
+	// GraphModeForceOn enables graph capture regardless of model/session bools.
+	GraphModeForceOn
+	// GraphModeForceOff disables graph capture even if model EnableGraph is true.
+	GraphModeForceOff
+)
+
+func resolveSessionGraphMode(modelGraph bool, opts SessionOptions) (bool, error) {
+	switch opts.GraphMode {
+	case GraphModeInherit:
+		return opts.EnableGraph || modelGraph, nil
+	case GraphModeForceOn:
+		return true, nil
+	case GraphModeForceOff:
+		return false, nil
+	default:
+		return false, fmt.Errorf("gpu: invalid SessionOptions.GraphMode %d", int(opts.GraphMode))
+	}
+}
+
 // SessionOptions configures one request execution state.
 type SessionOptions struct {
 	// Capacity is the number of token positions reserved by the block table.
 	// Zero uses every position mapped by the table.
 	Capacity int
-	// EnableGraph captures the decode plan after GraphMinSteps decode steps.
-	EnableGraph   bool
+	// EnableGraph is the legacy boolean graph request. Prefer GraphMode: when
+	// GraphMode is GraphModeInherit, effective graph is EnableGraph || model
+	// graph option; set GraphModeForceOff to explicitly override a model-wide
+	// EnableGraph=true. Deprecated: use GraphMode for new callers.
+	EnableGraph bool
+	// GraphMode selects inherit / force-on / force-off graph capture for this
+	// session. The zero value GraphModeInherit preserves EnableGraph semantics.
+	GraphMode     GraphMode
 	GraphMinSteps int
 	// Trace allocates per-layer hidden-state buffers for ForwardTrace.
 	Trace bool
@@ -94,6 +125,10 @@ func (m *Model) NewSession(table *memory.Table, position int, state []byte, opts
 	if len(blocks) < nblocks {
 		return nil, fmt.Errorf("gpu: block table maps %d blocks, need %d", len(blocks), nblocks)
 	}
+	graphEnabled, err := resolveSessionGraphMode(false, opts)
+	if err != nil {
+		return nil, err
+	}
 	s := &Session{
 		model:        m,
 		table:        table,
@@ -102,7 +137,7 @@ func (m *Model) NewSession(table *memory.Table, position int, state []byte, opts
 		conv:         make([]*hip.Buffer, m.config.BlockCount),
 		recState:     make([]*hip.Buffer, m.config.BlockCount),
 		prefillPlans: make(map[int]*hip.Plan),
-		graphEnabled: opts.EnableGraph,
+		graphEnabled: graphEnabled,
 		graphMin:     opts.GraphMinSteps,
 		logits:       make([]float32, m.config.VocabSize),
 	}

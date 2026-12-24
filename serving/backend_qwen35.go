@@ -48,6 +48,15 @@ func NewQwen35BackendWithFormat(model *qwen35.Model, key string, blocks, blockSi
 	}, nil
 }
 
+// EffectiveConfig implements EffectiveConfigReporter.
+func (b *Qwen35Backend) EffectiveConfig() map[string]any {
+	return map[string]any{
+		"engine_backend": "cpu",
+		"graph":          false,
+		"kv_format":      b.pool.Format().DType().String(),
+	}
+}
+
 // KVFormat returns the host pool storage format.
 func (b *Qwen35Backend) KVFormat() qwen35.KVFormat { return b.pool.Format() }
 

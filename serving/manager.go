@@ -531,6 +531,25 @@ func (m *Manager) applyPrefix(table *memory.Table, match *memory.Match, copyLast
 	return len(match.Tokens), match.State, logits, true
 }
 
+// EffectiveConfig returns the effective runtime configuration summary,
+// combining manager-level limits and the backend's EffectiveConfigReporter map.
+func (m *Manager) EffectiveConfig() map[string]any {
+	out := map[string]any{
+		"context_size": m.opts.ContextSize,
+		"block_size":   m.backend.BlockSize(),
+		"kv_blocks":    m.alloc.Blocks(),
+		"max_active":   m.sched.Limits().MaxActive,
+		"max_queue":    m.sched.Limits().MaxQueue,
+		"prefix_cache": m.cache != nil,
+	}
+	if reporter, ok := m.backend.(EffectiveConfigReporter); ok {
+		for k, v := range reporter.EffectiveConfig() {
+			out[k] = v
+		}
+	}
+	return out
+}
+
 // Metrics returns a consistent scheduler, KV, and prefix-cache snapshot.
 func (m *Manager) Metrics() Metrics {
 	out := Metrics{

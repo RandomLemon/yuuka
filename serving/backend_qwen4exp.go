@@ -45,6 +45,16 @@ func NewQwen4ExpBackendWithFormat(model *qwen4exp.Model, key string, blocks, blo
 	}, nil
 }
 
+// EffectiveConfig implements EffectiveConfigReporter.
+func (b *Qwen4ExpBackend) EffectiveConfig() map[string]any {
+	out := map[string]any{
+		"engine_backend": "cpu",
+		"graph":          false,
+		"kv_format":      b.pool.Format().String(),
+	}
+	return out
+}
+
 // KVFormat returns the main KV storage format.
 func (b *Qwen4ExpBackend) KVFormat() memory.KVFormat { return b.pool.Format() }
 

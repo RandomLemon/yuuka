@@ -762,52 +762,10 @@ func TestRealQwen4ExpGPUPrefillFastNumerics(t *testing.T) {
 		// Test-only A/B opt-out. FORCING the int8 route rejects the two-row
 		// plans this gate builds, so the int8 arm keeps Auto dispatch and turns
 		// the F16 route off instead.
-		q4.DisableMoEPrefillF16 = os.Getenv("YUUKA_QWEN4_DISABLE_MOE_F16") == "1"
-		q4.DisableQSAPacked = os.Getenv("YUUKA_QWEN4_DISABLE_QSA_PACKED") == "1"
-		q4.MoEF16ReferenceRoute = os.Getenv("YUUKA_QWEN4_MOE_F16_REFERENCE") == "1"
-		q4.DisableMoEF16Wide = os.Getenv("YUUKA_QWEN4_NO_MOE_F16_WIDE") == "1"
-		q4.DisablePrefillDenseF16 = os.Getenv("YUUKA_QWEN4_DISABLE_DENSE_F16") == "1"
-		// YUUKA_QWEN4_NO_DENSE_PREFETCH=1 is the P5.1 A/B arm: it keeps the
-		// pre-P5.1 wide F16 dense loop and launch order without register prefetch.
-		q4.DisablePrefillDensePrefetch = os.Getenv("YUUKA_QWEN4_NO_DENSE_PREFETCH") == "1"
-		// YUUKA_QWEN4_NO_HC_MIX_RETILE=1 is the P5.2 A/B arm: it keeps the
-		// pre-P5.2 lane-shuffle up/read-mix epilogue and standalone scaled-SiLU pass.
-		q4.DisablePrefillHCMixRetile = os.Getenv("YUUKA_QWEN4_NO_HC_MIX_RETILE") == "1"
-		// YUUKA_QWEN4_NO_QSA_PIPELINE=1 is the P5.3 A/B arm: it keeps the pre-P5.3
-		// dense WMMA attention route and four-query sparse packed tile.
-		q4.DisablePrefillQSAPipeline = os.Getenv("YUUKA_QWEN4_NO_QSA_PIPELINE") == "1"
-		// YUUKA_QWEN4_NO_GDN_ROWSPLIT=1 is the P5.4 A/B arm: it keeps the
-		// prepared split-register recurrence and standalone gated RMSNorm pass.
-		q4.DisablePrefillGDNRowSplit = os.Getenv("YUUKA_QWEN4_NO_GDN_ROWSPLIT") == "1"
-		// YUUKA_QWEN4_NO_QSA_DENSE_SPLIT=1 is the P5.5 A/B arm: it keeps the
-		// P5.3 whole-window QSA pipeline without the pre-budget dense split.
-		q4.DisablePrefillQSADenseSplit = os.Getenv("YUUKA_QWEN4_NO_QSA_DENSE_SPLIT") == "1"
-		// YUUKA_QWEN4_NO_SHARED_EXPERT_OVERLAP=1 is the P5.6 A/B arm: it keeps
-		// the Q8_0 shared expert on the main stream alongside the routed experts.
-		q4.DisablePrefillSharedExpertOverlap = os.Getenv("YUUKA_QWEN4_NO_SHARED_EXPERT_OVERLAP") == "1"
-		// YUUKA_QWEN4_NO_PREFILL_PAIR_WIDE=1 is the P6 A/B arm: it keeps the
-		// route-0 16-channel paired kernel for the beta/alpha projections.
-		q4.DisablePrefillPairWide = os.Getenv("YUUKA_QWEN4_NO_PREFILL_PAIR_WIDE") == "1"
-		if text := os.Getenv("YUUKA_QWEN4_DENSE_TILE"); text != "" {
-			n, err := strconv.Atoi(text)
-			qwen4OK(t, err)
-			q4.PrefillDenseTile = n
+		// Shared runtime A/B env overrides come from the single config parser.
+		if err := ApplyRuntimeEnvFromLookup(&opts, &q4, os.LookupEnv); err != nil {
+			t.Fatal(err)
 		}
-		if text := os.Getenv("YUUKA_QWEN4_DENSE_THREADS"); text != "" {
-			n, err := strconv.Atoi(text)
-			qwen4OK(t, err)
-			q4.PrefillDenseThreads = n
-		}
-		q4.DisablePrefillHCQ8 = os.Getenv("YUUKA_QWEN4_DISABLE_HC_Q8") == "1"
-		q4.DisablePrefillSSMConv = os.Getenv("YUUKA_QWEN4_DISABLE_SSM_CONV") == "1"
-		q4.DisablePrefillReduceCombine = os.Getenv("YUUKA_QWEN4_DISABLE_REDUCE_COMBINE") == "1"
-		q4.DisablePrefillHCCombineNorm = os.Getenv("YUUKA_QWEN4_NO_HC_COMBINE_NORM") == "1"
-		q4.DisablePrefillAttentionFusion = os.Getenv("YUUKA_QWEN4_NO_ATTENTION_FUSION") == "1"
-		q4.DisablePrefillSharedExpertFusion = os.Getenv("YUUKA_QWEN4_NO_SHARED_EXPERT_FUSION") == "1"
-		q4.DisablePrefillW8A8 = os.Getenv("YUUKA_QWEN4_NO_W8A8") == "1"
-		// YUUKA_QWEN4_NO_MOE_OUT_F16=1 is the P6 A/B arm: it keeps the routed
-		// expert down rows in FP32 instead of F16 for the fused reduce.
-		q4.DisablePrefillMoEOutF16 = os.Getenv("YUUKA_QWEN4_NO_MOE_OUT_F16") == "1"
 		r, err := NewQwen4RuntimeWithOptions(reader, spec, capacity, opts, q4)
 		qwen4OK(t, err)
 		defer func() { qwen4OK(t, r.Close()) }()

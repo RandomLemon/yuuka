@@ -12,6 +12,14 @@ import (
 	"github.com/yuuka-ai/yuuka/scheduler"
 )
 
+// EffectiveConfigReporter is an optional Backend interface that exposes a
+// JSON-safe summary of effective runtime settings for /healthz and /metrics.
+// Values must be scalars or []string of non-sensitive names (never env values,
+// model weights, or filesystem paths).
+type EffectiveConfigReporter interface {
+	EffectiveConfig() map[string]any
+}
+
 // Sequence is one request's model execution state. It is driven by a single
 // scheduler goroutine and must observe cancellation between calls.
 type Sequence interface {

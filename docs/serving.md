@@ -108,7 +108,7 @@ Admission policy:
 | `--kv-blocks` | derived | Total KV blocks; the default includes headroom per request for prefix copies and cache entries |
 | `--max-concurrency` | 4 | Maximum active requests |
 | `--max-queue` | 64 | Maximum pending requests |
-| `--prefill-chunk` | 512 | Prompt tokens per prefill opportunity |
+| `--prefill-chunk` | 512 | Prompt tokens per prefill opportunity (`0` selects shared `modelload.RecommendedPrefillChunk`; negative rejected) |
 | `--prefill-exact` | false | Keep the tier-1 bitwise `qwen4exp` prefill route instead of the fast default |
 | `--no-packed-hc-down` | false | Keep the original HC down projections for `qwen4exp` HIP prefill |
 | `--request-timeout` | 5m | Per-request deadline, including queue wait |
@@ -121,12 +121,35 @@ Admission policy:
 | `--mtp-checkpoint-mb` | 512 | Aggregate per-session MTP checkpoint and draft-state budget in MiB |
 | `--kv-type` | f16 | Main KV storage format, one of f16, f32, and q8_0 |
 | `--model-key` | file SHA-256 | Override the prefix-cache model identity |
+| `--read-header-timeout` | 10s | HTTP header read timeout |
+| `--read-timeout` | 30s | HTTP header+body read timeout |
+| `--idle-timeout` | 60s | HTTP keep-alive idle timeout |
+| `--stream-write-timeout` | 10s | Per-write SSE deadline (`0` disables) |
+| `--shutdown-timeout` | 15s | Shared HTTP + scheduler graceful shutdown budget (must be positive) |
+| `--pprof-addr` | empty (off) | Separate listener address for `/debug/pprof/*` |
 
 The HTTP request body limit is 8 MiB; larger bodies return HTTP 413 with
 `request_too_large`. The decoder accepts exactly one JSON value, so trailing
 data after the request object is rejected with `invalid_request`. Effective
 limits are reported in the `limits` object of `/healthz` and as `yuuka_*` gauges
 on `/metrics`. Rejected requests include an opaque request ID.
+
+`/healthz` also includes `effective_config` (merged `Manager.EffectiveConfig()`
+plus `server_backend`, `mtp_draft`, and `configured_graph`): `engine_backend`,
+`abi` (HIP ABI version on HIP backends), `graph`/`configured_graph`, `mtp_draft`,
+`prefill_chunk_rows` (when reported by backend), `prefill_row_limit`,
+`prefill_fast`, `reencode_prefill_q8`, `packed_hc_down`, `kv_format`,
+`indexer_kv_format` (HIP `qwen4exp`), `env_overrides` (sorted names only of applied
+runtime env vars — never values), `context_size`, `block_size`, `kv_blocks`, and
+queue/cache flags. `/metrics` exposes a constant gauge
+`yuuka_effective_config_info{backend=...,graph=...,kv_format=...,prefill_mode=...} 1`
+and startup logs `effective config: ...` once. All runtime qwen4exp env overrides
+are parsed once in `OpenQwen4` via `internal/config` (see `architecture.md` 4.3).
+CLI and server share `modelload.RecommendedPrefillChunk` for automatic prefill
+chunk choice: both use `512` by default, the CLI applies the measured 1024-row
+`gfx1151` Qwen3.5 `Q4_K_M` F16-KV geometry rule when `--chunk-size` is not
+explicitly set, and an explicit positive `--prefill-chunk` (server) or
+`--chunk-size` (CLI) always overrides auto selection.
 
 ## 5. Scheduling modes
 

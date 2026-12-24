@@ -126,6 +126,11 @@ func (b *Qwen4ExpGPUBackend) MTPPrefixReady(state []byte) bool {
 	return gpu.MTPPrefixSnapshotReady(state)
 }
 
+// EffectiveConfig implements EffectiveConfigReporter.
+func (b *Qwen4ExpGPUBackend) EffectiveConfig() map[string]any {
+	return b.model.EffectiveConfig()
+}
+
 // GPUModel exposes the shared model for diagnostics and tests.
 func (b *Qwen4ExpGPUBackend) GPUModel() *gpu.Qwen4Model { return b.model }
 

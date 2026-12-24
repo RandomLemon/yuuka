@@ -354,6 +354,122 @@ geometry is part of the plan identity: a session caches one prefill plan per
 distinct chunk length, the final partial chunk has its own plan, and a change in
 chunk geometry invalidates the cached plans.
 
+### 4.3 Runtime environment and option policy
+
+`internal/config` is the single pure-Go (no HIP/cgo) parser for runtime
+`YUUKA_QWEN4_*` environment overrides. `config.ParseRuntimeEnv(getenv)` takes an
+injectable `EnvGetter` (`os.LookupEnv` signature) so tests supply a map lookup
+without mutating process-global state. `OpenQwen4` calls `ParseRuntimeEnv` exactly
+once at model `Open` (before any device allocation) and merges it into
+`Options`/`Qwen4ExpOptions`; both `yuuka` and `yuuka-server` therefore share the
+same parser and fail startup with a named error when an env value is invalid. The
+legacy `cmd/internal/qwen4env` package was removed and its test cases moved into
+`internal/config`. Production `engine/gpu` files never call `os.Getenv` or
+`os.LookupEnv` (asserted by
+`config.TestEnvClassificationConsistencyAndDocsWhitelist`). Planner functions
+read `m.runtimeEnv` fields stored on `Qwen4Model` instead of reading process env
+during plan construction, and the MTP profile flag uses `m.runtimeEnv.MTPProfile`
+instead of `os.Getenv`.
+
+Truth and precedence rules:
+
+- Boolean opt-out switches enable **only** on exact `"1"` (never `!= ""`, `"true"`,
+  or `"2"`). The one default-on flag `YUUKA_QWEN4_HC_RECON` accepts `"0"` (disable),
+  `"1"`/`""` (enable), and returns an error on any other non-empty value.
+- Numeric env values are validated strictly: `PREFILL_ROW_LIMIT` and
+  `REDUCE_COMBINE_BLOCK` require positive integers (`0`, negatives, whitespace,
+  and non-integers are errors — `REDUCE_COMBINE_BLOCK` no longer silently falls
+  back on bad input); `DENSE_TILE` accepts `0`/`128`/`256` and `DENSE_THREADS`
+  accepts `0`/`256`/`512` (`0` = model default).
+- Merge precedence: boolean overrides OR with programmatic options (env never
+  clears a programmatic `true`), numeric overrides apply only when the
+  programmatic field is `0` (explicit programmatic value wins).
+
+`Qwen4ExpOptions.Validate(opts)` runs after the env merge and rejects conflicting
+combinations explicitly rather than letting one boolean win implicitly:
+`PrefillExpertRoute` non-Auto with `ForceMoEQ8`/`ForceMoEF32Grouped`,
+`PackedHCDown` with `DisablePackedHCDown`, `MoEVerifySelected` with
+`DisableMoEVerifySelected`, invalid `PrefillDenseTile`/`PrefillDenseThreads`
+values, and negative `PrefillRowLimit`. Flat `Qwen4ExpOptions` A/B fields are
+retained (rather than mass-renamed into a nested struct) with `Validate` to keep
+reviews readable per the plan's compatibility allowance.
+
+`SessionOptions` graph policy is tri-state via `SessionOptions.GraphMode`:
+`GraphModeInherit` (0, default) resolves `EnableGraph || model.EnableGraph`
+(preserving legacy `EnableGraph` callers), `GraphModeForceOn` forces capture on,
+and `GraphModeForceOff` forces capture off even when the model was opened with
+`Options.EnableGraph = true` (previously impossible because `EnableGraph` was
+OR-ed). `NewSession` returns an error on an out-of-range `GraphMode`.
+
+Runtime env whitelist (34 variables, all parsed at `OpenQwen4` and working in
+production `yuuka` and `yuuka-server` binaries, not just test binaries):
+
+| Env variable | Target setting / meaning |
+| --- | --- |
+| `YUUKA_QWEN4_PREFILL_ROW_LIMIT` | `Qwen4ExpOptions.PrefillRowLimit` (positive int) |
+| `YUUKA_QWEN4_DENSE_TILE` / `YUUKA_QWEN4_DENSE_THREADS` | `PrefillDenseTile` / `PrefillDenseThreads` |
+| `YUUKA_QWEN4_HC_COMBINE_NORM_RESTAGE` / `YUUKA_QWEN4_REDUCE_COMBINE_RESTAGE` | `m.runtimeEnv.HCCombineNormReRead` / `ReduceCombineRestage` (`HCReReadRow` stage mode) |
+| `YUUKA_QWEN4_REDUCE_COMBINE_BLOCK` | `m.runtimeEnv.ReduceCombineBlock` fused reduce/combine row block cap |
+| `YUUKA_QWEN4_HC_RECON` | `m.runtimeEnv.HCRestageRecon` HC norm reconstruction (default on, `"0"` disables) |
+| `YUUKA_QWEN4_MTP_PROFILE` | `m.runtimeEnv.MTPProfile` per-phase MTP profile print (exact `"1"`) |
+| `YUUKA_QWEN4_NO_SHARED_EXPERT_OVERLAP` | `DisablePrefillSharedExpertOverlap` |
+| `YUUKA_QWEN4_NO_PREFILL_PAIR_WIDE` | `DisablePrefillPairWide` |
+| `YUUKA_QWEN4_NO_MOE_OUT_F16` | `DisablePrefillMoEOutF16` |
+| `YUUKA_QWEN4_NO_PREFILL_TAIL_FAST` | `DisablePrefillTailFast` |
+| `YUUKA_QWEN4_NO_QSA_PIPELINE` / `YUUKA_QWEN4_NO_QSA_DENSE_SPLIT` | `DisablePrefillQSAPipeline` / `DisablePrefillQSADenseSplit` |
+| `YUUKA_QWEN4_NO_GDN_ROWSPLIT` | `DisablePrefillGDNRowSplit` |
+| `YUUKA_QWEN4_NO_HC_MIX_RETILE` | `DisablePrefillHCMixRetile` |
+| `YUUKA_QWEN4_NO_DENSE_PREFETCH` | `DisablePrefillDensePrefetch` |
+| `YUUKA_QWEN4_NO_MOE_F16_WIDE` | `DisableMoEF16Wide` |
+| `YUUKA_QWEN4_NO_HC_COMBINE_NORM` | `DisablePrefillHCCombineNorm` |
+| `YUUKA_QWEN4_NO_W8A8` | `DisablePrefillW8A8` |
+| `YUUKA_QWEN4_NO_ATTENTION_FUSION` | `DisablePrefillAttentionFusion` |
+| `YUUKA_QWEN4_NO_SHARED_EXPERT_FUSION` | `DisablePrefillSharedExpertFusion` |
+| `YUUKA_QWEN4_NO_MOE_TILES` | `DisableMoETiles` |
+| `YUUKA_QWEN4_NO_ROUTER_TILE` | `DisableRouterTile` |
+| `YUUKA_QWEN4_DISABLE_HC_Q8` | `DisablePrefillHCQ8` |
+| `YUUKA_QWEN4_DISABLE_DENSE_F16` | `DisablePrefillDenseF16` |
+| `YUUKA_QWEN4_DISABLE_MOE_F16` | `DisableMoEPrefillF16` |
+| `YUUKA_QWEN4_DISABLE_SSM_CONV` | `DisablePrefillSSMConv` |
+| `YUUKA_QWEN4_DISABLE_REDUCE_COMBINE` | `DisablePrefillReduceCombine` |
+| `YUUKA_QWEN4_DISABLE_QSA_PACKED` | `DisableQSAPacked` |
+| `YUUKA_QWEN4_DISABLE_VERIFY_STREAMING` | `DisableVerifyStreaming` |
+| `YUUKA_QWEN4_MOE_F16_REFERENCE` | `MoEF16ReferenceRoute` |
+| `YUUKA_QWEN4_HC_NORM_BF16` | `HCNormBF16` (measurement-only numerics toggle) |
+| `YUUKA_QWEN4_MTP_ADAPTIVE` | `MTPAdaptiveDepth` |
+
+Harness-only `YUUKA_QWEN4_*` variables (read ONLY by `_test.go` benchmark/diagnostic
+harnesses, never by model `Open`; catalogued in `config.TestOnlyEnvNames()` and
+disjoint from runtime envs): `YUUKA_QWEN4_MOE_DIAG`, `YUUKA_QWEN4_COUNTS_DIR`,
+`YUUKA_QWEN4_DUMP_DENSE_TENSOR`, `YUUKA_QWEN4_DUMP_DIR`, `YUUKA_QWEN4_DUMP_MOE_LAYER`,
+`YUUKA_QWEN4_HC_DETAIL`, `YUUKA_QWEN4_MOE_VERIFY_SELECTED` (tri-state `"0"`/`"1"` in
+harness), `YUUKA_QWEN4_EXPERT_ROUTE`, `YUUKA_QWEN4_FAST_NUMERICS` (harness
+attribution toggle), `YUUKA_QWEN4_PACKED_HC_DOWN`, `YUUKA_QWEN4_NO_PAIR_FUSION`,
+`YUUKA_QWEN4_ENABLE_GRAPH` (harness struct literal), `YUUKA_QWEN4_PROFILE_PREFIX`,
+`YUUKA_QWEN4_PROFILE_ROWS`, `YUUKA_QWEN4_PROFILE_TOKENS`, `YUUKA_QWEN4_MTP_PROMPT`,
+`YUUKA_QWEN4_MTP_TOKENS`, `YUUKA_QWEN4_MTP_CHUNK`, `YUUKA_QWEN4_MTP_DECODE`,
+`YUUKA_QWEN4_MTP_DRAFT`, `YUUKA_QWEN4_SERVING_CONCURRENCY`, `YUUKA_QWEN4_SERVING_DECODE`,
+`YUUKA_QWEN4_SERVING_EXACT`, `YUUKA_QWEN4_SERVING_GRAPH`, `YUUKA_QWEN4_SERVING_MTP`,
+`YUUKA_QWEN4_SERVING_PREFIX`, `YUUKA_QWEN4_SERVING_PROMPT`, `YUUKA_QWEN4_SERVING_REQUESTS`.
+All `YUUKA_TEST_*` variables are test-only by convention
+(`config.IsTestOnlyEnvName`). The meta-test in `internal/config` verifies every
+quoted `YUUKA_QWEN4_*`/`YUUKA_TEST_*` token in `_test.go` and every full token in
+this document, `AGENTS.md`, and kernels/serving/testing docs is classified in
+exactly one of runtime, C-side, or harness-only, and that lists are sorted and
+disjoint. The same test enforces that no production `engine/gpu` file calls
+`os.Getenv`/`os.LookupEnv`.
+
+C-side environment variables still read in C++/HIP today (Step 4.3 migrates them
+to plan-build routes/flags and deletes their `getenv` calls; until then Go does
+not parse them so they are not double-applied):
+
+| C env variable | Current read site and behavior | Planned Step 4.3 replacement |
+| --- | --- | --- |
+| `YUUKA_F32_ROUTER_ROWMAJOR` | `kernels/hip/gemm/gemm.hip` launcher chooses row-major router variant via `getenv` | Explicit planner route/flag chosen from a Go config option at plan build |
+| `YUUKA_GDN_ROW_PAIR` | `kernels/hip/prefill/prefill.hip` launcher selects row-pair GDN variant via `getenv` | Explicit planner route/variant on GDN op chosen by Go dispatch at plan build |
+| `YUUKA_QWEN4_NO_DENSE_LARGE_RASTER` | `kernels/hip/gemm/wmma_gemm.hip` per-launch uncached `getenv` disables all-channel raster on large F16 activations | Go option parsed once + planner selects raster mode at plan build (`DisableDenseLargeRaster` option) |
+| `YUUKA_MMQ_DIRECT_J` | `backend/hip/bridge/mmq_policy.cpp` static-cached `getenv` overrides direct-J MMQ policy | Planner MMQ route/tile policy parameter computed once at plan build and validated by bridge |
+
 ## 5. Execution model
 
 ```text
@@ -449,8 +565,8 @@ consumes tiled Q8 activations from the HC, SwiGLU, and quantize producers for
 eligible Q8_0 dense projections, with a fused scaled-SiLU F16 epilogue for the
 hyper-connection down projection and an F16-input up/read-mix; the shared Q8_0
 pair keeps the legacy direct tiled down consumer because W8A8 measured slower
-on that shape. `Options.DisablePrefillW8A8` (and `YUUKA_QWEN4_NO_W8A8=1` in the
-real-model and attribution tests) keeps the P2.4 row-major/direct route for A/B
+on that shape. `Options.DisablePrefillW8A8` (and `YUUKA_QWEN4_NO_W8A8=1`, parsed at model Open)
+keeps the P2.4 row-major/direct route for A/B
 measurement. `Options.PrefillRowLimit` overrides the cap for measurement, with
 `qwen4MaxPrefillChunk` (16384) as the qwen4exp ceiling; the `yuuka` and
 `yuuka-server` HIP backends read the same override from

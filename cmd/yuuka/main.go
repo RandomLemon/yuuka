@@ -20,6 +20,7 @@ import (
 	"github.com/yuuka-ai/yuuka/backend/npu"
 	"github.com/yuuka-ai/yuuka/engine"
 	"github.com/yuuka-ai/yuuka/gguf"
+	"github.com/yuuka-ai/yuuka/internal/modelload"
 	"github.com/yuuka-ai/yuuka/model/qwen35"
 	"github.com/yuuka-ai/yuuka/model/qwen4exp"
 	"github.com/yuuka-ai/yuuka/tensor"
@@ -584,15 +585,12 @@ func prefillChunkOption(fs *flag.FlagSet, rows, promptTokens int) chunkSizeOptio
 }
 
 func (c chunkSizeOption) resolve(arch string, cfg *qwen35.Config, quantization string, format qwen35.KVFormat) int {
-	arch, _, _ = strings.Cut(arch, ":")
-	if !c.explicit && arch == "gfx1151" && format == qwen35.KVF16 &&
-		cfg.Architecture == qwen35.Architecture && cfg.BlockCount == 32 &&
-		cfg.HiddenSize == 2560 && cfg.FFNSize == 9216 && quantization == "Q4_K_M" &&
-		cfg.HeadCount == 16 && cfg.KVHeadCount == 4 && cfg.HeadDim == 256 &&
-		c.promptTokens >= 1024 && c.promptTokens <= 8192 {
-		return 1024
+	// An explicit --chunk-size is always honored by the caller before resolve;
+	// automatic selection uses the shared modelload recommendation helper.
+	if c.explicit {
+		return c.rows
 	}
-	return c.rows
+	return modelload.RecommendedPrefillChunk(arch, cfg, quantization, format, c.promptTokens, c.rows)
 }
 
 func buildEngine(l *loadedModel, capacity int, sampler *engine.Sampler, backend string, chunk chunkSizeOption, format qwen35.KVFormat, graph, noPackedHCDown, prefillExact, reencodePrefill bool) (*engine.Engine, error) {
@@ -615,36 +613,5 @@ func buildEngine(l *loadedModel, capacity int, sampler *engine.Sampler, backend 
 }
 
 func (l *loadedModel) quantizationLabel() string {
-	value, ok := l.reader.MetadataValue("general.file_type")
-	if !ok {
-		return "unknown"
-	}
-	raw, err := value.AsUint()
-	if err != nil {
-		return "unknown"
-	}
-	switch raw {
-	case 7:
-		return "Q8_0"
-	case 10:
-		return "Q2_K"
-	case 11:
-		return "Q3_K_S"
-	case 12:
-		return "Q3_K_M"
-	case 13:
-		return "Q3_K_L"
-	case 14:
-		return "Q4_K_S"
-	case 15:
-		return "Q4_K_M"
-	case 16:
-		return "Q5_K_S"
-	case 17:
-		return "Q5_K_M"
-	case 18:
-		return "Q6_K"
-	default:
-		return fmt.Sprintf("file_type=%d", raw)
-	}
+	return modelload.QuantizationLabel(l.reader)
 }

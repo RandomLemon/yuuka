@@ -113,11 +113,15 @@ func (m *Qwen4Model) NewSession(table *memory.Table, position int, state []byte,
 		return nil, fmt.Errorf("gpu: invalid qwen4exp session position %d or capacity %d", position, capacity)
 	}
 	n := len(m.config.AllRatios())
+	graphEnabled, err := resolveSessionGraphMode(m.opts.EnableGraph, opts)
+	if err != nil {
+		return nil, err
+	}
 	s := &Qwen4Session{
 		model: m, capacity: capacity, tableBlocks: (capacity-1)/m.blockSize + 1,
 		conv: make([]*hip.Buffer, n), recState: make([]*hip.Buffer, n),
 		idxTail: make([]*hip.Buffer, n), pleConv: make([]*hip.Buffer, n),
-		graphEnabled: opts.EnableGraph || m.opts.EnableGraph, graphMin: opts.GraphMinSteps,
+		graphEnabled: graphEnabled, graphMin: opts.GraphMinSteps,
 		logits: make([]float32, m.config.VocabSize),
 	}
 	if s.graphMin <= 0 {

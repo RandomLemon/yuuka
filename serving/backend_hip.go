@@ -3,6 +3,7 @@
 package serving
 
 import (
+	"github.com/yuuka-ai/yuuka/backend/hip"
 	"github.com/yuuka-ai/yuuka/engine/gpu"
 	"github.com/yuuka-ai/yuuka/gguf"
 	"github.com/yuuka-ai/yuuka/memory"
@@ -14,8 +15,10 @@ import (
 // pool. Sessions are stepped serially by the scheduler.
 type Qwen35GPUBackend struct {
 	backendBase
-	model *gpu.Model
-	graph bool
+	model    *gpu.Model
+	graph    bool
+	kvType   tensor.DType
+	chunkRow int
 }
 
 // NewQwen35GPUBackend opens the shared device model and KV pools.
@@ -48,9 +51,22 @@ func NewQwen35GPUBackendWithKV(reader *gguf.Reader, model *qwen35.Model, key str
 			blockSize: m.BlockSize(),
 			alloc:     m.Allocator(),
 		},
-		model: m,
-		graph: graph,
+		model:    m,
+		graph:    graph,
+		kvType:   kvType,
+		chunkRow: prefillChunk,
 	}, nil
+}
+
+// EffectiveConfig implements EffectiveConfigReporter.
+func (b *Qwen35GPUBackend) EffectiveConfig() map[string]any {
+	return map[string]any{
+		"engine_backend":     "hip",
+		"abi":                hip.RequiredABI,
+		"graph":              b.graph,
+		"kv_format":          b.kvType.String(),
+		"prefill_chunk_rows": b.chunkRow,
+	}
 }
 
 // NewSession binds a block table and restores recurrent state.

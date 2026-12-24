@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/signal"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,7 +29,9 @@ import (
 	"github.com/yuuka-ai/yuuka/backend/npu"
 	"github.com/yuuka-ai/yuuka/engine"
 	"github.com/yuuka-ai/yuuka/gguf"
+	"github.com/yuuka-ai/yuuka/internal/modelload"
 	"github.com/yuuka-ai/yuuka/memory"
+	"github.com/yuuka-ai/yuuka/model/qwen35"
 	"github.com/yuuka-ai/yuuka/scheduler"
 	"github.com/yuuka-ai/yuuka/serving"
 	"github.com/yuuka-ai/yuuka/tokenizer"
@@ -76,7 +79,7 @@ func main() {
 	kvBlocks := flag.Int("kv-blocks", 0, "total KV blocks (0 derives from ctx and concurrency)")
 	concurrency := flag.Int("max-concurrency", 4, "maximum active requests")
 	queue := flag.Int("max-queue", 64, "maximum pending queue length (0 disables queueing beyond max-concurrency; negative rejected)")
-	prefillChunk := flag.Int("prefill-chunk", 512, "prompt tokens processed per prefill opportunity")
+	prefillChunk := flag.Int("prefill-chunk", 512, "prompt tokens processed per prefill opportunity (0 selects the shared recommended default)")
 	noPackedHCDown := flag.Bool("no-packed-hc-down", false, "use the original HC down weights for qwen4exp HIP prefill")
 	prefillExact := flag.Bool("prefill-exact", false, "keep the tier-1 bitwise qwen4exp prefill route")
 	reencodePrefill := flag.Bool("prefill-reencode-q8", false, "re-encode quantized qwen4exp prefill weights to Q8_0 at load")
@@ -115,6 +118,9 @@ func main() {
 	}
 	if *blockSize <= 0 {
 		log.Fatal("--block-size must be positive")
+	}
+	if *prefillChunk < 0 {
+		log.Fatal("--prefill-chunk must not be negative (0 = shared recommended default)")
 	}
 	if *concurrency <= 0 {
 		log.Fatal("--max-concurrency must be positive")
@@ -188,11 +194,25 @@ func main() {
 	if *contextSize > model.contextLength {
 		log.Fatalf("--ctx %d exceeds model context %d", *contextSize, model.contextLength)
 	}
+	// Resolve effective prefill chunk once so backend and scheduler agree.
+	prefillChunkRows := *prefillChunk
+	if prefillChunkRows == 0 {
+		arch := "cpu"
+		if *backendName == "hip" {
+			arch = "gfx1151"
+		}
+		var cfg *qwen35.Config
+		if model.qwen35 != nil {
+			cfg = model.qwen35.Config
+		}
+		prefillChunkRows = modelload.RecommendedPrefillChunk(arch, cfg,
+			modelload.QuantizationLabel(reader), kvFormat, 0, modelload.DefaultPrefillChunk)
+	}
 	backend, err := newBackend(reader, model, backendConfig{
 		Backend:           *backendName,
 		Blocks:            *kvBlocks,
 		BlockSize:         *blockSize,
-		PrefillChunk:      *prefillChunk,
+		PrefillChunk:      prefillChunkRows,
 		PrefillExact:      *prefillExact,
 		NoPackedHCDown:    *noPackedHCDown,
 		ReencodePrefillQ8: *reencodePrefill,
@@ -220,7 +240,7 @@ func main() {
 			MaxActive:       *concurrency,
 			MaxQueue:        *queue,
 			MaxBatch:        *concurrency,
-			PrefillChunk:    *prefillChunk,
+			PrefillChunk:    prefillChunkRows,
 			PrefillPerCycle: 1,
 			DecodePerCycle:  *concurrency,
 			RequestTimeout:  *requestTimeout,
@@ -266,6 +286,7 @@ func main() {
 	httpServer := newHTTPServer(*addr, srv.routes(), httpOpts)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	log.Printf("effective config: %+v", srv.effectiveConfigSummary())
 	log.Printf("yuuka-server listening on %s model=%s backend=%s context=%d blocks=%d block_size=%d concurrency=%d prefix_cache=%v graph=%v mtp_draft=%d mtp_checkpoint_mb=%d",
 		*addr, *modelPath, *backendName, *contextSize, *kvBlocks, *blockSize,
 		*concurrency, *prefixCache, *graph, *mtpDraft, *mtpCheckpointMB)
@@ -284,6 +305,24 @@ func main() {
 			log.Fatal(err)
 		}
 	}
+}
+
+func prefillModeLabel(ec map[string]any) string {
+	if fast, ok := ec["prefill_fast"].(bool); ok && fast {
+		return "fast"
+	}
+	if _, ok := ec["prefill_fast"]; ok {
+		return "tier1"
+	}
+	return "default"
+}
+
+func (s *server) effectiveConfigSummary() map[string]any {
+	out := s.manager.EffectiveConfig()
+	out["server_backend"] = s.backend
+	out["mtp_draft"] = s.mtpDraft
+	out["configured_graph"] = s.graph
+	return out
 }
 
 // shutdownServers drains httpServer and manager concurrently under one shared
@@ -400,20 +439,21 @@ func (s *server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	metrics := s.manager.Metrics()
 	limits := s.manager.Limits()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":       "ok",
-		"model":        s.modelName,
-		"architecture": s.model.arch,
-		"context":      s.contextSize,
-		"vocab_size":   s.model.vocabSize,
-		"backend":      s.backend,
-		"graph":        s.graph,
-		"prefix_cache": metrics.Prefix.MaxEntries > 0,
-		"uptime_s":     time.Since(s.started).Seconds(),
-		"queue_depth":  metrics.Scheduler.QueueDepth,
-		"active":       metrics.Scheduler.Active,
-		"kv_blocks":    metrics.KV.Total,
-		"kv_used":      metrics.KV.Used,
-		"limits":       limits,
+		"status":           "ok",
+		"model":            s.modelName,
+		"architecture":     s.model.arch,
+		"context":          s.contextSize,
+		"vocab_size":       s.model.vocabSize,
+		"backend":          s.backend,
+		"graph":            s.graph,
+		"prefix_cache":     metrics.Prefix.MaxEntries > 0,
+		"uptime_s":         time.Since(s.started).Seconds(),
+		"queue_depth":      metrics.Scheduler.QueueDepth,
+		"active":           metrics.Scheduler.Active,
+		"kv_blocks":        metrics.KV.Total,
+		"kv_used":          metrics.KV.Used,
+		"limits":           limits,
+		"effective_config": s.effectiveConfigSummary(),
 	})
 }
 
@@ -428,6 +468,12 @@ func (s *server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	sched := metrics.Scheduler
 	kv := metrics.KV
 	prefix := metrics.Prefix
+	ec := s.effectiveConfigSummary()
+	fmt.Fprintf(w, "# HELP yuuka_effective_config_info Effective serving configuration (constant 1 with label dimensions).\n")
+	fmt.Fprintf(w, "# TYPE yuuka_effective_config_info gauge\n")
+	fmt.Fprintf(w, "yuuka_effective_config_info{backend=%s,graph=%s,kv_format=%s,prefill_mode=%s} 1\n",
+		strconv.Quote(fmt.Sprint(ec["engine_backend"])), strconv.Quote(fmt.Sprint(ec["graph"])),
+		strconv.Quote(fmt.Sprint(ec["kv_format"])), strconv.Quote(prefillModeLabel(ec)))
 	fmt.Fprintf(w, "# HELP yuuka_requests_total Accepted submissions.\n")
 	fmt.Fprintf(w, "# TYPE yuuka_requests_total counter\nyuuka_requests_total %d\n", sched.Submissions)
 	fmt.Fprintf(w, "# TYPE yuuka_requests_admitted_total counter\nyuuka_requests_admitted_total %d\n", sched.Admitted)

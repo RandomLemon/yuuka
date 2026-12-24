@@ -4,8 +4,6 @@ package gpu
 
 import (
 	"fmt"
-	"os"
-	"strconv"
 	"strings"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
@@ -205,7 +203,7 @@ func (m *Qwen4Model) addQwen4HCMixQ8RowsUpdate(p *hip.Plan, a *qwen4Activations,
 			updateInject = update.injectOff + uint64(row0)*uint64(c.HCCount)*4
 		}
 		if update != nil && m.usePrefillHCWriteNormQuant(prefix, rows) {
-			stageRow := os.Getenv("YUUKA_QWEN4_HC_COMBINE_NORM_RESTAGE") != "1"
+			stageRow := !m.runtimeEnv.HCCombineNormReRead
 			var err error
 			layout := hip.Q8RowMajorLayout
 			if tiledHC {
@@ -378,18 +376,16 @@ func (m *Qwen4Model) usePrefillReduceCombine(ffnPrefix, nextPrefix string, rows 
 // qwen4ReduceCombineTile returns the row block of the fused reduce/combine
 // loop. It follows the hyper-connection block bound so the expert rows, the
 // residual block, and the Q8_1 activation of one block stay resident between
-// the producer and the mix that consumes them. The measurement-only
-// YUUKA_QWEN4_REDUCE_COMBINE_BLOCK override selects a single whole-chunk launch
-// for the A/B of section 6.3 of the Phase 7 plan.
-func qwen4ReduceCombineTile(rows int64) (block int64, count int) {
-	if text := os.Getenv("YUUKA_QWEN4_REDUCE_COMBINE_BLOCK"); text != "" {
-		if limit, err := strconv.ParseInt(text, 10, 64); err == nil && limit > 0 {
-			if rows <= limit {
-				return rows, 1
-			}
-			count = int((rows + limit - 1) / limit)
-			return (rows + int64(count) - 1) / int64(count), count
+// the producer and the mix that consumes them. The parsed-once override
+// (YUUKA_QWEN4_REDUCE_COMBINE_BLOCK in m.runtimeEnv) caps block rows for A/B
+// measurement; invalid values fail OpenQwen4 rather than being ignored.
+func (m *Qwen4Model) qwen4ReduceCombineTile(rows int64) (block int64, count int) {
+	if limit := int64(m.runtimeEnv.ReduceCombineBlock); limit > 0 {
+		if rows <= limit {
+			return rows, 1
 		}
+		count = int((rows + limit - 1) / limit)
+		return (rows + int64(count) - 1) / int64(count), count
 	}
 	return qwen4HCMixTile(rows)
 }
@@ -411,7 +407,7 @@ func (m *Qwen4Model) addQwen4ReduceCombineRows(p *hip.Plan, layerPrefix, nextPre
 	// YUUKA_QWEN4_REDUCE_COMBINE_RESTAGE=1 is the measurement-only A/B of the
 	// norm operand: the norm pass re-reads the residual row instead of taking it
 	// from the LDS stage.
-	stageRow := os.Getenv("YUUKA_QWEN4_REDUCE_COMBINE_RESTAGE") != "1"
+	stageRow := !m.runtimeEnv.ReduceCombineRestage
 	tiledHC := m.qwen4PrefillHCW8A8Eligible(nextPrefix, row0, rows, width, c.HCLowRank)
 	layout := hip.Q8RowMajorLayout
 	if tiledHC {
@@ -458,7 +454,7 @@ func (m *Qwen4Model) addQwen4PrefillReduceCombine(p *hip.Plan, layerPrefix, next
 	rows int64, activeInject *hip.Buffer, expertF16 bool) (*hip.Buffer, error) {
 	pf := &m.prefill
 	nextInject := m.otherInject(activeInject)
-	blockRows, blocks := qwen4ReduceCombineTile(rows)
+	blockRows, blocks := m.qwen4ReduceCombineTile(rows)
 	for i := range blocks {
 		row := int64(i) * blockRows
 		n := min(blockRows, rows-row)
@@ -523,7 +519,7 @@ func (m *Qwen4Model) addQwen4PrefillHCMixAfterUpdate(p *hip.Plan, prefix string,
 // that option is requested. It also requires that nothing modifies the residual
 // between the producer and the consumer.
 func (m *Qwen4Model) reconPrefillHCNorm(prefix string, rows int64) bool {
-	return !m.opts.HCNormBF16 && os.Getenv("YUUKA_QWEN4_HC_RECON") != "0" &&
+	return !m.opts.HCNormBF16 && m.runtimeEnv.HCRestageRecon &&
 		m.fusePrefillInject(prefix, rows) &&
 		m.weights[prefix+"inject.weight"].dtype == tensor.BF16
 }

@@ -1127,7 +1127,7 @@ func (s *Qwen4Session) mtpDecodeRunLocked(ctx context.Context, logits []float32,
 		}
 		s.mtpDecodePrepared = true
 	}
-	prof := &qwen4MTPProfile{enabled: os.Getenv("YUUKA_QWEN4_MTP_PROFILE") != ""}
+	prof := &qwen4MTPProfile{enabled: m.runtimeEnv.MTPProfile}
 	anchor := engine.Argmax(logits)
 	adaptive := m.opts.MTPAdaptiveDepth && maxDraft > 1
 	depthCtl := newQwen4MTPDepth(maxDraft, s.position)

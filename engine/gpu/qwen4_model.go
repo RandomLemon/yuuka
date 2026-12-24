@@ -12,6 +12,7 @@ import (
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
 	"github.com/yuuka-ai/yuuka/gguf"
+	"github.com/yuuka-ai/yuuka/internal/config"
 	"github.com/yuuka-ai/yuuka/memory"
 	"github.com/yuuka-ai/yuuka/model/qwen4exp"
 	"github.com/yuuka-ai/yuuka/tensor"
@@ -120,6 +121,7 @@ type Qwen4Model struct {
 	pleRowBytes    uint64
 	pleReadAdvice  *gguf.Tensor
 	opts           qwen4ModelOptions
+	runtimeEnv     config.RuntimeEnv
 
 	prefill              qwen4PrefillBuffers
 	prefillBufs          []*hip.Buffer
@@ -168,13 +170,15 @@ func (d *qwen4MoEDiag) isDumpLayer(layer int) bool {
 // OpenQwen4 validates the loaded model and admits its device footprint before
 // allocating. The reader and model must describe the same GGUF weights.
 func OpenQwen4(reader *gguf.Reader, model *qwen4exp.Model, opts Options, q4 Qwen4ExpOptions) (_ *Qwen4Model, err error) {
-	if q4.PrefillExpertRoute != hip.MoEPrefillRouteAuto &&
-		(opts.ForceMoEQ8 || q4.ForceMoEF32Grouped) {
-		return nil, fmt.Errorf("gpu: PrefillExpertRoute %s cannot be combined with ForceMoEQ8 or ForceMoEF32Grouped",
-			q4.PrefillExpertRoute)
+	// Parse all Go runtime env overrides exactly once at model Open and merge
+	// before any row-limit or validation decision. Invalid values fail Open.
+	runtimeEnv, err := config.ParseRuntimeEnv(config.OSLookup)
+	if err != nil {
+		return nil, err
 	}
-	if q4.PackedHCDown && q4.DisablePackedHCDown {
-		return nil, fmt.Errorf("gpu: packed HC down cannot be both required and disabled")
+	applyRuntimeEnv(&opts, &q4, runtimeEnv)
+	if err := q4.Validate(opts); err != nil {
+		return nil, err
 	}
 	if opts.Blocks <= 0 || opts.BlockSize <= 0 || opts.Blocks > math.MaxInt32/opts.BlockSize {
 		return nil, fmt.Errorf("gpu: invalid qwen4exp paging geometry")
@@ -203,7 +207,8 @@ func OpenQwen4(reader *gguf.Reader, model *qwen4exp.Model, opts Options, q4 Qwen
 	}
 	m := &Qwen4Model{
 		config: model.Config, blocks: opts.Blocks, blockSize: opts.BlockSize, opts: qwen4ModelOptions{Options: opts, Qwen4ExpOptions: q4},
-		pleTable: model.PLETable, weights: make(map[string]weight, len(weights)), outputName: "token_embd.weight",
+		runtimeEnv: runtimeEnv,
+		pleTable:   model.PLETable, weights: make(map[string]weight, len(weights)), outputName: "token_embd.weight",
 	}
 	if _, ok := reader.Tensor("output.weight"); ok {
 		m.outputName = "output.weight"
