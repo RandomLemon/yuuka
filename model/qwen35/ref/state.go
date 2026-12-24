@@ -1,8 +1,9 @@
-package qwen35
+package ref
 
 import (
 	"encoding/binary"
 	"fmt"
+	qwen35 "github.com/yuuka-ai/yuuka/model/qwen35"
 	"math"
 
 	"github.com/yuuka-ai/yuuka/backend/cpu"
@@ -41,13 +42,13 @@ type State struct {
 
 // NewState allocates a private KV pool in DefaultKVFormat and a block table for
 // capacity tokens. capacity must not exceed the model context length.
-func NewState(cfg *Config, capacity int) (*State, error) {
-	return NewStateWithFormat(cfg, capacity, DefaultKVFormat)
+func NewState(cfg *qwen35.Config, capacity int) (*State, error) {
+	return NewStateWithFormat(cfg, capacity, qwen35.DefaultKVFormat)
 }
 
 // NewStateWithFormat allocates a private KV pool in format and a block table for
 // capacity tokens. capacity must not exceed the model context length.
-func NewStateWithFormat(cfg *Config, capacity int, format KVFormat) (*State, error) {
+func NewStateWithFormat(cfg *qwen35.Config, capacity int, format qwen35.KVFormat) (*State, error) {
 	if capacity <= 0 {
 		return nil, fmt.Errorf("context capacity must be positive")
 	}
@@ -84,7 +85,7 @@ func NewStateWithFormat(cfg *Config, capacity int, format KVFormat) (*State, err
 // NewPagedState binds one request to a shared KV pool and block table. The
 // table must already map at least capacity positions and the caller retains
 // ownership of every block reference in it. Close releases the references.
-func NewPagedState(cfg *Config, pool *KVPool, table *memory.Table, capacity int) (*State, error) {
+func NewPagedState(cfg *qwen35.Config, pool *KVPool, table *memory.Table, capacity int) (*State, error) {
 	if cfg == nil || pool == nil || table == nil {
 		return nil, fmt.Errorf("qwen35: config, KV pool, and block table are required")
 	}
@@ -107,12 +108,12 @@ func NewPagedState(cfg *Config, pool *KVPool, table *memory.Table, capacity int)
 		if !cfg.IsRecurrent(i) {
 			continue
 		}
-		st.rec[i] = cpu.NewGDNState(cfg.cpuGDN())
+		st.rec[i] = cpu.NewGDNState(cpuGDN(cfg))
 	}
 	qDim := cfg.HeadCount * cfg.HeadDim * 2
 	oDim := cfg.HeadCount * cfg.HeadDim
 	st.scratch = scratch{
-		recurrent: cpu.NewGDNScratchStep(cfg.cpuGDN()),
+		recurrent: cpu.NewGDNScratchStep(cpuGDN(cfg)),
 		x:         make([]float32, cfg.HiddenSize),
 		norm:      make([]float32, cfg.HiddenSize),
 		q:         make([]float32, qDim),
@@ -127,7 +128,7 @@ func NewPagedState(cfg *Config, pool *KVPool, table *memory.Table, capacity int)
 		logits:    make([]float32, cfg.VocabSize),
 	}
 	if cfg.IsMoE() {
-		st.scratch.moe = cpu.NewMoEScratch(cfg.cpuMoE())
+		st.scratch.moe = cpu.NewMoEScratch(cpuMoE(cfg))
 	}
 	return st, nil
 }
@@ -223,7 +224,7 @@ func (s *State) Restore(data []byte) error {
 	return nil
 }
 
-func (c *Config) cpuGDN() cpu.GDNConfig {
+func cpuGDN(c *qwen35.Config) cpu.GDNConfig {
 	return cpu.GDNConfig{
 		SSMGroupCount: c.SSMGroupCount, SSMTimeStepRank: c.SSMTimeStepRank,
 		SSMStateSize: c.SSMStateSize, SSMConvKernel: c.SSMConvKernel,
@@ -231,7 +232,7 @@ func (c *Config) cpuGDN() cpu.GDNConfig {
 	}
 }
 
-func (c *Config) cpuMoE() cpu.MoEConfig {
+func cpuMoE(c *qwen35.Config) cpu.MoEConfig {
 	return cpu.MoEConfig{
 		HiddenSize: c.HiddenSize, ExpertCount: c.ExpertCount, ExpertUsedCount: c.ExpertUsedCount,
 		ExpertFFNSize: c.ExpertFFNSize, SharedFFNSize: c.SharedFFNSize,

@@ -4,6 +4,7 @@ package gpu
 
 import (
 	"context"
+	qwen35ref "github.com/yuuka-ai/yuuka/model/qwen35/ref"
 	"math"
 	"path/filepath"
 	"reflect"
@@ -54,11 +55,11 @@ func TestTinyGPUPrefillLogits(t *testing.T) {
 	if len(all) != len(candidates) {
 		t.Fatalf("got %d logits rows, want %d", len(all), len(candidates))
 	}
-	cpuState, err := qwen35.NewState(model.Config, 32)
+	cpuState, err := qwen35ref.NewState(model.Config, 32)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cpu, err := model.PrefillLogits(append([]int32{ids[0]}, candidates...), cpuState)
+	cpu, err := qwen35ref.PrefillLogits(model, append([]int32{ids[0]}, candidates...), cpuState)
 	if err != nil {
 		t.Fatal(err)
 	}

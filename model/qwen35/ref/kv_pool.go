@@ -1,7 +1,8 @@
-package qwen35
+package ref
 
 import (
 	"fmt"
+	qwen35 "github.com/yuuka-ai/yuuka/model/qwen35"
 
 	"github.com/yuuka-ai/yuuka/memory"
 )
@@ -11,18 +12,18 @@ import (
 // have the same meaning for every request using the pool. Keys and values use
 // one KVFormat selected at construction time.
 type KVPool struct {
-	cfg       *Config
+	cfg       *qwen35.Config
 	blockSize int
 	blocks    int
 	kvDim     int
-	format    KVFormat
+	format    qwen35.KVFormat
 	rowBytes  int
 	k         [][]byte
 	v         [][]byte
 }
 
 // NewKVPoolWithFormat allocates a pool of fixed-size blocks in format.
-func NewKVPoolWithFormat(cfg *Config, blocks, blockSize int, format KVFormat) (*KVPool, error) {
+func NewKVPoolWithFormat(cfg *qwen35.Config, blocks, blockSize int, format qwen35.KVFormat) (*KVPool, error) {
 	if cfg == nil {
 		return nil, fmt.Errorf("qwen35: config is required")
 	}
@@ -65,7 +66,7 @@ func (p *KVPool) BlockSize() int { return p.blockSize }
 func (p *KVPool) Blocks() int { return p.blocks }
 
 // Format returns the storage format.
-func (p *KVPool) Format() KVFormat { return p.format }
+func (p *KVPool) Format() qwen35.KVFormat { return p.format }
 
 // RowBytes returns the stored byte size of one key or value row.
 func (p *KVPool) RowBytes() int { return p.rowBytes }

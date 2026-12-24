@@ -2,6 +2,7 @@ package serving
 
 import (
 	"fmt"
+	qwen35ref "github.com/yuuka-ai/yuuka/model/qwen35/ref"
 
 	"github.com/yuuka-ai/yuuka/memory"
 	"github.com/yuuka-ai/yuuka/model/qwen35"
@@ -12,7 +13,7 @@ import (
 type Qwen35Backend struct {
 	backendBase
 	model *qwen35.Model
-	pool  *qwen35.KVPool
+	pool  *qwen35ref.KVPool
 }
 
 // NewQwen35Backend creates a host KV pool in DefaultKVFormat with fixed-size
@@ -32,7 +33,7 @@ func NewQwen35BackendWithFormat(model *qwen35.Model, key string, blocks, blockSi
 	if err != nil {
 		return nil, err
 	}
-	pool, err := qwen35.NewKVPoolWithFormat(model.Config, blocks, blockSize, format)
+	pool, err := qwen35ref.NewKVPoolWithFormat(model.Config, blocks, blockSize, format)
 	if err != nil {
 		return nil, err
 	}
@@ -62,7 +63,7 @@ func (b *Qwen35Backend) KVFormat() qwen35.KVFormat { return b.pool.Format() }
 
 // NewSession binds a block table at position and restores state.
 func (b *Qwen35Backend) NewSession(table *memory.Table, capacity, position int, state []byte) (Sequence, error) {
-	st, err := qwen35.NewPagedState(b.model.Config, b.pool, table, capacity)
+	st, err := qwen35ref.NewPagedState(b.model.Config, b.pool, table, capacity)
 	if err != nil {
 		return nil, err
 	}
@@ -74,7 +75,16 @@ func (b *Qwen35Backend) NewSession(table *memory.Table, capacity, position int, 
 			return nil, err
 		}
 	}
-	return &stateSequence[*qwen35.State, *qwen35.Model]{model: b.model, state: st}, nil
+	m := b.model
+	return &stateSequence[*qwen35ref.State]{
+		prefill: func(tokens []int32, state *qwen35ref.State, final bool) ([]float32, error) {
+			return qwen35ref.Prefill(m, tokens, state, final)
+		},
+		step: func(token int32, state *qwen35ref.State) ([]float32, error) {
+			return qwen35ref.Step(m, token, state)
+		},
+		state: st,
+	}, nil
 }
 
 // CopyBlock copies one complete host KV block.
@@ -85,5 +95,5 @@ func (b *Qwen35Backend) Close() error { return nil }
 
 var (
 	_ Backend  = (*Qwen35Backend)(nil)
-	_ Sequence = (*stateSequence[*qwen35.State, *qwen35.Model])(nil)
+	_ Sequence = (*stateSequence[*qwen35ref.State])(nil)
 )

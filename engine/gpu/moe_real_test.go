@@ -3,6 +3,7 @@
 package gpu
 
 import (
+	qwen35ref "github.com/yuuka-ai/yuuka/model/qwen35/ref"
 	"math"
 	"os"
 	"slices"
@@ -55,11 +56,11 @@ func TestGPUMoEGoldenGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	const capacity = 64
-	cpuState, err := qwen35.NewState(model.Config, capacity)
+	cpuState, err := qwen35ref.NewState(model.Config, capacity)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cpuLogits, err := model.Forward(ids, cpuState)
+	cpuLogits, err := qwen35ref.Forward(model, ids, cpuState)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +104,7 @@ func TestGPUMoEGoldenGeneration(t *testing.T) {
 		best := int32(top1(cpuNext))
 		cpuTokens = append(cpuTokens, best)
 		if i+1 < 4 {
-			cpuNext, err = model.Step(best, cpuState)
+			cpuNext, err = qwen35ref.Step(model, best, cpuState)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -157,11 +158,11 @@ func TestGPUMoEChunkedPrefill(t *testing.T) {
 	}
 	ids = ids[:256]
 	const capacity = 256 + 8
-	cpuState, err := qwen35.NewState(model.Config, capacity)
+	cpuState, err := qwen35ref.NewState(model.Config, capacity)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cpuLogits, err := model.Forward(ids, cpuState)
+	cpuLogits, err := qwen35ref.Forward(model, ids, cpuState)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +220,7 @@ func TestGPUMoEChunkedPrefill(t *testing.T) {
 		best := int32(top1(next))
 		cpuTokens = append(cpuTokens, best)
 		if i+1 < continuation {
-			next, err = model.Step(best, cpuState)
+			next, err = qwen35ref.Step(model, best, cpuState)
 			if err != nil {
 				t.Fatal(err)
 			}

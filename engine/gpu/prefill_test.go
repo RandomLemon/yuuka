@@ -3,6 +3,7 @@
 package gpu
 
 import (
+	qwen35ref "github.com/yuuka-ai/yuuka/model/qwen35/ref"
 	"math"
 	"path/filepath"
 	"strings"
@@ -74,11 +75,11 @@ func top1(values []float32) int {
 func TestTinyGPUChunkedPrefillMatchesCPU(t *testing.T) {
 	const capacity = 64
 	_, model, _, ids := tinyPrefillFixture(t, capacity)
-	cpuState, err := qwen35.NewState(model.Config, capacity)
+	cpuState, err := qwen35ref.NewState(model.Config, capacity)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cpuLogits, err := model.Forward(ids, cpuState)
+	cpuLogits, err := qwen35ref.Forward(model, ids, cpuState)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,14 +119,14 @@ func TestTinyGPUChunkedDecodeMatchesCPU(t *testing.T) {
 	const capacity = 64
 	_, model, _, ids := tinyPrefillFixture(t, capacity)
 	next := ids[len(ids)-1]
-	cpuState, err := qwen35.NewState(model.Config, capacity)
+	cpuState, err := qwen35ref.NewState(model.Config, capacity)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := model.Forward(ids, cpuState); err != nil {
+	if _, err := qwen35ref.Forward(model, ids, cpuState); err != nil {
 		t.Fatal(err)
 	}
-	cpuStep, err := model.Step(next, cpuState)
+	cpuStep, err := qwen35ref.Step(model, next, cpuState)
 	if err != nil {
 		t.Fatal(err)
 	}

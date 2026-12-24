@@ -73,7 +73,12 @@ func (b *Qwen4ExpBackend) NewSession(table *memory.Table, capacity, position int
 			return nil, err
 		}
 	}
-	return &stateSequence[*qwen4exp.State, *qwen4exp.Model]{model: b.model, state: st}, nil
+	m := b.model
+	return &stateSequence[*qwen4exp.State]{
+		prefill: m.Prefill,
+		step:    m.Step,
+		state:   st,
+	}, nil
 }
 
 // CopyBlock duplicates main K/V rows and compressed indexer keys for a page.
@@ -84,5 +89,5 @@ func (b *Qwen4ExpBackend) Close() error { return nil }
 
 var (
 	_ Backend  = (*Qwen4ExpBackend)(nil)
-	_ Sequence = (*stateSequence[*qwen4exp.State, *qwen4exp.Model])(nil)
+	_ Sequence = (*stateSequence[*qwen4exp.State])(nil)
 )

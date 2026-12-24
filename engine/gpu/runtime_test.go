@@ -4,6 +4,7 @@ package gpu
 
 import (
 	"context"
+	qwen35ref "github.com/yuuka-ai/yuuka/model/qwen35/ref"
 	"math"
 	"os"
 	"reflect"
@@ -51,11 +52,11 @@ func TestGPUMatchesCPU(t *testing.T) {
 	defer rt.Close()
 
 	// CPU reference logits.
-	cpuState, err := qwen35.NewState(model.Config, 64)
+	cpuState, err := qwen35ref.NewState(model.Config, 64)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cpuLogits, err := model.Forward(prompt, cpuState)
+	cpuLogits, err := qwen35ref.Forward(model, prompt, cpuState)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +91,7 @@ func TestGPUMatchesCPU(t *testing.T) {
 		gpuToken := argmax(gpuLogits)
 		gpuTokens = append(gpuTokens, gpuToken)
 		if i+1 < 6 {
-			cpuLogitsCopy, err = model.Step(cpuToken, cpuState)
+			cpuLogitsCopy, err = qwen35ref.Step(model, cpuToken, cpuState)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -119,7 +120,7 @@ func TestGPUDecodePathMatchesCPU(t *testing.T) {
 		t.Skipf("HIP runtime unavailable: %v", err)
 	}
 	defer rt.Close()
-	cpuState, err := qwen35.NewState(model.Config, 64)
+	cpuState, err := qwen35ref.NewState(model.Config, 64)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +129,7 @@ func TestGPUDecodePathMatchesCPU(t *testing.T) {
 	}
 	var cpuLogits, gpuLogits []float32
 	for _, token := range prompt {
-		cpuLogits, err = model.Step(token, cpuState)
+		cpuLogits, err = qwen35ref.Step(model, token, cpuState)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -228,12 +229,12 @@ func TestGPULayerTraceMatchesCPU(t *testing.T) {
 		t.Skipf("HIP runtime unavailable: %v", err)
 	}
 	defer rt.Close()
-	cpuState, err := qwen35.NewState(model.Config, 64)
+	cpuState, err := qwen35ref.NewState(model.Config, 64)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cpuTraces := make(map[int][]float32)
-	if _, err := model.ForwardTrace(prompt, cpuState, func(layer int, x []float32) {
+	if _, err := qwen35ref.ForwardTrace(model, prompt, cpuState, func(layer int, x []float32) {
 		cpuTraces[layer] = append([]float32(nil), x...)
 	}); err != nil {
 		t.Fatal(err)

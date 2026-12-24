@@ -1,20 +1,21 @@
-package qwen35
+package ref
 
 import (
 	"fmt"
 	"github.com/yuuka-ai/yuuka/backend/cpu"
+	qwen35 "github.com/yuuka-ai/yuuka/model/qwen35"
 	"math"
 )
 
 // Forward processes tokens and returns the logits for the last token. The
 // returned slice is owned by st and is valid until the next forward call.
-func (m *Model) Forward(tokens []int32, st *State) ([]float32, error) {
-	return m.ForwardTrace(tokens, st, nil)
+func Forward(m *qwen35.Model, tokens []int32, st *State) ([]float32, error) {
+	return ForwardTrace(m, tokens, st, nil)
 }
 
 // ForwardTrace is Forward with an optional per-layer hidden-state callback. The
 // callback must copy x if it needs the values after the call returns.
-func (m *Model) ForwardTrace(tokens []int32, st *State, trace func(layer int, x []float32)) ([]float32, error) {
+func ForwardTrace(m *qwen35.Model, tokens []int32, st *State, trace func(layer int, x []float32)) ([]float32, error) {
 	if len(tokens) == 0 {
 		return nil, fmt.Errorf("empty token sequence")
 	}
@@ -29,7 +30,7 @@ func (m *Model) ForwardTrace(tokens []int32, st *State, trace func(layer int, x 
 		if token < 0 || int(token) >= m.Config.VocabSize {
 			return nil, fmt.Errorf("token id %d is out of range", token)
 		}
-		if err := m.forwardOne(token, st, i == len(tokens)-1, trace); err != nil {
+		if err := forwardOne(m, token, st, i == len(tokens)-1, trace); err != nil {
 			return nil, err
 		}
 	}
@@ -37,14 +38,14 @@ func (m *Model) ForwardTrace(tokens []int32, st *State, trace func(layer int, x 
 }
 
 // Step processes one token and returns its logits.
-func (m *Model) Step(token int32, st *State) ([]float32, error) {
-	return m.Forward([]int32{token}, st)
+func Step(m *qwen35.Model, token int32, st *State) ([]float32, error) {
+	return Forward(m, []int32{token}, st)
 }
 
 // Prefill processes tokens and optionally computes logits for the final token.
 // Chunked prefill uses wantLogits=false for every chunk that does not complete
 // the prompt, which skips the LM head.
-func (m *Model) Prefill(tokens []int32, st *State, wantLogits bool) ([]float32, error) {
+func Prefill(m *qwen35.Model, tokens []int32, st *State, wantLogits bool) ([]float32, error) {
 	if len(tokens) == 0 {
 		return nil, fmt.Errorf("empty token sequence")
 	}
@@ -59,7 +60,7 @@ func (m *Model) Prefill(tokens []int32, st *State, wantLogits bool) ([]float32, 
 		if token < 0 || int(token) >= m.Config.VocabSize {
 			return nil, fmt.Errorf("token id %d is out of range", token)
 		}
-		if err := m.forwardOne(token, st, wantLogits && i == len(tokens)-1, nil); err != nil {
+		if err := forwardOne(m, token, st, wantLogits && i == len(tokens)-1, nil); err != nil {
 			return nil, err
 		}
 	}
@@ -73,7 +74,7 @@ func (m *Model) Prefill(tokens []int32, st *State, wantLogits bool) ([]float32, 
 // returned slices are independent copies owned by the caller. It is used by
 // speculative verification, which needs the target distribution after each
 // candidate token.
-func (m *Model) PrefillLogits(tokens []int32, st *State) ([][]float32, error) {
+func PrefillLogits(m *qwen35.Model, tokens []int32, st *State) ([][]float32, error) {
 	if len(tokens) == 0 {
 		return nil, fmt.Errorf("empty token sequence")
 	}
@@ -89,7 +90,7 @@ func (m *Model) PrefillLogits(tokens []int32, st *State) ([][]float32, error) {
 		if token < 0 || int(token) >= m.Config.VocabSize {
 			return nil, fmt.Errorf("token id %d is out of range", token)
 		}
-		if err := m.forwardOne(token, st, true, nil); err != nil {
+		if err := forwardOne(m, token, st, true, nil); err != nil {
 			return nil, err
 		}
 		out[i] = append([]float32(nil), st.scratch.logits...)
@@ -97,11 +98,11 @@ func (m *Model) PrefillLogits(tokens []int32, st *State) ([][]float32, error) {
 	return out, nil
 }
 
-func (m *Model) forwardOne(token int32, st *State, wantLogits bool, trace func(int, []float32)) error {
+func forwardOne(m *qwen35.Model, token int32, st *State, wantLogits bool, trace func(int, []float32)) error {
 	if st.Pos >= st.Capacity {
 		return fmt.Errorf("context capacity %d exhausted", st.Capacity)
 	}
-	rowBytes := int64(m.embeddingRowB)
+	rowBytes := int64(m.EmbeddingRowBytes())
 	start := int64(token) * rowBytes
 	end := start + rowBytes
 	data := m.Embedding.Data
@@ -115,11 +116,11 @@ func (m *Model) forwardOne(token int32, st *State, wantLogits bool, trace func(i
 	for i := range m.Layers {
 		layer := &m.Layers[i]
 		if layer.Full != nil {
-			if err := m.forwardFullAttention(i, layer, st); err != nil {
+			if err := forwardFullAttention(m, i, layer, st); err != nil {
 				return err
 			}
 		} else {
-			if err := m.forwardRecurrent(i, layer, st); err != nil {
+			if err := forwardRecurrent(m, i, layer, st); err != nil {
 				return err
 			}
 		}
@@ -138,7 +139,7 @@ func (m *Model) forwardOne(token int32, st *State, wantLogits bool, trace func(i
 	return nil
 }
 
-func (m *Model) forwardFullAttention(index int, layer *Layer, st *State) error {
+func forwardFullAttention(m *qwen35.Model, index int, layer *qwen35.Layer, st *State) error {
 	cfg := m.Config
 	s := &st.scratch
 	attn := layer.Full
@@ -206,13 +207,13 @@ func (m *Model) forwardFullAttention(index int, layer *Layer, st *State) error {
 		return fmt.Errorf("attn_output: %w", err)
 	}
 	cpu.AddInPlace(s.x, s.tmp)
-	return m.forwardFFN(layer, st)
+	return forwardFFN(m, layer, st)
 }
 
 // toCPUGDNWeights converts recurrent weights by field name. Field order in
 // Recurrent and cpu.GDNWeights is free; a missing or retyped field fails to
 // compile here.
-func toCPUGDNWeights(rec *Recurrent) cpu.GDNWeights {
+func toCPUGDNWeights(rec *qwen35.Recurrent) cpu.GDNWeights {
 	return cpu.GDNWeights{
 		QKV: rec.QKV, Gate: rec.Gate, Out: rec.Out,
 		Beta: rec.Beta, Alpha: rec.Alpha,
@@ -222,7 +223,7 @@ func toCPUGDNWeights(rec *Recurrent) cpu.GDNWeights {
 
 // toCPUMoEWeights converts MoE weights by field name without any struct
 // field-order dependency.
-func toCPUMoEWeights(moe *MoEFFN) cpu.MoEWeights {
+func toCPUMoEWeights(moe *qwen35.MoEFFN) cpu.MoEWeights {
 	return cpu.MoEWeights{
 		Router: moe.Router, SharedGate: moe.SharedGate, SharedGateMat: moe.SharedGateMat,
 		SharedUp: moe.SharedUp, SharedDown: moe.SharedDown,
@@ -230,21 +231,21 @@ func toCPUMoEWeights(moe *MoEFFN) cpu.MoEWeights {
 	}
 }
 
-func (m *Model) forwardRecurrent(index int, layer *Layer, st *State) error {
+func forwardRecurrent(m *qwen35.Model, index int, layer *qwen35.Layer, st *State) error {
 	cfg := m.Config
 	s := &st.scratch
 	rec := layer.Rec
 	cpu.RMSNorm(s.norm, s.x, layer.AttnNorm, cfg.RMSNormEps)
-	if err := cpu.GDNStep(s.tmp, s.norm, toCPUGDNWeights(rec), st.rec[index], &s.recurrent, cfg.cpuGDN()); err != nil {
+	if err := cpu.GDNStep(s.tmp, s.norm, toCPUGDNWeights(rec), st.rec[index], &s.recurrent, cpuGDN(cfg)); err != nil {
 		return err
 	}
 	cpu.AddInPlace(s.x, s.tmp)
-	return m.forwardFFN(layer, st)
+	return forwardFFN(m, layer, st)
 }
 
-func (m *Model) forwardFFN(layer *Layer, st *State) error {
+func forwardFFN(m *qwen35.Model, layer *qwen35.Layer, st *State) error {
 	if m.Config.IsMoE() {
-		return m.forwardMoEFFN(layer, st)
+		return forwardMoEFFN(m, layer, st)
 	}
 	s := &st.scratch
 	cpu.RMSNorm(s.norm, s.x, layer.PostNorm, m.Config.RMSNormEps)
@@ -267,7 +268,7 @@ func (m *Model) forwardFFN(layer *Layer, st *State) error {
 // forwardMoEFFN routes one token through the top-k experts and adds the
 // sigmoid-gated shared expert. Expert selection is deterministic: equal router
 // logits choose the lower expert index.
-func (m *Model) forwardMoEFFN(layer *Layer, st *State) error {
+func forwardMoEFFN(m *qwen35.Model, layer *qwen35.Layer, st *State) error {
 	cfg := m.Config
 	s := &st.scratch
 	moe := layer.MoE
@@ -275,7 +276,7 @@ func (m *Model) forwardMoEFFN(layer *Layer, st *State) error {
 		return fmt.Errorf("qwen35: MoE layer has no expert tensors")
 	}
 	cpu.RMSNorm(s.norm, s.x, layer.PostNorm, cfg.RMSNormEps)
-	if err := cpu.MoEStep(s.tmp, s.norm, toCPUMoEWeights(moe), &s.moe, cfg.cpuMoE()); err != nil {
+	if err := cpu.MoEStep(s.tmp, s.norm, toCPUMoEWeights(moe), &s.moe, cpuMoE(cfg)); err != nil {
 		return err
 	}
 	cpu.AddInPlace(s.x, s.tmp)

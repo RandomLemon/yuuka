@@ -3,6 +3,7 @@
 package gpu
 
 import (
+	qwen35ref "github.com/yuuka-ai/yuuka/model/qwen35/ref"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -49,11 +50,11 @@ func TestTinyGPUMoEMatchesCPU(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cpuState, err := qwen35.NewState(model.Config, capacity)
+	cpuState, err := qwen35ref.NewState(model.Config, capacity)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cpuLogits, err := model.Forward(ids, cpuState)
+	cpuLogits, err := qwen35ref.Forward(model, ids, cpuState)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,11 +91,11 @@ func TestTinyGPUMoEMatchesCPU(t *testing.T) {
 	if err := rt.Reset(); err != nil {
 		t.Fatal(err)
 	}
-	cpuState, err = qwen35.NewState(model.Config, capacity)
+	cpuState, err = qwen35ref.NewState(model.Config, capacity)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cpuLogits, err = model.Forward(ids, cpuState)
+	cpuLogits, err = qwen35ref.Forward(model, ids, cpuState)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +113,7 @@ func TestTinyGPUMoEMatchesCPU(t *testing.T) {
 		if err != nil {
 			t.Fatalf("step %d: %v", step, err)
 		}
-		cpuLogits, err = model.Step(token, cpuState)
+		cpuLogits, err = qwen35ref.Step(model, token, cpuState)
 		if err != nil {
 			t.Fatalf("step %d cpu: %v", step, err)
 		}
@@ -141,11 +142,11 @@ func TestTinyGPUChunkedPrefillMoEMatchesCPU(t *testing.T) {
 	}
 	ids = ids[:40]
 	capacity := len(ids) + 8
-	cpuState, err := qwen35.NewState(model.Config, capacity)
+	cpuState, err := qwen35ref.NewState(model.Config, capacity)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cpuLogits, err := model.Forward(ids, cpuState)
+	cpuLogits, err := qwen35ref.Forward(model, ids, cpuState)
 	if err != nil {
 		t.Fatal(err)
 	}

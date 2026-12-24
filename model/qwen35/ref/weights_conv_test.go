@@ -1,7 +1,8 @@
-package qwen35
+package ref
 
 import (
 	"bytes"
+	qwen35 "github.com/yuuka-ai/yuuka/model/qwen35"
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/tensor"
@@ -12,7 +13,7 @@ func sentinelMatrix(tag byte) tensor.Matrix {
 }
 
 func TestCPUWeightFieldMapping(t *testing.T) {
-	rec := &Recurrent{
+	rec := &qwen35.Recurrent{
 		QKV: sentinelMatrix(1), Gate: sentinelMatrix(2), Out: sentinelMatrix(3),
 		Beta: sentinelMatrix(4), Alpha: sentinelMatrix(5),
 		Conv: []float32{6}, DT: []float32{7}, A: []float32{8}, Norm: []float32{9},
@@ -25,7 +26,7 @@ func TestCPUWeightFieldMapping(t *testing.T) {
 		t.Fatalf("toCPUGDNWeights field mapping mismatch: %+v", g)
 	}
 
-	m := &MoEFFN{
+	m := &qwen35.MoEFFN{
 		Router: sentinelMatrix(10), SharedGate: []float32{11}, SharedGateMat: sentinelMatrix(12),
 		SharedUp: sentinelMatrix(13), SharedDown: sentinelMatrix(14),
 		GateExps: sentinelMatrix(15), UpExps: sentinelMatrix(16), DownExps: sentinelMatrix(17),

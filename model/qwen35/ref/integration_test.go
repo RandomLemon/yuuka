@@ -1,6 +1,7 @@
-package qwen35
+package ref
 
 import (
+	qwen35 "github.com/yuuka-ai/yuuka/model/qwen35"
 	"math"
 	"os"
 	"reflect"
@@ -13,7 +14,7 @@ import (
 type testHarness struct {
 	reader    *gguf.Reader
 	tokenizer *tokenizer.Tokenizer
-	model     *Model
+	model     *qwen35.Model
 }
 
 func newTestHarness(t *testing.T) *testHarness {
@@ -31,12 +32,12 @@ func newTestHarness(t *testing.T) *testHarness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	model, err := Load(r)
+	model, err := qwen35.Load(r)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if model.Config.Architecture != Architecture {
-		t.Skipf("YUUKA_TEST_MODEL is %q, want %q", model.Config.Architecture, Architecture)
+	if model.Config.Architecture != qwen35.Architecture {
+		t.Skipf("YUUKA_TEST_MODEL is %q, want %q", model.Config.Architecture, qwen35.Architecture)
 	}
 	return &testHarness{reader: r, tokenizer: tok, model: model}
 }
@@ -51,7 +52,7 @@ func (h *testHarness) generate(t *testing.T, prompt string, count int) []int32 {
 	if err != nil {
 		t.Fatal(err)
 	}
-	logits, err := h.model.Forward(ids, state)
+	logits, err := Forward(h.model, ids, state)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +66,7 @@ func (h *testHarness) generate(t *testing.T, prompt string, count int) []int32 {
 		}
 		out = append(out, best)
 		if i+1 < count {
-			logits, err = h.model.Step(best, state)
+			logits, err = Step(h.model, best, state)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -111,7 +112,7 @@ func TestLogitsAgainstReference(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	logits, err := h.model.Forward(ids, state)
+	logits, err := Forward(h.model, ids, state)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +149,7 @@ func TestStateCapacity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.model.Forward(ids, state); err == nil {
+	if _, err := Forward(h.model, ids, state); err == nil {
 		t.Fatal("expected context overflow error")
 	}
 }

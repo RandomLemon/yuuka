@@ -1,11 +1,12 @@
 // Package cpu adapts the loaded CPU reference models to the generation
-// runtime surface. The stateless operators live in backend/cpu; this package
-// owns the per-request state that the generation loop and the CPU serving
-// backends drive.
+// runtime surface. Stateless operators live in backend/cpu; per-request CPU
+// reference State/KVPool types and forward functions live in model/<arch>/ref
+// and are shared by this runtime and the CPU serving backends.
 package cpu
 
 import (
 	"fmt"
+	qwen35ref "github.com/yuuka-ai/yuuka/model/qwen35/ref"
 
 	"github.com/yuuka-ai/yuuka/memory"
 	"github.com/yuuka-ai/yuuka/model/qwen35"
@@ -15,7 +16,7 @@ import (
 // Runtime executes one Qwen3.5 request against the CPU reference model.
 type Runtime struct {
 	model  *qwen35.Model
-	state  *qwen35.State
+	state  *qwen35ref.State
 	closed bool
 }
 
@@ -25,7 +26,7 @@ func NewRuntime(model *qwen35.Model, capacity int, format qwen35.KVFormat) (*Run
 	if model == nil {
 		return nil, fmt.Errorf("cpu: qwen35 model is required")
 	}
-	state, err := qwen35.NewStateWithFormat(model.Config, capacity, format)
+	state, err := qwen35ref.NewStateWithFormat(model.Config, capacity, format)
 	if err != nil {
 		return nil, err
 	}
@@ -44,12 +45,12 @@ func (r *Runtime) Reset() error {
 
 // Forward processes prompt tokens and returns the final token's logits.
 func (r *Runtime) Forward(tokens []int32) ([]float32, error) {
-	return r.model.Forward(tokens, r.state)
+	return qwen35ref.Forward(r.model, tokens, r.state)
 }
 
 // Step feeds one token and returns logits for the next position.
 func (r *Runtime) Step(token int32) ([]float32, error) {
-	return r.model.Step(token, r.state)
+	return qwen35ref.Step(r.model, token, r.state)
 }
 
 // Capacity returns the state's token capacity.
@@ -69,7 +70,7 @@ func (r *Runtime) Close() error {
 
 // PrefillLogits returns independent logits for every token.
 func (r *Runtime) PrefillLogits(tokens []int32) ([][]float32, error) {
-	return r.model.PrefillLogits(tokens, r.state)
+	return qwen35ref.PrefillLogits(r.model, tokens, r.state)
 }
 
 // SnapshotState returns the nonpaged state and its absolute position.

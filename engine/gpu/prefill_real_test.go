@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	qwen35ref "github.com/yuuka-ai/yuuka/model/qwen35/ref"
 	"math"
 	"os"
 	"os/exec"
@@ -34,7 +35,7 @@ func TestGPUStreamingShortPrefillMatchesCPU(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer rt.Close()
-			state, err := qwen35.NewStateWithFormat(model.Config, capacity, format.cpu)
+			state, err := qwen35ref.NewStateWithFormat(model.Config, capacity, format.cpu)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -68,13 +69,13 @@ func TestGPUStreamingShortPrefillMatchesCPU(t *testing.T) {
 	}
 }
 
-func checkPrefillCPU(t *testing.T, rt *Runtime, model *qwen35.Model, state *qwen35.State, ids []int32, tolerance float64) {
+func checkPrefillCPU(t *testing.T, rt *Runtime, model *qwen35.Model, state *qwen35ref.State, ids []int32, tolerance float64) {
 	t.Helper()
 	got, err := rt.Forward(ids)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, err := model.Forward(ids, state)
+	want, err := qwen35ref.Forward(model, ids, state)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +99,7 @@ func checkPrefillCPU(t *testing.T, rt *Runtime, model *qwen35.Model, state *qwen
 		if err != nil {
 			t.Fatal(err)
 		}
-		want, err = model.Step(wantToken, state)
+		want, err = qwen35ref.Step(model, wantToken, state)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -122,7 +123,7 @@ func TestGPUShortFP16PrefillMatchesCPU(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer rt.Close()
-			state, err := qwen35.NewStateWithFormat(model.Config, capacity, qwen35.KVF16)
+			state, err := qwen35ref.NewStateWithFormat(model.Config, capacity, qwen35.KVF16)
 			if err != nil {
 				t.Fatal(err)
 			}

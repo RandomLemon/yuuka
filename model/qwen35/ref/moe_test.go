@@ -1,6 +1,7 @@
-package qwen35
+package ref
 
 import (
+	qwen35 "github.com/yuuka-ai/yuuka/model/qwen35"
 	"math"
 	"os"
 	"path/filepath"
@@ -13,7 +14,7 @@ import (
 	"github.com/yuuka-ai/yuuka/tokenizer"
 )
 
-func openTinyMoEFixture(t *testing.T) (*gguf.Reader, *tokenizer.Tokenizer, *Model) {
+func openTinyMoEFixture(t *testing.T) (*gguf.Reader, *tokenizer.Tokenizer, *qwen35.Model) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "tiny-qwen35moe.gguf")
 	if err := fixture.WriteTinyQwen35MoE(path); err != nil {
@@ -28,7 +29,7 @@ func openTinyMoEFixture(t *testing.T) (*gguf.Reader, *tokenizer.Tokenizer, *Mode
 	if err != nil {
 		t.Fatal(err)
 	}
-	model, err := Load(reader)
+	model, err := qwen35.Load(reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,8 +39,8 @@ func openTinyMoEFixture(t *testing.T) (*gguf.Reader, *tokenizer.Tokenizer, *Mode
 func TestTinyMoEFixtureLoad(t *testing.T) {
 	_, _, model := openTinyMoEFixture(t)
 	cfg := model.Config
-	if cfg.Architecture != MoEArchitecture {
-		t.Fatalf("architecture %q, want %q", cfg.Architecture, MoEArchitecture)
+	if cfg.Architecture != qwen35.MoEArchitecture {
+		t.Fatalf("architecture %q, want %q", cfg.Architecture, qwen35.MoEArchitecture)
 	}
 	if !cfg.IsMoE() {
 		t.Fatal("config did not detect MoE")
@@ -78,7 +79,7 @@ func TestTinyMoEFixtureForward(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, err := model.Forward(ids, state)
+	first, err := Forward(model, ids, state)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,11 +89,11 @@ func TestTinyMoEFixtureForward(t *testing.T) {
 		}
 	}
 	firstCopy := append([]float32(nil), first...)
-	if _, err := model.Forward(ids, state); err != nil {
+	if _, err := Forward(model, ids, state); err != nil {
 		t.Fatal(err)
 	}
 	state.Reset()
-	second, err := model.Forward(ids, state)
+	second, err := Forward(model, ids, state)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,12 +160,12 @@ func TestQwen35MoEGoldenGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	model, err := Load(reader)
+	model, err := qwen35.Load(reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if model.Config.Architecture != MoEArchitecture {
-		t.Skipf("model architecture %q is not %q", model.Config.Architecture, MoEArchitecture)
+	if model.Config.Architecture != qwen35.MoEArchitecture {
+		t.Skipf("model architecture %q is not %q", model.Config.Architecture, qwen35.MoEArchitecture)
 	}
 	state, err := NewState(model.Config, 64)
 	if err != nil {
@@ -174,7 +175,7 @@ func TestQwen35MoEGoldenGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	logits, err := model.Forward(ids, state)
+	logits, err := Forward(model, ids, state)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +189,7 @@ func TestQwen35MoEGoldenGeneration(t *testing.T) {
 		}
 		got = append(got, best)
 		if i+1 < 4 {
-			logits, err = model.Step(best, state)
+			logits, err = Step(model, best, state)
 			if err != nil {
 				t.Fatal(err)
 			}

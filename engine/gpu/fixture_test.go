@@ -3,6 +3,7 @@
 package gpu
 
 import (
+	qwen35ref "github.com/yuuka-ai/yuuka/model/qwen35/ref"
 	"math"
 	"path/filepath"
 	"testing"
@@ -37,11 +38,11 @@ func TestTinyGPUMatchesCPU(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cpuState, err := qwen35.NewState(model.Config, 16)
+	cpuState, err := qwen35ref.NewState(model.Config, 16)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cpuLogits, err := model.Forward(ids, cpuState)
+	cpuLogits, err := qwen35ref.Forward(model, ids, cpuState)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,12 +179,12 @@ func TestTinyGPULayerTrace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cpuState, err := qwen35.NewState(model.Config, 16)
+	cpuState, err := qwen35ref.NewState(model.Config, 16)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cpuTraces := make(map[int][]float32)
-	if _, err := model.ForwardTrace(ids, cpuState, func(layer int, x []float32) {
+	if _, err := qwen35ref.ForwardTrace(model, ids, cpuState, func(layer int, x []float32) {
 		cpuTraces[layer] = append([]float32(nil), x...)
 	}); err != nil {
 		t.Fatal(err)

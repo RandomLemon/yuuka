@@ -256,6 +256,9 @@ func Load(r *gguf.Reader) (*Model, error) {
 	return m, nil
 }
 
+// EmbeddingRowBytes returns the packed row byte width of token_embd.weight.
+func (m *Model) EmbeddingRowBytes() uint64 { return m.embeddingRowB }
+
 // OutputTied reports whether the LM head shares the token embedding matrix.
 func (m *Model) OutputTied() bool { return m.outputIsTied }
 
