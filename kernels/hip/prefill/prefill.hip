@@ -816,7 +816,7 @@ hipError_t launch_attention_prefill_paged_f32(float * out, const float * q,
                                         hipStream_t stream) {
     if (rows <= 0 || heads <= 0 || kv_heads <= 0 || head_dim <= 0 ||
         block_size <= 0) {
-        return hipSuccess;
+        return hipErrorInvalidValue;
     }
     if (partial != nullptr) {
         const bool f16 = dtype == YUUKA_DTYPE_F16;

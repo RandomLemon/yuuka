@@ -124,6 +124,27 @@ struct plan_span {
     bool optional = false;
 };
 
+// span_spec describes one slot-indexed span requirement. Slot i is checked
+// against op.off[i] for range and alignment; overlap checks compare the
+// resolved byte ranges so disjoint slices of one buffer are allowed.
+struct span_spec {
+    int slot;
+    uint64_t bytes;
+    uint64_t alignment;
+    bool writable = false;
+    bool optional = false;
+};
+
+struct slot_pair {
+    int a;
+    int b;
+};
+
+// checked arithmetic helpers for dimensions that later narrow to int.
+bool checked_mul_u64(uint64_t a, uint64_t b, uint64_t * out) noexcept;
+bool checked_add_u64(uint64_t a, uint64_t b, uint64_t * out) noexcept;
+inline bool fits_i32(uint64_t v) { return v <= uint64_t(INT32_MAX); }
+
 struct qsa_extent {
     uint64_t rows;
     uint64_t ratio;
@@ -177,6 +198,12 @@ bool range_elements(const yuuka_buffer * buf, uint64_t offset, uint64_t rows,
                     uint64_t stride, uint64_t width);
 uint64_t paged_blocks(uint64_t capacity, uint64_t block_size);
 yuuka_status validate_plan_spans(const yuuka_op & op, std::initializer_list<plan_span> spans);
+yuuka_status validate_op_spans(const yuuka_op & op, const span_spec * specs, size_t count,
+                               const slot_pair * allowed_aliases, size_t allowed_count);
+yuuka_status validate_op_spans(const yuuka_op & op, const span_spec * specs, size_t count,
+                               std::initializer_list<slot_pair> allowed_aliases = {});
+yuuka_status validate_op_spans(const yuuka_op & op, std::initializer_list<span_spec> specs,
+                               std::initializer_list<slot_pair> allowed_aliases = {});
 qsa_extent qsa_dimensions(const yuuka_op & op);
 
 // Validators and dispatchers referenced by the opcode table in bridge.cpp; entries may be shared across opcodes.

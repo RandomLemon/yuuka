@@ -80,7 +80,11 @@ yuuka_status validate_qsa_plan_op(const yuuka_op & op) {
     const uint64_t block_size = op.u[0], capacity = op.u[1];
     const uint32_t dtype = op.u[2];
     const bool main_kv = op.code == YUUKA_OP_QSA_ATTENTION;
+    // block_size may exceed capacity: one physical page can cover a shorter
+    // logical span (paged_row indexes page 0). block_size must still fit int
+    // for launch parameters and page arithmetic.
     if (ratio == 0 || block_size == 0 || block_size % ratio != 0 ||
+        block_size > INT32_MAX ||
         capacity == 0 || capacity > INT32_MAX || rows == 0 ||
         rows > capacity || displacement > capacity - rows ||
         (op.flags & ~(YUUKA_OP_FLAG_TAIL | YUUKA_OP_FLAG_QSA_SINGLE_ROW)) != 0) {

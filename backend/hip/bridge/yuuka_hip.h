@@ -780,6 +780,16 @@ YUUKA_API yuuka_status yuuka_gemv_batch(yuuka_stream * stream, yuuka_buffer * ou
  * buffers fail with YUUKA_ERR_INVALID_ARGUMENT. A rejected operation is not
  * appended, so execution cannot silently skip it.
  *
+ * Slot offsets and overlap: for validated plan slots, off[i] is the byte
+ * offset into buf[i] used by both validators and op_ptr-based launchers.
+ * Range and alignment checks run at off[i] (never silently at offset 0). A
+ * writable span must not partially overlap another slot's span (writable or
+ * read-only) unless an explicit in-place contract applies (for example
+ * RMSNORM allows exact same-buffer/same-offset spans whose kernel reads each
+ * element before writing it after block barriers, and HC_* ops with
+ * documented in-place pairs). Dimensions passed to launchers as int are
+ * checked to fit INT32_MAX and products are overflow-checked before use.
+ *
  * Dynamic positions: ROPE (route BATCH), KV_WRITE (route BATCH),
  * ATTENTION_PREFILL, and the generic single-token operators consume the position
  * passed to yuuka_plan_execute. Prefill plans pass the chunk start. ROPE route
@@ -804,12 +814,22 @@ YUUKA_API yuuka_status yuuka_gemv_batch(yuuka_stream * stream, yuuka_buffer * ou
  * Gated RMSNorm and recurrent output activation is SiLU by default.
  * Set u[0] for GATED_RMSNORM or RECURRENT_TOKEN, and u[1] for RECURRENT_CHUNK,
  * to YUUKA_GATE_SIGMOID to use sigmoid.
- *   RECURRENT_CHUNK:     buf0 conv_state, buf1 matrix_state, buf2 qkv, buf3 z,
- *                        buf4 alpha, buf5 beta, buf6 conv weights, buf7 dt,
- *                        buf8 a, buf9 norm, buf10 out, buf11 conv scratch;
- *                        optional buf12 triangular scratch or buf13 prepared
- *                        FP32 Q[rows,groups,128], K[rows,groups,128],
- *                        decay[rows,heads], beta[rows,heads] (state=128);
+ *   RECURRENT_CHUNK:     buf0 conv_state (updated in place), buf1 matrix_state
+ *                        (updated in place), buf2 qkv (read-only), buf3 z
+ *                        (read-only), buf4 alpha, buf5 beta, buf6 conv weights
+ *                        (read-only), buf7 dt (read-only), buf8 a (read-only),
+ *                        buf9 norm (read-only), buf10 out (written), buf11 conv
+ *                        scratch (written);
+ *                        buf4 alpha and buf5 beta are read by the gates but
+ *                        OVERWRITTEN in place by the triangular path when
+ *                        optional buf12 triangular scratch is supplied (do not
+ *                        reuse alpha/beta as live inputs afterwards).
+ *                        Optional buf13 prepared FP32 Q[rows,groups,128], K
+ *                        [rows,groups,128], decay[rows,heads], beta[rows,heads]
+ *                        (state=128) is also written scratch. Every slot's
+ *                        range is validated at its own off[i]; read-only slots
+ *                        and writable slots must not overlap except disjoint
+ *                        spans.
  *                        n={rows,groups,heads,state,conv_dim,inner};
  *                        u[0]=conv kernel; f[0]=eps; f[1]=q scale. With
  *                        YUUKA_OP_FLAG_SSM_CONV_APPLIED, buf2 holds the fused

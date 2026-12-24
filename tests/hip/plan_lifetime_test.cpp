@@ -189,10 +189,11 @@ int test_parallel_runtime_error_closure(context & ctx) {
     yuuka_buffer * side_out = upload(ctx, zero_vec.data(), side_floats * 4);
     yuuka_buffer * k = upload(ctx, src_vec.data(), 64);
     yuuka_buffer * kv_pool = upload(ctx, zero_vec.data(), 16 * 4 * 4);
+    yuuka_buffer * v_pool = upload(ctx, zero_vec.data(), 16 * 4 * 4);
     int32_t block0 = 0;
     yuuka_buffer * table = upload(ctx, &block0, 4);
     CHECK(src != nullptr && side_out != nullptr && k != nullptr &&
-          kv_pool != nullptr && table != nullptr);
+          kv_pool != nullptr && v_pool != nullptr && table != nullptr);
 
     yuuka_plan * plan = nullptr;
     CHECK(yuuka_plan_create(ctx.device, &plan) == YUUKA_OK);
@@ -209,7 +210,7 @@ int test_parallel_runtime_error_closure(context & ctx) {
     kv.buf[0] = k;
     kv.buf[1] = k;
     kv.buf[2] = kv_pool;
-    kv.buf[3] = kv_pool;
+    kv.buf[3] = v_pool;
     kv.buf[4] = table;
     kv.n[0] = 16; // kv_dim
     kv.u[0] = 4;  // block_size
@@ -264,6 +265,7 @@ int test_parallel_runtime_error_closure(context & ctx) {
     yuuka_buffer_free(join_out);
     yuuka_buffer_free(table);
     yuuka_buffer_free(kv_pool);
+    yuuka_buffer_free(v_pool);
     yuuka_buffer_free(k);
     yuuka_buffer_free(side_out);
     yuuka_buffer_free(src);

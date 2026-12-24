@@ -9,7 +9,8 @@ yuuka_status validate_batch_norm_plan_op(const yuuka_op & op) {
     const uint64_t rows = op.n[1];
     const uint64_t src_stride = op.n[2];
     const uint64_t dst_stride = op.n[3];
-    if (cols == 0 || rows == 0 || src_stride < cols || dst_stride < cols) {
+    if (cols == 0 || rows == 0 || src_stride < cols || dst_stride < cols ||
+        cols > INT32_MAX || rows > INT32_MAX || src_stride > INT32_MAX || dst_stride > INT32_MAX) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid batch norm dimensions");
     }
     if (op.buf[0] == nullptr || op.buf[1] == nullptr || op.buf[2] == nullptr) {
@@ -21,8 +22,8 @@ yuuka_status validate_batch_norm_plan_op(const yuuka_op & op) {
     }
     uint64_t weight_bytes = 0;
     if (__builtin_mul_overflow(cols, uint64_t(sizeof(float)), &weight_bytes) ||
-        !buffer_range_ok(op.buf[1], 0, weight_bytes)) {
-        return fail(YUUKA_ERR_INVALID_ARGUMENT, "batch norm weight is too small");
+        !aligned_op_range(op, 1, weight_bytes, 4)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "batch norm weight is too small or unaligned");
     }
     return YUUKA_OK;
 }
@@ -32,20 +33,23 @@ yuuka_status validate_batch_heads_plan_op(const yuuka_op & op) {
     const uint64_t heads = op.n[1];
     const uint64_t stride = op.n[2];
     const uint64_t rows = op.n[3];
-    if (size == 0 || heads == 0 || rows == 0 || stride < size) {
+    uint64_t row_width = 0;
+    if (size == 0 || heads == 0 || rows == 0 || stride < size ||
+        size > INT32_MAX || heads > INT32_MAX || stride > INT32_MAX || rows > INT32_MAX ||
+        !checked_mul_u64(heads, stride, &row_width)) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid head norm dimensions");
     }
     if (op.buf[0] == nullptr || op.buf[1] == nullptr || op.buf[2] == nullptr) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT, "head norm buffer is null");
     }
-    if (!range_elements(op.buf[0], op.off[0], rows, heads * stride, heads * stride) ||
-        !range_elements(op.buf[2], op.off[2], rows, heads * stride, heads * stride)) {
+    if (!range_elements(op.buf[0], op.off[0], rows, row_width, row_width) ||
+        !range_elements(op.buf[2], op.off[2], rows, row_width, row_width)) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT, "head norm buffer is too small");
     }
     uint64_t weight_bytes = 0;
     if (__builtin_mul_overflow(size, uint64_t(sizeof(float)), &weight_bytes) ||
-        !buffer_range_ok(op.buf[1], 0, weight_bytes)) {
-        return fail(YUUKA_ERR_INVALID_ARGUMENT, "head norm weight is too small");
+        !aligned_op_range(op, 1, weight_bytes, 4)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "head norm weight is too small or unaligned");
     }
     return YUUKA_OK;
 }
@@ -57,8 +61,12 @@ yuuka_status validate_rope_batch_plan_op(const yuuka_op & op) {
     const uint64_t rot_dim = op.n[3];
     const uint64_t rows = op.n[4];
     const uint64_t row_stride = op.n[5];
+    uint64_t heads_stride = 0;
     if (heads == 0 || rows == 0 || rot_dim == 0 || rot_dim % 2 != 0 ||
-        rot_dim > head_dim || stride < head_dim || row_stride < heads * stride ||
+        rot_dim > head_dim || stride < head_dim ||
+        heads > INT32_MAX || stride > INT32_MAX || head_dim > INT32_MAX ||
+        rot_dim > INT32_MAX || row_stride > INT32_MAX ||
+        !checked_mul_u64(heads, stride, &heads_stride) || row_stride < heads_stride ||
         rows > INT32_MAX || op.u[0] > INT32_MAX || rows - 1 > uint64_t(INT32_MAX) - op.u[0]) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid batch RoPE dimensions");
     }
@@ -68,7 +76,7 @@ yuuka_status validate_rope_batch_plan_op(const yuuka_op & op) {
     if (op.buf[0] == nullptr) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT, "batch RoPE buffer is null");
     }
-    if (!range_elements(op.buf[0], op.off[0], rows, row_stride, heads * stride)) {
+    if (!range_elements(op.buf[0], op.off[0], rows, row_stride, heads_stride)) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT, "batch RoPE buffer is too small");
     }
     return YUUKA_OK;
@@ -147,10 +155,17 @@ yuuka_status validate_recurrent_chunk_plan_op(const yuuka_op & op) {
     const uint64_t conv_dim = op.n[4];
     const uint64_t inner = op.n[5];
     const uint64_t kernel = op.u[0];
-    const uint64_t expected_inner = heads * state;
-    const uint64_t expected_conv = 2 * groups * state + expected_inner;
+    uint64_t gs = 0, expected_inner = 0, expected_conv = 0;
     if (rows == 0 || groups == 0 || heads == 0 || state == 0 || kernel < 2 ||
-        inner != expected_inner || conv_dim != expected_conv ||
+        kernel > INT32_MAX || rows > INT32_MAX || groups > INT32_MAX ||
+        heads > INT32_MAX || state > INT32_MAX || conv_dim > INT32_MAX ||
+        inner > INT32_MAX ||
+        !checked_mul_u64(heads, state, &expected_inner) ||
+        inner != expected_inner ||
+        !checked_mul_u64(groups, state, &gs) ||
+        !checked_mul_u64(gs, uint64_t(2), &gs) ||
+        !checked_add_u64(gs, expected_inner, &expected_conv) ||
+        conv_dim != expected_conv ||
         (state & (state - 1)) != 0 || state > 1024) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid recurrent chunk dimensions");
     }
@@ -167,17 +182,6 @@ yuuka_status validate_recurrent_chunk_plan_op(const yuuka_op & op) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT,
                         "row-split recurrent chunk state offset is misaligned");
         }
-        if (rows > INT32_MAX || groups > INT32_MAX || heads > INT32_MAX ||
-            conv_dim > INT32_MAX) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT,
-                        "row-split recurrent chunk dimensions overflow");
-        }
-    }
-    for (int i = 0; i < 12; ++i) {
-        if (op.buf[i] == nullptr) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT,
-                        "recurrent chunk buffer %d is null", i);
-        }
     }
     if (conv_applied) {
         // The fused projection leaves the boundary rows raw in buf2 and the
@@ -193,78 +197,62 @@ yuuka_status validate_recurrent_chunk_plan_op(const yuuka_op & op) {
                         "convolved recurrent chunk buffer offset is misaligned");
         }
     }
-    uint64_t need[13] = {};
-    uint64_t elems = 0;
-    if (__builtin_mul_overflow(conv_dim, kernel - 1, &elems)) {
+
+    uint64_t need[14] = {};
+    if (!checked_mul_u64(conv_dim, kernel - 1, &need[0]) ||
+        !checked_mul_u64(heads, state * state, &need[1]) ||
+        !checked_mul_u64(rows, conv_dim, &need[2]) ||
+        !checked_mul_u64(rows, inner, &need[3]) ||
+        !checked_mul_u64(rows, heads, &need[4]) ||
+        !checked_mul_u64(conv_dim, kernel, &need[6])) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT, "recurrent chunk dimensions overflow");
     }
-    need[0] = elems;
-    if (__builtin_mul_overflow(heads, state * state, &elems)) {
-        return fail(YUUKA_ERR_INVALID_ARGUMENT, "recurrent chunk dimensions overflow");
-    }
-    need[1] = elems;
-    if (__builtin_mul_overflow(rows, conv_dim, &elems)) {
-        return fail(YUUKA_ERR_INVALID_ARGUMENT, "recurrent chunk dimensions overflow");
-    }
-    need[2] = elems;
-    need[11] = elems;
-    if (__builtin_mul_overflow(rows, inner, &elems)) {
-        return fail(YUUKA_ERR_INVALID_ARGUMENT, "recurrent chunk dimensions overflow");
-    }
-    need[3] = elems;
-    need[10] = elems;
-    if (__builtin_mul_overflow(rows, heads, &elems)) {
-        return fail(YUUKA_ERR_INVALID_ARGUMENT, "recurrent chunk dimensions overflow");
-    }
-    need[4] = elems;
-    need[5] = elems;
-    if (__builtin_mul_overflow(conv_dim, kernel, &elems)) {
-        return fail(YUUKA_ERR_INVALID_ARGUMENT, "recurrent chunk dimensions overflow");
-    }
-    need[6] = elems;
+    need[11] = need[2];
+    need[10] = need[3];
+    need[5] = need[4];
     need[7] = heads;
     need[8] = heads;
     need[9] = state;
-    // The chunkwise path needs two 32x32 matrices per 32-token chunk of every
-    // head; without the scratch buffer the op takes the per-token fallback.
-    int buffers = 12;
-    need[12] = 0;
+
     if (op.buf[12] != nullptr) {
-        if (__builtin_mul_overflow((rows + 31) / 32, 2 * 32 * 32 * heads, &elems)) {
+        const uint64_t chunks = (rows + 31) / 32;
+        uint64_t chunk_matrices = 0;
+        if (!checked_mul_u64(heads, uint64_t(2 * 32 * 32), &chunk_matrices) ||
+            !checked_mul_u64(chunks, chunk_matrices, &need[12])) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT,
-                        "recurrent chunk dimensions overflow");
-        }
-        need[12] = elems;
-        buffers = 13;
-    }
-    for (int i = 0; i < buffers; ++i) {
-        uint64_t bytes = 0;
-        if (__builtin_mul_overflow(need[i], uint64_t(sizeof(float)), &bytes) ||
-            !buffer_range_ok(op.buf[i], op.off[i], bytes)) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT,
-                        "recurrent chunk buffer %d is too small", i);
+                        "recurrent chunk scratch size overflow");
         }
     }
     if (op.buf[13] != nullptr) {
-        if (op.buf[12] != nullptr || state != 128 || rows > UINT16_MAX ||
-            conv_dim > INT32_MAX || groups > INT32_MAX || heads > INT32_MAX) {
+        if (op.buf[12] != nullptr || state != 128 || rows > UINT16_MAX) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid prepared recurrent chunk geometry");
         }
-        uint64_t bytes = 0;
         const uint64_t width = conv_dim - inner + 2 * heads;
-        if (__builtin_mul_overflow(rows, width, &elems) ||
-            !checked_float_bytes(elems, &bytes) || (op.off[13] % sizeof(float)) != 0 ||
-            !buffer_range_ok(op.buf[13], op.off[13], bytes)) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid prepared recurrent chunk scratch span");
-        }
-        for (int i = 0; i < 12; ++i) {
-            if (op.buf[i] == op.buf[13] && op.off[i] < op.off[13] + bytes &&
-                op.off[13] < op.off[i] + need[i] * sizeof(float)) {
-                return fail(YUUKA_ERR_INVALID_ARGUMENT, "prepared recurrent chunk scratch overlaps buffer %d", i);
-            }
+        if (!checked_mul_u64(rows, width, &need[13])) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid prepared recurrent chunk size");
         }
     }
-    return YUUKA_OK;
+
+    uint64_t byte_need[14] = {};
+    for (int i = 0; i < 14; ++i) {
+        if (!checked_float_bytes(need[i], &byte_need[i])) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "recurrent chunk byte size overflow");
+        }
+    }
+    // conv_state, matrix_state, alpha, beta, conv, out, and scratch/prepared
+    // spans are written by the kernel; alpha/beta are overwritten on the
+    // triangular scratch path. qkv, z, and weights/gates are read-only.
+    constexpr bool w = true, r = false;
+    const span_spec specs[14] = {
+        {0, byte_need[0], 4, w, false}, {1, byte_need[1], 4, w, false},
+        {2, byte_need[2], 4, r, false}, {3, byte_need[3], 4, r, false},
+        {4, byte_need[4], 4, w, false}, {5, byte_need[5], 4, w, false},
+        {6, byte_need[6], 4, r, false}, {7, byte_need[7], 4, r, false},
+        {8, byte_need[8], 4, r, false}, {9, byte_need[9], 4, r, false},
+        {10, byte_need[10], 4, w, false}, {11, byte_need[11], 4, w, false},
+        {12, byte_need[12], 4, w, true}, {13, byte_need[13], 4, w, true},
+    };
+    return validate_op_spans(op, specs, 14);
 }
 
 yuuka_status validate_embedding_batch_plan_op(const yuuka_op & op) {

@@ -899,11 +899,10 @@ yuuka_status validate_moe_gate_up_selected_plan_op(const yuuka_op & op) {
         return fail(YUUKA_ERR_UNSUPPORTED,
                     "invalid MoE selected gate/up dimensions or dtype");
     }
-    for (int i = 0; i < 5; ++i) {
-        if (op.buf[i] == nullptr) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT,
-                        "MoE selected gate/up buffer %d is null", i);
-        }
+    if (hidden > INT32_MAX || ffn > INT32_MAX || rows > INT32_MAX ||
+        used > INT32_MAX || experts > INT32_MAX) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "MoE selected gate/up dimensions exceed int32");
     }
     uint64_t hidden_row = 0;
     uint64_t weight_rows = 0;
@@ -926,15 +925,11 @@ yuuka_status validate_moe_gate_up_selected_plan_op(const yuuka_op & op) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT,
                     "MoE selected gate/up dimensions overflow");
     }
-    if (!buffer_range_ok(op.buf[0], 0, norm_bytes) ||
-        !buffer_range_ok(op.buf[1], 0, ids_bytes) ||
-        !buffer_range_ok(op.buf[2], 0, weight_bytes) ||
-        !buffer_range_ok(op.buf[3], 0, weight_bytes) ||
-        !buffer_range_ok(op.buf[4], 0, act_bytes)) {
-        return fail(YUUKA_ERR_INVALID_ARGUMENT,
-                    "MoE selected gate/up buffer is too small");
-    }
-    return YUUKA_OK;
+    return validate_op_spans(op, {{0, norm_bytes, 4, false},
+                                  {1, ids_bytes, 4, false},
+                                  {2, weight_bytes, 2, false},
+                                  {3, weight_bytes, 2, false},
+                                  {4, act_bytes, 4, true}});
 }
 
 // validate_moe_down_selected_plan_op checks the decode-form expert down
@@ -951,11 +946,10 @@ yuuka_status validate_moe_down_selected_plan_op(const yuuka_op & op) {
         return fail(YUUKA_ERR_UNSUPPORTED,
                     "invalid MoE selected down dimensions or dtype");
     }
-    for (int i = 0; i < 4; ++i) {
-        if (op.buf[i] == nullptr) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT,
-                        "MoE selected down buffer %d is null", i);
-        }
+    if (ffn > INT32_MAX || hidden > INT32_MAX || rows > INT32_MAX ||
+        used > INT32_MAX || experts > INT32_MAX) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "MoE selected down dimensions exceed int32");
     }
     uint64_t ffn_row = 0;
     uint64_t weight_rows = 0;
@@ -978,14 +972,10 @@ yuuka_status validate_moe_down_selected_plan_op(const yuuka_op & op) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT,
                     "MoE selected down dimensions overflow");
     }
-    if (!buffer_range_ok(op.buf[0], 0, act_bytes) ||
-        !buffer_range_ok(op.buf[1], 0, ids_bytes) ||
-        !buffer_range_ok(op.buf[2], 0, weight_bytes) ||
-        !buffer_range_ok(op.buf[3], 0, out_bytes)) {
-        return fail(YUUKA_ERR_INVALID_ARGUMENT,
-                    "MoE selected down buffer is too small");
-    }
-    return YUUKA_OK;
+    return validate_op_spans(op, {{0, act_bytes, 4, false},
+                                  {1, ids_bytes, 4, false},
+                                  {2, weight_bytes, 2, false},
+                                  {3, out_bytes, 4, true}});
 }
 
 // validate_moe_shared_add_plan_op checks the sigmoid-gated shared expert

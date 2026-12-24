@@ -99,22 +99,30 @@ yuuka_status validate_dequant_plan_op(const yuuka_op & op) {
 // undersized plan cannot reach execution.
 yuuka_status validate_rmsnorm_plan_op(const yuuka_op & op) {
     const uint64_t count = op.n[0];
-    if (count == 0) {
+    if (count == 0 || count > uint64_t(INT64_MAX)) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid RMSNorm size");
     }
-    for (int i = 0; i < 3; ++i) {
-        if (op.buf[i] == nullptr) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT, "RMSNorm buffer %d is null", i);
-        }
-    }
+    // The kernel uses float4 loads/stores whenever n%4==0 (including weight).
+    const uint64_t alignment = (count % 4 == 0) ? 16 : 4;
     uint64_t bytes = 0;
-    if (!checked_float_bytes(count, &bytes) ||
-        !buffer_range_ok(op.buf[0], op.off[0], bytes) ||
-        !buffer_range_ok(op.buf[1], 0, bytes) ||
-        !buffer_range_ok(op.buf[2], op.off[2], bytes)) {
-        return fail(YUUKA_ERR_INVALID_ARGUMENT, "RMSNorm buffer is too small");
+    if (!checked_float_bytes(count, &bytes)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "RMSNorm size overflow");
     }
-    return YUUKA_OK;
+    // Exact in-place (same buffer and offset) is safe in rmsnorm_f32_kernel
+    // because reduction barriers precede writes and each thread reads its
+    // element before writing it; partial overlap stays rejected.
+    const span_spec specs[] = {{0, bytes, alignment, false},
+                               {1, bytes, alignment, false},
+                               {2, bytes, alignment, true}};
+    slot_pair exact_inplace[2];
+    size_t allow_n = 0;
+    if (op.buf[0] == op.buf[2] && op.off[0] == op.off[2]) {
+        exact_inplace[allow_n++] = slot_pair{0, 2};
+    }
+    if (op.buf[1] == op.buf[2] && op.off[1] == op.off[2]) {
+        exact_inplace[allow_n++] = slot_pair{1, 2};
+    }
+    return validate_op_spans(op, specs, 3, exact_inplace, allow_n);
 }
 
 yuuka_status validate_l2norm_plan_op(const yuuka_op & op) {
@@ -240,11 +248,8 @@ yuuka_status validate_elementwise_plan_op(const yuuka_op & op, int buffers) {
 yuuka_status validate_argmax_plan_op(const yuuka_op & op) {
     const uint64_t rows = op.n[0];
     const uint64_t vocab = op.n[1];
-    if (rows == 0 || vocab == 0) {
-        return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid argmax dimensions");
-    }
-    if (op.buf[0] == nullptr || op.buf[1] == nullptr) {
-        return fail(YUUKA_ERR_INVALID_ARGUMENT, "argmax logits or tokens buffer is null");
+    if (rows == 0 || vocab == 0 || rows > INT32_MAX || vocab > INT32_MAX) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid argmax dimensions or int32 overflow");
     }
     if ((op.flags & ~YUUKA_OP_FLAG_TAIL) != 0) {
         return fail(YUUKA_ERR_UNSUPPORTED, "argmax plan flags are not supported");
@@ -257,16 +262,9 @@ yuuka_status validate_argmax_plan_op(const yuuka_op & op) {
         !checked_float_bytes(rows, &row_bytes)) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT, "argmax dimensions overflow");
     }
-    if (op.off[0] % 4 != 0 || op.off[1] % 4 != 0 ||
-        !buffer_range_ok(op.buf[0], op.off[0], logits_bytes) ||
-        !buffer_range_ok(op.buf[1], op.off[1], row_bytes)) {
-        return fail(YUUKA_ERR_INVALID_ARGUMENT, "argmax buffer is too small or misaligned");
-    }
-    if (op.buf[2] != nullptr &&
-        (op.off[2] % 4 != 0 || !buffer_range_ok(op.buf[2], op.off[2], row_bytes))) {
-        return fail(YUUKA_ERR_INVALID_ARGUMENT, "argmax value buffer is too small or misaligned");
-    }
-    return YUUKA_OK;
+    return validate_op_spans(op, {{0, logits_bytes, 4, false},
+                                  {1, row_bytes, 4, true},
+                                  {2, row_bytes, 4, true, true}});
 }
 
 yuuka_status dispatch_cast_f16(const yuuka_op & op, const OpContext & ctx) {

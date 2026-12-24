@@ -20,8 +20,8 @@ yuuka_status validate_paged_pool(const yuuka_op & op, uint64_t kv_dim,
         __builtin_mul_overflow(blocks, uint64_t(sizeof(int32_t)), &table_bytes)) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT, "paged op dimensions overflow");
     }
-    if (!buffer_range_ok(op.buf[table_index], 0, table_bytes)) {
-        return fail(YUUKA_ERR_INVALID_ARGUMENT, "paged block table is too small");
+    if (!aligned_op_range(op, table_index, table_bytes, 4)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "paged block table is too small or unaligned");
     }
     return YUUKA_OK;
 }
@@ -32,7 +32,8 @@ yuuka_status validate_kv_write_paged_plan_op(const yuuka_op & op, bool batched) 
     const uint64_t block_size = op.u[0];
     const uint64_t capacity = op.u[1];
     const uint32_t dtype = op.u[2];
-    if (kv_dim == 0 || rows == 0 || capacity < rows) {
+    if (kv_dim == 0 || rows == 0 || capacity < rows || kv_dim > INT32_MAX ||
+        block_size > INT32_MAX || capacity > INT32_MAX) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid paged KV write dimensions");
     }
     if (!kv_dtype_ok(dtype)) {
@@ -62,11 +63,13 @@ yuuka_status validate_kv_write_paged_plan_op(const yuuka_op & op, bool batched) 
     if (!kv_pool_bytes(dtype, blocks, block_size, kv_dim, &pool_bytes)) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT, "paged KV pool dimensions overflow");
     }
-    if (!buffer_range_ok(op.buf[2], 0, pool_bytes) ||
-        !buffer_range_ok(op.buf[3], 0, pool_bytes)) {
-        return fail(YUUKA_ERR_INVALID_ARGUMENT, "paged KV pool is too small");
-    }
-    return YUUKA_OK;
+    const uint64_t pool_align = dtype == YUUKA_DTYPE_F32 ? 4 : 1;
+    const uint64_t table_bytes = blocks * sizeof(int32_t);
+    return validate_op_spans(op, {{0, bytes, 4, false},
+                                  {1, bytes, 4, false},
+                                  {2, pool_bytes, pool_align, true},
+                                  {3, pool_bytes, pool_align, true},
+                                  {4, table_bytes, 4, false}});
 }
 
 yuuka_status validate_attention_paged_plan_op(const yuuka_op & op) {
@@ -78,8 +81,12 @@ yuuka_status validate_attention_paged_plan_op(const yuuka_op & op) {
     const uint64_t block_size = op.u[0];
     const uint64_t capacity = op.u[1];
     const uint32_t dtype = op.u[2];
+    uint64_t expected_kv_dim = 0;
     if (kv_heads == 0 || heads == 0 || head_dim == 0 || heads % kv_heads != 0 ||
-        kv_dim != kv_heads * head_dim || score_stride < capacity) {
+        !checked_mul_u64(kv_heads, head_dim, &expected_kv_dim) ||
+        kv_dim != expected_kv_dim || score_stride < capacity ||
+        block_size > INT32_MAX || capacity > INT32_MAX || score_stride > INT32_MAX ||
+        kv_dim > INT32_MAX || op.u[3] > INT32_MAX) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid paged attention dimensions");
     }
     if (!kv_dtype_ok(dtype)) {
@@ -118,8 +125,8 @@ yuuka_status validate_attention_paged_plan_op(const yuuka_op & op) {
     if (!kv_pool_bytes(dtype, paged_blocks(capacity, block_size), block_size, kv_dim, &pool_bytes)) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT, "paged attention pool dimensions overflow");
     }
-    if (!buffer_range_ok(op.buf[1], 0, pool_bytes) ||
-        !buffer_range_ok(op.buf[2], 0, pool_bytes)) {
+    if (!buffer_range_ok(op.buf[1], op.off[1], pool_bytes) ||
+        !buffer_range_ok(op.buf[2], op.off[2], pool_bytes)) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT, "paged attention pool is too small");
     }
     return YUUKA_OK;
@@ -134,9 +141,12 @@ yuuka_status validate_attention_prefill_paged_plan_op(const yuuka_op & op) {
     const uint64_t block_size = op.u[0];
     const uint64_t capacity = op.u[1];
     const uint32_t dtype = op.u[2];
+    uint64_t expected_kv_dim = 0;
     if (kv_heads == 0 || heads == 0 || head_dim == 0 || rows == 0 ||
-        heads % kv_heads != 0 || kv_dim != kv_heads * head_dim || capacity < rows ||
-        capacity > INT32_MAX || op.n[5] > capacity - rows) {
+        heads % kv_heads != 0 || !checked_mul_u64(kv_heads, head_dim, &expected_kv_dim) ||
+        kv_dim != expected_kv_dim || capacity < rows || capacity > INT32_MAX ||
+        op.n[5] > capacity - rows || block_size > INT32_MAX ||
+        kv_dim > INT32_MAX || op.u[3] > INT32_MAX) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid paged prefill attention dimensions");
     }
     if (!kv_dtype_ok(dtype)) {
@@ -213,8 +223,26 @@ yuuka_status validate_attention_prefill_paged_plan_op(const yuuka_op & op) {
             __builtin_mul_overflow(scoreElems, uint64_t(6), &scoreElems) ||
             __builtin_add_overflow(total, kvElems, &total) ||
             __builtin_add_overflow(total, scoreElems, &scratchBytes) ||
-            !buffer_range_ok(op.buf[5], 0, scratchBytes)) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT, "BLAS attention scratch too small");
+            !aligned_op_range(op, 5, scratchBytes, 4)) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "BLAS attention scratch too small or unaligned");
+        }
+        // BLAS scratch (slot 5) and out (slot 3) are written; q (slot 0) has
+        // stride == q_stride and out has stride == o_stride, so both row
+        // regions are contiguous byte spans.
+        uint64_t q_bytes_s = 0, o_bytes_s = 0;
+        const uint64_t pages = paged_blocks(capacity, block_size);
+        if (!checked_mul_u64(q_stride, sizeof(float), &q_bytes_s) ||
+            !checked_mul_u64(q_bytes_s, rows, &q_bytes_s) ||
+            !checked_mul_u64(o_stride, sizeof(float), &o_bytes_s) ||
+            !checked_mul_u64(o_bytes_s, rows, &o_bytes_s)) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "BLAS attention span overflow");
+        }
+        yuuka_status st = validate_op_spans(op, {
+            {0, q_bytes_s, 4, false}, {1, pool_bytes, pool_alignment, false},
+            {2, pool_bytes, pool_alignment, false}, {3, o_bytes_s, 4, true},
+            {4, pages * sizeof(int32_t), 4, false}, {5, scratchBytes, 4, true}});
+        if (st != YUUKA_OK) {
+            return st;
         }
     } else if ((op.flags & ~(YUUKA_OP_FLAG_TAIL | YUUKA_OP_FLAG_PREFILL_ATTENTION_TILED |
                              YUUKA_OP_FLAG_PREFILL_SPLIT_MASK)) != 0u) {

@@ -103,6 +103,11 @@ func TestParallelRuntimeErrorRecordsCompletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer kvPool.Close()
+	vPool, err := dev.Alloc(16 * 4 * 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer vPool.Close()
 	table, err := dev.Alloc(64)
 	if err != nil {
 		t.Fatal(err)
@@ -125,7 +130,7 @@ func TestParallelRuntimeErrorRecordsCompletion(t *testing.T) {
 	if err := p.AddCopy(out, src, 32); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.AddKVWritePagedFormatAt(src, src, kvPool, kvPool, table,
+	if err := p.AddKVWritePagedFormatAt(src, src, kvPool, vPool, table,
 		16, 4, 4, tensor.F32); err != nil {
 		t.Fatal(err)
 	}

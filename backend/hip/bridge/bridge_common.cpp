@@ -188,21 +188,109 @@ yuuka_status check_q8_1_layout(uint64_t n, uint64_t batch, const yuuka_buffer * 
     return YUUKA_OK;
 }
 
-yuuka_status validate_plan_spans(const yuuka_op & op, std::initializer_list<plan_span> spans) {
-    const auto * all = spans.begin();
-    for (size_t i = 0; i < spans.size(); ++i) {
-        if (all[i].optional && op.buf[i] == nullptr) continue;
-        if (!aligned_op_range(op, int(i), all[i].bytes, all[i].alignment)) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT, "op %u has an invalid buffer %zu", op.code, i);
+bool checked_mul_u64(uint64_t a, uint64_t b, uint64_t * out) noexcept {
+    return !__builtin_mul_overflow(a, b, out);
+}
+
+bool checked_add_u64(uint64_t a, uint64_t b, uint64_t * out) noexcept {
+    return !__builtin_add_overflow(a, b, out);
+}
+
+yuuka_status validate_op_spans(const yuuka_op & op, const span_spec * specs, size_t count,
+                               std::initializer_list<slot_pair> allowed_aliases) {
+    return validate_op_spans(op, specs, count, allowed_aliases.begin(),
+                             allowed_aliases.size());
+}
+
+yuuka_status validate_op_spans(const yuuka_op & op, const span_spec * specs, size_t count,
+                               const slot_pair * allowed_aliases, size_t allowed_count) {
+    if (specs == nullptr && count != 0) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "span spec array is null");
+    }
+    uint64_t starts[YUUKA_OP_BUF_SLOTS] = {};
+    uint64_t ends[YUUKA_OP_BUF_SLOTS] = {};
+    bool present[YUUKA_OP_BUF_SLOTS] = {};
+    bool writable[YUUKA_OP_BUF_SLOTS] = {};
+
+    for (size_t s = 0; s < count; ++s) {
+        const span_spec & sp = specs[s];
+        if (sp.slot < 0 || sp.slot >= YUUKA_OP_BUF_SLOTS || sp.alignment == 0) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "op %u invalid span spec slot", op.code);
         }
-        for (size_t j = 0; j < i; ++j) {
-            if ((all[i].writable || all[j].writable) && op.buf[i] == op.buf[j] &&
-                op.off[i] < op.off[j] + all[j].bytes && op.off[j] < op.off[i] + all[i].bytes) {
-                return fail(YUUKA_ERR_INVALID_ARGUMENT, "op %u buffers %zu and %zu overlap", op.code, i, j);
+        if (op.buf[sp.slot] == nullptr) {
+            if (sp.optional) {
+                continue;
+            }
+            return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                        "op %u buffer %d is null", op.code, sp.slot);
+        }
+        if (!aligned_op_range(op, sp.slot, sp.bytes, sp.alignment)) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                        "op %u buffer %d range or alignment is invalid", op.code, sp.slot);
+        }
+        // aligned_op_range proves sp.bytes <= bytes - off, so off + bytes
+        // cannot overflow uint64_t.
+        present[sp.slot] = true;
+        writable[sp.slot] = sp.writable;
+        starts[sp.slot] = op.off[sp.slot];
+        ends[sp.slot] = op.off[sp.slot] + sp.bytes;
+    }
+
+    auto alias_allowed = [&](int a, int b) {
+        for (size_t p = 0; p < allowed_count; ++p) {
+            const int pa = allowed_aliases[p].a;
+            const int pb = allowed_aliases[p].b;
+            if ((pa == a && pb == b) || (pa == b && pb == a)) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    for (size_t a = 0; a < count; ++a) {
+        const int sa = specs[a].slot;
+        if (!present[sa]) {
+            continue;
+        }
+        for (size_t b = a + 1; b < count; ++b) {
+            const int sb = specs[b].slot;
+            if (!present[sb] || sa == sb) {
+                continue;
+            }
+            if (!writable[sa] && !writable[sb]) {
+                continue;
+            }
+            if (starts[sa] == ends[sa] || starts[sb] == ends[sb]) {
+                continue; // zero-byte span touches nothing
+            }
+            if (op.buf[sa] == op.buf[sb] && starts[sa] < ends[sb] && starts[sb] < ends[sa]) {
+                if (alias_allowed(sa, sb)) {
+                    continue;
+                }
+                return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                            "op %u writable buffers %d and %d overlap", op.code, sa, sb);
             }
         }
     }
     return YUUKA_OK;
+}
+
+yuuka_status validate_op_spans(const yuuka_op & op, std::initializer_list<span_spec> specs,
+                               std::initializer_list<slot_pair> allowed_aliases) {
+    return validate_op_spans(op, specs.begin(), specs.size(), allowed_aliases);
+}
+
+yuuka_status validate_plan_spans(const yuuka_op & op, std::initializer_list<plan_span> spans) {
+    if (spans.size() > YUUKA_OP_BUF_SLOTS) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "too many plan spans for op %u", op.code);
+    }
+    span_spec specs[YUUKA_OP_BUF_SLOTS];
+    size_t i = 0;
+    for (const plan_span & sp : spans) {
+        specs[i] = span_spec{int(i), sp.bytes, sp.alignment, sp.writable, sp.optional};
+        ++i;
+    }
+    return validate_op_spans(op, specs, spans.size());
 }
 
 // range_elements checks a [rows, width] region with an explicit row stride.

@@ -328,6 +328,8 @@ yuuka_status validate_gemm_plan_op(const yuuka_op & op) {
             return validate_plan_spans(op, {{weight_bytes, alignment}, {input_bytes, alignment},
                 {output_bytes, 4, true}, {scratch_bytes, alignment, true}});
         }
+        return validate_plan_spans(op, {{weight_bytes, 2}, {input_bytes, 2},
+            {output_bytes, 4, true}, {scratch_bytes, 2, true}});
     }
     if (path == YUUKA_GEMM_PATH_MMQ) {
         if (mmq_tiled) {
@@ -352,21 +354,18 @@ yuuka_status validate_gemm_plan_op(const yuuka_op & op) {
     }
     if (ssm_conv) {
         uint64_t tap_elements = 0;
-        if (__builtin_mul_overflow(n_out, uint64_t(4), &tap_elements)) {
+        uint64_t tap_bytes = 0;
+        if (__builtin_mul_overflow(n_out, uint64_t(4), &tap_elements) ||
+            !checked_mul_u64(tap_elements, uint64_t(sizeof(float)), &tap_bytes)) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT, "fused SSM convolution taps overflow");
         }
-        if (!aligned_op_range(op, 2, output_bytes, 16) ||
-            !aligned_op_range(op, 3, output_bytes, 16) ||
-            !aligned_op_range(op, 4, tap_elements * sizeof(float), 16)) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT,
-                        "fused SSM convolution buffer is too small or misaligned");
-        }
-        if (op.buf[2] == op.buf[3] &&
-            op.off[2] < op.off[3] + output_bytes &&
-            op.off[3] < op.off[2] + output_bytes) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT,
-                        "fused SSM convolution outputs overlap");
-        }
+        // buf2 (convolved rows) and buf3 (boundary rows) are written; weights,
+        // activations, and taps (buf4) are read-only. All use off[i].
+        return validate_op_spans(op, {{0, weight_bytes, 2, false},
+                                      {1, input_bytes, 2, false},
+                                      {2, output_bytes, 16, true},
+                                      {3, output_bytes, 16, true},
+                                      {4, tap_bytes, 16, false}});
     }
     if (attn_epi) {
         if (attn_kv_store) {

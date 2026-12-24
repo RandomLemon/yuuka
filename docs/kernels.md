@@ -204,10 +204,37 @@ header:
 - `hipError_t` marks the routes that select their tile or handle inside the
   launcher (QSA, hyper-connection, PLE, prefill attention, and the graph-only
   dynamic position advance). The bridge maps the code through `hip_error()`.
+  Launchers must never return `hipSuccess` for rejected parameters:
+  `launch_attention_prefill_paged_f32` returns `hipErrorInvalidValue` when
+  dimensions are non-positive so the bridge surfaces an explicit
+  `YUUKA_ERR_DEVICE` failure instead of silently skipping the operation.
+  Native tests in `hip_plan_span_validation` cover non-zero `off[i]` acceptance
+  and rejection, overlap rejection, and `int` narrowing overflow; the silent
+  launcher case is tested by mutating an already-validated plan row count to
+  zero and asserting non-OK execution.
 - `int` carries a `yuuka_status` value on the MoE routes and a rocBLAS status on
   the BLAS routes. The bridge reports those in their own status domain; they are
   not converted to `hipError_t` because the conversion would erase the reason.
 - `bool` launchers are availability queries and perform no device work.
+
+Span, offset, and overlap rules at plan-add and direct-entry validation:
+validators check each required/optional slot's byte range and alignment at
+`off[i]` via `aligned_op_range` / `validate_op_spans` (`bridge_common.cpp`),
+matching the `op_ptr` address arithmetic used by launchers. Slots that a legacy
+validator checked at offset `0` (`RMSNORM` weight, paged block table and pools,
+batch norm weights, selected MoE buffers, BLAS prefill scratch) now check
+`off[i]`. `validate_op_spans` resolves byte ranges (so disjoint slices of one
+buffer are allowed), rejects overlap with any writable span by default, and
+allows explicit in-place exceptions (`RMSNORM` exact same-buffer/same-offset
+`src`/`dst` or `weight`/`out` only; `RECURRENT_CHUNK` marks `conv_state`,
+`matrix_state`, `alpha`, `beta`, `out`, `conv`, and `buf12`/`buf13` scratch as
+writable — `alpha`/`beta` are overwritten by the triangular path — while
+`qkv`, `z`, and weights remain read-only). Dimensions passed to launchers as
+`int` (`RECURRENT_CHUNK` on both routes, selected MoE, `ARGMAX` vocab/rows,
+batch norms/RoPE, paged geometry, QSA `block_size`) must fit `INT32_MAX`, and
+products such as `RECURRENT_CHUNK`'s `expected_inner`/`expected_conv` use
+checked arithmetic. QSA `block_size` still may exceed `capacity` because one
+physical page can cover a shorter logical span (`paged_row` indexes page 0).
 
 A plan operation also carries a `route` selector (`YUUKA_ROUTE_*`). It is
 meaningful only on the opcode whose documentation names its routes; `0` is
