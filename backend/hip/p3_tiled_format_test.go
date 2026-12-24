@@ -120,8 +120,14 @@ func TestP3TiledFormatPlan(t *testing.T) {
 		t.Fatal("AddHCNormQuantQ8TiledAt accepted a short tiled buffer")
 	}
 	subOut := testBuffer(t, dev, int(rows*hidden*4))
-	if err := plan.AddHCWriteNormQuantQ8TiledMode(residual, subOut, injectOut, normW, inject,
-		injectOut, scales, qs, ds, [9]uint64{}, hidden, streams, rows, 1e-6, tensor.Q8_0, true); err != nil {
+	if err := plan.AddHCWriteNormQuantQ8(HCWriteNormQuantArgs{
+		Residual: BufferSlot{Buf: residual}, SubOut: BufferSlot{Buf: subOut},
+		Inject: BufferSlot{Buf: injectOut}, NormWeight: BufferSlot{Buf: normW},
+		InjectW: BufferSlot{Buf: inject}, InjectOut: BufferSlot{Buf: injectOut},
+		Scales: BufferSlot{Buf: scales}, QS: BufferSlot{Buf: qs}, DS: BufferSlot{Buf: ds},
+		Hidden: hidden, Streams: streams, Rows: rows, Eps: 1e-6, InjectDType: tensor.Q8_0,
+		Layout: Q8TiledLayout, Stage: HCStageRowLDS,
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if op := plan.Ops()[6]; op.Code != OpHCWriteNormQuantQ8 || op.Flags&QuantFlagQ8TiledOut == 0 ||
@@ -133,17 +139,23 @@ func TestP3TiledFormatPlan(t *testing.T) {
 	upOut := testBuffer(t, dev, int(rows*hidden*4))
 	xF16 := testBuffer(t, dev, int(rows*rank*2))
 	xF16Short := testBuffer(t, dev, int(rows*rank*2-1))
-	if err := plan.AddHCUpReadMixQ8F16At(upOut, xF16, up, residualHi, scales, normW,
-		[6]uint64{}, rank, hidden, streams, rows, tensor.Q8_0); err != nil {
+	upMixBase := HCUpReadMixArgs{
+		Out: BufferSlot{Buf: upOut}, X: BufferSlot{Buf: xF16}, Weight: BufferSlot{Buf: up},
+		Residual: BufferSlot{Buf: residualHi}, Scales: BufferSlot{Buf: scales}, NormWeight: BufferSlot{Buf: normW},
+		Rank: rank, Hidden: hidden, Streams: streams, Rows: rows, DType: tensor.Q8_0,
+		Variant: HCMixDefault, Input: HCUpMixInputF16,
+	}
+	if err := plan.AddHCUpReadMixQ8(upMixBase); err != nil {
 		t.Fatal(err)
 	}
 	if op := plan.Ops()[7]; op.Code != OpHCUpReadMixQ8 || op.Flags&HCFlagInputF16 == 0 ||
 		op.Slots[1] != xF16.ID() {
 		t.Fatalf("unexpected F16-input HC up/mix op: %+v", op)
 	}
-	if err := plan.AddHCUpReadMixQ8F16At(upOut, xF16Short, up, residualHi, scales, normW,
-		[6]uint64{}, rank, hidden, streams, rows, tensor.Q8_0); err == nil {
-		t.Fatal("AddHCUpReadMixQ8F16At accepted a short F16 input")
+	shortF16 := upMixBase
+	shortF16.X.Buf = xF16Short
+	if err := plan.AddHCUpReadMixQ8(shortF16); err == nil {
+		t.Fatal("HCUpReadMixArgs F16 input accepted a short F16 input")
 	}
 }
 
@@ -166,17 +178,24 @@ func TestHCMixRetilePlan(t *testing.T) {
 	scales := testBuffer(t, dev, int(rows*streams*4))
 	normW := testBuffer(t, dev, int(streams*hidden*4))
 	out := testBuffer(t, dev, int(rows*hidden*4))
-	if err := plan.AddHCUpReadMixQ8ModeAt(out, x, up, residual, scales, normW,
-		[6]uint64{}, rank, hidden, streams, rows, tensor.Q8_0,
-		HCMixDefault, false, HCMixInputReady, 0); err != nil {
+	mixBase := HCUpReadMixArgs{
+		Out: BufferSlot{Buf: out}, X: BufferSlot{Buf: x}, Weight: BufferSlot{Buf: up},
+		Residual: BufferSlot{Buf: residual}, Scales: BufferSlot{Buf: scales}, NormWeight: BufferSlot{Buf: normW},
+		Rank: rank, Hidden: hidden, Streams: streams, Rows: rows, DType: tensor.Q8_0,
+		Variant: HCMixDefault, Input: HCUpMixInputFP32,
+	}
+	if err := plan.AddHCUpReadMixQ8(mixBase); err != nil {
 		t.Fatal(err)
 	}
 	if op := plan.Ops()[0]; op.Code != OpHCUpReadMixQ8 || op.Route != 0 ||
 		op.U[0] != uint32(tensor.Q8_0) || op.U[1] != 0 || op.Flags&HCFlagInputF16 != 0 {
 		t.Fatalf("unexpected default HC up/mix op: %+v", op)
 	}
-	if err := plan.AddHCUpReadMixQ8ScaledSiluAt(out, x, up, residual, scales, normW,
-		[6]uint64{}, rank, hidden, streams, rows, tensor.Q8_0, HCMixLegacy, 0.25); err != nil {
+	mixLegacy := mixBase
+	mixLegacy.Variant = HCMixLegacy
+	mixLegacy.Input = HCUpMixInputFP32ScaledSilu
+	mixLegacy.Scale = 0.25
+	if err := plan.AddHCUpReadMixQ8(mixLegacy); err != nil {
 		t.Fatal(err)
 	}
 	if op := plan.Ops()[1]; op.Code != OpHCUpReadMixQ8 || op.Route != RouteHCMixLegacy ||
@@ -190,33 +209,31 @@ func TestHCMixRetilePlan(t *testing.T) {
 		}
 	}
 	reject("unknown variant", func() error {
-		return plan.AddHCUpReadMixQ8ModeAt(out, x, up, residual, scales, normW,
-			[6]uint64{}, rank, hidden, streams, rows, tensor.Q8_0,
-			HCMixVariant(7), false, HCMixInputReady, 0)
+		a := mixBase
+		a.Variant = HCMixVariant(7)
+		return plan.AddHCUpReadMixQ8(a)
 	})
-	reject("unknown input mode", func() error {
-		return plan.AddHCUpReadMixQ8ModeAt(out, x, up, residual, scales, normW,
-			[6]uint64{}, rank, hidden, streams, rows, tensor.Q8_0,
-			HCMixDefault, false, HCMixInputMode(7), 0)
-	})
-	reject("F16 scaled-SiLU", func() error {
-		return plan.AddHCUpReadMixQ8ModeAt(out, x, up, residual, scales, normW,
-			[6]uint64{}, rank, hidden, streams, rows, tensor.Q8_0,
-			HCMixDefault, true, HCMixInputScaledSilu, 0.25)
+	reject("unknown input enum", func() error {
+		a := mixBase
+		a.Input = HCUpReadMixInput(7)
+		return plan.AddHCUpReadMixQ8(a)
 	})
 	reject("NaN scale", func() error {
-		return plan.AddHCUpReadMixQ8ScaledSiluAt(out, x, up, residual, scales, normW,
-			[6]uint64{}, rank, hidden, streams, rows, tensor.Q8_0, HCMixDefault,
-			float32(math.NaN()))
+		a := mixBase
+		a.Input = HCUpMixInputFP32ScaledSilu
+		a.Scale = float32(math.NaN())
+		return plan.AddHCUpReadMixQ8(a)
 	})
 	reject("infinite scale", func() error {
-		return plan.AddHCUpReadMixQ8ScaledSiluAt(out, x, up, residual, scales, normW,
-			[6]uint64{}, rank, hidden, streams, rows, tensor.Q8_0, HCMixDefault,
-			float32(math.Inf(1)))
+		a := mixBase
+		a.Input = HCUpMixInputFP32ScaledSilu
+		a.Scale = float32(math.Inf(1))
+		return plan.AddHCUpReadMixQ8(a)
 	})
 	reject("short F16 input", func() error {
-		return plan.AddHCUpReadMixQ8ModeAt(out, shortXF16, up, residual, scales, normW,
-			[6]uint64{}, rank, hidden, streams, rows, tensor.Q8_0,
-			HCMixDefault, true, HCMixInputReady, 0)
+		a := mixBase
+		a.Input = HCUpMixInputF16
+		a.X.Buf = shortXF16
+		return plan.AddHCUpReadMixQ8(a)
 	})
 }

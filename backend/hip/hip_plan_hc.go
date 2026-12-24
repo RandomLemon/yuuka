@@ -170,73 +170,90 @@ func (p *Plan) addHCNormQuantQ8TypedAt(residual, normWeight, injectW, injectOut,
 		scales, qs, ds)
 }
 
-// AddHCWriteNormQuantQ8Mode appends the prefill-only fusion of HC_WRITE_COMBINE
-// and HC_NORM_QUANT_Q8. residual holds [rows,streams,hidden] FP32 updated in
-// place; subOut holds the [rows,hidden] sublayer output; inject is the
-// [rows,streams] gate of the sublayer being added; normWeight is the next
-// [streams,hidden] norm; injectW is the next injection matrix in injectDType;
-// injectOut, scales, qs, and ds receive the same outputs as HC_NORM_QUANT_Q8.
-// stageRow keeps the updated residual row in LDS for the norm pass; without
-// it the norm pass re-reads the row. offsets holds the byte offsets of the
-// nine buffers in the listed order. All outputs are bit-identical to the
-// split HC_WRITE_COMBINE plus HC_NORM_QUANT_Q8 sequence.
-func (p *Plan) AddHCWriteNormQuantQ8Mode(residual, subOut, inject, normWeight, injectW,
-	injectOut, scales, qs, ds *Buffer, offsets [9]uint64, hidden, streams, rows int64,
-	eps float32, injectDType tensor.DType, stageRow bool) error {
-	return p.addHCWriteNormQuantQ8Mode(residual, subOut, inject, normWeight, injectW,
-		injectOut, scales, qs, ds, offsets, hidden, streams, rows, eps, injectDType,
-		stageRow, false)
+// Q8ActivationLayout selects the Q8 activation destination layout of fused
+// norm/quant and MoE reduce/combine operators.
+type Q8ActivationLayout uint32
+
+const (
+	// Q8RowMajorLayout writes row-major Q8_1 digits and FP32 scales.
+	Q8RowMajorLayout Q8ActivationLayout = 0
+	// Q8TiledLayout writes the 576-byte tiled Q8 activation layout into QS;
+	// DS is still validated for row-major size but not written.
+	Q8TiledLayout Q8ActivationLayout = 1
+)
+
+// HCRestageMode selects how the fused norm pass obtains the updated residual
+// row after the HC write/combine stage.
+type HCRestageMode uint32
+
+const (
+	// HCStageRowLDS keeps the updated residual row in LDS for the norm pass.
+	HCStageRowLDS HCRestageMode = 0
+	// HCReReadRow re-reads the residual row the workgroup just wrote.
+	HCReReadRow HCRestageMode = 1
+)
+
+// HCWriteNormQuantArgs describes the fused HC_WRITE_COMBINE + HC_NORM_QUANT_Q8
+// prefill operation with one named BufferSlot per operand (no positional
+// offset array). Residual is [rows,streams,hidden] FP32 updated in place;
+// SubOut is the [rows,hidden] sublayer output; Inject is the [rows,streams]
+// gate of the sublayer being added; NormWeight is the next [streams,hidden]
+// norm; InjectW is the next injection matrix in InjectDType; InjectOut,
+// Scales, QS, and DS receive the HC_NORM_QUANT_Q8 outputs. Layout and Stage
+// enums express the Q8 destination layout and LDS restage choice. Outputs are
+// bit-identical to the split HC_WRITE_COMBINE + HC_NORM_QUANT_Q8 sequence.
+type HCWriteNormQuantArgs struct {
+	Residual, SubOut, Inject  BufferSlot
+	NormWeight, InjectW       BufferSlot
+	InjectOut, Scales, QS, DS BufferSlot
+	Hidden, Streams, Rows     int64
+	Eps                       float32
+	InjectDType               tensor.DType
+	Layout                    Q8ActivationLayout
+	Stage                     HCRestageMode
 }
 
-// AddHCWriteNormQuantQ8TiledMode is AddHCWriteNormQuantQ8Mode with the tiled
-// Q8 activation destination; qs must hold Q8TiledLayoutBytes(rows,
-// hidden*streams) and ds is validated but not written.
-func (p *Plan) AddHCWriteNormQuantQ8TiledMode(residual, subOut, inject, normWeight, injectW,
-	injectOut, scales, qs, ds *Buffer, offsets [9]uint64, hidden, streams, rows int64,
-	eps float32, injectDType tensor.DType, stageRow bool) error {
-	return p.addHCWriteNormQuantQ8Mode(residual, subOut, inject, normWeight, injectW,
-		injectOut, scales, qs, ds, offsets, hidden, streams, rows, eps, injectDType,
-		stageRow, true)
-}
-
-func (p *Plan) addHCWriteNormQuantQ8Mode(residual, subOut, inject, normWeight, injectW,
-	injectOut, scales, qs, ds *Buffer, offsets [9]uint64, hidden, streams, rows int64,
-	eps float32, injectDType tensor.DType, stageRow, tiled bool) error {
-	if hidden <= 0 || streams != 4 || rows <= 0 || hidden%4 != 0 {
-		return errors.New("hip: invalid HC write/norm/quant Q8 dimensions")
+// AddHCWriteNormQuantQ8 appends the fused HC write/combine + norm/quant Q8 pass
+// described by a. C++ yuuka_plan_add performs full span/alignment validation.
+func (p *Plan) AddHCWriteNormQuantQ8(a HCWriteNormQuantArgs) error {
+	if a.Hidden <= 0 || a.Streams != 4 || a.Rows <= 0 || a.Hidden%4 != 0 {
+		return fmt.Errorf("%w: hip: invalid HC write/norm/quant Q8 dimensions", ErrInvalidArgument)
 	}
-	switch injectDType {
+	switch a.Layout {
+	case Q8RowMajorLayout, Q8TiledLayout:
+	default:
+		return fmt.Errorf("%w: hip: unknown Q8 activation layout %d", ErrInvalidArgument, a.Layout)
+	}
+	if a.Stage != HCStageRowLDS && a.Stage != HCReReadRow {
+		return fmt.Errorf("%w: hip: unknown HC restage mode %d", ErrInvalidArgument, a.Stage)
+	}
+	switch a.InjectDType {
 	case tensor.Q8_0, tensor.Q4_K, tensor.Q5_K, tensor.Q6_K:
 	default:
-		return fmt.Errorf("hip: HC write/norm/quant Q8 does not support %s inject weights", injectDType)
+		return fmt.Errorf("%w: hip: HC write/norm/quant Q8 does not support %s inject weights",
+			ErrUnsupported, a.InjectDType)
 	}
-	if err := p.check(residual, subOut, inject, normWeight, injectW, injectOut,
-		scales, qs, ds); err != nil {
-		return err
-	}
+	tiled := a.Layout == Q8TiledLayout
 	if tiled {
-		need, err := Q8TiledLayoutBytes(rows, int64(hidden*streams))
+		need, err := Q8TiledLayoutBytes(a.Rows, a.Hidden*a.Streams)
 		if err != nil {
 			return err
 		}
-		if offsets[7]%16 != 0 || offsets[7] > qs.bytes || need > qs.bytes-offsets[7] {
-			return errors.New("hip: HC write/norm/quant tiled Q8 buffer is too small or misaligned")
+		if a.QS.Off%16 != 0 || a.QS.Off > a.QS.Buf.bytes || need > a.QS.Buf.bytes-a.QS.Off {
+			return fmt.Errorf("%w: hip: HC write/norm/quant tiled Q8 buffer is too small or misaligned",
+				ErrInvalidArgument)
 		}
 	}
 	op := C.yuuka_op{code: C.YUUKA_OP_HC_WRITE_NORM_QUANT_Q8}
 	if tiled {
 		op.flags = C.uint32_t(QuantFlagQ8TiledOut)
 	}
-	op.n[0], op.n[1], op.n[2] = C.uint64_t(hidden), C.uint64_t(streams), C.uint64_t(rows)
-	op.u[0] = C.uint32_t(injectDType)
-	stage := uint32(0)
-	if !stageRow {
-		stage = 1
-	}
-	op.u[1] = C.uint32_t(stage)
-	op.f[0] = C.float(eps)
-	return p.addWithBuffers(op, offsets[:], residual, subOut, inject, normWeight,
-		injectW, injectOut, scales, qs, ds)
+	return p.addBufferSlots(op,
+		[]uint64{uint64(a.Hidden), uint64(a.Streams), uint64(a.Rows)},
+		[]uint32{uint32(a.InjectDType), uint32(a.Stage)},
+		[]float32{a.Eps},
+		a.Residual, a.SubOut, a.Inject, a.NormWeight, a.InjectW,
+		a.InjectOut, a.Scales, a.QS, a.DS)
 }
 
 // AddHCWriteNormScalesAt is AddHCWriteNormAt without the FP32 norm matrix: the
@@ -326,87 +343,95 @@ const (
 	HCMixInputScaledSilu HCMixInputMode = HCMixInputMode(C.YUUKA_HC_MIX_INPUT_SCALED_SILU)
 )
 
-// AddHCUpReadMixQ8F16At appends the fused up/read-mix with the low-rank input
-// in F16 instead of FP32 and the default staged epilogue. x must hold rows*rank
-// halves and offsets[1] must be 16-byte aligned; the output matches the
-// FP32-input route bit for bit.
-func (p *Plan) AddHCUpReadMixQ8F16At(out, x, weight, residual, scales, normWeight *Buffer,
-	offsets [6]uint64, rank, hidden, streams, rows int64, dtype tensor.DType) error {
-	return p.AddHCUpReadMixQ8ModeAt(out, x, weight, residual, scales, normWeight, offsets,
-		rank, hidden, streams, rows, dtype, HCMixDefault, true, HCMixInputReady, 0)
+// HCUpReadMixInput selects the low-rank input format and input-stage transform
+// of HC_UP_READ_MIX_Q8. It replaces the mutually incompatible (inputF16,
+// inputMode) boolean/enum pair.
+type HCUpReadMixInput uint32
+
+const (
+	// HCUpMixInputFP32 reads ready FP32 low-rank rows.
+	HCUpMixInputFP32 HCUpReadMixInput = iota
+	// HCUpMixInputF16 reads F16 low-rank rows (X slot needs 16-byte alignment).
+	HCUpMixInputF16
+	// HCUpMixInputFP32ScaledSilu reads raw FP32 rows and applies scaled SiLU
+	// with HCUpReadMixArgs.Scale in the input stage before F16 conversion.
+	HCUpMixInputFP32ScaledSilu
+)
+
+// HCUpReadMixArgs describes the prefill fused up projection and read-mix that
+// reconstructs each stream lane from residual, per-(row,stream) norm scales,
+// and stream norm weights without materializing an FP32 normalized matrix.
+// One BufferSlot per operand replaces positional offsets. Out is [rows,hidden],
+// X is [rows,rank], Weight is [streams*hidden,rank], Residual is
+// [rows,streams,hidden], Scales is [rows,streams], and NormWeight is
+// [streams,hidden]. Variant selects the production staged or legacy epilogue
+// (op.route). F16 input and fused scaled-SiLU are mutually exclusive by type.
+type HCUpReadMixArgs struct {
+	Out, X, Weight, Residual, Scales, NormWeight BufferSlot
+	Rank, Hidden, Streams, Rows                  int64
+	DType                                        tensor.DType
+	Variant                                      HCMixVariant
+	Input                                        HCUpReadMixInput
+	// Scale is the finite multiplier used only by HCUpMixInputFP32ScaledSilu.
+	Scale float32
 }
 
-// AddHCUpReadMixQ8ScaledSiluAt appends the fused up/read-mix reading raw FP32
-// low-rank rows and applying hc_scaled_silu(row, scale) in the input stage. It
-// is bit-identical to HC_SCALE_SILU followed by AddHCUpReadMixQ8ModeAt with the
-// same variant and HCMixInputReady. variant selects the production staged epilogue or the legacy
-// A/B epilogue.
-func (p *Plan) AddHCUpReadMixQ8ScaledSiluAt(out, x, weight, residual, scales, normWeight *Buffer,
-	offsets [6]uint64, rank, hidden, streams, rows int64, dtype tensor.DType,
-	variant HCMixVariant, scale float32) error {
-	return p.AddHCUpReadMixQ8ModeAt(out, x, weight, residual, scales, normWeight, offsets,
-		rank, hidden, streams, rows, dtype, variant, false, HCMixInputScaledSilu, scale)
-}
-
-// AddHCUpReadMixQ8ModeAt appends the prefill-only fused up projection and
-// read-mix and reconstructs each stream lane from the residual, per-(row,stream)
-// norm scales, and stream norm weights without materializing an FP32 normalized
-// matrix. offsets holds the byte offsets of the six buffers in the listed order;
-// a row-tiled caller advances the per-row spans. out is [rows,hidden], x is the
-// low-rank input [rows,rank], weight is [streams*hidden,rank], residual is
-// [rows,streams,hidden], scales is [rows,streams], and normWeight is
-// [streams,hidden]. dtype supports Q8_0, Q6_K, Q4_K, and Q5_K. variant selects
-// the production staged epilogue or the legacy lane-shuffle epilogue; inputF16
-// marks F16 low-rank rows; inputMode selects ready rows or the fused scaled-SiLU
-// input stage with the supplied scale. The F16 flag and the fused scaled-SiLU
-// mode are mutually exclusive.
-func (p *Plan) AddHCUpReadMixQ8ModeAt(out, x, weight, residual, scales, normWeight *Buffer,
-	offsets [6]uint64, rank, hidden, streams, rows int64, dtype tensor.DType,
-	variant HCMixVariant, inputF16 bool, inputMode HCMixInputMode, scale float32) error {
-	if rank <= 0 || hidden <= 0 || streams != 4 || rows <= 0 {
-		return errors.New("hip: invalid hyper-connection Q8 up/mix dimensions")
+// AddHCUpReadMixQ8 appends the fused HC up/read-mix described by a.
+func (p *Plan) AddHCUpReadMixQ8(a HCUpReadMixArgs) error {
+	if a.Rank <= 0 || a.Hidden <= 0 || a.Streams != 4 || a.Rows <= 0 {
+		return fmt.Errorf("%w: hip: invalid hyper-connection Q8 up/mix dimensions", ErrInvalidArgument)
 	}
-	switch dtype {
+	switch a.DType {
 	case tensor.Q8_0, tensor.Q6_K, tensor.Q4_K, tensor.Q5_K:
 	default:
-		return fmt.Errorf("%w: hip: hyper-connection Q8 up/mix does not support %s", ErrUnsupported, dtype)
+		return fmt.Errorf("%w: hip: hyper-connection Q8 up/mix does not support %s", ErrUnsupported, a.DType)
 	}
-	if align := DTypeTraits(dtype).DenseKAlign; rank%align != 0 {
-		return fmt.Errorf("hip: hyper-connection Q8 up/mix rank %d is not a multiple of %d", rank, align)
+	if align := DTypeTraits(a.DType).DenseKAlign; align <= 0 || a.Rank%align != 0 {
+		return fmt.Errorf("%w: hip: hyper-connection Q8 up/mix rank %d violates K alignment %d",
+			ErrInvalidArgument, a.Rank, align)
 	}
-	switch variant {
+	switch a.Variant {
 	case HCMixDefault, HCMixLegacy:
 	default:
-		return fmt.Errorf("hip: unknown hyper-connection Q8 up/mix variant %d", variant)
+		return fmt.Errorf("%w: hip: unknown hyper-connection Q8 up/mix variant %d", ErrInvalidArgument, a.Variant)
 	}
-	switch inputMode {
-	case HCMixInputReady, HCMixInputScaledSilu:
+	var inputF16 bool
+	var inputMode HCMixInputMode
+	switch a.Input {
+	case HCUpMixInputFP32:
+		inputMode = HCMixInputReady
+	case HCUpMixInputF16:
+		inputF16 = true
+		inputMode = HCMixInputReady
+	case HCUpMixInputFP32ScaledSilu:
+		inputMode = HCMixInputScaledSilu
 	default:
-		return fmt.Errorf("hip: unknown hyper-connection Q8 up/mix input mode %d", inputMode)
+		return fmt.Errorf("%w: hip: unknown hyper-connection Q8 up/mix input %d", ErrInvalidArgument, a.Input)
 	}
-	if inputF16 && inputMode == HCMixInputScaledSilu {
-		return errors.New("hip: hyper-connection Q8 up/mix cannot combine F16 input with scaled-SiLU input")
+	if inputMode == HCMixInputScaledSilu && (math.IsNaN(float64(a.Scale)) || math.IsInf(float64(a.Scale), 0)) {
+		return fmt.Errorf("%w: hip: hyper-connection Q8 up/mix scaled-SiLU needs a finite scale", ErrInvalidArgument)
 	}
-	if inputMode == HCMixInputScaledSilu && (math.IsNaN(float64(scale)) || math.IsInf(float64(scale), 0)) {
-		return errors.New("hip: hyper-connection Q8 up/mix scaled-SiLU needs a finite scale")
-	}
-	if inputF16 && (offsets[1]%16 != 0 || offsets[1] > x.bytes ||
-		uint64(rows)*uint64(rank)*2 > x.bytes-offsets[1]) {
-		return errors.New("hip: hyper-connection F16 Q8 up/mix input buffer is too small or misaligned")
+	if inputF16 {
+		xb := a.X.Buf.bytes
+		if a.X.Off%16 != 0 || a.X.Off > xb || uint64(a.Rows)*uint64(a.Rank)*2 > xb-a.X.Off {
+			return fmt.Errorf("%w: hip: hyper-connection F16 Q8 up/mix input buffer is too small or misaligned",
+				ErrInvalidArgument)
+		}
 	}
 	op := C.yuuka_op{code: C.YUUKA_OP_HC_UP_READ_MIX_Q8}
 	if inputF16 {
 		op.flags = C.uint32_t(HCFlagInputF16)
 	}
-	op.route = C.uint32_t(variant)
-	op.n[0], op.n[1] = C.uint64_t(rank), C.uint64_t(hidden)
-	op.n[2], op.n[3] = C.uint64_t(streams), C.uint64_t(rows)
-	op.u[0] = C.uint32_t(dtype)
-	op.u[1] = C.uint32_t(inputMode)
+	op.route = C.uint32_t(a.Variant)
+	f0 := float32(0)
 	if inputMode == HCMixInputScaledSilu {
-		op.f[0] = C.float(scale)
+		f0 = a.Scale
 	}
-	return p.addWithBuffers(op, offsets[:], out, x, weight, residual, scales, normWeight)
+	return p.addBufferSlots(op,
+		[]uint64{uint64(a.Rank), uint64(a.Hidden), uint64(a.Streams), uint64(a.Rows)},
+		[]uint32{uint32(a.DType), uint32(inputMode)},
+		[]float32{f0},
+		a.Out, a.X, a.Weight, a.Residual, a.Scales, a.NormWeight)
 }
 
 // AddHCScaleSiLUAt scales a span and applies SiLU in place.

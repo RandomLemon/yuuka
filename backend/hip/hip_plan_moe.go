@@ -852,78 +852,91 @@ func (p *Plan) AddMoEDownSelected(act, ids, downExps, out *Buffer, ffn, hidden, 
 	return p.add(op)
 }
 
-// AddMoEReduceHCCombineQ8Mode is AddMoEReduceHCCombineQ8At with the norm operand
-// and injection dtype selected: stageRow keeps the updated residual row in LDS
-// for the norm pass, and without it the pass re-reads the row the same
-// workgroup just wrote. injectDType selects Q8_0 or the K-quant layout of the
-// next mixer's injection weights.
-func (p *Plan) AddMoEReduceHCCombineQ8Mode(residual, expertOut, weights, sharedOut, sharedGate, sharedNorm,
-	inject, normWeight, injectW, injectOut, scales, qs, ds *Buffer, offsets [13]uint64,
-	hidden, streams, rows, used int64, eps float32, sharedGateDType, injectDType tensor.DType,
-	expertF16, stageRow bool) error {
-	return p.addMoEReduceHCCombineQ8Mode(residual, expertOut, weights, sharedOut, sharedGate, sharedNorm,
-		inject, normWeight, injectW, injectOut, scales, qs, ds, offsets, hidden, streams,
-		rows, used, eps, sharedGateDType, injectDType, expertF16, stageRow, false)
+// MoEExpertRowFormat selects the expert down-row storage read by the fused
+// MOE_REDUCE_HC_COMBINE_Q8 pass.
+type MoEExpertRowFormat uint32
+
+const (
+	// MoEExpertRowF32 reads FP32 expert rows.
+	MoEExpertRowF32 MoEExpertRowFormat = 0
+	// MoEExpertRowF16 reads F16 expert rows (YUUKA_OP_FLAG_MOE_OUT_F16).
+	MoEExpertRowF16 MoEExpertRowFormat = 1
+)
+
+// MoEReduceHCCombineArgs describes the fused routed-expert reduce + gated
+// shared expert + HC residual update + next mixer norm/Q8/injection pass with
+// one named BufferSlot per operand (13 slots, no positional offsets array).
+// Residual is updated in place; ExpertOut, Weights, SharedOut, SharedGate,
+// SharedNorm, Inject, NormWeight, InjectW feed the pass; InjectOut, Scales, QS,
+// DS receive outputs (when Layout is Q8TiledLayout, QS receives tiled bytes
+// and DS is validated but not written). ExpertFormat, Layout, and Stage
+// replace the former expertF16/tiled/stageRow boolean combinations.
+type MoEReduceHCCombineArgs struct {
+	Residual, ExpertOut, Weights      BufferSlot
+	SharedOut, SharedGate, SharedNorm BufferSlot
+	Inject, NormWeight, InjectW       BufferSlot
+	InjectOut, Scales, QS, DS         BufferSlot
+	Hidden, Streams, Rows, Used       int64
+	Eps                               float32
+	SharedGateDType, InjectDType      tensor.DType
+	ExpertFormat                      MoEExpertRowFormat
+	Layout                            Q8ActivationLayout
+	Stage                             HCRestageMode
 }
 
-// AddMoEReduceHCCombineQ8TiledMode is AddMoEReduceHCCombineQ8Mode with the
-// tiled Q8 activation destination; qs must hold Q8TiledLayoutBytes(rows,
-// hidden*streams) and ds is validated but not written.
-func (p *Plan) AddMoEReduceHCCombineQ8TiledMode(residual, expertOut, weights, sharedOut, sharedGate, sharedNorm,
-	inject, normWeight, injectW, injectOut, scales, qs, ds *Buffer, offsets [13]uint64,
-	hidden, streams, rows, used int64, eps float32, sharedGateDType, injectDType tensor.DType,
-	expertF16, stageRow bool) error {
-	return p.addMoEReduceHCCombineQ8Mode(residual, expertOut, weights, sharedOut, sharedGate, sharedNorm,
-		inject, normWeight, injectW, injectOut, scales, qs, ds, offsets, hidden, streams,
-		rows, used, eps, sharedGateDType, injectDType, expertF16, stageRow, true)
-}
-
-func (p *Plan) addMoEReduceHCCombineQ8Mode(residual, expertOut, weights, sharedOut, sharedGate, sharedNorm,
-	inject, normWeight, injectW, injectOut, scales, qs, ds *Buffer, offsets [13]uint64,
-	hidden, streams, rows, used int64, eps float32, sharedGateDType, injectDType tensor.DType,
-	expertF16, stageRow, tiled bool) error {
-	if hidden <= 0 || streams != 4 || rows <= 0 || used <= 0 {
-		return errors.New("hip: invalid fused MoE reduce + hyper-connection dimensions")
+// AddMoEReduceHCCombineQ8 appends the fused MoE reduce + hyper-connection
+// combine pass described by a. It is bit-identical to the three passes it
+// replaces. C++ yuuka_plan_add performs full span/alignment validation.
+func (p *Plan) AddMoEReduceHCCombineQ8(a MoEReduceHCCombineArgs) error {
+	if a.Hidden <= 0 || a.Streams != 4 || a.Rows <= 0 || a.Used <= 0 {
+		return fmt.Errorf("%w: hip: invalid fused MoE reduce + hyper-connection dimensions", ErrInvalidArgument)
 	}
-	switch sharedGateDType {
+	switch a.ExpertFormat {
+	case MoEExpertRowF32, MoEExpertRowF16:
+	default:
+		return fmt.Errorf("%w: hip: unknown MoE expert row format %d", ErrInvalidArgument, a.ExpertFormat)
+	}
+	switch a.Layout {
+	case Q8RowMajorLayout, Q8TiledLayout:
+	default:
+		return fmt.Errorf("%w: hip: unknown Q8 activation layout %d", ErrInvalidArgument, a.Layout)
+	}
+	if a.Stage != HCStageRowLDS && a.Stage != HCReReadRow {
+		return fmt.Errorf("%w: hip: unknown HC restage mode %d", ErrInvalidArgument, a.Stage)
+	}
+	switch a.SharedGateDType {
 	case tensor.F32, tensor.BF16:
 	default:
-		return fmt.Errorf("hip: fused MoE reduce + hyper-connection does not support a %s shared gate", sharedGateDType)
+		return fmt.Errorf("%w: hip: fused MoE reduce + hyper-connection does not support a %s shared gate",
+			ErrUnsupported, a.SharedGateDType)
 	}
-	switch injectDType {
+	switch a.InjectDType {
 	case tensor.Q8_0, tensor.Q4_K, tensor.Q5_K, tensor.Q6_K:
 	default:
-		return fmt.Errorf("hip: fused MoE reduce + hyper-connection does not support a %s injection weight", injectDType)
+		return fmt.Errorf("%w: hip: fused MoE reduce + hyper-connection does not support a %s injection weight",
+			ErrUnsupported, a.InjectDType)
 	}
-	if err := p.check(residual, expertOut, weights, sharedOut, sharedGate, sharedNorm,
-		inject, normWeight, injectW, injectOut, scales, qs, ds); err != nil {
-		return err
-	}
-	if tiled {
-		need, err := Q8TiledLayoutBytes(rows, int64(hidden*streams))
+	if a.Layout == Q8TiledLayout {
+		need, err := Q8TiledLayoutBytes(a.Rows, a.Hidden*a.Streams)
 		if err != nil {
 			return err
 		}
-		if offsets[11]%16 != 0 || offsets[11] > qs.bytes || need > qs.bytes-offsets[11] {
-			return errors.New("hip: fused MoE reduce/combine tiled Q8 buffer is too small or misaligned")
+		if a.QS.Off%16 != 0 || a.QS.Off > a.QS.Buf.bytes || need > a.QS.Buf.bytes-a.QS.Off {
+			return fmt.Errorf("%w: hip: fused MoE reduce/combine tiled Q8 buffer is too small or misaligned",
+				ErrInvalidArgument)
 		}
 	}
 	op := C.yuuka_op{code: C.YUUKA_OP_MOE_REDUCE_HC_COMBINE_Q8}
-	if expertF16 {
-		op.flags = C.YUUKA_OP_FLAG_MOE_OUT_F16
+	if a.ExpertFormat == MoEExpertRowF16 {
+		op.flags |= C.YUUKA_OP_FLAG_MOE_OUT_F16
 	}
-	if tiled {
+	if a.Layout == Q8TiledLayout {
 		op.flags |= C.uint32_t(QuantFlagQ8TiledOut)
 	}
-	stage := uint32(0)
-	if !stageRow {
-		stage = 1
-	}
-	if err := setOpFields(&op, []uint64{uint64(hidden), uint64(streams), uint64(rows), uint64(used)},
-		[]uint32{uint32(sharedGateDType), stage, uint32(injectDType)}, []float32{eps}, offsets[:],
-		residual, expertOut, weights, sharedOut, sharedGate, sharedNorm, inject,
-		normWeight, injectW, injectOut, scales, qs, ds); err != nil {
-		return err
-	}
-	return p.add(op)
+	return p.addBufferSlots(op,
+		[]uint64{uint64(a.Hidden), uint64(a.Streams), uint64(a.Rows), uint64(a.Used)},
+		[]uint32{uint32(a.SharedGateDType), uint32(a.Stage), uint32(a.InjectDType)},
+		[]float32{a.Eps},
+		a.Residual, a.ExpertOut, a.Weights, a.SharedOut, a.SharedGate, a.SharedNorm,
+		a.Inject, a.NormWeight, a.InjectW, a.InjectOut, a.Scales, a.QS, a.DS)
 }

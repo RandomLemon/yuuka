@@ -649,6 +649,31 @@ func checkOpFieldSliceLens(nLen, uLen, fLen, offLen, bufCount int, offsetsNonNil
 	return nil
 }
 
+// BufferSlot pairs a device Buffer with a byte offset inside it for fused
+// operation Args structs so callers never assemble positional offset arrays.
+type BufferSlot struct {
+	Buf *Buffer
+	Off uint64
+}
+
+// addBufferSlots validates all bound slots through p.check, writes n/u/f and
+// per-slot offsets into op, and appends the op to the native and shadow plan.
+func (p *Plan) addBufferSlots(op C.yuuka_op, n []uint64, u []uint32, f []float32, slots ...BufferSlot) error {
+	bufs := make([]*Buffer, len(slots))
+	offs := make([]uint64, len(slots))
+	for i, s := range slots {
+		bufs[i] = s.Buf
+		offs[i] = s.Off
+	}
+	if err := p.check(bufs...); err != nil {
+		return err
+	}
+	if err := setOpFields(&op, n, u, f, offs, bufs...); err != nil {
+		return err
+	}
+	return p.add(op)
+}
+
 func (p *Plan) addWithBuffers(op C.yuuka_op, offsets []uint64, buffers ...*Buffer) error {
 	if err := p.check(buffers...); err != nil {
 		return err

@@ -206,20 +206,33 @@ func (m *Qwen4Model) addQwen4HCMixQ8RowsUpdate(p *hip.Plan, a *qwen4Activations,
 		}
 		if update != nil && m.usePrefillHCWriteNormQuant(prefix, rows) {
 			stageRow := os.Getenv("YUUKA_QWEN4_HC_COMBINE_NORM_RESTAGE") != "1"
-			baseOffsets := [9]uint64{updateResidual, updateSub, updateInject, 0, 0,
-				streamBytes, streamBytes, q8Bytes, dsBytes}
 			var err error
+			layout := hip.Q8RowMajorLayout
 			if tiledHC {
-				err = p.AddHCWriteNormQuantQ8TiledMode(a.residual, pf.subOut, update.inject,
-					normW, injectW.buf, a.hcInject, pf.hcNormScales, pf.xQ8, pf.xDS,
-					baseOffsets, c.HiddenSize, c.HCCount, rows, float32(c.RMSNormEps),
-					injectW.dtype, stageRow)
-			} else {
-				err = p.AddHCWriteNormQuantQ8Mode(a.residual, pf.subOut, update.inject,
-					normW, injectW.buf, a.hcInject, pf.hcNormScales, pf.xQ8, pf.xDS,
-					baseOffsets, c.HiddenSize, c.HCCount, rows, float32(c.RMSNormEps),
-					injectW.dtype, stageRow)
+				layout = hip.Q8TiledLayout
 			}
+			stageMode := hip.HCStageRowLDS
+			if !stageRow {
+				stageMode = hip.HCReReadRow
+			}
+			err = p.AddHCWriteNormQuantQ8(hip.HCWriteNormQuantArgs{
+				Residual:    hip.BufferSlot{Buf: a.residual, Off: updateResidual},
+				SubOut:      hip.BufferSlot{Buf: pf.subOut, Off: updateSub},
+				Inject:      hip.BufferSlot{Buf: update.inject, Off: updateInject},
+				NormWeight:  hip.BufferSlot{Buf: normW},
+				InjectW:     hip.BufferSlot{Buf: injectW.buf},
+				InjectOut:   hip.BufferSlot{Buf: a.hcInject, Off: streamBytes},
+				Scales:      hip.BufferSlot{Buf: pf.hcNormScales, Off: streamBytes},
+				QS:          hip.BufferSlot{Buf: pf.xQ8, Off: q8Bytes},
+				DS:          hip.BufferSlot{Buf: pf.xDS, Off: dsBytes},
+				Hidden:      c.HiddenSize,
+				Streams:     c.HCCount,
+				Rows:        rows,
+				Eps:         float32(c.RMSNormEps),
+				InjectDType: injectW.dtype,
+				Layout:      layout,
+				Stage:       stageMode,
+			})
 			if err != nil {
 				return fmt.Errorf("gpu: %s fused write+norm/quant: %w", prefix, err)
 			}
@@ -255,11 +268,16 @@ func (m *Qwen4Model) addQwen4HCMixQ8RowsUpdate(p *hip.Plan, a *qwen4Activations,
 			scaleSilu); err != nil {
 			return fmt.Errorf("gpu: %sQ8 down: %w", prefix, err)
 		}
-		if err := p.AddHCUpReadMixQ8ModeAt(a.subIn, a.hcLowRank, up.buf, a.residual,
-			pf.hcNormScales, normW,
-			[6]uint64{subBytes, lowF16Bytes, 0, residualBytes, streamBytes, 0},
-			c.HCLowRank, c.HiddenSize, c.HCCount, rows, up.dtype,
-			variant, true, hip.HCMixInputReady, 0); err != nil {
+		if err := p.AddHCUpReadMixQ8(hip.HCUpReadMixArgs{
+			Out:        hip.BufferSlot{Buf: a.subIn, Off: subBytes},
+			X:          hip.BufferSlot{Buf: a.hcLowRank, Off: lowF16Bytes},
+			Weight:     hip.BufferSlot{Buf: up.buf},
+			Residual:   hip.BufferSlot{Buf: a.residual, Off: residualBytes},
+			Scales:     hip.BufferSlot{Buf: pf.hcNormScales, Off: streamBytes},
+			NormWeight: hip.BufferSlot{Buf: normW},
+			Rank:       c.HCLowRank, Hidden: c.HiddenSize, Streams: c.HCCount, Rows: rows,
+			DType: up.dtype, Variant: variant, Input: hip.HCUpMixInputF16,
+		}); err != nil {
 			return fmt.Errorf("gpu: %sQ8 up/mix: %w", prefix, err)
 		}
 		return nil
@@ -272,19 +290,31 @@ func (m *Qwen4Model) addQwen4HCMixQ8RowsUpdate(p *hip.Plan, a *qwen4Activations,
 		if err := p.AddHCScaleSiLUAt(a.hcLowRank, lowBytes, rows*c.HCLowRank, scaleSilu); err != nil {
 			return err
 		}
-		if err := p.AddHCUpReadMixQ8ModeAt(a.subIn, a.hcLowRank, up.buf, a.residual,
-			pf.hcNormScales, normW,
-			[6]uint64{subBytes, lowBytes, 0, residualBytes, streamBytes, 0},
-			c.HCLowRank, c.HiddenSize, c.HCCount, rows, up.dtype,
-			variant, false, hip.HCMixInputReady, 0); err != nil {
+		if err := p.AddHCUpReadMixQ8(hip.HCUpReadMixArgs{
+			Out:        hip.BufferSlot{Buf: a.subIn, Off: subBytes},
+			X:          hip.BufferSlot{Buf: a.hcLowRank, Off: lowBytes},
+			Weight:     hip.BufferSlot{Buf: up.buf},
+			Residual:   hip.BufferSlot{Buf: a.residual, Off: residualBytes},
+			Scales:     hip.BufferSlot{Buf: pf.hcNormScales, Off: streamBytes},
+			NormWeight: hip.BufferSlot{Buf: normW},
+			Rank:       c.HCLowRank, Hidden: c.HiddenSize, Streams: c.HCCount, Rows: rows,
+			DType: up.dtype, Variant: variant, Input: hip.HCUpMixInputFP32,
+		}); err != nil {
 			return fmt.Errorf("gpu: %sQ8 up/mix: %w", prefix, err)
 		}
 		return nil
 	}
-	if err := p.AddHCUpReadMixQ8ScaledSiluAt(a.subIn, a.hcLowRank, up.buf, a.residual,
-		pf.hcNormScales, normW,
-		[6]uint64{subBytes, lowBytes, 0, residualBytes, streamBytes, 0},
-		c.HCLowRank, c.HiddenSize, c.HCCount, rows, up.dtype, variant, scaleSilu); err != nil {
+	if err := p.AddHCUpReadMixQ8(hip.HCUpReadMixArgs{
+		Out:        hip.BufferSlot{Buf: a.subIn, Off: subBytes},
+		X:          hip.BufferSlot{Buf: a.hcLowRank, Off: lowBytes},
+		Weight:     hip.BufferSlot{Buf: up.buf},
+		Residual:   hip.BufferSlot{Buf: a.residual, Off: residualBytes},
+		Scales:     hip.BufferSlot{Buf: pf.hcNormScales, Off: streamBytes},
+		NormWeight: hip.BufferSlot{Buf: normW},
+		Rank:       c.HCLowRank, Hidden: c.HiddenSize, Streams: c.HCCount, Rows: rows,
+		DType: up.dtype, Variant: variant,
+		Input: hip.HCUpMixInputFP32ScaledSilu, Scale: scaleSilu,
+	}); err != nil {
 		return fmt.Errorf("gpu: %sQ8 up/mix: %w", prefix, err)
 	}
 	return nil
@@ -378,40 +408,42 @@ func (m *Qwen4Model) addQwen4ReduceCombineRows(p *hip.Plan, layerPrefix, nextPre
 	if expertF16 {
 		expertRowBytes = 2
 	}
-	offsets := [13]uint64{
-		uint64(row0) * uint64(width) * 4,
-		uint64(row0) * uint64(u) * uint64(h) * expertRowBytes,
-		uint64(row0) * uint64(u) * 4,
-		uint64(row0) * uint64(h) * 4,
-		0,
-		uint64(row0) * uint64(h) * 4,
-		uint64(row0) * uint64(c.HCCount) * 4,
-		0,
-		0,
-		uint64(row0) * uint64(c.HCCount) * 4,
-		uint64(row0) * uint64(c.HCCount) * 4,
-		uint64(row0) * uint64(width),
-		uint64(row0) * uint64(width/32) * 8,
-	}
 	// YUUKA_QWEN4_REDUCE_COMBINE_RESTAGE=1 is the measurement-only A/B of the
 	// norm operand: the norm pass re-reads the residual row instead of taking it
 	// from the LDS stage.
 	stageRow := os.Getenv("YUUKA_QWEN4_REDUCE_COMBINE_RESTAGE") != "1"
 	tiledHC := m.qwen4PrefillHCW8A8Eligible(nextPrefix, row0, rows, width, c.HCLowRank)
-	var err error
+	layout := hip.Q8RowMajorLayout
 	if tiledHC {
-		err = p.AddMoEReduceHCCombineQ8TiledMode(pf.residual, pf.moeOut, pf.moeWeights,
-			pf.sharedOut, gateVec.buf, pf.subIn, inject, m.weights[nextPrefix+"norm.weight"].buf,
-			injectW.buf, nextInject, pf.hcNormScales, pf.xQ8, pf.xDS, offsets, h,
-			c.HCCount, rows, u, float32(c.RMSNormEps), gateVec.dtype, injectW.dtype,
-			expertF16, stageRow)
-	} else {
-		err = p.AddMoEReduceHCCombineQ8Mode(pf.residual, pf.moeOut, pf.moeWeights,
-			pf.sharedOut, gateVec.buf, pf.subIn, inject, m.weights[nextPrefix+"norm.weight"].buf,
-			injectW.buf, nextInject, pf.hcNormScales, pf.xQ8, pf.xDS, offsets, h,
-			c.HCCount, rows, u, float32(c.RMSNormEps), gateVec.dtype, injectW.dtype,
-			expertF16, stageRow)
+		layout = hip.Q8TiledLayout
 	}
+	stageMode := hip.HCStageRowLDS
+	if !stageRow {
+		stageMode = hip.HCReReadRow
+	}
+	expertFormat := hip.MoEExpertRowF32
+	if expertF16 {
+		expertFormat = hip.MoEExpertRowF16
+	}
+	err := p.AddMoEReduceHCCombineQ8(hip.MoEReduceHCCombineArgs{
+		Residual:   hip.BufferSlot{Buf: pf.residual, Off: uint64(row0) * uint64(width) * 4},
+		ExpertOut:  hip.BufferSlot{Buf: pf.moeOut, Off: uint64(row0) * uint64(u) * uint64(h) * expertRowBytes},
+		Weights:    hip.BufferSlot{Buf: pf.moeWeights, Off: uint64(row0) * uint64(u) * 4},
+		SharedOut:  hip.BufferSlot{Buf: pf.sharedOut, Off: uint64(row0) * uint64(h) * 4},
+		SharedGate: hip.BufferSlot{Buf: gateVec.buf},
+		SharedNorm: hip.BufferSlot{Buf: pf.subIn, Off: uint64(row0) * uint64(h) * 4},
+		Inject:     hip.BufferSlot{Buf: inject, Off: uint64(row0) * uint64(c.HCCount) * 4},
+		NormWeight: hip.BufferSlot{Buf: m.weights[nextPrefix+"norm.weight"].buf},
+		InjectW:    hip.BufferSlot{Buf: injectW.buf},
+		InjectOut:  hip.BufferSlot{Buf: nextInject, Off: uint64(row0) * uint64(c.HCCount) * 4},
+		Scales:     hip.BufferSlot{Buf: pf.hcNormScales, Off: uint64(row0) * uint64(c.HCCount) * 4},
+		QS:         hip.BufferSlot{Buf: pf.xQ8, Off: uint64(row0) * uint64(width)},
+		DS:         hip.BufferSlot{Buf: pf.xDS, Off: uint64(row0) * uint64(width/32) * 8},
+		Hidden:     h, Streams: c.HCCount, Rows: rows, Used: u,
+		Eps:             float32(c.RMSNormEps),
+		SharedGateDType: gateVec.dtype, InjectDType: injectW.dtype,
+		ExpertFormat: expertFormat, Layout: layout, Stage: stageMode,
+	})
 	if err != nil {
 		return fmt.Errorf("gpu: %s fused reduce/combine: %w", layerPrefix, err)
 	}

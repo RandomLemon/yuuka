@@ -458,6 +458,15 @@ Event -> Go completion -> sampling/streaming
   The pure-Go `tests/opbindings` parity test cross-checks `ops.def`, header
   enums, generated Go constants/tables, C++ static assertions, and
   `gen_opinfo.py --check`.
+- Wide fused Go plan builders take typed `Args` structs rather than positional
+  buffer and `offsets [N]uint64` arrays: `HCWriteNormQuantArgs`
+  (`AddHCWriteNormQuantQ8`), `HCUpReadMixArgs` (`AddHCUpReadMixQ8`), and
+  `MoEReduceHCCombineArgs` (`AddMoEReduceHCCombineQ8`) pair every operand as a
+  named `hip.BufferSlot{Buf, Off}` and select variants with enums
+  (`Q8ActivationLayout`, `HCRestageMode`, `HCUpReadMixInput`,
+  `MoEExpertRowFormat`, and `HCMixVariant` routes). The former wide `Mode`,
+  `TiledMode`, and positional-offset overloads are removed; callers build
+  `BufferSlot` fields directly without assembling offset arrays.
 - Plan shadow consistency and field bounds: when `yuuka_plan_add` backfills
   `YUUKA_OP_FLAG_HC_PACKED_INPUT` onto the preceding producer op, Go `Plan.add`
   mirrors that flag into `p.ops[n-2].Flags` after a successful append so
