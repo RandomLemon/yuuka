@@ -532,8 +532,33 @@ HTTP timeouts and profiling isolation:
 ### 9.3 Error model
 
 Errors are JSON objects containing `message`, `type`, `code`, `request_id`, and
-`retryable`. Streaming errors use the same payload inside a `data:` event
-followed by `[DONE]`.
+`retryable`. Streaming errors after the SSE stream has started use the same payload inside
+a `data:` event followed by `[DONE]`.
+
+Before the SSE stream starts, the server returns a real HTTP status code with a
+JSON error body (never a 200 `text/event-stream` response). HTTP streaming uses
+`serving.Request.Submitted`, which now runs only after scheduler admission and
+successful `Manager.build` (KV block table allocated via `table.Cover` and model
+session created), on the scheduler goroutine before the first model step.
+Consequently these failures occur before SSE headers are committed and are
+returned as HTTP JSON errors:
+
+- invalid prompt/context or `ErrContextLength` -> `400 context_length_exceeded`;
+- `scheduler.ErrQueueFull` -> `429 server_overloaded`;
+- `scheduler.ErrCapacity` (KV reservation ledger full or block allocation
+  failure inside `Build`) -> `503 insufficient_capacity`;
+- `scheduler.ErrQueueTimeout` (expired in queue before `Build`) -> `503 queue_timeout`;
+- `scheduler.ErrClosed` (closed/shutting-down manager or scheduler) -> `503 server_shutting_down`;
+- `serving.ErrMTPUnsupported` (MTP requested on a non-MTP backend/session or with
+  MTP budget unconfigured) -> `400 unsupported_parameter` (distinct from
+  `ErrMTPCapacity` budget exhaustion, which stays `503 insufficient_capacity`).
+
+HTTP 429 and 503 responses all carry `Retry-After: 1` and `"retryable": true` in
+the JSON error object. Only after `Submitted` has fired (or content deltas have
+been written) does an error become an SSE `data:` error event plus `[DONE]`.
+`Submitted` is never called for a rejected or queue-timed-out request. TTFT is
+unchanged: it is still measured from request arrival to first emitted token and
+includes queue wait and prefill.
 
 | Code | Status | Meaning |
 | --- | --- | --- |
@@ -543,9 +568,11 @@ followed by `[DONE]`.
 | `context_length_exceeded` | 400 | Prompt alone exceeds the configured context |
 | `model_not_found` | 404 | Requested model identifier is not loaded |
 | `method_not_allowed` | 405 | An endpoint was called with the wrong HTTP method |
-| `server_overloaded` | 429 | Queue depth limit reached; retryable |
-| `insufficient_capacity` | 503 | KV pool cannot admit the request; retryable |
-| `request_timeout` | 504 | Request deadline expired |
+| `server_overloaded` | 429 | Queue depth limit (`--max-queue`) reached; retryable |
+| `insufficient_capacity` | 503 | KV pool reservation ledger is full (`ErrCapacity`) or MTP checkpoint budget exhausted (`ErrMTPCapacity`); retryable |
+| `queue_timeout` | 503 | Request waited longer than `--queue-timeout` before admission (`ErrQueueTimeout`); retryable |
+| `server_shutting_down` | 503 | Scheduler/server is closed or shutting down (`scheduler.ErrClosed`) and rejects new submissions; retryable |
+| `request_timeout` | 504 | Per-request deadline expired (`context.DeadlineExceeded` after admission or on request context) |
 | `client_closed` | 499 | Client cancelled the request |
 | `generation_error` | 500 | Model, device, or streaming failure |
 | `tokenizer_error` | 500 | Tokenization failed while preparing the prompt; rejected chat rendering uses `invalid_request` |
@@ -574,8 +601,36 @@ hit; prompt contents are not logged.
 ## 11. Backpressure and failure handling
 
 - Queue-depth and concurrency limits are enforced before task construction.
-- Capacity is checked before KV allocation; allocation failure fails one
-  request and releases its blocks and task.
+- **Conservative KV reservation ledger.** `serving.Manager` implements
+  `scheduler.ReservingBudget` (`ReserveAdmission`) in addition to non-mutating
+  `CheckAdmission`. Every `Submit` atomically reserves `ceil((prompt +
+  maxTokens) / blockSize)` blocks against the total KV block pool, counting all
+  already-queued and active reservations. A reservation is held from `Submit`
+  until the request leaves the scheduler (normal finish, Build failure, queue
+  expiry/cancel, queue-full/stopping rejection after reservation, or
+  `Close` before `Run`), is released exactly once (`sync.Once`), and is released
+  before `Handle.Done` closes so callers unblocked by completion immediately see
+  the freed budget. Concurrent admissions cannot oversell the pool; excess
+  requests are rejected at `Submit` with `scheduler.ErrCapacity` (HTTP 503
+  `insufficient_capacity`) and may be retried once running requests release.
+  Prefix-cache hits never reduce the reservation (prefix blocks are shared and
+  reclaimed via allocator eviction under memory pressure). Per-session MTP
+  checkpoint reservations remain separate under `MTPCheckpointBudgetBytes`.
+- **Explicit zero and negative configuration semantics.** `scheduler.Config`
+  and the server flags no longer rewrite zero `MaxQueue`/`RequestTimeout` to
+  defaults:
+  - `--max-queue 0` (or `Config.MaxQueue = 0`) disables queueing beyond
+    `--max-concurrency` (`MaxActive`) concurrent requests: once `MaxActive`
+    requests are active or already queued, additional `Submit` calls fail with
+    `ErrQueueFull`. Values `> 0` set the pending queue length; `< 0` is rejected
+    at startup / `scheduler.New`.
+  - `--request-timeout 0` (`Config.RequestTimeout = 0`) disables the per-request
+    deadline (only the caller's context can cancel); `> 0` sets the deadline;
+    `< 0` is rejected.
+  - `--queue-timeout 0` (`Config.QueueTimeout = 0`) disables queue-wait
+    expiry; `> 0` sets it; `< 0` is rejected.
+- Block-table allocation failure inside `Build` fails one request and releases
+  its blocks and task before `Submitted` fires.
 - The model stream is explicit; a device error fails the active request and is
   surfaced as `generation_error`. The server keeps running while the device
   remains usable.

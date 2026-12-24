@@ -416,8 +416,8 @@ func TestServingMTPValidationAndCancellation(t *testing.T) {
 	if _, err := unavailable.Generate(context.Background(), Request{
 		Prompt: prompt, MaxTokens: 4, Sampler: samplerFor(t, h.tok.VocabSize()), IgnoreEOS: true,
 		MTP: &MTPOptions{MaxDraft: 2},
-	}); err == nil || !strings.Contains(err.Error(), "does not support MTP") {
-		t.Fatalf("unavailable backend error = %v", err)
+	}); err == nil || !errors.Is(err, ErrMTPUnsupported) {
+		t.Fatalf("unavailable backend error = %v, want ErrMTPUnsupported", err)
 	}
 	if unavailable.Metrics().KV.Used != 0 {
 		t.Fatalf("unavailable backend MTP request leaked blocks: %+v", unavailable.Metrics().KV)

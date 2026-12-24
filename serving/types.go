@@ -123,9 +123,13 @@ type Request struct {
 	// should pass Sink: queue.Sink(ctx) and may also close it as a backstop
 	// after Generate returns (for rejections before task construction).
 	StreamQueue *StreamQueue
-	// Submitted is called after the scheduler accepts the request into its
-	// queue and before waiting for admission or completion. It may be nil. It
-	// runs on the Generate caller's goroutine and must not block indefinitely.
+	// Submitted is called once after scheduler admission and successful Build
+	// (KV block table allocated and model session created), before the first
+	// PrefillOnce/DecodeOnce step. It is NOT called on Submit rejections
+	// (ErrQueueFull, ErrClosed, ErrCapacity) or queue expiry/cancellation before
+	// Build, so HTTP streaming uses it to commit SSE headers only when the
+	// request has real KV capacity. It runs on the scheduler goroutine and must
+	// not block. It may be nil.
 	Submitted func()
 	// MTP requests greedy MTP speculative decoding when non-nil.
 	MTP *MTPOptions

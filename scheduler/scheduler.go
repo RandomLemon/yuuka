@@ -24,6 +24,10 @@ var (
 	ErrCapacity = errors.New("scheduler: insufficient capacity")
 	// ErrClosed reports submission after shutdown began.
 	ErrClosed = errors.New("scheduler: closed")
+	// ErrQueueTimeout reports a request that expired while waiting in the
+	// pending queue before admission (distinct from a request deadline, which
+	// is context.DeadlineExceeded without ErrQueueTimeout).
+	ErrQueueTimeout = errors.New("scheduler: queue timeout")
 )
 
 // Budget performs admission checks against the model's KV and context capacity.
@@ -31,6 +35,18 @@ var (
 // when the task is built.
 type Budget interface {
 	CheckAdmission(promptTokens, outputTokens int) error
+}
+
+// ReservingBudget is an optional Budget extension that atomically checks and
+// reserves worst-case KV capacity at Submit time and returns an idempotent
+// release function. The scheduler guarantees release is called once for each
+// successful reservation: on queue-full/stopping rejection after reservation,
+// queue expiry/cancellation, Build failure, or request completion (before
+// Handle.Done closes). Plain Budget (without ReservingBudget) keeps non-mutating
+// CheckAdmission behavior without a reservation ledger.
+type ReservingBudget interface {
+	Budget
+	ReserveAdmission(prompt, output int) (release func(), err error)
 }
 
 // StepStats reports work performed by one task call. Durations cover only the
@@ -73,8 +89,19 @@ type Submission struct {
 	Build        func(ctx context.Context) (Task, error)
 }
 
-// Config controls scheduling policy. Zero values select the documented
-// defaults.
+// Config controls scheduling policy. For sizing fields (MaxActive, MaxBatch,
+// PrefillChunk, PrefillPerCycle, DecodePerCycle) non-positive values select
+// defaults. Admission-limit fields have explicit zero semantics and are never
+// silently rewritten:
+//   - MaxQueue < 0 is rejected by New. MaxQueue == 0 disables queueing beyond
+//     MaxActive concurrent in-flight requests (excess Submits fail with
+//     ErrQueueFull). MaxQueue > 0 is the maximum pending queue length.
+//   - RequestTimeout < 0 is rejected by New. RequestTimeout == 0 disables the
+//     per-request deadline (only the caller's context cancels). > 0 attaches
+//     a WithTimeout deadline of that duration.
+//   - QueueTimeout < 0 is rejected by New. QueueTimeout == 0 disables queue-wait
+//     expiry. > 0 fails queued requests that wait at least that long with
+//     ErrQueueTimeout (wrapping context.DeadlineExceeded).
 type Config struct {
 	MaxActive       int
 	MaxQueue        int
@@ -126,9 +153,6 @@ func (c *Config) applyDefaults() {
 	if c.MaxActive <= 0 {
 		c.MaxActive = 4
 	}
-	if c.MaxQueue <= 0 {
-		c.MaxQueue = 64
-	}
 	if c.MaxBatch <= 0 {
 		c.MaxBatch = c.MaxActive
 	}
@@ -140,9 +164,6 @@ func (c *Config) applyDefaults() {
 	}
 	if c.DecodePerCycle <= 0 {
 		c.DecodePerCycle = c.MaxActive
-	}
-	if c.RequestTimeout <= 0 {
-		c.RequestTimeout = 5 * time.Minute
 	}
 }
 
@@ -174,6 +195,15 @@ type pending struct {
 	cancel        context.CancelFunc
 	enqueued      time.Time
 	queueTimedOut bool
+
+	releaseBudget func()
+	budgetOnce    sync.Once
+}
+
+func (p *pending) releaseBudgetReservation() {
+	if p.releaseBudget != nil {
+		p.budgetOnce.Do(p.releaseBudget)
+	}
 }
 
 type running struct {
@@ -190,7 +220,10 @@ func New(cfg Config) (*Scheduler, error) {
 	if cfg.MaxBatch > cfg.MaxActive {
 		cfg.MaxBatch = cfg.MaxActive
 	}
-	if cfg.PrefillChunk <= 0 || cfg.MaxQueue <= 0 {
+	if cfg.MaxQueue < 0 || cfg.RequestTimeout < 0 || cfg.QueueTimeout < 0 {
+		return nil, fmt.Errorf("scheduler: MaxQueue, RequestTimeout, and QueueTimeout must not be negative (0 disables)")
+	}
+	if cfg.PrefillChunk <= 0 {
 		return nil, fmt.Errorf("scheduler: invalid configuration")
 	}
 	s := &Scheduler{
@@ -221,8 +254,18 @@ func (s *Scheduler) Submit(parent context.Context, sub Submission) (*Handle, err
 	if sub.MaxOutput <= 0 {
 		return nil, fmt.Errorf("scheduler: max output must be positive")
 	}
+	var releaseBudget func()
 	if s.cfg.Budget != nil {
-		if err := s.cfg.Budget.CheckAdmission(sub.PromptTokens, sub.MaxOutput); err != nil {
+		if rb, ok := s.cfg.Budget.(ReservingBudget); ok {
+			rel, err := rb.ReserveAdmission(sub.PromptTokens, sub.MaxOutput)
+			if err != nil {
+				s.mu.Lock()
+				s.metrics.capacityRejected++
+				s.mu.Unlock()
+				return nil, err
+			}
+			releaseBudget = rel
+		} else if err := s.cfg.Budget.CheckAdmission(sub.PromptTokens, sub.MaxOutput); err != nil {
 			s.mu.Lock()
 			s.metrics.capacityRejected++
 			s.mu.Unlock()
@@ -232,17 +275,35 @@ func (s *Scheduler) Submit(parent context.Context, sub Submission) (*Handle, err
 	if sub.ID == "" {
 		sub.ID = fmt.Sprintf("req-%d", s.seq.Add(1))
 	}
-	ctx, cancel := context.WithTimeout(parent, s.cfg.RequestTimeout)
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if s.cfg.RequestTimeout > 0 {
+		ctx, cancel = context.WithTimeout(parent, s.cfg.RequestTimeout)
+	} else {
+		ctx, cancel = context.WithCancel(parent)
+	}
 
 	s.mu.Lock()
 	if s.stopping || s.draining {
 		s.mu.Unlock()
 		cancel()
+		if releaseBudget != nil {
+			releaseBudget()
+		}
 		return nil, ErrClosed
 	}
-	if len(s.queue) >= s.cfg.MaxQueue {
+	queueFull := false
+	if s.cfg.MaxQueue == 0 {
+		queueFull = len(s.active)+len(s.queue) >= s.cfg.MaxActive
+	} else {
+		queueFull = len(s.queue) >= s.cfg.MaxQueue
+	}
+	if queueFull {
 		s.mu.Unlock()
 		cancel()
+		if releaseBudget != nil {
+			releaseBudget()
+		}
 		s.mu.Lock()
 		s.metrics.queueFull++
 		s.mu.Unlock()
@@ -250,11 +311,12 @@ func (s *Scheduler) Submit(parent context.Context, sub Submission) (*Handle, err
 	}
 	handle := newHandle(sub.ID, ctx, cancel)
 	item := &pending{
-		sub:      sub,
-		handle:   handle,
-		ctx:      ctx,
-		cancel:   cancel,
-		enqueued: time.Now(),
+		sub:           sub,
+		handle:        handle,
+		ctx:           ctx,
+		cancel:        cancel,
+		enqueued:      time.Now(),
+		releaseBudget: releaseBudget,
 	}
 	s.queue = append(s.queue, item)
 	s.metrics.submissions++
@@ -326,6 +388,7 @@ func (s *Scheduler) Close() error {
 		s.mu.Unlock()
 		s.doneOnce.Do(func() { close(s.done) })
 		for _, item := range expired {
+			item.releaseBudgetReservation()
 			item.handle.finish("cancelled", ErrClosed)
 		}
 		<-s.done
@@ -545,7 +608,8 @@ func (s *Scheduler) iterate(ctx context.Context) bool {
 	for _, item := range expired {
 		reason, err := contextOutcome(item.ctx)
 		if item.queueTimedOut {
-			reason, err = "timeout", context.DeadlineExceeded
+			reason = "timeout"
+			err = fmt.Errorf("%w after %s (%w)", ErrQueueTimeout, s.cfg.QueueTimeout, context.DeadlineExceeded)
 		}
 		if s.isStopping() {
 			reason = "cancelled"
@@ -558,6 +622,7 @@ func (s *Scheduler) iterate(ctx context.Context) bool {
 			s.metrics.cancelled++
 		}
 		s.mu.Unlock()
+		item.releaseBudgetReservation()
 		item.handle.finish(reason, err)
 	}
 
@@ -573,6 +638,7 @@ func (s *Scheduler) iterate(ctx context.Context) bool {
 				reason = "capacity"
 				s.metrics.capacityRejected++
 			}
+			run.releaseBudgetReservation()
 			run.handle.finish(reason, termErr)
 			continue
 		}
@@ -776,6 +842,7 @@ func (s *Scheduler) finishRun(run *running, reason string, err error, cancel boo
 	if run.task != nil {
 		_ = run.task.Close()
 	}
+	run.releaseBudgetReservation()
 	run.handle.finish(reason, err)
 	if run.cancel != nil {
 		run.cancel()

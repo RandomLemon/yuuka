@@ -75,13 +75,13 @@ func main() {
 	blockSize := flag.Int("block-size", 16, "KV cache block size in tokens")
 	kvBlocks := flag.Int("kv-blocks", 0, "total KV blocks (0 derives from ctx and concurrency)")
 	concurrency := flag.Int("max-concurrency", 4, "maximum active requests")
-	queue := flag.Int("max-queue", 64, "maximum pending requests")
+	queue := flag.Int("max-queue", 64, "maximum pending queue length (0 disables queueing beyond max-concurrency; negative rejected)")
 	prefillChunk := flag.Int("prefill-chunk", 512, "prompt tokens processed per prefill opportunity")
 	noPackedHCDown := flag.Bool("no-packed-hc-down", false, "use the original HC down weights for qwen4exp HIP prefill")
 	prefillExact := flag.Bool("prefill-exact", false, "keep the tier-1 bitwise qwen4exp prefill route")
 	reencodePrefill := flag.Bool("prefill-reencode-q8", false, "re-encode quantized qwen4exp prefill weights to Q8_0 at load")
-	requestTimeout := flag.Duration("request-timeout", 5*time.Minute, "per-request deadline")
-	queueTimeout := flag.Duration("queue-timeout", 30*time.Second, "maximum queue wait")
+	requestTimeout := flag.Duration("request-timeout", 5*time.Minute, "per-request deadline (0 disables request timeout; negative rejected)")
+	queueTimeout := flag.Duration("queue-timeout", 30*time.Second, "maximum queue wait before admission (0 disables queue timeout; negative rejected)")
 	readHeaderTimeout := flag.Duration("read-header-timeout", 10*time.Second, "HTTP header read timeout")
 	readTimeout := flag.Duration("read-timeout", 30*time.Second, "HTTP request header and body read timeout")
 	idleTimeout := flag.Duration("idle-timeout", 60*time.Second, "HTTP keep-alive idle timeout")
@@ -119,8 +119,8 @@ func main() {
 	if *concurrency <= 0 {
 		log.Fatal("--max-concurrency must be positive")
 	}
-	if *queue < 0 {
-		log.Fatal("--max-queue must not be negative")
+	if err := validateSchedulingLimits(*queue, *requestTimeout, *queueTimeout); err != nil {
+		log.Fatal(err)
 	}
 	if *mtpDraft < 0 || *mtpDraft > 16 {
 		log.Fatal("--mtp-draft must be between 0 and 16")
@@ -917,13 +917,36 @@ func validateOptionalParameters(req *chatRequest) error {
 	return nil
 }
 
+// validateSchedulingLimits checks --max-queue, --request-timeout, and
+// --queue-timeout. Zero is an explicit documented setting (never silently
+// rewritten); negative values are rejected.
+func validateSchedulingLimits(maxQueue int, requestTimeout, queueTimeout time.Duration) error {
+	if maxQueue < 0 {
+		return errors.New("--max-queue must not be negative (0 disables queueing beyond max-concurrency)")
+	}
+	if requestTimeout < 0 {
+		return errors.New("--request-timeout must not be negative (0 disables the request timeout)")
+	}
+	if queueTimeout < 0 {
+		return errors.New("--queue-timeout must not be negative (0 disables the queue timeout)")
+	}
+	return nil
+}
+
 func classifyError(err error) (code, message string, status int) {
 	switch {
 	case errors.Is(err, scheduler.ErrQueueFull):
 		return "server_overloaded", "the request queue is full", http.StatusTooManyRequests
+	case errors.Is(err, scheduler.ErrQueueTimeout):
+		// Checked before context.DeadlineExceeded because ErrQueueTimeout wraps it.
+		return "queue_timeout", "the request exceeded its queue wait timeout", http.StatusServiceUnavailable
+	case errors.Is(err, scheduler.ErrClosed):
+		return "server_shutting_down", "the server is shutting down and no longer admits requests", http.StatusServiceUnavailable
+	case errors.Is(err, serving.ErrMTPUnsupported):
+		return "unsupported_parameter", err.Error(), http.StatusBadRequest
 	case errors.Is(err, serving.ErrMTPCapacity):
 		return "insufficient_capacity", err.Error(), http.StatusServiceUnavailable
-	case errors.Is(err, scheduler.ErrCapacity), errors.Is(err, scheduler.ErrClosed):
+	case errors.Is(err, scheduler.ErrCapacity):
 		return "insufficient_capacity", err.Error(), http.StatusServiceUnavailable
 	case errors.Is(err, serving.ErrContextLength):
 		return "context_length_exceeded", err.Error(), http.StatusBadRequest
@@ -938,7 +961,7 @@ func classifyError(err error) (code, message string, status int) {
 
 func writeAPIError(w http.ResponseWriter, err error, id string) {
 	code, message, status := classifyError(err)
-	if status == http.StatusTooManyRequests {
+	if status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable {
 		w.Header().Set("Retry-After", "1")
 	}
 	writeError(w, status, code, message, id)

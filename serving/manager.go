@@ -20,6 +20,11 @@ var (
 	// ErrMTPCapacity reports that the MTP per-session checkpoint and draft-state
 	// budget cannot admit another request.
 	ErrMTPCapacity = errors.New("serving: MTP checkpoint budget exhausted")
+	// ErrMTPUnsupported reports an MTP request on a backend, session, or server
+	// configuration that does not provide MTP speculative decoding. It is a
+	// client/configuration error (HTTP 400 unsupported_parameter), not capacity
+	// exhaustion (ErrMTPCapacity, HTTP 503) or a 500 generation failure.
+	ErrMTPUnsupported = errors.New("serving: MTP speculative decode is not supported")
 )
 
 // Manager owns the scheduler, allocator, prefix cache, and backend for one
@@ -39,6 +44,9 @@ type Manager struct {
 	mtpReservedBytes uint64
 	cancelGrace      time.Duration
 
+	reserveMu      sync.Mutex
+	reservedBlocks int
+
 	mu        sync.Mutex
 	started   bool
 	closed    bool
@@ -51,6 +59,10 @@ type managerBudget struct{ m *Manager }
 
 func (b managerBudget) CheckAdmission(prompt, output int) error {
 	return b.m.CheckAdmission(prompt, output)
+}
+
+func (b managerBudget) ReserveAdmission(prompt, output int) (func(), error) {
+	return b.m.ReserveAdmission(prompt, output)
 }
 
 // NewManager validates the backend geometry and builds the scheduler.
@@ -177,11 +189,11 @@ func (m *Manager) Shutdown(ctx context.Context) error {
 // against the configured aggregate budget.
 func (m *Manager) reserveMTP() error {
 	if m.mtpBackend == nil || m.mtpSessionBytes == 0 {
-		return fmt.Errorf("serving: backend does not support MTP speculative decode")
+		return fmt.Errorf("%w: backend does not expose an MTP draft block", ErrMTPUnsupported)
 	}
 	budget := m.opts.MTPCheckpointBudgetBytes
 	if budget == 0 {
-		return fmt.Errorf("serving: MTP checkpoint budget is not configured")
+		return fmt.Errorf("%w: MTP checkpoint budget is not configured on this server", ErrMTPUnsupported)
 	}
 	m.mtpMu.Lock()
 	defer m.mtpMu.Unlock()
@@ -203,8 +215,11 @@ func (m *Manager) releaseMTP() {
 	m.mtpMu.Unlock()
 }
 
-// CheckAdmission implements the scheduler budget. It is conservative: a
-// possible prefix-cache hit does not reduce the admission estimate.
+// CheckAdmission performs the non-mutating single-request admission check.
+// Concurrent queue/admission admission in the scheduler uses ReserveAdmission
+// via the scheduler's ReservingBudget interface so reservations are atomic
+// against oversubscription. A possible prefix-cache hit never reduces the
+// estimate; cached blocks are reclaimed by allocator eviction under pressure.
 func (m *Manager) CheckAdmission(promptTokens, outputTokens int) error {
 	if promptTokens <= 0 {
 		return fmt.Errorf("%w: empty prompt", scheduler.ErrCapacity)
@@ -287,15 +302,18 @@ func (m *Manager) Generate(ctx context.Context, req Request) (*Result, error) {
 				return nil, err
 			}
 			built = task
+			// Fired only after KV block table allocation and sequence creation
+			// succeed, so HTTP SSE headers can safely commit here. Runs on the
+			// scheduler goroutine and must be non-blocking.
+			if req.Submitted != nil {
+				req.Submitted()
+			}
 			return task, nil
 		},
 	}
 	handle, err := m.sched.Submit(ctx, sub)
 	if err != nil {
 		return nil, err
-	}
-	if req.Submitted != nil {
-		req.Submitted()
 	}
 	select {
 	case <-handle.Done():
@@ -334,6 +352,37 @@ func (m *Manager) Generate(ctx context.Context, req Request) (*Result, error) {
 		return result, err
 	}
 	return result, nil
+}
+
+// ReserveAdmission atomically checks and reserves worst-case KV blocks for a
+// prompt + output budget against the total KV pool (active + queued reservations
+// included). It returns an idempotent release function. When the reservation
+// would exceed the pool it returns an error matching scheduler.ErrCapacity
+// (without mutating reserved blocks).
+func (m *Manager) ReserveAdmission(promptTokens, outputTokens int) (func(), error) {
+	if err := m.CheckAdmission(promptTokens, outputTokens); err != nil {
+		return nil, err
+	}
+	bs := m.backend.BlockSize()
+	blocks := (promptTokens + outputTokens + bs - 1) / bs
+	pool := m.alloc.Blocks()
+	m.reserveMu.Lock()
+	if blocks > pool || m.reservedBlocks > pool-blocks {
+		cur := m.reservedBlocks
+		m.reserveMu.Unlock()
+		return nil, fmt.Errorf("%w: KV reservation of %d blocks exceeds free reservation budget (reserved %d of %d blocks)",
+			scheduler.ErrCapacity, blocks, cur, pool)
+	}
+	m.reservedBlocks += blocks
+	m.reserveMu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			m.reserveMu.Lock()
+			m.reservedBlocks -= blocks
+			m.reserveMu.Unlock()
+		})
+	}, nil
 }
 
 // build allocates the request block table, attaches a prefix hit, and creates
@@ -394,7 +443,7 @@ func (m *Manager) build(req Request, maxTokens int, started time.Time) (*managed
 		if !ok || !spec.MTPAvailable() {
 			_ = seq.Close()
 			table.Release()
-			return nil, fmt.Errorf("serving: backend sequence does not support MTP speculative decode")
+			return nil, fmt.Errorf("%w: backend sequence does not support MTP speculative decode", ErrMTPUnsupported)
 		}
 		mtp = spec
 		mtpMaxDraft = req.MTP.MaxDraft

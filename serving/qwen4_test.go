@@ -183,14 +183,16 @@ func testQwen4Serving(t *testing.T, tok *tokenizer.Tokenizer, open qwen4ServingB
 				results <- completed{i, res, err}
 			}()
 		}
+		// Submitted now fires after admission and Build (KV allocation), so
+		// start the scheduler before waiting for Submitted callbacks.
+		qwen4ServeOK(t, interleaved.Start(t.Context()))
 		for range prompts {
 			select {
 			case <-submitted:
 			case <-ctx.Done():
-				t.Fatal("requests did not enter the scheduler queue")
+				t.Fatal("requests did not reach Submitted after Build")
 			}
 		}
-		qwen4ServeOK(t, interleaved.Start(t.Context()))
 		for range prompts {
 			c := <-results
 			qwen4ServeOK(t, c.err)
