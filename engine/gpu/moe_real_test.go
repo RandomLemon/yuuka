@@ -49,7 +49,7 @@ func openMoEModel(t *testing.T) (*gguf.Reader, *tokenizer.Tokenizer, *qwen35.Mod
 // must match both the CPU reference and llama.cpp's golden continuation. An F32
 // KV pool isolates the expert arithmetic from KV storage rounding.
 func TestGPUMoEGoldenGeneration(t *testing.T) {
-	reader, tok, model := openMoEModel(t)
+	_, tok, model := openMoEModel(t)
 	ids, err := tok.Encode("The capital of France is")
 	if err != nil {
 		t.Fatal(err)
@@ -67,7 +67,7 @@ func TestGPUMoEGoldenGeneration(t *testing.T) {
 	opts := moERouteOptions(t)
 	opts.KVType = tensor.F32
 	opts.KVTypeSet = true
-	rt, err := newRuntime(reader, model, capacity, opts, Qwen35Options{})
+	rt, err := newRuntime(model, capacity, opts, Qwen35Options{})
 	if err != nil {
 		t.Skipf("HIP runtime unavailable: %v", err)
 	}
@@ -147,7 +147,7 @@ const moeAttentionRouteLogitTolerance = 2.0
 // next-token logits must keep the CPU top-1 token, and the four greedy tokens
 // decoded from a 256-token prompt must match the CPU continuation.
 func TestGPUMoEChunkedPrefill(t *testing.T) {
-	reader, tok, model := openMoEModel(t)
+	_, tok, model := openMoEModel(t)
 	ids, err := tok.Encode(strings.Repeat("The quick brown fox jumps over the lazy dog. ", 40))
 	if err != nil {
 		t.Fatal(err)
@@ -169,7 +169,7 @@ func TestGPUMoEChunkedPrefill(t *testing.T) {
 	opts := moERouteOptions(t)
 	opts.KVType = tensor.F32
 	opts.KVTypeSet = true
-	rt, err := newRuntime(reader, model, capacity, opts, Qwen35Options{})
+	rt, err := newRuntime(model, capacity, opts, Qwen35Options{})
 	if err != nil {
 		t.Skipf("HIP runtime unavailable: %v", err)
 	}
@@ -239,7 +239,7 @@ func TestGPUMoEChunkedPrefill(t *testing.T) {
 // within the long-attention cross-route bound. A target-path failure is a test
 // failure, not a skip.
 func TestGPUMoEPrefillGreedyContinuity(t *testing.T) {
-	reader, tok, model := openMoEModel(t)
+	_, tok, model := openMoEModel(t)
 	const length = 8192
 	const chunk = 512
 	const continuation = 3
@@ -259,7 +259,7 @@ func TestGPUMoEPrefillGreedyContinuity(t *testing.T) {
 	run := func(forceTiled bool) map[int]routeResult {
 		t.Helper()
 		opts := Options{KVType: tensor.F16, KVTypeSet: true}
-		rt, err := newRuntime(reader, model, length+64, opts, Qwen35Options{ForceTiledAttention: forceTiled})
+		rt, err := newRuntime(model, length+64, opts, Qwen35Options{ForceTiledAttention: forceTiled})
 		if err != nil {
 			t.Fatalf("HIP runtime unavailable: %v", err)
 		}

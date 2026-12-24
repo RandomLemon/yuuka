@@ -65,7 +65,7 @@ func TestRealQwen4ExpGPUPackedHCDown(t *testing.T) {
 	openStart := time.Now()
 	// The packed HC down route rides the fused hyper-connection mix, which is a
 	// tier-2 route, so the gate opts into tier 2 explicitly.
-	r, err := NewQwen4RuntimeWithOptions(reader, spec, capacity,
+	r, err := NewQwen4RuntimeWithOptions(spec, capacity,
 		Options{PrefillChunk: 512}, Qwen4ExpOptions{PrefillFastNumerics: true})
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, r.Close()) }()
@@ -169,7 +169,7 @@ func (s *qwen4SharedRealModel) acquire(
 		_ = reader.Close()
 		t.Fatal(err)
 	}
-	model, err := OpenQwen4(reader, spec, Options{
+	model, err := OpenQwen4(spec, Options{
 		Blocks:       blocks,
 		BlockSize:    blockSize,
 		PrefillChunk: min(initChunk, capTokens),
@@ -767,7 +767,7 @@ func TestRealQwen4ExpGPUPrefillFastNumerics(t *testing.T) {
 		if err := ApplyRuntimeEnvFromLookup(&opts, &q4, os.LookupEnv); err != nil {
 			t.Fatal(err)
 		}
-		r, err := NewQwen4RuntimeWithOptions(reader, spec, capacity, opts, q4)
+		r, err := NewQwen4RuntimeWithOptions(spec, capacity, opts, q4)
 		qwen4OK(t, err)
 		defer func() { qwen4OK(t, r.Close()) }()
 		out := arm{logits: map[int][]float32{}, greedy: map[int][]int32{}}
@@ -924,7 +924,7 @@ func TestRealQwen4MTPMatchesGreedy(t *testing.T) {
 		t.Fatalf("token stream has %d tokens, need %d", len(tokens), promptLen)
 	}
 	tokens = tokens[:promptLen]
-	r, err := NewQwen4RuntimeWithOptions(reader, model, promptLen+gen+64, Options{PrefillChunk: chunk},
+	r, err := NewQwen4RuntimeWithOptions(model, promptLen+gen+64, Options{PrefillChunk: chunk},
 		Qwen4ExpOptions{
 			// Exercise the production fast prefill route by default; set
 			// YUUKA_QWEN4_FAST_NUMERICS=0 for the tier-1 A/B arm.
@@ -1095,7 +1095,7 @@ func runQwen4BitwiseAB(t *testing.T, label, failureFormat string, setDisable fun
 			PrefillRowLimit: qwen4FastPrefillRowCap, PrefillFastNumerics: true,
 		}
 		setDisable(&q4, disable)
-		r, err := NewQwen4RuntimeWithOptions(reader, spec, capacity, opts, q4)
+		r, err := NewQwen4RuntimeWithOptions(spec, capacity, opts, q4)
 		qwen4OK(t, err)
 		defer func() { qwen4OK(t, r.Close()) }()
 		out := make(map[int][]float32, 3)
@@ -1212,7 +1212,7 @@ func TestRealQwen4ExpPrefillGDNRowSplitBitwise(t *testing.T) {
 			PrefillRowLimit: qwen4FastPrefillRowCap, PrefillFastNumerics: true,
 			DisablePrefillGDNRowSplit: legacy,
 		}
-		r, err := NewQwen4RuntimeWithOptions(reader, spec, capacity, opts, q4)
+		r, err := NewQwen4RuntimeWithOptions(spec, capacity, opts, q4)
 		qwen4OK(t, err)
 		defer func() { qwen4OK(t, r.Close()) }()
 		out := gdnArm{
@@ -1320,7 +1320,7 @@ func TestRealQwen4ExpPrefillQSAVariantNumerics(t *testing.T) {
 			PrefillRowLimit: qwen4FastPrefillRowCap, PrefillFastNumerics: true,
 			DisablePrefillQSAPipeline: legacy,
 		}
-		r, err := NewQwen4RuntimeWithOptions(reader, spec, capacity, opts, q4)
+		r, err := NewQwen4RuntimeWithOptions(spec, capacity, opts, q4)
 		qwen4OK(t, err)
 		defer func() { qwen4OK(t, r.Close()) }()
 		out := qsaArm{
@@ -1469,7 +1469,7 @@ func TestRealQwen4ExpPrefillLargeChunk(t *testing.T) {
 		t.Fatalf("tokenized prompt too short: %d < %d", len(stream), prompt)
 	}
 	open := func(disableSplit bool) *Qwen4Runtime {
-		r, err := NewQwen4RuntimeWithOptions(reader, spec, capacity,
+		r, err := NewQwen4RuntimeWithOptions(spec, capacity,
 			Options{PrefillChunk: qwen4FastPrefillRowCap},
 			Qwen4ExpOptions{
 				PrefillRowLimit:             qwen4MaxPrefillChunk,
@@ -1630,7 +1630,7 @@ func TestRealQwen4ExpPrefillSharedOverlapBitwise(t *testing.T) {
 		ranges map[int][]hip.ParallelRange
 	}
 	collect := func(disable bool) overlapArm {
-		r, err := NewQwen4RuntimeWithOptions(reader, spec, capacity,
+		r, err := NewQwen4RuntimeWithOptions(spec, capacity,
 			Options{PrefillChunk: qwen4FastPrefillRowCap},
 			Qwen4ExpOptions{
 				PrefillRowLimit: qwen4FastPrefillRowCap, PrefillFastNumerics: true,
@@ -1739,7 +1739,7 @@ func TestRealQwen4ExpPrefillMoEOutF16Numerics(t *testing.T) {
 		f16    map[int]int
 	}
 	collect := func(disable bool) outArm {
-		r, err := NewQwen4RuntimeWithOptions(reader, spec, capacity,
+		r, err := NewQwen4RuntimeWithOptions(spec, capacity,
 			Options{PrefillChunk: qwen4FastPrefillRowCap},
 			Qwen4ExpOptions{
 				PrefillRowLimit: qwen4FastPrefillRowCap, PrefillFastNumerics: true,
@@ -1902,7 +1902,7 @@ func TestRealQwen4ExpPrefillPairWideBitwise(t *testing.T) {
 		betaDType     tensor.DType
 	}
 	collect := func(disable bool) pairArm {
-		r, err := NewQwen4RuntimeWithOptions(reader, spec, capacity,
+		r, err := NewQwen4RuntimeWithOptions(spec, capacity,
 			Options{PrefillChunk: qwen4FastPrefillRowCap},
 			Qwen4ExpOptions{
 				PrefillRowLimit: qwen4FastPrefillRowCap, PrefillFastNumerics: true,
@@ -1995,7 +1995,7 @@ func TestRealQwen4ExpPrefillW8A8Bitwise(t *testing.T) {
 			PrefillRowLimit: qwen4FastPrefillRowCap, PrefillFastNumerics: true,
 			DisablePrefillW8A8: disable,
 		}
-		r, err := NewQwen4RuntimeWithOptions(reader, spec, capacity, opts, q4)
+		r, err := NewQwen4RuntimeWithOptions(spec, capacity, opts, q4)
 		qwen4OK(t, err)
 		defer func() { qwen4OK(t, r.Close()) }()
 		out := make(map[int][]float32, 3)

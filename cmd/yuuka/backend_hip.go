@@ -22,7 +22,7 @@ func newHIPRuntime(l *loadedModel, capacity int, format qwen35.KVFormat, chunk c
 	if l.qwen4 != nil {
 		// OpenQwen4 parses and validates all runtime YUUKA_QWEN4_* env overrides
 		// once at model Open (invalid values fail Open and startup).
-		runtime, err := gpu.NewQwen4RuntimeWithOptions(l.reader, l.qwen4, capacity, opts,
+		runtime, err := gpu.NewQwen4RuntimeWithOptions(l.qwen4, capacity, opts,
 			gpu.Qwen4ExpOptions{DisablePackedHCDown: noPackedHCDown, PrefillFastNumerics: !prefillExact,
 				ReencodePrefillQ8: reencodePrefill})
 		if err != nil {
@@ -30,7 +30,7 @@ func newHIPRuntime(l *loadedModel, capacity int, format qwen35.KVFormat, chunk c
 		}
 		return runtime, nil
 	}
-	runtime, err := gpu.NewWithOptions(l.reader, l.qwen, capacity, opts, gpu.Qwen35Options{})
+	runtime, err := gpu.NewWithOptions(l.qwen, capacity, opts, gpu.Qwen35Options{})
 	if err != nil {
 		return nil, fmt.Errorf("HIP runtime: %w", err)
 	}

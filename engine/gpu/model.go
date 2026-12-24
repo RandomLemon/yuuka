@@ -9,8 +9,8 @@ import (
 	"sync"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
-	"github.com/yuuka-ai/yuuka/gguf"
 	"github.com/yuuka-ai/yuuka/memory"
+	"github.com/yuuka-ai/yuuka/model/binding"
 	"github.com/yuuka-ai/yuuka/model/qwen35"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
@@ -539,9 +539,13 @@ type Model struct {
 }
 
 // Open uploads weights and allocates the device pool shared by all sessions.
-func Open(reader *gguf.Reader, model *qwen35.Model, opts Options, route Qwen35Options) (*Model, error) {
-	if model == nil || reader == nil {
-		return nil, fmt.Errorf("gpu: model and reader are required")
+func Open(model *qwen35.Model, opts Options, route Qwen35Options) (*Model, error) {
+	if model == nil {
+		return nil, fmt.Errorf("gpu: model is required")
+	}
+	bindings := model.Bindings()
+	if len(bindings) == 0 {
+		return nil, fmt.Errorf("gpu: model has no weight bindings (must be loaded with qwen35.Load)")
 	}
 	if opts.Blocks <= 0 || opts.BlockSize <= 0 {
 		return nil, fmt.Errorf("gpu: KV pool needs positive blocks and block size")
@@ -593,7 +597,7 @@ func Open(reader *gguf.Reader, model *qwen35.Model, opts Options, route Qwen35Op
 		event:                event,
 		config:               model.Config,
 		alloc:                alloc,
-		weights:              make(map[string]weight, len(reader.Tensors())),
+		weights:              make(map[string]weight, len(bindings)),
 		blockSize:            opts.BlockSize,
 		blocks:               opts.Blocks,
 		capacity:             opts.Blocks * opts.BlockSize,
@@ -602,7 +606,7 @@ func Open(reader *gguf.Reader, model *qwen35.Model, opts Options, route Qwen35Op
 		poolK:                make([]*hip.Buffer, model.Config.BlockCount),
 		poolV:                make([]*hip.Buffer, model.Config.BlockCount),
 	}
-	if err := m.setup(reader); err != nil {
+	if err := m.setup(bindings); err != nil {
 		_ = m.Close()
 		return nil, err
 	}
@@ -628,20 +632,22 @@ const (
 	maxSpecDraft        = 16
 )
 
-func (m *Model) setup(reader *gguf.Reader) error {
-	for _, info := range reader.Tensors() {
-		data, err := info.Data()
+func (m *Model) setup(bindings []binding.Binding) error {
+	for _, b := range bindings {
+		if b.Kind != binding.KindPacked || len(b.Packed) == 0 || b.Name == "" {
+			return fmt.Errorf("gpu: invalid model weight binding %q", b.Name)
+		}
+		if _, dup := m.weights[b.Name]; dup {
+			return fmt.Errorf("gpu: duplicate model weight binding %q", b.Name)
+		}
+		buf, err := m.allocDevice(uint64(len(b.Packed)))
 		if err != nil {
-			return err
+			return fmt.Errorf("allocate %s: %w", b.Name, err)
 		}
-		buf, err := m.allocDevice(uint64(len(data)))
-		if err != nil {
-			return fmt.Errorf("allocate %s: %w", info.Name, err)
+		if err := m.device.Upload(buf, b.Packed); err != nil {
+			return fmt.Errorf("upload %s: %w", b.Name, err)
 		}
-		if err := m.device.Upload(buf, data); err != nil {
-			return fmt.Errorf("upload %s: %w", info.Name, err)
-		}
-		m.weights[info.Name] = weight{buf: buf, dtype: info.DType}
+		m.weights[b.Name] = weight{buf: buf, dtype: b.DType}
 	}
 	if err := m.allocActivations(); err != nil {
 		return err

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/yuuka-ai/yuuka/gguf"
+	"github.com/yuuka-ai/yuuka/model/binding"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -82,6 +83,9 @@ type Model struct {
 	MTP               *MTP
 
 	backboneBytes uint64
+	outputTied    bool
+	bindings      []binding.Binding
+	pleSource     *gguf.Tensor
 }
 
 // MemoryBudget describes packed weight sizes and F16 cache payloads, excluding
@@ -120,12 +124,13 @@ func Load(r *gguf.Reader) (*Model, error) {
 		return nil, err
 	}
 	m := &Model{Config: c}
-	l := tensorLoader{reader: r}
+	l := tensorLoader{reader: r, vecRefs: make(map[string]vectorRef)}
 	m.Embedding = l.lookup("token_embd.weight", c.HiddenSize, c.VocabSize)
 	if _, ok := r.Tensor("output.weight"); ok {
 		m.Output = l.matrix("output.weight", c.HiddenSize, c.VocabSize)
 	} else {
 		m.Output = m.Embedding
+		m.outputTied = true
 	}
 	m.OutputHC = l.hyperConnection(c, "output_hc_", false)
 	var pleRows int64
@@ -191,6 +196,16 @@ func Load(r *gguf.Reader) (*Model, error) {
 		if info.Name != pleTableName && trunkTensor(info.Name, c.BlockCount) {
 			m.backboneBytes += info.Bytes
 		}
+	}
+	if info, ok := r.Tensor(pleTableName); ok && len(c.PLE.Layers) != 0 {
+		if data, err := info.Data(); err == nil && len(data) > 0 &&
+			len(data) == len(m.PLETable.Data) && &data[0] == &m.PLETable.Data[0] {
+			m.pleSource = info
+		}
+	}
+	m.bindings, err = buildQwen4Bindings(m, l.vecRefs)
+	if err != nil {
+		return nil, err
 	}
 	return m, nil
 }
@@ -271,10 +286,18 @@ func splitRows(m tensor.Matrix, start, rows int64) (tensor.Matrix, error) {
 
 // tensorLoader retains the first load error so each layer can bind its
 // tensors together without decoding any subsequent tensors after a failure.
+type vectorRef struct {
+	dtype  tensor.DType
+	rows   int64
+	cols   int64
+	packed []byte
+}
+
 type tensorLoader struct {
-	reader *gguf.Reader
-	prefix string
-	err    error
+	reader  *gguf.Reader
+	prefix  string
+	err     error
+	vecRefs map[string]vectorRef
 }
 
 func (l *tensorLoader) hyperConnection(c *Config, prefix string, inject bool) HyperConnection {
@@ -419,6 +442,9 @@ func (l *tensorLoader) floats(name string, dims ...int64) []float32 {
 	if err := tensor.DequantizeRow(values, info.DType, data); err != nil {
 		l.err = fmt.Errorf("tensor %q: %w", info.Name, err)
 		return nil
+	}
+	l.vecRefs[l.prefix+name] = vectorRef{
+		dtype: info.DType, rows: info.Rows(), cols: info.Columns(), packed: data,
 	}
 	return values
 }

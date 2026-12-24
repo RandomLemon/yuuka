@@ -266,11 +266,17 @@ func repeatVector(name string, count int, value float32) tensorSpec {
 // tied to the embedding.
 func WriteTinyQwen35(path string) error { return writeTinyQwen35(path, false) }
 
+// WriteTinyQwen35WithExtra writes the tiny model plus an unreferenced extra
+// tensor (extra_unreferenced.weight) that Load must not bind for upload.
+func WriteTinyQwen35WithExtra(path string) error {
+	return writeTinyQwen35(path, false, "extra_unreferenced.weight")
+}
+
 // WriteTinyQwen35MoE writes the same two-layer hybrid model with routed and
 // shared experts instead of a dense FFN.
 func WriteTinyQwen35MoE(path string) error { return writeTinyQwen35(path, true) }
 
-func writeTinyQwen35(path string, moe bool) error {
+func writeTinyQwen35(path string, moe bool, extraNames ...string) error {
 	const (
 		hidden      = 32
 		ffn         = 64
@@ -396,6 +402,9 @@ func writeTinyQwen35(path string, moe bool) error {
 			b.addTensor(f32Matrix(rng, prefix+"ffn_up.weight", ffn, hidden, 0.03))
 			b.addTensor(f32Matrix(rng, prefix+"ffn_down.weight", hidden, ffn, 0.03))
 		}
+	}
+	for _, name := range extraNames {
+		b.addTensor(f32Matrix(rng, name, 16, hidden, 0.03))
 	}
 	return b.write(path)
 }

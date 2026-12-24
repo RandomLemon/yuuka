@@ -103,10 +103,10 @@ func TestSessionGraphModeTriStatePure(t *testing.T) {
 
 func TestSessionGraphModeOverridesModelOnDevice(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4Fixture(t)
+	_, model := qwen4Fixture(t)
 
 	// Model-level EnableGraph=true must not override session GraphModeForceOff.
-	gpu, err := OpenQwen4(reader, model, Options{
+	gpu, err := OpenQwen4(model, Options{
 		BlockSize: 16, Blocks: 16, PrefillChunk: 8, EnableGraph: true, GraphMinSteps: 1,
 		KVType: tensor.F32, KVTypeSet: true,
 	}, Qwen4ExpOptions{})
@@ -157,13 +157,13 @@ func TestSessionGraphModeOverridesModelOnDevice(t *testing.T) {
 
 func TestOpenQwen4ParsesEnvOnceAndReportsEffectiveConfig(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4Fixture(t)
+	_, model := qwen4Fixture(t)
 
 	t.Setenv("YUUKA_QWEN4_NO_QSA_PIPELINE", "1")
 	t.Setenv("YUUKA_QWEN4_MTP_PROFILE", "true") // only exact "1" enables profiling
 	t.Setenv("YUUKA_QWEN4_REDUCE_COMBINE_BLOCK", "256")
 
-	gpu, err := OpenQwen4(reader, model, Options{
+	gpu, err := OpenQwen4(model, Options{
 		BlockSize: 16, Blocks: 4, PrefillChunk: 512, KVType: tensor.F32, KVTypeSet: true,
 	}, Qwen4ExpOptions{})
 	qwen4OK(t, err)
@@ -198,7 +198,7 @@ func TestOpenQwen4ParsesEnvOnceAndReportsEffectiveConfig(t *testing.T) {
 
 func TestOpenQwen4FailsOnInvalidRuntimeEnv(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4Fixture(t)
+	_, model := qwen4Fixture(t)
 	for _, kv := range [][2]string{
 		{"YUUKA_QWEN4_PREFILL_ROW_LIMIT", "0"},
 		{"YUUKA_QWEN4_PREFILL_ROW_LIMIT", "nope"},
@@ -207,7 +207,7 @@ func TestOpenQwen4FailsOnInvalidRuntimeEnv(t *testing.T) {
 	} {
 		t.Run(kv[0]+"="+kv[1], func(t *testing.T) {
 			t.Setenv(kv[0], kv[1])
-			m, err := OpenQwen4(reader, model, Options{BlockSize: 16, Blocks: 4}, Qwen4ExpOptions{})
+			m, err := OpenQwen4(model, Options{BlockSize: 16, Blocks: 4}, Qwen4ExpOptions{})
 			if err == nil || m != nil || !strings.Contains(err.Error(), kv[0]) {
 				if m != nil {
 					_ = m.Close()
@@ -220,12 +220,12 @@ func TestOpenQwen4FailsOnInvalidRuntimeEnv(t *testing.T) {
 
 func TestOpenQwen4AppliesMigratedKernelPolicyEnv(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4Fixture(t)
+	_, model := qwen4Fixture(t)
 	t.Setenv("YUUKA_QWEN4_NO_DENSE_LARGE_RASTER", "1")
 	t.Setenv("YUUKA_GDN_ROW_PAIR", "0")
 	t.Setenv("YUUKA_F32_ROUTER_ROWMAJOR", "1")
 	t.Setenv("YUUKA_MMQ_DIRECT_J", "64")
-	gpu, err := OpenQwen4(reader, model, Options{
+	gpu, err := OpenQwen4(model, Options{
 		BlockSize: 16, Blocks: 4, PrefillChunk: 128, KVType: tensor.F32, KVTypeSet: true,
 	}, Qwen4ExpOptions{})
 	qwen4OK(t, err)

@@ -23,13 +23,13 @@ import (
 // reduces over the block. Both accumulate in FP32, so the difference is that
 // reassociation and nothing else.
 func TestGPUStreamingDecodeMatchesGemv(t *testing.T) {
-	reader, _, model, prompt := goldenPrompt(t)
-	streaming, err := newRuntime(reader, model, 64, Options{}, Qwen35Options{})
+	_, _, model, prompt := goldenPrompt(t)
+	streaming, err := newRuntime(model, 64, Options{}, Qwen35Options{})
 	if err != nil {
 		t.Skipf("HIP runtime unavailable: %v", err)
 	}
 	defer streaming.Close()
-	perRow, err := newRuntime(reader, model, 64, Options{ForceDecodeGemv: true}, Qwen35Options{})
+	perRow, err := newRuntime(model, 64, Options{ForceDecodeGemv: true}, Qwen35Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,8 +195,8 @@ func opDType(op hip.OpInfo) tensor.DType { return tensor.DType(op.U[0]) }
 // activation is quantized to 8 bits: each digit carries up to 1/254 of the
 // block's amax, which is the error the prefill int8 route already carries.
 func TestGPUInt8MatvecMatchesFp32(t *testing.T) {
-	reader, _, model, prompt := goldenPrompt(t)
-	fp32RT, err := New(reader, model, 64)
+	_, _, model, prompt := goldenPrompt(t)
+	fp32RT, err := New(model, 64)
 	if err != nil {
 		t.Skipf("HIP runtime unavailable: %v", err)
 	}
@@ -236,7 +236,7 @@ func TestGPUInt8MatvecMatchesFp32(t *testing.T) {
 		{name: "fused", route: Qwen35Options{Int8Matvec: true}},
 		{name: "prequantized", route: Qwen35Options{Int8Matvec: true, PrequantizedInt8: true}},
 	} {
-		int8RT, err := newRuntime(reader, model, 64, Options{}, tc.route)
+		int8RT, err := newRuntime(model, 64, Options{}, tc.route)
 		if err != nil {
 			t.Fatal(err)
 		}

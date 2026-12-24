@@ -4,12 +4,12 @@ package gpu
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"math/rand"
 	"slices"
 	"testing"
 
-	"github.com/yuuka-ai/yuuka/gguf"
 	"github.com/yuuka-ai/yuuka/model/qwen4exp"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
@@ -135,7 +135,7 @@ func TestQwen4PLEGatherWaitsAfterError(t *testing.T) {
 func TestQwen4PLEReadAdviceIsLazy(t *testing.T) {
 	session := newQwen4PLEGatherFixture(2)
 	// An unmapped tensor makes accidental early advice observable.
-	session.model.pleReadAdvice = &gguf.Tensor{Name: "unmapped"}
+	session.model.pleReadAdvice = func() error { return errors.New("unmapped test advice") }
 	rowSize := len(session.pleRowIDs) * int(session.model.pleRowBytes)
 	if err := session.packPLE(make([]byte, rowSize), 1, session.plePrev); err != nil {
 		t.Fatal(err)

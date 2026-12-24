@@ -80,7 +80,7 @@ func TestGPUAttentionPathsAgree(t *testing.T) {
 	}
 	logits := make(map[string][]float32, len(arms))
 	for _, a := range arms {
-		rt, err := newRuntime(reader, model, capacity, a.opts, a.route)
+		rt, err := newRuntime(model, capacity, a.opts, a.route)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -163,7 +163,7 @@ func TestGPULongSplitAttentionMatchesDirect(t *testing.T) {
 	}
 	for _, format := range formats {
 		t.Run(format.dtype.String(), func(t *testing.T) {
-			rt, err := NewWithKVType(reader, model, capacity, format.dtype)
+			rt, err := NewWithKVType(model, capacity, format.dtype)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -293,7 +293,7 @@ func TestGPUQ8AttentionPathsAgree(t *testing.T) {
 			}
 			run := func(forceTiled bool) [][]float32 {
 				t.Helper()
-				rt, err := newRuntime(reader, model, tc.length+16, Options{
+				rt, err := newRuntime(model, tc.length+16, Options{
 					KVType: tensor.Q8_0, KVTypeSet: true,
 				}, Qwen35Options{ForceTiledAttention: forceTiled})
 				if err != nil {

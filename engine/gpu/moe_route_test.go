@@ -49,7 +49,7 @@ func moERouteName(opts Options) string {
 // reference pin (" Paris, a city"). The runtimes are opened one after the other
 // because each one uploads the full 10.7 GB expert set.
 func TestGPUMoEMmqMatchesQ8(t *testing.T) {
-	reader, tok, model := openMoEModel(t)
+	_, tok, model := openMoEModel(t)
 	ids, err := tok.Encode("The capital of France is")
 	if err != nil {
 		t.Fatal(err)
@@ -65,7 +65,7 @@ func TestGPUMoEMmqMatchesQ8(t *testing.T) {
 		opts := moERouteOptions(t)
 		opts.KVType = tensor.F32
 		opts.KVTypeSet = true
-		rt, err := newRuntime(reader, model, capacity, opts, Qwen35Options{})
+		rt, err := newRuntime(model, capacity, opts, Qwen35Options{})
 		if err != nil {
 			t.Skipf("HIP runtime unavailable: %v", err)
 		}

@@ -9,7 +9,6 @@ import (
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
 	"github.com/yuuka-ai/yuuka/engine"
-	"github.com/yuuka-ai/yuuka/gguf"
 	"github.com/yuuka-ai/yuuka/memory"
 	"github.com/yuuka-ai/yuuka/model/qwen35"
 	"github.com/yuuka-ai/yuuka/tensor"
@@ -38,24 +37,24 @@ func (r *Runtime) isClosed() bool {
 
 // New uploads model weights and builds a single-request session with a
 // DefaultKVType pool and a contiguous block table covering capacity positions.
-func New(reader *gguf.Reader, model *qwen35.Model, capacity int) (*Runtime, error) {
-	return NewWithKVType(reader, model, capacity, DefaultKVType)
+func New(model *qwen35.Model, capacity int) (*Runtime, error) {
+	return NewWithKVType(model, capacity, DefaultKVType)
 }
 
 // NewWithKVType is New with an explicit KV pool storage type.
-func NewWithKVType(reader *gguf.Reader, model *qwen35.Model, capacity int, kvType tensor.DType) (*Runtime, error) {
-	return newRuntime(reader, model, capacity, Options{KVType: kvType, KVTypeSet: true}, Qwen35Options{})
+func NewWithKVType(model *qwen35.Model, capacity int, kvType tensor.DType) (*Runtime, error) {
+	return newRuntime(model, capacity, Options{KVType: kvType, KVTypeSet: true}, Qwen35Options{})
 }
 
 // NewWithOptions opens a single-request runtime with explicit execution
 // options. The runtime derives page geometry from the requested capacity.
-func NewWithOptions(reader *gguf.Reader, model *qwen35.Model, capacity int, opts Options, route Qwen35Options) (*Runtime, error) {
-	return newRuntime(reader, model, capacity, opts, route)
+func NewWithOptions(model *qwen35.Model, capacity int, opts Options, route Qwen35Options) (*Runtime, error) {
+	return newRuntime(model, capacity, opts, route)
 }
 
 // newRuntime is NewWithKVType with dispatch overrides for tests and A/B
 // measurement. Pool geometry is derived from capacity.
-func newRuntime(reader *gguf.Reader, model *qwen35.Model, capacity int, opts Options, route Qwen35Options) (*Runtime, error) {
+func newRuntime(model *qwen35.Model, capacity int, opts Options, route Qwen35Options) (*Runtime, error) {
 	if model == nil {
 		return nil, fmt.Errorf("gpu: model is required")
 	}
@@ -75,7 +74,7 @@ func newRuntime(reader *gguf.Reader, model *qwen35.Model, capacity int, opts Opt
 	opts.Blocks = blocks
 	opts.BlockSize = blockSize
 	opts.PrefillChunk = chunk
-	m, err := Open(reader, model, opts, route)
+	m, err := Open(model, opts, route)
 	if err != nil {
 		return nil, err
 	}

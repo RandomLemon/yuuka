@@ -17,8 +17,8 @@ import (
 
 func TestQwen4MTPTargetCheckpointAtomicRetry(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4FusedMTPFixture(t)
-	rt, err := NewQwen4RuntimeWithKVType(reader, model, 64, tensor.F32)
+	_, model := qwen4FusedMTPFixture(t)
+	rt, err := NewQwen4RuntimeWithKVType(model, 64, tensor.F32)
 	qwen4OK(t, err)
 	s := rt.session
 	m := s.model
@@ -73,8 +73,8 @@ func TestQwen4MTPTargetCheckpointAtomicRetry(t *testing.T) {
 
 func TestQwen4MTPCallbackReentryDoesNotDeadlock(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4FusedMTPFixture(t)
-	rt, err := NewQwen4RuntimeWithKVType(reader, model, 64, tensor.F32)
+	_, model := qwen4FusedMTPFixture(t)
+	rt, err := NewQwen4RuntimeWithKVType(model, 64, tensor.F32)
 	qwen4OK(t, err)
 	s := rt.session
 	cleanUp := false
@@ -111,7 +111,7 @@ func TestQwen4MTPCallbackReentryDoesNotDeadlock(t *testing.T) {
 	}
 
 	// Callback that closes the session must also return promptly without deadlock.
-	s2rt, err := NewQwen4RuntimeWithKVType(reader, model, 64, tensor.F32)
+	s2rt, err := NewQwen4RuntimeWithKVType(model, 64, tensor.F32)
 	qwen4OK(t, err)
 	cleanUp2 := false
 	t.Cleanup(func() {
@@ -141,8 +141,8 @@ func TestQwen4MTPCallbackReentryDoesNotDeadlock(t *testing.T) {
 
 func TestQwen4MTPCancellationConsistentState(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4FusedMTPFixture(t)
-	rt, err := NewQwen4RuntimeWithKVType(reader, model, 64, tensor.F32)
+	_, model := qwen4FusedMTPFixture(t)
+	rt, err := NewQwen4RuntimeWithKVType(model, 64, tensor.F32)
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, rt.Close()) }()
 	s := rt.session
@@ -218,8 +218,8 @@ func TestQwen4GraphCaptureStateMachine(t *testing.T) {
 
 func TestQwen4PLEPoolReusesWorkersAndPureGatherIsIsolated(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4FusedMTPFixture(t)
-	rt, err := NewQwen4RuntimeWithKVType(reader, model, 64, tensor.F32)
+	_, model := qwen4FusedMTPFixture(t)
+	rt, err := NewQwen4RuntimeWithKVType(model, 64, tensor.F32)
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, rt.Close()) }()
 	s := rt.session
@@ -272,8 +272,8 @@ func TestQwen4PLEPoolReusesWorkersAndPureGatherIsIsolated(t *testing.T) {
 
 func TestQwen4MTPCallbackMutatingSessionAbortsCleanly(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4FusedMTPFixture(t)
-	rt, err := NewQwen4RuntimeWithKVType(reader, model, 64, tensor.F32)
+	_, model := qwen4FusedMTPFixture(t)
+	rt, err := NewQwen4RuntimeWithKVType(model, 64, tensor.F32)
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, rt.Close()) }()
 	s := rt.session
@@ -305,8 +305,8 @@ func TestQwen4MTPCallbackMutatingSessionAbortsCleanly(t *testing.T) {
 
 func TestQwen4GraphDiagnosticsOnRuntime(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4Fixture(t)
-	rt, err := NewQwen4RuntimeWithOptions(reader, model, 32,
+	_, model := qwen4Fixture(t)
+	rt, err := NewQwen4RuntimeWithOptions(model, 32,
 		Options{EnableGraph: true, PrefillChunk: 1}, Qwen4ExpOptions{})
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, rt.Close()) }()
@@ -325,8 +325,8 @@ func TestQwen4GraphDiagnosticsOnRuntime(t *testing.T) {
 
 func TestQwen4PrefillConcurrentCloseNotBlocked(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4Fixture(t)
-	rt, err := NewQwen4RuntimeWithOptions(reader, model, 512,
+	_, model := qwen4Fixture(t)
+	rt, err := NewQwen4RuntimeWithOptions(model, 512,
 		Options{PrefillChunk: 32}, Qwen4ExpOptions{})
 	qwen4OK(t, err)
 	defer func() { _ = rt.Close() }()

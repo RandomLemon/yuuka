@@ -32,7 +32,7 @@ func NewQwen35GPUBackend(reader *gguf.Reader, model *qwen35.Model, key string,
 // storage type. key must include the format for prefix-cache correctness.
 func NewQwen35GPUBackendWithKV(reader *gguf.Reader, model *qwen35.Model, key string,
 	blocks, blockSize, prefillChunk int, graph bool, kvType tensor.DType) (*Qwen35GPUBackend, error) {
-	m, err := gpu.Open(reader, model, gpu.Options{
+	m, err := gpu.Open(model, gpu.Options{
 		Blocks:        blocks,
 		BlockSize:     blockSize,
 		PrefillChunk:  prefillChunk,

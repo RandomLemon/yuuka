@@ -21,13 +21,13 @@ import (
 // including a host reference, and a decay far enough from one that a missing
 // factor cannot hide.
 func TestGPUFusedDeltaNetMatchesLegacy(t *testing.T) {
-	reader, _, model, prompt := goldenPrompt(t)
-	fused, err := newRuntime(reader, model, 64, Options{}, Qwen35Options{})
+	_, _, model, prompt := goldenPrompt(t)
+	fused, err := newRuntime(model, 64, Options{}, Qwen35Options{})
 	if err != nil {
 		t.Skipf("HIP runtime unavailable: %v", err)
 	}
 	defer fused.Close()
-	legacy, err := newRuntime(reader, model, 64, Options{LegacyDeltaNet: true}, Qwen35Options{})
+	legacy, err := newRuntime(model, 64, Options{LegacyDeltaNet: true}, Qwen35Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

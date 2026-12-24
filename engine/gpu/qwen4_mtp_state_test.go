@@ -18,9 +18,9 @@ import (
 // that the greedy verifier alone cannot observe.
 func TestQwen4MTPCycleStateMatchesCPU(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4FusedMTPFixture(t)
+	_, model := qwen4FusedMTPFixture(t)
 	prompt := []int32{5, 9, 3, 7, 11}
-	rt, err := NewQwen4RuntimeWithKVType(reader, model, 64, tensor.F32)
+	rt, err := NewQwen4RuntimeWithKVType(model, 64, tensor.F32)
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, rt.Close()) }()
 	var emitted []int32
@@ -84,8 +84,8 @@ func TestQwen4MTPCycleStateMatchesCPU(t *testing.T) {
 // draft fields that resume an MTP request.
 func TestQwen4MTPPrefixSnapshotReadiness(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4FusedMTPFixture(t)
-	rt, err := NewQwen4RuntimeWithKVType(reader, model, 64, tensor.F32)
+	_, model := qwen4FusedMTPFixture(t)
+	rt, err := NewQwen4RuntimeWithKVType(model, 64, tensor.F32)
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, rt.Close()) }()
 	if _, err := rt.session.SnapshotMTP(); err == nil {

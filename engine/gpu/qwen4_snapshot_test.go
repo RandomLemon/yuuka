@@ -16,7 +16,7 @@ import (
 // which proves every component survived its foreign decoder.
 func TestQwen4SnapshotCodecRoundTrip(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4FusedMTPFixture(t)
+	_, model := qwen4FusedMTPFixture(t)
 	const capacity = 32
 	tokens := qwen4Tokens(8)
 
@@ -26,7 +26,7 @@ func TestQwen4SnapshotCodecRoundTrip(t *testing.T) {
 	qwen4OK(t, err)
 	cpuSnapshot := cpuState.Snapshot()
 
-	m, err := OpenQwen4(reader, model, Options{
+	m, err := OpenQwen4(model, Options{
 		BlockSize: 16, Blocks: 4, PrefillChunk: 1,
 		KVType: tensor.F32, KVTypeSet: true,
 	}, Qwen4ExpOptions{})

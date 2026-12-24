@@ -364,7 +364,7 @@ func BenchmarkRealQwen4MoECounts(b *testing.B) {
 		b.Fatalf("token stream has %d tokens, need %d", len(tokens), maxRows)
 	}
 	tokens = tokens[:maxRows]
-	r, err := NewQwen4RuntimeWithOptions(reader, model, maxRows+64, Options{
+	r, err := NewQwen4RuntimeWithOptions(model, maxRows+64, Options{
 		PrefillChunk: maxRows,
 	}, Qwen4ExpOptions{PrefillRowLimit: maxRows, PrefillFastNumerics: true})
 	require(err)
@@ -442,7 +442,7 @@ func BenchmarkRealQwen4QSAUnion(b *testing.B) {
 		tokens, err = tok.Encode(strings.Repeat("The quick brown fox jumps over the lazy dog. ", needTokens))
 		require(err)
 	}
-	r, err := NewQwen4RuntimeWithOptions(reader, model, needTokens+64,
+	r, err := NewQwen4RuntimeWithOptions(model, needTokens+64,
 		Options{PrefillChunk: rows}, Qwen4ExpOptions{PrefillRowLimit: rows, TraceQSASelection: true})
 	require(err)
 	defer func() { require(r.Close()) }()
@@ -621,7 +621,7 @@ func BenchmarkRealQwen4GPUAttribution(b *testing.B) {
 	default:
 		b.Fatalf("invalid YUUKA_QWEN4_PACKED_HC_DOWN %q (want 0 or 1)", value)
 	}
-	r, err := NewQwen4RuntimeWithOptions(reader, model, max(needTokens, chunk)+64, opts, q4)
+	r, err := NewQwen4RuntimeWithOptions(model, max(needTokens, chunk)+64, opts, q4)
 	require(err)
 	defer func() { require(r.Close()) }()
 
@@ -1022,7 +1022,7 @@ func BenchmarkRealQwen4GPUMTP(b *testing.B) {
 		b.Fatalf("token stream has %d tokens, need %d", len(tokens), promptLen)
 	}
 	tokens = tokens[:promptLen]
-	r, err := NewQwen4RuntimeWithOptions(reader, model, promptLen+gen+64, Options{
+	r, err := NewQwen4RuntimeWithOptions(model, promptLen+gen+64, Options{
 		PrefillChunk:  chunk,
 		NoPairFusion:  os.Getenv("YUUKA_QWEN4_NO_PAIR_FUSION") == "1",
 		EnableGraph:   os.Getenv("YUUKA_QWEN4_ENABLE_GRAPH") == "1",
@@ -1089,7 +1089,7 @@ func BenchmarkRealQwen4MoEVerifyUnion(b *testing.B) {
 		tokens, err = tok.Encode(strings.Repeat("The quick brown fox jumps over the lazy dog. ", promptLen+16))
 		require(err)
 	}
-	r, err := NewQwen4RuntimeWithOptions(reader, model, promptLen+64, Options{PrefillChunk: 512}, Qwen4ExpOptions{})
+	r, err := NewQwen4RuntimeWithOptions(model, promptLen+64, Options{PrefillChunk: 512}, Qwen4ExpOptions{})
 	require(err)
 	defer func() { require(r.Close()) }()
 	used := int(model.Config.ExpertUsedCount)

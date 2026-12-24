@@ -136,16 +136,16 @@ func qwen4CPUTrace(t *testing.T, model *qwen4exp.Model, state *qwen4exp.State, t
 
 func TestQwen4ValidateAndMemoryGate(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4Fixture(t)
-	_, err := qwen4Weights(reader, model, 16)
+	_, model := qwen4Fixture(t)
+	_, err := qwen4Weights(model, 16)
 	qwen4OK(t, err)
-	if _, err := qwen4Weights(reader, model, 15); err == nil || !strings.Contains(err.Error(), "ratio 4") {
+	if _, err := qwen4Weights(model, 15); err == nil || !strings.Contains(err.Error(), "ratio 4") {
 		t.Fatalf("wanted compression ratio rejection, got %v", err)
 	}
 	for _, dtype := range []tensor.DType{tensor.IQ3XXS, tensor.Q2_0} {
 		saved := model.Embedding.DType
 		model.Embedding.DType = dtype
-		_, err := qwen4Weights(reader, model, 16)
+		_, err := qwen4Weights(model, 16)
 		model.Embedding.DType = saved
 		if err == nil || !strings.Contains(err.Error(), "unsupported HIP dtype") {
 			t.Fatalf("wanted dense dtype %v rejection, got %v", dtype, err)
@@ -164,12 +164,12 @@ func TestQwen4ValidateAndMemoryGate(t *testing.T) {
 	if err := admitQwen4Memory(usage, 200, 100); err == nil || !strings.Contains(err.Error(), "packed_hc_down=10") {
 		t.Fatalf("admission did not report the packed HC down budget: %v", err)
 	}
-	if _, err := OpenQwen4(reader, model, Options{BlockSize: 16, Blocks: 4},
+	if _, err := OpenQwen4(model, Options{BlockSize: 16, Blocks: 4},
 		Qwen4ExpOptions{PackedHCDown: true}); err == nil ||
 		!strings.Contains(err.Error(), "10240 by 320") {
 		t.Fatalf("packed HC down did not reject the fixture shape: %v", err)
 	}
-	if _, err := OpenQwen4(reader, model, Options{
+	if _, err := OpenQwen4(model, Options{
 		BlockSize: 16, Blocks: 4, ForceMoEQ8: true,
 	}, Qwen4ExpOptions{PrefillExpertRoute: hip.MoEPrefillRouteMMQ}); err == nil || !strings.Contains(err.Error(), "cannot be combined") {
 		t.Fatalf("forced expert route did not reject the legacy A/B flag: %v", err)
@@ -249,8 +249,8 @@ func TestQwen4PackedHCDownAdmission(t *testing.T) {
 
 func TestQwen4GPUStagedWeightUpload(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4Fixture(t)
-	r, err := NewQwen4Runtime(reader, model, 16)
+	_, model := qwen4Fixture(t)
+	r, err := NewQwen4Runtime(model, 16)
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, r.Close()) }()
 	const chunk = 4096
@@ -275,7 +275,7 @@ func TestQwen4GPUStagedWeightUpload(t *testing.T) {
 
 func TestQwen4GPUMatchesCPU(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4Fixture(t)
+	_, model := qwen4Fixture(t)
 	for _, tc := range []struct {
 		dtype tensor.DType
 		kv    memory.KVFormat
@@ -284,7 +284,7 @@ func TestQwen4GPUMatchesCPU(t *testing.T) {
 		t.Run(tc.dtype.String(), func(t *testing.T) {
 			cpu, err := qwen4exp.NewStateWithFormat(model.Config, 64, tc.kv)
 			qwen4OK(t, err)
-			gpu, err := NewQwen4RuntimeWithKVType(reader, model, 64, tc.dtype)
+			gpu, err := NewQwen4RuntimeWithKVType(model, 64, tc.dtype)
 			qwen4OK(t, err)
 			defer func() { qwen4OK(t, gpu.Close()) }()
 			tokens := qwen4Tokens(21)
@@ -325,7 +325,7 @@ func qwen4FusedMTPFixture(t *testing.T) (*gguf.Reader, *qwen4exp.Model) {
 func TestQwen4FusedMTPDecodeMatchesCPU(t *testing.T) {
 	qwen4RequireHIP(t)
 	reader, model := qwen4FusedMTPFixture(t)
-	specs, err := qwen4Weights(reader, model, 16)
+	specs, err := qwen4Weights(model, 16)
 	qwen4OK(t, err)
 	for _, name := range []string{"blk.0.hc_attn_down_inject.weight", "blk.0.attn_qkv_gate.weight", "blk.0.ssm_beta_alpha.weight"} {
 		if _, ok := reader.Tensor(name); !ok {
@@ -365,7 +365,7 @@ func TestQwen4FusedMTPDecodeMatchesCPU(t *testing.T) {
 		t.Run(tc.dtype.String(), func(t *testing.T) {
 			cpu, err := qwen4exp.NewStateWithFormat(model.Config, 64, tc.kv)
 			qwen4OK(t, err)
-			gpu, err := NewQwen4RuntimeWithKVType(reader, model, 64, tc.dtype)
+			gpu, err := NewQwen4RuntimeWithKVType(model, 64, tc.dtype)
 			qwen4OK(t, err)
 			defer func() { qwen4OK(t, gpu.Close()) }()
 			tokens := qwen4Tokens(21)
@@ -398,11 +398,11 @@ func TestQwen4FusedMTPDecodeMatchesCPU(t *testing.T) {
 // decoded-precision routes it selects.
 func TestQwen4FusedMTPPrefillMatchesCPU(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4FusedMTPFixture(t)
+	_, model := qwen4FusedMTPFixture(t)
 	const capacity = 160
 	cpu, err := qwen4exp.NewStateWithFormat(model.Config, capacity, memory.KVF16)
 	qwen4OK(t, err)
-	gpu, err := NewQwen4RuntimeWithOptions(reader, model, capacity, Options{PrefillChunk: qwen4PrefillRowCap + 5}, Qwen4ExpOptions{})
+	gpu, err := NewQwen4RuntimeWithOptions(model, capacity, Options{PrefillChunk: qwen4PrefillRowCap + 5}, Qwen4ExpOptions{})
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, gpu.Close()) }()
 	if got := gpu.PrefillChunk(); got != qwen4PrefillRowCap {
@@ -432,11 +432,11 @@ func TestQwen4FusedMTPPrefillMatchesCPU(t *testing.T) {
 
 func TestQwen4GPUGraphReplay(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4Fixture(t)
-	direct, err := NewQwen4RuntimeWithOptions(reader, model, 37, Options{PrefillChunk: 1}, Qwen4ExpOptions{})
+	_, model := qwen4Fixture(t)
+	direct, err := NewQwen4RuntimeWithOptions(model, 37, Options{PrefillChunk: 1}, Qwen4ExpOptions{})
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, direct.Close()) }()
-	graph, err := NewQwen4RuntimeWithOptions(reader, model, 37, Options{EnableGraph: true, GraphMinSteps: 1, PrefillChunk: 1}, Qwen4ExpOptions{})
+	graph, err := NewQwen4RuntimeWithOptions(model, 37, Options{EnableGraph: true, GraphMinSteps: 1, PrefillChunk: 1}, Qwen4ExpOptions{})
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, graph.Close()) }()
 	prompt := qwen4Tokens(19)
@@ -473,10 +473,10 @@ func TestQwen4GPUGraphReplay(t *testing.T) {
 
 func TestQwen4GPUReplayFallback(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4Fixture(t)
+	_, model := qwen4Fixture(t)
 	const capacity = 32
 	tokens := qwen4Tokens(22)
-	expected, err := NewQwen4RuntimeWithOptions(reader, model, capacity, Options{PrefillChunk: 1}, Qwen4ExpOptions{})
+	expected, err := NewQwen4RuntimeWithOptions(model, capacity, Options{PrefillChunk: 1}, Qwen4ExpOptions{})
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, expected.Close()) }()
 	want, err := expected.PrefillLogits(tokens)
@@ -489,7 +489,7 @@ func TestQwen4GPUReplayFallback(t *testing.T) {
 		{"launch", func(s *Qwen4Session) error { return s.graph.Close() }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := NewQwen4RuntimeWithOptions(reader, model, capacity, Options{EnableGraph: true, PrefillChunk: 1}, Qwen4ExpOptions{})
+			got, err := NewQwen4RuntimeWithOptions(model, capacity, Options{EnableGraph: true, PrefillChunk: 1}, Qwen4ExpOptions{})
 			qwen4OK(t, err)
 			defer func() { qwen4OK(t, got.Close()) }()
 			_, err = got.Forward(tokens[:19])
@@ -513,8 +513,8 @@ func TestQwen4GPUReplayFallback(t *testing.T) {
 func TestQwen4GPUSnapshotAndReset(t *testing.T) {
 	qwen4RequireHIP(t)
 	// Tied output also exercises reuse of the embedding allocation.
-	reader, model := qwen4Fixture(t, "output.weight")
-	gpu, err := NewQwen4RuntimeWithOptions(reader, model, 32, Options{PrefillChunk: 1, KVType: tensor.F32, KVTypeSet: true}, Qwen4ExpOptions{})
+	_, model := qwen4Fixture(t, "output.weight")
+	gpu, err := NewQwen4RuntimeWithOptions(model, 32, Options{PrefillChunk: 1, KVType: tensor.F32, KVTypeSet: true}, Qwen4ExpOptions{})
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, gpu.Close()) }()
 	tokens := qwen4Tokens(13)
@@ -561,9 +561,9 @@ func TestQwen4GPUSnapshotAndReset(t *testing.T) {
 
 func TestQwen4GPUCopyBlock(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4Fixture(t)
+	_, model := qwen4Fixture(t)
 	const capacity = 32
-	gpu, err := OpenQwen4(reader, model, Options{BlockSize: 16, Blocks: 4, PrefillChunk: 1, KVType: tensor.F32, KVTypeSet: true}, Qwen4ExpOptions{})
+	gpu, err := OpenQwen4(model, Options{BlockSize: 16, Blocks: 4, PrefillChunk: 1, KVType: tensor.F32, KVTypeSet: true}, Qwen4ExpOptions{})
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, gpu.Close()) }()
 	source, fork := memory.NewTable(gpu.Allocator()), memory.NewTable(gpu.Allocator())
@@ -625,10 +625,10 @@ func TestQwen4GPUCopyBlock(t *testing.T) {
 
 func TestQwen4GPUQSAEvictionBoundary(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4Fixture(t)
+	_, model := qwen4Fixture(t)
 	cpu, err := qwen4exp.NewStateWithFormat(model.Config, 2064, memory.KVF32)
 	qwen4OK(t, err)
-	gpu, err := NewQwen4RuntimeWithOptions(reader, model, 2064, Options{PrefillChunk: 1, KVType: tensor.F32, KVTypeSet: true}, Qwen4ExpOptions{})
+	gpu, err := NewQwen4RuntimeWithOptions(model, 2064, Options{PrefillChunk: 1, KVType: tensor.F32, KVTypeSet: true}, Qwen4ExpOptions{})
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, gpu.Close()) }()
 	tokens := qwen4Tokens(2053)
@@ -650,7 +650,7 @@ func TestQwen4GPUQSAEvictionBoundary(t *testing.T) {
 
 func TestQwen4GPUChunkedPrefillMatrix(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4Fixture(t)
+	_, model := qwen4Fixture(t)
 	const capacity = 80
 	// 72 tokens make the 64-row entry of the chunk matrix a real 64-row chunk
 	// followed by an 8-row tail.
@@ -661,7 +661,7 @@ func TestQwen4GPUChunkedPrefillMatrix(t *testing.T) {
 		limit  float64
 	}{{tensor.F32, memory.KVF32, 1e-3}, {tensor.F16, memory.KVF16, 5e-3}} {
 		t.Run(tc.dtype.String(), func(t *testing.T) {
-			r, err := NewQwen4RuntimeWithOptions(reader, model, capacity, Options{PrefillChunk: 1, KVType: tc.dtype, KVTypeSet: true}, Qwen4ExpOptions{})
+			r, err := NewQwen4RuntimeWithOptions(model, capacity, Options{PrefillChunk: 1, KVType: tc.dtype, KVTypeSet: true}, Qwen4ExpOptions{})
 			qwen4OK(t, err)
 			defer func() { qwen4OK(t, r.Close()) }()
 			if u := r.MemoryUsage(); u.PrefillBytes != 0 {
@@ -749,9 +749,9 @@ func TestQwen4GPUChunkedPrefillMatrix(t *testing.T) {
 
 func TestQwen4GPUChunkedPrefillEvictionBoundary(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4Fixture(t)
+	_, model := qwen4Fixture(t)
 	const capacity = 2064
-	r, err := NewQwen4RuntimeWithOptions(reader, model, capacity, Options{PrefillChunk: 256, KVType: tensor.F32, KVTypeSet: true}, Qwen4ExpOptions{})
+	r, err := NewQwen4RuntimeWithOptions(model, capacity, Options{PrefillChunk: 256, KVType: tensor.F32, KVTypeSet: true}, Qwen4ExpOptions{})
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, r.Close()) }()
 	cpu, err := qwen4exp.NewStateWithFormat(model.Config, capacity, memory.KVF32)
@@ -856,15 +856,15 @@ func TestQwen4PrefillReencodeEligibility(t *testing.T) {
 // prefill plan reads the re-encoded buffers.
 func TestQwen4PrefillReencodeQ8(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4Fixture(t)
+	_, model := qwen4Fixture(t)
 	const capacity = 512
 	opts := Options{PrefillChunk: qwen4FastPrefillMinRows, KVType: tensor.F16, KVTypeSet: true}
-	base, err := NewQwen4RuntimeWithOptions(reader, model, capacity, opts, Qwen4ExpOptions{
+	base, err := NewQwen4RuntimeWithOptions(model, capacity, opts, Qwen4ExpOptions{
 		PrefillFastNumerics: true,
 	})
 	qwen4OK(t, err)
 	t.Cleanup(func() { qwen4OK(t, base.Close()) })
-	reencoded, err := NewQwen4RuntimeWithOptions(reader, model, capacity, opts, Qwen4ExpOptions{
+	reencoded, err := NewQwen4RuntimeWithOptions(model, capacity, opts, Qwen4ExpOptions{
 		PrefillFastNumerics: true,
 		ReencodePrefillQ8:   true,
 	})
@@ -1091,10 +1091,10 @@ func TestQwen4DecodePairAndStreamingRoutes(t *testing.T) {
 		})
 	}
 	qwen4RequireHIP(t)
-	reader, model := qwen4Fixture(t)
+	_, model := qwen4Fixture(t)
 	const capacity = 64
 	build := func(fast bool) *Qwen4Runtime {
-		r, err := NewQwen4RuntimeWithOptions(reader, model, capacity,
+		r, err := NewQwen4RuntimeWithOptions(model, capacity,
 			Options{PrefillChunk: 1, KVType: tensor.F32, KVTypeSet: true},
 			Qwen4ExpOptions{PrefillFastNumerics: fast})
 		qwen4OK(t, err)

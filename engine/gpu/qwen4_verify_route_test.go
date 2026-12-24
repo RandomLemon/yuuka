@@ -117,8 +117,8 @@ func TestSelectQwen4VerifyRoutePath(t *testing.T) {
 // the selected-expert kernels when the fast route is enabled.
 func TestQwen4MTPVerifyRouteTable(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4Fixture(t)
-	r, err := NewQwen4RuntimeWithOptions(reader, model, 64, Options{
+	_, model := qwen4Fixture(t)
+	r, err := NewQwen4RuntimeWithOptions(model, 64, Options{
 		Blocks: 4, BlockSize: 16, PrefillChunk: 8,
 		KVType: tensor.F32, KVTypeSet: true,
 	}, Qwen4ExpOptions{PrefillFastNumerics: true})

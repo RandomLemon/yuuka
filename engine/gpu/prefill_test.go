@@ -73,7 +73,7 @@ func top1(values []float32) int {
 // greedy token, including partial final chunks.
 func TestTinyGPUChunkedPrefillMatchesCPU(t *testing.T) {
 	const capacity = 64
-	reader, model, _, ids := tinyPrefillFixture(t, capacity)
+	_, model, _, ids := tinyPrefillFixture(t, capacity)
 	cpuState, err := qwen35.NewState(model.Config, capacity)
 	if err != nil {
 		t.Fatal(err)
@@ -83,7 +83,7 @@ func TestTinyGPUChunkedPrefillMatchesCPU(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rt, err := New(reader, model, capacity)
+	rt, err := New(model, capacity)
 	if err != nil {
 		t.Skipf("HIP runtime unavailable: %v", err)
 	}
@@ -116,7 +116,7 @@ func TestTinyGPUChunkedPrefillMatchesCPU(t *testing.T) {
 // prefill followed by one decode step.
 func TestTinyGPUChunkedDecodeMatchesCPU(t *testing.T) {
 	const capacity = 64
-	reader, model, _, ids := tinyPrefillFixture(t, capacity)
+	_, model, _, ids := tinyPrefillFixture(t, capacity)
 	next := ids[len(ids)-1]
 	cpuState, err := qwen35.NewState(model.Config, capacity)
 	if err != nil {
@@ -130,7 +130,7 @@ func TestTinyGPUChunkedDecodeMatchesCPU(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rt, err := New(reader, model, capacity)
+	rt, err := New(model, capacity)
 	if err != nil {
 		t.Skipf("HIP runtime unavailable: %v", err)
 	}
@@ -163,8 +163,8 @@ func TestTinyGPUChunkedDecodeMatchesCPU(t *testing.T) {
 // requests to the context capacity.
 func TestPrefillChunkValidation(t *testing.T) {
 	const capacity = 8
-	reader, model, _, _ := tinyPrefillFixture(t, capacity)
-	rt, err := New(reader, model, capacity)
+	_, model, _, _ := tinyPrefillFixture(t, capacity)
+	rt, err := New(model, capacity)
 	if err != nil {
 		t.Skipf("HIP runtime unavailable: %v", err)
 	}

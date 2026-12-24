@@ -185,7 +185,7 @@ func recordDecodeRows(t *testing.T, reader *gguf.Reader, model *qwen35.Model, id
 		t.Fatal(err)
 	}
 	writer := bufio.NewWriterSize(file, 1<<20)
-	rt, err := newRuntime(reader, model, prompt+steps,
+	rt, err := newRuntime(model, prompt+steps,
 		Options{KVType: tensor.F16, KVTypeSet: true}, Qwen35Options{})
 	if err != nil {
 		_ = file.Close()
@@ -269,7 +269,7 @@ func verifyDecodeRows(t *testing.T, reader *gguf.Reader, model *qwen35.Model, id
 		}
 	}
 
-	rt, err := newRuntime(reader, model, prompt+steps,
+	rt, err := newRuntime(model, prompt+steps,
 		Options{KVType: tensor.F16, KVTypeSet: true}, Qwen35Options{})
 	if err != nil {
 		t.Fatalf("HIP runtime unavailable: %v", err)
@@ -344,7 +344,7 @@ func compareControlRow(got, want []float32) (float64, bool) {
 // inputs, so the test checks the model arithmetic through the shipping decode
 // path at each length.
 func TestGPUMoEGoldenDecodePrefixes(t *testing.T) {
-	reader, tok, model := openMoEModel(t)
+	_, tok, model := openMoEModel(t)
 	const length = 8320
 	ids, err := tok.Encode(strings.Repeat(moePrefillBenchmarkText, length))
 	if err != nil {
@@ -360,7 +360,7 @@ func TestGPUMoEGoldenDecodePrefixes(t *testing.T) {
 		2048: {5388, 13, 561, 3841},
 		8192: {13477, 37550, 33075, 888},
 	}
-	rt, err := newRuntime(reader, model, 8192+continuation,
+	rt, err := newRuntime(model, 8192+continuation,
 		Options{KVType: tensor.F16, KVTypeSet: true}, Qwen35Options{})
 	if err != nil {
 		t.Fatalf("HIP runtime unavailable: %v", err)

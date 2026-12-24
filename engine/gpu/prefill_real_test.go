@@ -22,14 +22,14 @@ import (
 )
 
 func TestGPUStreamingShortPrefillMatchesCPU(t *testing.T) {
-	reader, tok, model, _ := goldenPrompt(t)
+	_, tok, model, _ := goldenPrompt(t)
 	for _, format := range []struct {
 		gpu tensor.DType
 		cpu qwen35.KVFormat
 	}{{tensor.F32, qwen35.KVF32}, {tensor.F16, qwen35.KVF16}} {
 		t.Run(format.gpu.String(), func(t *testing.T) {
 			const capacity = 32
-			rt, err := NewWithKVType(reader, model, capacity, format.gpu)
+			rt, err := NewWithKVType(model, capacity, format.gpu)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -106,7 +106,7 @@ func checkPrefillCPU(t *testing.T, rt *Runtime, model *qwen35.Model, state *qwen
 }
 
 func TestGPUShortFP16PrefillMatchesCPU(t *testing.T) {
-	reader, tok, model, _ := goldenPrompt(t)
+	_, tok, model, _ := goldenPrompt(t)
 	ids, err := tok.Encode(strings.Repeat("The quick brown fox jumps over the lazy dog. ", 7))
 	if err != nil {
 		t.Fatal(err)
@@ -117,7 +117,7 @@ func TestGPUShortFP16PrefillMatchesCPU(t *testing.T) {
 				t.Fatalf("fixture has %d tokens, need %d", len(ids), n)
 			}
 			const capacity = 80
-			rt, err := NewWithKVType(reader, model, capacity, tensor.F16)
+			rt, err := NewWithKVType(model, capacity, tensor.F16)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -160,7 +160,7 @@ func TestGPUNarrowQ8PairMatchesControl(t *testing.T) {
 
 func checkPrefillAgainstControl(t *testing.T, control string, prompts []int, tolerance float64) {
 	t.Helper()
-	reader, tok, model, _ := goldenPrompt(t)
+	_, tok, model, _ := goldenPrompt(t)
 	ids, err := tok.Encode(strings.Repeat("The quick brown fox jumps over the lazy dog. ", 220))
 	if err != nil {
 		t.Fatal(err)
@@ -208,7 +208,7 @@ func checkPrefillAgainstControl(t *testing.T, control string, prompts []int, tol
 			if err := binary.Read(bytes.NewReader(data), binary.LittleEndian, want); err != nil {
 				t.Fatal(err)
 			}
-			rt, err := NewWithKVType(reader, model, n+64, tensor.F16)
+			rt, err := NewWithKVType(model, n+64, tensor.F16)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -280,7 +280,7 @@ func TestGPUChunkedPrefillLongContext(t *testing.T) {
 	opts := moERouteOptions(t)
 	opts.KVType = DefaultKVType
 	opts.KVTypeSet = true
-	rt, err := newRuntime(reader, model, capacity, opts, Qwen35Options{})
+	rt, err := newRuntime(model, capacity, opts, Qwen35Options{})
 	if err != nil {
 		t.Skipf("HIP runtime unavailable: %v", err)
 	}
@@ -349,7 +349,7 @@ func TestGPUFinalPrefillMatchesFullRows(t *testing.T) {
 	if len(ids) < 2*chunk {
 		t.Fatalf("prompt has %d tokens, want at least %d", len(ids), 2*chunk)
 	}
-	rt, err := NewWithKVType(reader, model, 2*chunk+8, tensor.F16)
+	rt, err := NewWithKVType(model, 2*chunk+8, tensor.F16)
 	if err != nil {
 		t.Fatal(err)
 	}

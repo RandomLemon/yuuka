@@ -11,7 +11,6 @@ import (
 	"sync"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
-	"github.com/yuuka-ai/yuuka/gguf"
 	"github.com/yuuka-ai/yuuka/internal/config"
 	"github.com/yuuka-ai/yuuka/memory"
 	"github.com/yuuka-ai/yuuka/model/qwen4exp"
@@ -119,7 +118,7 @@ type Qwen4Model struct {
 	act            qwen4Activations
 	pleTable       tensor.Matrix
 	pleRowBytes    uint64
-	pleReadAdvice  *gguf.Tensor
+	pleReadAdvice  func() error
 	opts           qwen4ModelOptions
 	runtimeEnv     config.RuntimeEnv
 
@@ -165,8 +164,8 @@ func (d *qwen4MoEDiag) isDumpLayer(layer int) bool {
 }
 
 // OpenQwen4 validates the loaded model and admits its device footprint before
-// allocating. The reader and model must describe the same GGUF weights.
-func OpenQwen4(reader *gguf.Reader, model *qwen4exp.Model, opts Options, q4 Qwen4ExpOptions) (_ *Qwen4Model, err error) {
+// allocating. Weights come exclusively from the model-owned logical binding list.
+func OpenQwen4(model *qwen4exp.Model, opts Options, q4 Qwen4ExpOptions) (_ *Qwen4Model, err error) {
 	// Parse all Go runtime env overrides exactly once at model Open and merge
 	// before any row-limit or validation decision. Invalid values fail Open.
 	runtimeEnv, err := config.ParseRuntimeEnv(config.OSLookup)
@@ -180,7 +179,7 @@ func OpenQwen4(reader *gguf.Reader, model *qwen4exp.Model, opts Options, q4 Qwen
 	if opts.Blocks <= 0 || opts.BlockSize <= 0 || opts.Blocks > math.MaxInt32/opts.BlockSize {
 		return nil, fmt.Errorf("gpu: invalid qwen4exp paging geometry")
 	}
-	weights, err := qwen4Weights(reader, model, opts.BlockSize)
+	weights, err := qwen4Weights(model, opts.BlockSize)
 	if err != nil {
 		return nil, err
 	}
@@ -207,19 +206,10 @@ func OpenQwen4(reader *gguf.Reader, model *qwen4exp.Model, opts Options, q4 Qwen
 		runtimeEnv: runtimeEnv,
 		pleTable:   model.PLETable, weights: make(map[string]weight, len(weights)), outputName: "token_embd.weight",
 	}
-	if _, ok := reader.Tensor("output.weight"); ok {
+	if !model.OutputTied() {
 		m.outputName = "output.weight"
 	}
-	if table, ok := reader.Tensor("per_layer_token_embd.weight"); ok && len(model.Config.PLE.Layers) != 0 {
-		data, err := table.Data()
-		if err != nil {
-			return nil, err
-		}
-		// Apply advice only to the mapping used by the PLE table.
-		if len(data) == len(m.pleTable.Data) && &data[0] == &m.pleTable.Data[0] {
-			m.pleReadAdvice = table
-		}
-	}
+	m.pleReadAdvice = model.PLEAdviseRandom()
 	m.pleRowBytes, err = model.PLETable.DType.RowBytes(model.Config.PLE.HeadDim)
 	if err != nil {
 		return nil, err

@@ -47,7 +47,7 @@ func NewQwen4ExpGPUBackendWithKV(reader *gguf.Reader, model *qwen4exp.Model, key
 // options. key must include the KV format for prefix-cache correctness.
 func NewQwen4ExpGPUBackendWithOptions(reader *gguf.Reader, model *qwen4exp.Model, key string,
 	opts gpu.Options, q4 gpu.Qwen4ExpOptions) (*Qwen4ExpGPUBackend, error) {
-	m, err := gpu.OpenQwen4(reader, model, opts, q4)
+	m, err := gpu.OpenQwen4(model, opts, q4)
 	if err != nil {
 		return nil, err
 	}

@@ -24,7 +24,7 @@ import (
 // selects the routed-expert route so the same chunk can be attributed under the
 // Q8_1 dp4a and the int8 WMMA route in the same session.
 func TestGPUProfileMoE(t *testing.T) {
-	reader, tok, model := openMoEModel(t)
+	_, tok, model := openMoEModel(t)
 	ids, err := tok.Encode(strings.Repeat("The quick brown fox jumps over the lazy dog. ", 90))
 	if err != nil {
 		t.Fatal(err)
@@ -39,7 +39,7 @@ func TestGPUProfileMoE(t *testing.T) {
 	opts := moERouteOptions(t)
 	opts.KVType = tensor.F16
 	opts.KVTypeSet = true
-	rt, err := newRuntime(reader, model, capacity, opts, Qwen35Options{})
+	rt, err := newRuntime(model, capacity, opts, Qwen35Options{})
 	if err != nil {
 		t.Skipf("HIP runtime unavailable: %v", err)
 	}
@@ -107,7 +107,7 @@ func TestGPUProfileMoE(t *testing.T) {
 // opt-in through YUUKA_TEST_MOE_MODEL and is a diagnostic: the events add
 // submission overhead and the clocks are not pinned.
 func TestGPUProfileMoEPrefillLong(t *testing.T) {
-	reader, tok, model := openMoEModel(t)
+	_, tok, model := openMoEModel(t)
 	const length = 8192
 	const chunk = 512
 	ids, err := tok.Encode(strings.Repeat(moePrefillBenchmarkText, length))
@@ -130,7 +130,7 @@ func TestGPUProfileMoEPrefillLong(t *testing.T) {
 	if os.Getenv("YUUKA_TEST_MOE_FORCE_TILED") != "" {
 		route.ForceTiledAttention = true
 	}
-	rt, err := newRuntime(reader, model, capacity, opts, route)
+	rt, err := newRuntime(model, capacity, opts, route)
 	if err != nil {
 		t.Skipf("HIP runtime unavailable: %v", err)
 	}
@@ -406,7 +406,7 @@ func logMoEProfile(t *testing.T, stage string, rows int, wall time.Duration,
 // a release measurement. It is opt-in through YUUKA_TEST_MOE_MODEL, and a
 // supplied target model on a host with the HIP runtime must execute.
 func TestGPUProfileMoEDecodeContexts(t *testing.T) {
-	reader, tok, model := openMoEModel(t)
+	_, tok, model := openMoEModel(t)
 	const length = 8320
 	const decodeSteps = 128
 	ids, err := tok.Encode(strings.Repeat(moePrefillBenchmarkText, length))
@@ -420,7 +420,7 @@ func TestGPUProfileMoEDecodeContexts(t *testing.T) {
 	for _, prompt := range []int{512, 2048, 8192} {
 		t.Run(fmt.Sprintf("P%d", prompt), func(t *testing.T) {
 			opts := Options{KVType: tensor.F16, KVTypeSet: true}
-			rt, err := newRuntime(reader, model, prompt+decodeSteps, opts, Qwen35Options{})
+			rt, err := newRuntime(model, prompt+decodeSteps, opts, Qwen35Options{})
 			if err != nil {
 				t.Fatalf("HIP runtime unavailable: %v", err)
 			}

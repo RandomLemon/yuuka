@@ -4,8 +4,10 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/yuuka-ai/yuuka/gguf"
+	"github.com/yuuka-ai/yuuka/model/binding"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -74,6 +76,7 @@ type Model struct {
 	Layers        []Layer
 	outputIsTied  bool
 	embeddingRowB uint64
+	bindings      []binding.Binding
 }
 
 // Load validates required tensors and builds the model view. It does not copy
@@ -84,13 +87,30 @@ func Load(r *gguf.Reader) (*Model, error) {
 		return nil, err
 	}
 	m := &Model{Config: cfg}
-	m.Embedding, err = loadMatrix(r, "token_embd.weight", cfg.VocabSize, cfg.HiddenSize)
+	var boundNames []string
+	lm := func(name string, rows, cols int) (tensor.Matrix, error) {
+		boundNames = append(boundNames, name)
+		return loadMatrix(r, name, rows, cols)
+	}
+	lv := func(name string, n int) ([]float32, error) {
+		boundNames = append(boundNames, name)
+		return loadVector(r, name, n)
+	}
+	lf := func(name string, n int) ([]float32, error) {
+		boundNames = append(boundNames, name)
+		return loadF32(r, name, n)
+	}
+	le := func(name string, rows, cols, e int) (tensor.Matrix, error) {
+		boundNames = append(boundNames, name)
+		return loadExperts(r, name, rows, cols, e)
+	}
+	m.Embedding, err = lm("token_embd.weight", cfg.VocabSize, cfg.HiddenSize)
 	if err != nil {
 		return nil, err
 	}
 	m.embeddingRowB, _ = m.Embedding.DType.RowBytes(m.Embedding.Cols)
 	if _, ok := r.Tensor("output.weight"); ok {
-		m.Output, err = loadMatrix(r, "output.weight", cfg.VocabSize, cfg.HiddenSize)
+		m.Output, err = lm("output.weight", cfg.VocabSize, cfg.HiddenSize)
 		if err != nil {
 			return nil, err
 		}
@@ -98,7 +118,7 @@ func Load(r *gguf.Reader) (*Model, error) {
 		m.Output = m.Embedding
 		m.outputIsTied = true
 	}
-	m.OutputNorm, err = loadVector(r, "output_norm.weight", cfg.HiddenSize)
+	m.OutputNorm, err = lv("output_norm.weight", cfg.HiddenSize)
 	if err != nil {
 		return nil, err
 	}
@@ -109,62 +129,62 @@ func Load(r *gguf.Reader) (*Model, error) {
 	convDim := 2*cfg.SSMGroupCount*cfg.SSMStateSize + cfg.SSMInnerSize
 	for i := range m.Layers {
 		layer := &m.Layers[i]
-		if layer.AttnNorm, err = loadVector(r, fmt.Sprintf("blk.%d.attn_norm.weight", i), cfg.HiddenSize); err != nil {
+		if layer.AttnNorm, err = lv(fmt.Sprintf("blk.%d.attn_norm.weight", i), cfg.HiddenSize); err != nil {
 			return nil, err
 		}
-		if layer.PostNorm, err = loadVector(r, fmt.Sprintf("blk.%d.post_attention_norm.weight", i), cfg.HiddenSize); err != nil {
+		if layer.PostNorm, err = lv(fmt.Sprintf("blk.%d.post_attention_norm.weight", i), cfg.HiddenSize); err != nil {
 			return nil, err
 		}
 		if cfg.IsRecurrent(i) {
 			rec := &Recurrent{}
 			prefix := fmt.Sprintf("blk.%d.", i)
-			if rec.QKV, err = loadMatrix(r, prefix+"attn_qkv.weight", convDim, cfg.HiddenSize); err != nil {
+			if rec.QKV, err = lm(prefix+"attn_qkv.weight", convDim, cfg.HiddenSize); err != nil {
 				return nil, err
 			}
-			if rec.Gate, err = loadMatrix(r, prefix+"attn_gate.weight", cfg.SSMInnerSize, cfg.HiddenSize); err != nil {
+			if rec.Gate, err = lm(prefix+"attn_gate.weight", cfg.SSMInnerSize, cfg.HiddenSize); err != nil {
 				return nil, err
 			}
-			if rec.Out, err = loadMatrix(r, prefix+"ssm_out.weight", cfg.HiddenSize, cfg.SSMInnerSize); err != nil {
+			if rec.Out, err = lm(prefix+"ssm_out.weight", cfg.HiddenSize, cfg.SSMInnerSize); err != nil {
 				return nil, err
 			}
-			if rec.Beta, err = loadMatrix(r, prefix+"ssm_beta.weight", cfg.SSMTimeStepRank, cfg.HiddenSize); err != nil {
+			if rec.Beta, err = lm(prefix+"ssm_beta.weight", cfg.SSMTimeStepRank, cfg.HiddenSize); err != nil {
 				return nil, err
 			}
-			if rec.Alpha, err = loadMatrix(r, prefix+"ssm_alpha.weight", cfg.SSMTimeStepRank, cfg.HiddenSize); err != nil {
+			if rec.Alpha, err = lm(prefix+"ssm_alpha.weight", cfg.SSMTimeStepRank, cfg.HiddenSize); err != nil {
 				return nil, err
 			}
-			if rec.Conv, err = loadF32(r, prefix+"ssm_conv1d.weight", cfg.SSMConvKernel*convDim); err != nil {
+			if rec.Conv, err = lf(prefix+"ssm_conv1d.weight", cfg.SSMConvKernel*convDim); err != nil {
 				return nil, err
 			}
-			if rec.DT, err = loadVector(r, prefix+"ssm_dt.bias", cfg.SSMTimeStepRank); err != nil {
+			if rec.DT, err = lv(prefix+"ssm_dt.bias", cfg.SSMTimeStepRank); err != nil {
 				return nil, err
 			}
-			if rec.A, err = loadVector(r, prefix+"ssm_a", cfg.SSMTimeStepRank); err != nil {
+			if rec.A, err = lv(prefix+"ssm_a", cfg.SSMTimeStepRank); err != nil {
 				return nil, err
 			}
-			if rec.Norm, err = loadVector(r, prefix+"ssm_norm.weight", cfg.SSMStateSize); err != nil {
+			if rec.Norm, err = lv(prefix+"ssm_norm.weight", cfg.SSMStateSize); err != nil {
 				return nil, err
 			}
 			layer.Rec = rec
 		} else {
 			full := &FullAttention{}
 			prefix := fmt.Sprintf("blk.%d.", i)
-			if full.Q, err = loadMatrix(r, prefix+"attn_q.weight", qDim, cfg.HiddenSize); err != nil {
+			if full.Q, err = lm(prefix+"attn_q.weight", qDim, cfg.HiddenSize); err != nil {
 				return nil, err
 			}
-			if full.K, err = loadMatrix(r, prefix+"attn_k.weight", kvDim, cfg.HiddenSize); err != nil {
+			if full.K, err = lm(prefix+"attn_k.weight", kvDim, cfg.HiddenSize); err != nil {
 				return nil, err
 			}
-			if full.V, err = loadMatrix(r, prefix+"attn_v.weight", kvDim, cfg.HiddenSize); err != nil {
+			if full.V, err = lm(prefix+"attn_v.weight", kvDim, cfg.HiddenSize); err != nil {
 				return nil, err
 			}
-			if full.O, err = loadMatrix(r, prefix+"attn_output.weight", cfg.HiddenSize, oDim); err != nil {
+			if full.O, err = lm(prefix+"attn_output.weight", cfg.HiddenSize, oDim); err != nil {
 				return nil, err
 			}
-			if full.QNorm, err = loadVector(r, prefix+"attn_q_norm.weight", cfg.HeadDim); err != nil {
+			if full.QNorm, err = lv(prefix+"attn_q_norm.weight", cfg.HeadDim); err != nil {
 				return nil, err
 			}
-			if full.KNorm, err = loadVector(r, prefix+"attn_k_norm.weight", cfg.HeadDim); err != nil {
+			if full.KNorm, err = lv(prefix+"attn_k_norm.weight", cfg.HeadDim); err != nil {
 				return nil, err
 			}
 			layer.Full = full
@@ -172,51 +192,78 @@ func Load(r *gguf.Reader) (*Model, error) {
 		prefix := fmt.Sprintf("blk.%d.", i)
 		if cfg.IsMoE() {
 			moe := &MoEFFN{}
-			if moe.Router, err = loadMatrix(r, prefix+"ffn_gate_inp.weight", cfg.ExpertCount, cfg.HiddenSize); err != nil {
+			if moe.Router, err = lm(prefix+"ffn_gate_inp.weight", cfg.ExpertCount, cfg.HiddenSize); err != nil {
 				return nil, err
 			}
-			if moe.SharedGate, err = loadVector(r, prefix+"ffn_gate_inp_shexp.weight", cfg.HiddenSize); err != nil {
+			if moe.SharedGate, err = lv(prefix+"ffn_gate_inp_shexp.weight", cfg.HiddenSize); err != nil {
 				return nil, err
 			}
-			if moe.SharedGateMat, err = loadMatrix(r, prefix+"ffn_gate_shexp.weight", cfg.SharedFFNSize, cfg.HiddenSize); err != nil {
+			if moe.SharedGateMat, err = lm(prefix+"ffn_gate_shexp.weight", cfg.SharedFFNSize, cfg.HiddenSize); err != nil {
 				return nil, err
 			}
-			if moe.SharedUp, err = loadMatrix(r, prefix+"ffn_up_shexp.weight", cfg.SharedFFNSize, cfg.HiddenSize); err != nil {
+			if moe.SharedUp, err = lm(prefix+"ffn_up_shexp.weight", cfg.SharedFFNSize, cfg.HiddenSize); err != nil {
 				return nil, err
 			}
-			if moe.SharedDown, err = loadMatrix(r, prefix+"ffn_down_shexp.weight", cfg.HiddenSize, cfg.SharedFFNSize); err != nil {
+			if moe.SharedDown, err = lm(prefix+"ffn_down_shexp.weight", cfg.HiddenSize, cfg.SharedFFNSize); err != nil {
 				return nil, err
 			}
-			if moe.GateExps, err = loadExperts(r, prefix+"ffn_gate_exps.weight",
+			if moe.GateExps, err = le(prefix+"ffn_gate_exps.weight",
 				cfg.ExpertFFNSize, cfg.HiddenSize, cfg.ExpertCount); err != nil {
 				return nil, err
 			}
-			if moe.UpExps, err = loadExperts(r, prefix+"ffn_up_exps.weight",
+			if moe.UpExps, err = le(prefix+"ffn_up_exps.weight",
 				cfg.ExpertFFNSize, cfg.HiddenSize, cfg.ExpertCount); err != nil {
 				return nil, err
 			}
-			if moe.DownExps, err = loadExperts(r, prefix+"ffn_down_exps.weight",
+			if moe.DownExps, err = le(prefix+"ffn_down_exps.weight",
 				cfg.HiddenSize, cfg.ExpertFFNSize, cfg.ExpertCount); err != nil {
 				return nil, err
 			}
 			layer.MoE = moe
 			continue
 		}
-		if layer.FFN.Gate, err = loadMatrix(r, prefix+"ffn_gate.weight", cfg.FFNSize, cfg.HiddenSize); err != nil {
+		if layer.FFN.Gate, err = lm(prefix+"ffn_gate.weight", cfg.FFNSize, cfg.HiddenSize); err != nil {
 			return nil, err
 		}
-		if layer.FFN.Up, err = loadMatrix(r, prefix+"ffn_up.weight", cfg.FFNSize, cfg.HiddenSize); err != nil {
+		if layer.FFN.Up, err = lm(prefix+"ffn_up.weight", cfg.FFNSize, cfg.HiddenSize); err != nil {
 			return nil, err
 		}
-		if layer.FFN.Down, err = loadMatrix(r, prefix+"ffn_down.weight", cfg.HiddenSize, cfg.FFNSize); err != nil {
+		if layer.FFN.Down, err = lm(prefix+"ffn_down.weight", cfg.HiddenSize, cfg.FFNSize); err != nil {
 			return nil, err
 		}
+	}
+	seen := make(map[string]bool, len(boundNames))
+	m.bindings = make([]binding.Binding, 0, len(boundNames))
+	for _, name := range boundNames {
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		info, ok := r.Tensor(name)
+		if !ok {
+			return nil, fmt.Errorf("binding tensor %q missing after load", name)
+		}
+		data, err := info.Data()
+		if err != nil {
+			return nil, err
+		}
+		m.bindings = append(m.bindings, binding.Binding{
+			Name: name, Kind: binding.KindPacked, DType: info.DType,
+			Packed: data, Rows: info.Rows(), Cols: info.Columns(),
+		})
 	}
 	return m, nil
 }
 
 // OutputTied reports whether the LM head shares the token embedding matrix.
 func (m *Model) OutputTied() bool { return m.outputIsTied }
+
+// Bindings returns a copy of the model's logical GPU weight binding list.
+// Only tensors in this list are uploaded by the GPU runtime; unreferenced GGUF
+// tensors are excluded. The slices reference the source GGUF mapping.
+func (m *Model) Bindings() []binding.Binding {
+	return slices.Clone(m.bindings)
+}
 
 func loadMatrix(r *gguf.Reader, name string, rows, cols int) (tensor.Matrix, error) {
 	info, ok := r.Tensor(name)

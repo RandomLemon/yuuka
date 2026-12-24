@@ -100,11 +100,11 @@ func TestQwen4PrefillResizeAdmission(t *testing.T) {
 // leaves the active workspace and plans intact.
 func TestQwen4PrefillLargeChunkAdmissionAndPlanCache(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4Fixture(t)
+	_, model := qwen4Fixture(t)
 	model.Config.ContextLength = 20000
 	const capacity = qwen4MaxPrefillChunk
 
-	r, err := NewQwen4RuntimeWithOptions(reader, model, capacity,
+	r, err := NewQwen4RuntimeWithOptions(model, capacity,
 		Options{PrefillChunk: 1 << 20, KVType: tensor.F16, KVTypeSet: true},
 		Qwen4ExpOptions{PrefillRowLimit: 1 << 20, PrefillFastNumerics: true})
 	qwen4OK(t, err)

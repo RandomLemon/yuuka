@@ -180,7 +180,7 @@ func run(cfg config) (runErr error) {
 		}
 		vocab = int(model.Config.VocabSize)
 		loadStart := time.Now()
-		device, err := gpu.OpenQwen4(reader, model, opts, qwen4Opts)
+		device, err := gpu.OpenQwen4(model, opts, qwen4Opts)
 		if err != nil {
 			return err
 		}
@@ -202,7 +202,7 @@ func run(cfg config) (runErr error) {
 			return err
 		}
 		vocab = model.Config.VocabSize
-		device, err := gpu.Open(reader, model, opts, qwen35Opts)
+		device, err := gpu.Open(model, opts, qwen35Opts)
 		if err != nil {
 			return err
 		}

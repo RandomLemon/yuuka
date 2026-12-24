@@ -208,7 +208,7 @@ func (s *Qwen4Session) gatherPLEBatch(dst []byte, tokens []int32, rowSize int, p
 		return next, nil
 	}
 	if m.pleReadAdvice != nil {
-		if err := m.pleReadAdvice.AdviseRandomRead(); err != nil {
+		if err := m.pleReadAdvice(); err != nil {
 			return nil, err
 		}
 		m.pleReadAdvice = nil
@@ -454,7 +454,7 @@ func (s *Qwen4Session) Prefill(tokens []int32, final bool) ([]float32, error) {
 		prevSnap := slices.Clone(s.plePrev)
 		posBefore, seqBefore := s.position, s.stateSeq
 		if n >= qwen4PLEParallelMinRows && m.pleReadAdvice != nil {
-			if err := m.pleReadAdvice.AdviseRandomRead(); err != nil {
+			if err := m.pleReadAdvice(); err != nil {
 				m.stepMu.Unlock()
 				return nil, err
 			}

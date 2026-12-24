@@ -44,7 +44,7 @@ func tinyMoEFixture(t *testing.T) (*gguf.Reader, *qwen35.Model, *tokenizer.Token
 // reset that rebuilds the plan from scratch.
 func TestTinyGPUMoEMatchesCPU(t *testing.T) {
 	const capacity = 16
-	reader, model, tok := tinyMoEFixture(t)
+	_, model, tok := tinyMoEFixture(t)
 	ids, err := tok.Encode("Hello")
 	if err != nil {
 		t.Fatal(err)
@@ -58,7 +58,7 @@ func TestTinyGPUMoEMatchesCPU(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rt, err := New(reader, model, capacity)
+	rt, err := New(model, capacity)
 	if err != nil {
 		t.Skipf("HIP runtime unavailable: %v", err)
 	}
@@ -131,7 +131,7 @@ func TestTinyGPUMoEMatchesCPU(t *testing.T) {
 // including a partial final chunk, for chunk sizes that select the batched GEMV
 // and WMMA routes for the router projection.
 func TestTinyGPUChunkedPrefillMoEMatchesCPU(t *testing.T) {
-	reader, model, tok := tinyMoEFixture(t)
+	_, model, tok := tinyMoEFixture(t)
 	ids, err := tok.Encode(strings.Repeat("Hello world. ", 8))
 	if err != nil {
 		t.Fatal(err)
@@ -150,7 +150,7 @@ func TestTinyGPUChunkedPrefillMoEMatchesCPU(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rt, err := New(reader, model, capacity)
+	rt, err := New(model, capacity)
 	if err != nil {
 		t.Skipf("HIP runtime unavailable: %v", err)
 	}

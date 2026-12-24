@@ -1038,7 +1038,8 @@ and uploads only the selected packed rows into a reusable staging
 buffer. For HIP prefill chunks of at least 128 tokens, the host gathers rows
 in eight independent segments with the preceding tokens for each segment.
 The first such chunk applies Linux `MADV_RANDOM` to the mapping pages wholly
-inside the PLE tensor. Single-token decode and smaller chunks gather serially.
+inside the PLE tensor (through the model-owned `Model.PLEAdviseRandom` closure,
+not a direct GGUF reader call in the GPU package). Single-token decode and smaller chunks gather serially.
 The device budget includes the packed backbone, main KV, compressed indexer
 pools, and activations. When `Qwen4ExpOptions.ReencodePrefillQ8` is enabled,
 the resident Q8_0 prefill copies are reported as `PrefillReencodeBytes` and
@@ -1048,6 +1049,22 @@ device memory and Linux `MemAvailable`, retaining an OS/runtime reserve.
 Startup copies packed weights through bounded reusable staging, with the
 temporary device span included in admission and released before sessions
 open. Keep the reader open through model close.
+
+Model-owned weight bindings (`Model.Bindings()`, elements of
+`model/binding.Binding`) are built at `Load` and are the only weight source for
+`engine/gpu.Open(model, opts, route)` and `engine/gpu.OpenQwen4(model, opts, q4)`
+(and their `New*`/`NewQwen4Runtime*` helpers). Those constructors take no
+`*gguf.Reader` parameter: `qwen35` populates `m.weights` from the binding list
+(keys are the GGUF names referenced during `Load`, so unreferenced GGUF tensors
+are never uploaded), and `qwen4exp` derives `qwen4WeightSpec` entries by
+cross-checking every logical key, dtype, shape, packed byte-slice view, and
+decoded `Floats` slice against `model.Bindings()` (fused parents contribute
+explicit logical view names such as `blk.0.attn_qkv.weight` backed by their view
+byte slices). Vector bindings retain both raw `Packed`/`DType` GGUF bytes and the
+CPU-decoded `Floats` values; GPU kernels that consume packed vectors use `Packed`
+while F32-vector kernels use `Floats`. `engine/gpu` production sources import
+neither `gguf` nor `reader`. Models without bindings or with tampered byte views
+fail explicitly.
 
 The main KV and compressed indexer pools share the page table. Copying a page
 copies both tracks. A `YQ4S` v1 snapshot contains the non-paged PLE, recurrent,

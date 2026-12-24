@@ -144,7 +144,7 @@ func TestRealQwen4ExpPrefillFastTailNumerics(t *testing.T) {
 	if len(stream) < capacity {
 		t.Fatalf("tokenized prompt too short: %d < %d", len(stream), capacity)
 	}
-	r, err := NewQwen4RuntimeWithOptions(reader, spec, capacity,
+	r, err := NewQwen4RuntimeWithOptions(spec, capacity,
 		Options{PrefillChunk: qwen4FastPrefillRowCap},
 		Qwen4ExpOptions{PrefillFastNumerics: true, PrefillRowLimit: qwen4FastPrefillRowCap})
 	qwen4OK(t, err)

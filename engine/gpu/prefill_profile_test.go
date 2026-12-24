@@ -66,7 +66,7 @@ func TestGPUProfilePrefill(t *testing.T) {
 		t.Fatal(err)
 	}
 	const capacity = 8192 + 16
-	rt, err := NewWithKVType(reader, model, capacity, kvType)
+	rt, err := NewWithKVType(model, capacity, kvType)
 	if err != nil {
 		t.Skipf("HIP runtime unavailable: %v", err)
 	}

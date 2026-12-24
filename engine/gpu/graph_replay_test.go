@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
-	"github.com/yuuka-ai/yuuka/gguf"
 	"github.com/yuuka-ai/yuuka/model/qwen35"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
@@ -22,10 +21,10 @@ import (
 // the device work) is the measurement, not an assertion. serving.md owns the
 // replay contract.
 func TestGPUGraphReplayMatchesAndTimes(t *testing.T) {
-	reader, _, model, prompt := goldenPrompt(t)
+	_, _, model, prompt := goldenPrompt(t)
 	const steps = 32
 	run := func(opts Options) ([]int32, float64) {
-		rt, err := newRuntime(reader, model, 64, opts, Qwen35Options{})
+		rt, err := newRuntime(model, 64, opts, Qwen35Options{})
 		if err != nil {
 			t.Skipf("HIP runtime unavailable: %v", err)
 		}
@@ -91,16 +90,15 @@ func TestTinyGPUGraphLaunchFallbackAndStreamCompletion(t *testing.T) {
 	}
 	for _, arch := range []string{"qwen35", "qwen35moe"} {
 		t.Run(arch, func(t *testing.T) {
-			var reader *gguf.Reader
 			var model *qwen35.Model
 			if arch == "qwen35moe" {
-				reader, model, _ = tinyMoEFixture(t)
+				_, model, _ = tinyMoEFixture(t)
 			} else {
-				reader, model, _, _ = tinyPrefillFixture(t, 32)
+				_, model, _, _ = tinyPrefillFixture(t, 32)
 			}
 			run := func(t *testing.T, graph bool) *Runtime {
 				t.Helper()
-				r, err := NewWithOptions(reader, model, 32, Options{EnableGraph: graph, GraphMinSteps: 1}, Qwen35Options{})
+				r, err := NewWithOptions(model, 32, Options{EnableGraph: graph, GraphMinSteps: 1}, Qwen35Options{})
 				if err != nil {
 					t.Fatal(err)
 				}

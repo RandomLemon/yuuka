@@ -15,8 +15,8 @@ import (
 
 func TestQwen4ResizeFailureAtomicPreservesPlansUsageAndBuffers(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4Fixture(t)
-	r, err := NewQwen4RuntimeWithOptions(reader, model, 128,
+	_, model := qwen4Fixture(t)
+	r, err := NewQwen4RuntimeWithOptions(model, 128,
 		Options{PrefillChunk: 64, KVType: tensor.F16, KVTypeSet: true}, Qwen4ExpOptions{})
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, r.Close()) }()
@@ -81,8 +81,8 @@ func TestQwen4ResizeFailureAtomicPreservesPlansUsageAndBuffers(t *testing.T) {
 
 func TestQwen35ResizeFailureAtomicPreservesOldPrefill(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model, _, ids := tinyPrefillFixture(t, 96)
-	gm, err := Open(reader, model, Options{
+	_, model, _, ids := tinyPrefillFixture(t, 96)
+	gm, err := Open(model, Options{
 		Blocks: 16, BlockSize: 16, PrefillChunk: 16, KVType: tensor.F32, KVTypeSet: true,
 	}, Qwen35Options{})
 	qwen4OK(t, err)
@@ -127,8 +127,8 @@ func TestQwen35ResizeFailureAtomicPreservesOldPrefill(t *testing.T) {
 
 func TestPrefillPlanKeyCoversModeSlotRowsAndDiagIsolation(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4Fixture(t)
-	r, err := NewQwen4RuntimeWithOptions(reader, model, 128,
+	_, model := qwen4Fixture(t)
+	r, err := NewQwen4RuntimeWithOptions(model, 128,
 		Options{PrefillChunk: 32, KVType: tensor.F16, KVTypeSet: true}, Qwen4ExpOptions{})
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, r.Close()) }()
@@ -168,8 +168,8 @@ func TestPrefillPlanKeyCoversModeSlotRowsAndDiagIsolation(t *testing.T) {
 
 func TestRouteSettersRejectSharedMultiSessionServing(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4Fixture(t)
-	gm, err := OpenQwen4(reader, model, Options{
+	_, model := qwen4Fixture(t)
+	gm, err := OpenQwen4(model, Options{
 		BlockSize: 16, Blocks: 16, PrefillChunk: 16, KVType: tensor.F32, KVTypeSet: true,
 	}, Qwen4ExpOptions{})
 	qwen4OK(t, err)

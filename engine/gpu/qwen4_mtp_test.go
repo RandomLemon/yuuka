@@ -20,7 +20,7 @@ import (
 // target so the comparison isolates the draft block and its head.
 func TestQwen4FusedMTPHeadMatchesCPU(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4FusedMTPFixture(t)
+	_, model := qwen4FusedMTPFixture(t)
 	cpuState, err := qwen4exp.NewStateWithFormat(model.Config, 64, memory.KVF32)
 	qwen4OK(t, err)
 	tokens := []int32{5, 9, 3, 7, 11}
@@ -33,7 +33,7 @@ func TestQwen4FusedMTPHeadMatchesCPU(t *testing.T) {
 	_, err = model.ForwardTrace(tokens[:len(tokens)-1], cpuState, trace)
 	qwen4OK(t, err)
 
-	rt, err := NewQwen4RuntimeWithKVType(reader, model, 64, tensor.F32)
+	rt, err := NewQwen4RuntimeWithKVType(model, 64, tensor.F32)
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, rt.Close()) }()
 
@@ -69,8 +69,8 @@ func TestQwen4FusedMTPHeadMatchesCPU(t *testing.T) {
 // trunk residual the CPU oracle uses as the MTP input.
 func TestQwen4MTPTargetNextn(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4FusedMTPFixture(t)
-	rt, err := NewQwen4RuntimeWithKVType(reader, model, 64, tensor.F32)
+	_, model := qwen4FusedMTPFixture(t)
+	rt, err := NewQwen4RuntimeWithKVType(model, 64, tensor.F32)
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, rt.Close()) }()
 	tokens := []int32{5, 9, 3, 7}
@@ -85,7 +85,7 @@ func TestQwen4MTPTargetNextn(t *testing.T) {
 // compares the proposed draft tokens to the CPU oracle.
 func TestQwen4MTPDraftMatchesCPU(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4FusedMTPFixture(t)
+	_, model := qwen4FusedMTPFixture(t)
 	tokens := []int32{5, 9, 3, 7, 11}
 	const maxDraft = 3
 
@@ -124,7 +124,7 @@ func TestQwen4MTPDraftMatchesCPU(t *testing.T) {
 	}
 
 	// GPU path.
-	rt, err := NewQwen4RuntimeWithKVType(reader, model, 64, tensor.F32)
+	rt, err := NewQwen4RuntimeWithKVType(model, 64, tensor.F32)
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, rt.Close()) }()
 	if _, err := rt.session.PrefillMTP(tokens, maxDraft); err != nil {
@@ -144,7 +144,7 @@ func TestQwen4MTPDraftMatchesCPU(t *testing.T) {
 
 func TestQwen4MTPPrefillChunksMatchCPU(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4FusedMTPFixture(t)
+	_, model := qwen4FusedMTPFixture(t)
 	const maxDraft = 3
 	cases := []struct {
 		name   string
@@ -191,7 +191,7 @@ func TestQwen4MTPPrefillChunksMatchCPU(t *testing.T) {
 				h = append(h[:0], nextn...)
 			}
 
-			rt, err := NewQwen4RuntimeWithOptions(reader, model, 64,
+			rt, err := NewQwen4RuntimeWithOptions(model, 64,
 				Options{PrefillChunk: tc.chunk, KVType: tensor.F32, KVTypeSet: true}, Qwen4ExpOptions{})
 			qwen4OK(t, err)
 			defer func() { qwen4OK(t, rt.Close()) }()
@@ -217,10 +217,10 @@ func TestQwen4MTPPrefillChunksMatchCPU(t *testing.T) {
 // including chunked prompts whose final chunk takes the split last-layer path.
 func TestQwen4MTPPrefillLogitsMatchPlain(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4FusedMTPFixture(t)
+	_, model := qwen4FusedMTPFixture(t)
 	tokens := []int32{5, 9, 3, 7, 11, 13, 17}
 	for _, chunk := range []int{2, 3, 7} {
-		rt, err := NewQwen4RuntimeWithOptions(reader, model, 64,
+		rt, err := NewQwen4RuntimeWithOptions(model, 64,
 			Options{PrefillChunk: chunk, KVType: tensor.F32, KVTypeSet: true}, Qwen4ExpOptions{})
 		qwen4OK(t, err)
 		qwen4OK(t, rt.session.Reset())
@@ -239,10 +239,10 @@ func TestQwen4MTPPrefillLogitsMatchPlain(t *testing.T) {
 // the same tokens as the synchronous host-token draft path on the tiny fixture.
 func TestQwen4MTPDraftChainMatchesSync(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4FusedMTPFixture(t)
+	_, model := qwen4FusedMTPFixture(t)
 	tokens := []int32{5, 9, 3, 7, 11}
 	for _, maxDraft := range []int{1, 2, 3} {
-		chain, err := NewQwen4RuntimeWithKVType(reader, model, 64, tensor.F32)
+		chain, err := NewQwen4RuntimeWithKVType(model, 64, tensor.F32)
 		qwen4OK(t, err)
 		if _, err := chain.session.PrefillMTP(tokens, maxDraft); err != nil {
 			t.Fatal(err)
@@ -254,7 +254,7 @@ func TestQwen4MTPDraftChainMatchesSync(t *testing.T) {
 		qwen4OK(t, err)
 		qwen4OK(t, chain.Close())
 
-		sync, err := NewQwen4RuntimeWithKVType(reader, model, 64, tensor.F32)
+		sync, err := NewQwen4RuntimeWithKVType(model, 64, tensor.F32)
 		qwen4OK(t, err)
 		if _, err := sync.session.PrefillMTP(tokens, maxDraft); err != nil {
 			t.Fatal(err)
@@ -278,14 +278,14 @@ func TestQwen4MTPDraftChainMatchesSync(t *testing.T) {
 // same greedy continuation.
 func TestQwen4MTPDraftGraphFallback(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4FusedMTPFixture(t)
+	_, model := qwen4FusedMTPFixture(t)
 	tokens := []int32{5, 9, 3, 7, 11, 13, 17}
-	direct, err := NewQwen4RuntimeWithKVType(reader, model, 64, tensor.F32)
+	direct, err := NewQwen4RuntimeWithKVType(model, 64, tensor.F32)
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, direct.Close()) }()
 	want, _, _, err := direct.session.MTPDecode(tokens, 8, 3)
 	qwen4OK(t, err)
-	graph, err := NewQwen4RuntimeWithOptions(reader, model, 64,
+	graph, err := NewQwen4RuntimeWithOptions(model, 64,
 		Options{PrefillChunk: 3, KVType: tensor.F32, KVTypeSet: true, EnableGraph: true, GraphMinSteps: 1},
 		Qwen4ExpOptions{})
 	qwen4OK(t, err)
@@ -311,16 +311,16 @@ func TestQwen4MTPDraftGraphFallback(t *testing.T) {
 // the tiny fixture, including chunked prompt input.
 func TestQwen4MTPIncrementalCycleMatchesDecode(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4FusedMTPFixture(t)
+	_, model := qwen4FusedMTPFixture(t)
 	tokens := []int32{5, 9, 3, 7, 11, 13, 17}
 	const n, maxDraft = 9, 3
-	direct, err := NewQwen4RuntimeWithKVType(reader, model, 64, tensor.F32)
+	direct, err := NewQwen4RuntimeWithKVType(model, 64, tensor.F32)
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, direct.Close()) }()
 	want, draftedWant, acceptedWant, err := direct.session.MTPDecode(tokens, n, maxDraft)
 	qwen4OK(t, err)
 
-	cycle, err := NewQwen4RuntimeWithOptions(reader, model, 64,
+	cycle, err := NewQwen4RuntimeWithOptions(model, 64,
 		Options{PrefillChunk: 3, KVType: tensor.F32, KVTypeSet: true}, Qwen4ExpOptions{})
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, cycle.Close()) }()
@@ -369,13 +369,13 @@ func TestQwen4MTPIncrementalCycleMatchesDecode(t *testing.T) {
 // same greedy continuation as the plain draft plans on the tiny fixture.
 func TestQwen4MTPDraftGraphMatchesDirect(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4FusedMTPFixture(t)
+	_, model := qwen4FusedMTPFixture(t)
 	tokens := []int32{5, 9, 3, 7, 11, 13, 17}
-	direct, err := NewQwen4RuntimeWithOptions(reader, model, 64,
+	direct, err := NewQwen4RuntimeWithOptions(model, 64,
 		Options{PrefillChunk: 3, KVType: tensor.F32, KVTypeSet: true}, Qwen4ExpOptions{})
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, direct.Close()) }()
-	graph, err := NewQwen4RuntimeWithOptions(reader, model, 64,
+	graph, err := NewQwen4RuntimeWithOptions(model, 64,
 		Options{PrefillChunk: 3, KVType: tensor.F32, KVTypeSet: true, EnableGraph: true, GraphMinSteps: 1},
 		Qwen4ExpOptions{})
 	qwen4OK(t, err)
@@ -403,7 +403,7 @@ func TestQwen4MTPEngineMatchesGreedy(t *testing.T) {
 	reader, model := qwen4FusedMTPFixture(t)
 	tok, err := tokenizer.NewFromGGUF(reader)
 	qwen4OK(t, err)
-	rt, err := NewQwen4RuntimeWithKVType(reader, model, 64, tensor.F32)
+	rt, err := NewQwen4RuntimeWithKVType(model, 64, tensor.F32)
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, rt.Close()) }()
 	if !rt.HasMTP() {
@@ -481,11 +481,11 @@ func TestQwen4MTPEngineMatchesGreedy(t *testing.T) {
 // decides acceptance, so a draft error can only cost speed.
 func TestQwen4MTPDecodeMatchesGreedy(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4FusedMTPFixture(t)
+	_, model := qwen4FusedMTPFixture(t)
 	tokens := []int32{5, 9, 3, 7, 11}
 	const n = 6
 
-	ref, err := NewQwen4RuntimeWithKVType(reader, model, 64, tensor.F32)
+	ref, err := NewQwen4RuntimeWithKVType(model, 64, tensor.F32)
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, ref.Close()) }()
 	logits, err := ref.session.Prefill(tokens, true)
@@ -498,7 +498,7 @@ func TestQwen4MTPDecodeMatchesGreedy(t *testing.T) {
 		qwen4OK(t, err)
 	}
 
-	rt, err := NewQwen4RuntimeWithKVType(reader, model, 64, tensor.F32)
+	rt, err := NewQwen4RuntimeWithKVType(model, 64, tensor.F32)
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, rt.Close()) }()
 	for _, maxDraft := range []int{1, 2, 3, 6} {

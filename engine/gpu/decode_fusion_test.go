@@ -16,13 +16,13 @@ import (
 // logits must agree to rounding; the projection pair reassociates nothing,
 // because each dot is still a single wave reduction over the same K order.
 func TestGPUDecodeFusionsMatchUnfused(t *testing.T) {
-	reader, _, model, prompt := goldenPrompt(t)
-	fused, err := newRuntime(reader, model, 64, Options{}, Qwen35Options{})
+	_, _, model, prompt := goldenPrompt(t)
+	fused, err := newRuntime(model, 64, Options{}, Qwen35Options{})
 	if err != nil {
 		t.Skipf("HIP runtime unavailable: %v", err)
 	}
 	defer fused.Close()
-	plain, err := newRuntime(reader, model, 64, Options{NoPairFusion: true}, Qwen35Options{NoResidualFusion: true})
+	plain, err := newRuntime(model, 64, Options{NoPairFusion: true}, Qwen35Options{NoResidualFusion: true})
 	if err != nil {
 		t.Fatal(err)
 	}

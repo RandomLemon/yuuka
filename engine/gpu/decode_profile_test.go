@@ -45,7 +45,7 @@ const (
 // a submission gap per operation, so the absolute numbers are a diagnosis, not
 // a release measurement; see docs/testing.md section 6.3.
 func TestGPUProfileDecode(t *testing.T) {
-	reader, tok, model, prompt := goldenPrompt(t)
+	_, tok, model, prompt := goldenPrompt(t)
 	// YUUKA_TEST_DECODE_CONTEXT extends the prompt so the same attribution can be
 	// produced at a longer decode context, which is how the split-key attention
 	// per-layer cost is gated. Unset profiles the short golden prompt.
@@ -107,7 +107,7 @@ func TestGPUProfileDecode(t *testing.T) {
 	default:
 		t.Fatalf("YUUKA_TEST_DECODE_INT8=%q is not 'fused' or 'prequantized'", route8)
 	}
-	rt, err := newRuntime(reader, model, context+64, opts, routeOpts)
+	rt, err := newRuntime(model, context+64, opts, routeOpts)
 	if err != nil {
 		t.Skipf("HIP runtime unavailable: %v", err)
 	}

@@ -46,7 +46,7 @@ func TestTinyGPUMatchesCPU(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rt, err := New(reader, model, 16)
+	rt, err := New(model, 16)
 	if err != nil {
 		t.Skipf("HIP runtime unavailable: %v", err)
 	}
@@ -105,7 +105,7 @@ func TestTinyGPUKVFormats(t *testing.T) {
 		t.Fatal(err)
 	}
 	run := func(format tensor.DType) ([]int32, []float32) {
-		rt, err := NewWithKVType(reader, model, 16, format)
+		rt, err := NewWithKVType(model, 16, format)
 		if err != nil {
 			t.Skipf("HIP runtime unavailable: %v", err)
 		}
@@ -188,7 +188,7 @@ func TestTinyGPULayerTrace(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	rt, err := New(reader, model, 16)
+	rt, err := New(model, 16)
 	if err != nil {
 		t.Skipf("HIP runtime unavailable: %v", err)
 	}

@@ -15,8 +15,8 @@ import (
 // model closes normally once the session is gone.
 func TestModelCloseRejectsOpenSessions(t *testing.T) {
 	const capacity = 64
-	reader, model, _, _ := tinyPrefillFixture(t, capacity)
-	m, err := Open(reader, model, Options{Blocks: 16, BlockSize: 8, PrefillChunk: 16}, Qwen35Options{})
+	_, model, _, _ := tinyPrefillFixture(t, capacity)
+	m, err := Open(model, Options{Blocks: 16, BlockSize: 8, PrefillChunk: 16}, Qwen35Options{})
 	if err != nil {
 		t.Skipf("HIP runtime unavailable: %v", err)
 	}
@@ -55,8 +55,8 @@ func TestModelCloseRejectsOpenSessions(t *testing.T) {
 // through errors.Join instead of being swallowed.
 func TestModelCloseJoinsCleanupErrors(t *testing.T) {
 	const capacity = 64
-	reader, model, _, _ := tinyPrefillFixture(t, capacity)
-	m, err := Open(reader, model, Options{Blocks: 16, BlockSize: 8, PrefillChunk: 16}, Qwen35Options{})
+	_, model, _, _ := tinyPrefillFixture(t, capacity)
+	m, err := Open(model, Options{Blocks: 16, BlockSize: 8, PrefillChunk: 16}, Qwen35Options{})
 	if err != nil {
 		t.Skipf("HIP runtime unavailable: %v", err)
 	}

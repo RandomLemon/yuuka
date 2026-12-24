@@ -10,8 +10,8 @@ import (
 
 func TestGraphFallbackOnDynamicFailure(t *testing.T) {
 	const capacity = 64
-	reader, model, _, ids := tinyPrefillFixture(t, capacity)
-	m, err := Open(reader, model, Options{
+	_, model, _, ids := tinyPrefillFixture(t, capacity)
+	m, err := Open(model, Options{
 		Blocks:        16,
 		BlockSize:     8,
 		PrefillChunk:  16,
@@ -105,8 +105,8 @@ func TestGraphFallbackOnDynamicFailure(t *testing.T) {
 
 func TestSessionBuffersAreNotRetainedByModel(t *testing.T) {
 	const capacity = 48
-	reader, model, _, ids := tinyPrefillFixture(t, capacity)
-	m, err := Open(reader, model, Options{
+	_, model, _, ids := tinyPrefillFixture(t, capacity)
+	m, err := Open(model, Options{
 		Blocks:        8,
 		BlockSize:     8,
 		PrefillChunk:  16,

@@ -12,7 +12,6 @@ import (
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
 	"github.com/yuuka-ai/yuuka/engine"
-	"github.com/yuuka-ai/yuuka/gguf"
 	"github.com/yuuka-ai/yuuka/memory"
 	"github.com/yuuka-ai/yuuka/model/qwen4exp"
 	"github.com/yuuka-ai/yuuka/tensor"
@@ -42,13 +41,13 @@ var _ engine.SpeculativeRuntime = (*Qwen4Runtime)(nil)
 var _ engine.MTPRuntime = (*Qwen4Runtime)(nil)
 
 // NewQwen4Runtime opens a single request with the default F16 KV format.
-func NewQwen4Runtime(reader *gguf.Reader, model *qwen4exp.Model, capacity int) (*Qwen4Runtime, error) {
-	return NewQwen4RuntimeWithOptions(reader, model, capacity, Options{}, Qwen4ExpOptions{})
+func NewQwen4Runtime(model *qwen4exp.Model, capacity int) (*Qwen4Runtime, error) {
+	return NewQwen4RuntimeWithOptions(model, capacity, Options{}, Qwen4ExpOptions{})
 }
 
 // NewQwen4RuntimeWithKVType opens a single request with explicit KV storage.
-func NewQwen4RuntimeWithKVType(reader *gguf.Reader, model *qwen4exp.Model, capacity int, kvType tensor.DType) (*Qwen4Runtime, error) {
-	return NewQwen4RuntimeWithOptions(reader, model, capacity, Options{KVType: kvType, KVTypeSet: true}, Qwen4ExpOptions{})
+func NewQwen4RuntimeWithKVType(model *qwen4exp.Model, capacity int, kvType tensor.DType) (*Qwen4Runtime, error) {
+	return NewQwen4RuntimeWithOptions(model, capacity, Options{KVType: kvType, KVTypeSet: true}, Qwen4ExpOptions{})
 }
 
 func qwen4KVGeometry(cfg *qwen4exp.Config, capacity int) (blockSize, blocks int, err error) {
@@ -73,7 +72,7 @@ func qwen4KVGeometry(cfg *qwen4exp.Config, capacity int) (blockSize, blocks int,
 }
 
 // NewQwen4RuntimeWithOptions opens a single request with the specified HIP options.
-func NewQwen4RuntimeWithOptions(reader *gguf.Reader, model *qwen4exp.Model, capacity int, opts Options, q4 Qwen4ExpOptions) (*Qwen4Runtime, error) {
+func NewQwen4RuntimeWithOptions(model *qwen4exp.Model, capacity int, opts Options, q4 Qwen4ExpOptions) (*Qwen4Runtime, error) {
 	if model == nil {
 		return nil, fmt.Errorf("gpu: invalid qwen4exp model or capacity %d", capacity)
 	}
@@ -87,7 +86,7 @@ func NewQwen4RuntimeWithOptions(reader *gguf.Reader, model *qwen4exp.Model, capa
 	opts.PrefillChunk = min(opts.PrefillChunk, capacity)
 	opts.BlockSize = blockSize
 	opts.Blocks = blocks
-	m, err := OpenQwen4(reader, model, opts, q4)
+	m, err := OpenQwen4(model, opts, q4)
 	if err != nil {
 		return nil, err
 	}

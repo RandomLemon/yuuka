@@ -34,7 +34,7 @@ func TestTinyGPUPrefillLogits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rt, err := New(reader, model, 32)
+	rt, err := New(model, 32)
 	if err != nil {
 		t.Skipf("HIP runtime unavailable: %v", err)
 	}
@@ -91,7 +91,7 @@ func TestTinyGPUSpeculativeMatchesGreedy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rt, err := New(reader, model, 64)
+	rt, err := New(model, 64)
 	if err != nil {
 		t.Skipf("HIP runtime unavailable: %v", err)
 	}

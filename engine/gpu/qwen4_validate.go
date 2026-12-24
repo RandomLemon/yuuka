@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/yuuka-ai/yuuka/gguf"
+	"github.com/yuuka-ai/yuuka/model/binding"
 	"github.com/yuuka-ai/yuuka/model/qwen4exp"
 	"github.com/yuuka-ai/yuuka/tensor"
 	"strings"
@@ -71,9 +71,20 @@ func (w qwen4WeightSpec) q8ReencodeGeometry() (uint64, uint64, int64, error) {
 
 // qwen4Weights describes the exact device uploads. A single list drives
 // capability checks, admission, and residency.
-func qwen4Weights(reader *gguf.Reader, model *qwen4exp.Model, blockSize int) ([]qwen4WeightSpec, error) {
-	if reader == nil || model == nil || model.Config == nil || blockSize <= 0 || blockSize > math.MaxInt32 {
-		return nil, fmt.Errorf("gpu: qwen4exp needs a reader, loaded model, and positive block size")
+func qwen4Weights(model *qwen4exp.Model, blockSize int) ([]qwen4WeightSpec, error) {
+	if model == nil || model.Config == nil || blockSize <= 0 || blockSize > math.MaxInt32 {
+		return nil, fmt.Errorf("gpu: qwen4exp needs a loaded model and positive block size")
+	}
+	bindings := model.Bindings()
+	if len(bindings) == 0 {
+		return nil, fmt.Errorf("gpu: model has no weight bindings (must be loaded with qwen4exp.Load)")
+	}
+	bmap := make(map[string]binding.Binding, len(bindings))
+	for _, b := range bindings {
+		if _, dup := bmap[b.Name]; dup {
+			return nil, fmt.Errorf("gpu: duplicate model weight binding %q", b.Name)
+		}
+		bmap[b.Name] = b
 	}
 	c := model.Config
 	if int64(len(model.Layers)) != c.BlockCount || len(model.Layers) != len(c.CompressRatios) || len(model.Layers) == 0 {
@@ -120,7 +131,7 @@ func qwen4Weights(reader *gguf.Reader, model *qwen4exp.Model, blockSize int) ([]
 	addRaw := func(name string, data []byte, dtype tensor.DType) {
 		weights = append(weights, qwen4WeightSpec{name: name, packed: data, dtype: dtype})
 	}
-	addMatrix := func(name string, matrix tensor.Matrix, expert bool) {
+	addPackedMatrix := func(name string, matrix tensor.Matrix, expert bool) {
 		if weightErr != nil {
 			return
 		}
@@ -132,71 +143,49 @@ func qwen4Weights(reader *gguf.Reader, model *qwen4exp.Model, blockSize int) ([]
 		if weightErr != nil {
 			return
 		}
-		info, ok := reader.Tensor(name)
-		if !ok || matrix.Rows <= 0 || info.DType != matrix.DType ||
-			info.Columns() != matrix.Cols || info.Rows() != matrix.Rows {
-			weightErr = fmt.Errorf("gpu: tensor %q does not match decoded model", name)
+		b, ok := bmap[name]
+		if !ok || b.Kind != binding.KindPacked {
+			weightErr = fmt.Errorf("gpu: logical weight binding %q is missing or not packed", name)
 			return
 		}
-		data, err := info.Data()
-		if err != nil {
-			weightErr = fmt.Errorf("gpu: tensor %q: %w", name, err)
+		if matrix.Rows <= 0 || b.DType != matrix.DType || b.Rows != matrix.Rows ||
+			b.Cols != matrix.Cols || !sameByteView(b.Packed, matrix.Data) {
+			weightErr = fmt.Errorf("gpu: tensor %q does not match model weight binding", name)
 			return
 		}
-		addRaw(name, data, info.DType)
+		addRaw(name, b.Packed, b.DType)
 		spec := &weights[len(weights)-1]
 		spec.cols, spec.rows, spec.matrix, spec.expert = matrix.Cols, matrix.Rows, true, expert
 		spec.prefillMatrix = !expert && name != "token_embd.weight" && name != "output.weight"
 	}
-
-	// addView uploads a matrix that has no same-named GGUF tensor because the
-	// loader bound it as a row view of a fused parent.
-	addView := func(name string, matrix tensor.Matrix, expert bool) {
-		if weightErr != nil {
-			return
-		}
-		if expert {
-			weightErr = validateMoEMatrix(name, matrix)
-		} else {
-			weightErr = validateMatrix(name, matrix)
-		}
-		if weightErr != nil {
-			return
-		}
-		addRaw(name, matrix.Data, matrix.DType)
-		spec := &weights[len(weights)-1]
-		spec.cols, spec.rows, spec.matrix, spec.expert = matrix.Cols, matrix.Rows, true, expert
-		spec.prefillMatrix = !expert && name != "token_embd.weight" && name != "output.weight"
-	}
+	addMatrix := addPackedMatrix
+	// addView uploads a logical row view of a fused parent (or a standalone
+	// matrix) from its model-owned packed binding bytes.
+	addView := addPackedMatrix
 	addSpecial := func(name string, alternates []tensor.DType, cols, rows int64) {
 		if weightErr != nil {
 			return
 		}
-		info, ok := reader.Tensor(name)
-		if !ok {
-			weightErr = fmt.Errorf("gpu: missing tensor %q", name)
+		b, ok := bmap[name]
+		if !ok || b.Kind != binding.KindVector || len(b.Packed) == 0 {
+			weightErr = fmt.Errorf("gpu: missing tensor %q packed vector binding", name)
 			return
 		}
-		if info.Columns() != cols || info.Rows() != rows {
+		if b.Cols != cols || b.Rows != rows {
 			weightErr = fmt.Errorf("gpu: tensor %q does not match qwen4exp shape %d x %d", name, rows, cols)
 			return
 		}
-		allowed := info.DType == tensor.F32
+		allowed := b.DType == tensor.F32
 		for _, dtype := range alternates {
-			if info.DType == dtype {
+			if b.DType == dtype {
 				allowed = true
 			}
 		}
 		if !allowed {
-			weightErr = fmt.Errorf("gpu: tensor %q uses unsupported HIP dtype %s", name, info.DType)
+			weightErr = fmt.Errorf("gpu: tensor %q uses unsupported HIP dtype %s", name, b.DType)
 			return
 		}
-		data, err := info.Data()
-		if err != nil {
-			weightErr = fmt.Errorf("gpu: tensor %q: %w", name, err)
-			return
-		}
-		addRaw(name, data, info.DType)
+		addRaw(name, b.Packed, b.DType)
 	}
 	addFloats := func(name string, values []float32) {
 		if weightErr != nil {
@@ -204,6 +193,11 @@ func qwen4Weights(reader *gguf.Reader, model *qwen4exp.Model, blockSize int) ([]
 		}
 		if len(values) == 0 {
 			weightErr = fmt.Errorf("gpu: missing decoded parameters %q", name)
+			return
+		}
+		b, ok := bmap[name]
+		if !ok || b.Kind != binding.KindVector || len(b.Floats) != len(values) || &b.Floats[0] != &values[0] {
+			weightErr = fmt.Errorf("gpu: decoded parameters %q do not match model vector binding", name)
 			return
 		}
 		weights = append(weights, qwen4WeightSpec{name: name, floats: values, dtype: tensor.F32})
@@ -222,7 +216,7 @@ func qwen4Weights(reader *gguf.Reader, model *qwen4exp.Model, blockSize int) ([]
 		}
 	}
 	addMatrix("token_embd.weight", model.Embedding, false)
-	if _, untied := reader.Tensor("output.weight"); untied {
+	if !model.OutputTied() {
 		addMatrix("output.weight", model.Output, false)
 	}
 	addHC("output_hc_", model.OutputHC, false, false)
@@ -314,5 +308,15 @@ func qwen4Weights(reader *gguf.Reader, model *qwen4exp.Model, blockSize int) ([]
 			return nil, fmt.Errorf("gpu: %s expert gate and up dtypes differ", p)
 		}
 	}
+	if weightErr != nil {
+		return nil, weightErr
+	}
+	if len(weights) != len(bmap) {
+		return nil, fmt.Errorf("gpu: emitted %d weight specs but model has %d bindings", len(weights), len(bmap))
+	}
 	return weights, nil
+}
+
+func sameByteView(a, b []byte) bool {
+	return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0])
 }

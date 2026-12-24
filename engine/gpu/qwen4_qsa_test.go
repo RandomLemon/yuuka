@@ -31,9 +31,9 @@ func TestQwen4PrefillQSAVariant(t *testing.T) {
 // unsplit A/B option to the ABI 48 QSA route and leaves the default on route 0.
 func TestQwen4PrefillQSADenseSplitPlan(t *testing.T) {
 	qwen4RequireHIP(t)
-	reader, model := qwen4Fixture(t)
+	_, model := qwen4Fixture(t)
 	routes := func(disable bool) []uint32 {
-		r, err := NewQwen4RuntimeWithOptions(reader, model, 256,
+		r, err := NewQwen4RuntimeWithOptions(model, 256,
 			Options{PrefillChunk: qwen4FastPrefillMinRows},
 			Qwen4ExpOptions{
 				PrefillRowLimit: qwen4FastPrefillMinRows, PrefillFastNumerics: true,
