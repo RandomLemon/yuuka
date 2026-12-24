@@ -24,15 +24,6 @@ import (
 // It mirrors kMaxCombineStageBytes in kernels/hip/ops/hc.hip.
 const MaxHCNormQuantStageBytes = 56 * 1024
 
-// AddMoEGateUpMMQCompactTilesFlags consumes compact assignments and pre-built
-// work-tile descriptors with optional ABI flags (such as MoEFlagCompactAct).
-func (p *Plan) AddMoEGateUpMMQCompactTilesFlags(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut, offsets, tiles *Buffer, hidden, ffn, rows, experts, used, tileJ int64, dtype tensor.DType, flags uint32) error {
-	if err := p.check(offsets, tiles); err != nil {
-		return err
-	}
-	return p.addMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut, offsets, tiles, hidden, ffn, rows, experts, used, tileJ, dtype, C.YUUKA_MOE_GATE_UP_MMQ_SPLIT, C.uint32_t(flags))
-}
-
 // AddHCReplicateAt copies each FP32 source row into every residual stream.
 func (p *Plan) AddHCReplicateAt(src, dst *Buffer, srcOff, dstOff uint64, hidden, streams, rows int64) error {
 	return p.addHC(C.YUUKA_OP_HC_REPLICATE, hidden, streams, rows, 0,
@@ -48,6 +39,21 @@ func (p *Plan) AddHCConcatAt(en, hn, out *Buffer, enOff, hnOff, outOff uint64, h
 	op := C.yuuka_op{code: C.YUUKA_OP_HC_CONCAT}
 	op.n[0], op.n[1], op.n[2] = C.uint64_t(hidden), C.uint64_t(streams), C.uint64_t(rows)
 	return p.addWithBuffers(op, []uint64{enOff, hnOff, outOff}, en, hn, out)
+}
+
+// AddPackedHCDownBF16 appends the gfx1151 10240-by-320 projection using the
+// prepacked weight operand layout, BF16 activations, and FP32 output and scratch.
+func (p *Plan) AddPackedHCDownBF16(w, x16, scratch, out *Buffer, batch int64) error {
+	return p.addGemmBlasTypedAt(w, 0, x16, scratch, out, 0, 10240, 320, batch,
+		tensor.BF16, C.YUUKA_GEMM_PATH_BF16_HC_PACKED, C.YUUKA_OP_FLAG_BF16_SCRATCH)
+}
+
+// AddPackedHCDownBF16FromNorm appends the 512-row packed HC down projection.
+// The plan marks the preceding HC norm to write a packed activation into x16.
+// Only this GEMM may consume that activation before x16 is overwritten.
+func (p *Plan) AddPackedHCDownBF16FromNorm(w, x16, scratch, out *Buffer) error {
+	return p.addGemmBlasTypedAt(w, 0, x16, scratch, out, 0, 10240, 320, 512,
+		tensor.BF16, C.YUUKA_GEMM_PATH_BF16_HC_PACKED, C.YUUKA_OP_FLAG_BF16_SCRATCH|C.YUUKA_OP_FLAG_HC_PACKED_INPUT)
 }
 
 // AddHCNormAt applies independent RMSNorm per row and stream with

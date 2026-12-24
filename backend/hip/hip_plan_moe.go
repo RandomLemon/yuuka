@@ -395,6 +395,15 @@ func (p *Plan) addMoEDownQ8(actQ8, actDS, downExps, counts, assignRows, assignSl
 	return p.add(op)
 }
 
+// AddMoEGateUpMMQCompactTilesFlags consumes compact assignments and pre-built
+// work-tile descriptors with optional ABI flags (such as MoEFlagCompactAct).
+func (p *Plan) AddMoEGateUpMMQCompactTilesFlags(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut, offsets, tiles *Buffer, hidden, ffn, rows, experts, used, tileJ int64, dtype tensor.DType, flags uint32) error {
+	if err := p.check(offsets, tiles); err != nil {
+		return err
+	}
+	return p.addMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut, offsets, tiles, hidden, ffn, rows, experts, used, tileJ, dtype, C.YUUKA_MOE_GATE_UP_MMQ_SPLIT, C.uint32_t(flags))
+}
+
 // checkMoEMMQWeight verifies the expert dtype and its K alignment.
 func checkMoEMMQWeight(dtype tensor.DType, nIn int64) error {
 	if !MoEMMQDType(dtype) {

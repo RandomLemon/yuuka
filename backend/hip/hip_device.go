@@ -18,8 +18,6 @@ import (
 	"runtime"
 	"sync"
 	"unsafe"
-
-	"github.com/yuuka-ai/yuuka/tensor"
 )
 
 // Error classification sentinels for C ABI statuses and Go capability
@@ -526,129 +524,6 @@ const (
 	// output widths.
 	PairSwiglu = 1
 )
-
-// PrefillPairVariant selects the paired narrow projection kernel form. The
-// default runs the 16-channel-per-matrix paired kernel; PrefillPairWide runs
-// the 64-output kernel that computes 32 channels of both matrices per wave,
-// shares one activation operand across all four WMMA accumulators, and packs
-// decoded generic weight spans directly into the operand layout. Both forms
-// preserve the same K16 accumulation order and are bit-identical.
-type PrefillPairVariant uint32
-
-const (
-	// PrefillPairDefault selects the 16-channel-per-matrix paired kernel.
-	PrefillPairDefault PrefillPairVariant = 0
-	// PrefillPairWide selects the wide 64-output paired kernel.
-	PrefillPairWide PrefillPairVariant = PrefillPairVariant(RoutePrefillPairWide)
-)
-
-// AddPrefillQ8Pair appends two equal-shaped Q8_0 projections over a shared
-// FP32 tile on gfx1151. WMMA rounds both operands to FP16 and accumulates
-// in FP32. Both row-major FP32 outputs have rows*nOut values.
-func (p *Plan) AddPrefillQ8Pair(a, b, x, outA, outB *Buffer, nIn, nOut, rows int64) error {
-	return p.AddPrefillNarrowPairAt(a, 0, b, 0, x, 0, outA, 0, outB, 0, nIn, nOut, rows, tensor.Q8_0)
-}
-
-// AddPrefillNarrowPairAt appends two equal-shaped narrow projections over one
-// shared FP32 activation tile. Supported weight dtypes are Q8_0, BF16, F16,
-// F32, Q4_K, Q5_K, Q6_K, and IQ4_XS on gfx1151; both buffers must use the same
-// dtype and shape.
-func (p *Plan) AddPrefillNarrowPairAt(a *Buffer, aOff uint64, b *Buffer, bOff uint64,
-	x *Buffer, xOff uint64, outA *Buffer, outAOff uint64, outB *Buffer, outBOff uint64,
-	nIn, nOut, rows int64, dtype tensor.DType) error {
-	return p.AddPrefillNarrowPairVariantAt(a, aOff, b, bOff, x, xOff, outA, outAOff,
-		outB, outBOff, nIn, nOut, rows, dtype, PrefillPairDefault)
-}
-
-// AddPrefillNarrowPairVariantAt is AddPrefillNarrowPairAt with an explicit
-// kernel variant. PrefillPairWide computes 32 channels of both matrices per
-// wave and requires nOut divisible by 32; it decodes weight spans directly
-// into the WMMA operand layout. Both variants preserve the same K16
-// accumulation order and F16 rounding.
-func (p *Plan) AddPrefillNarrowPairVariantAt(a *Buffer, aOff uint64, b *Buffer, bOff uint64,
-	x *Buffer, xOff uint64, outA *Buffer, outAOff uint64, outB *Buffer, outBOff uint64,
-	nIn, nOut, rows int64, dtype tensor.DType, variant PrefillPairVariant) error {
-	if nIn <= 0 || nOut <= 0 || rows <= 0 {
-		return fmt.Errorf("%w: hip: prefill narrow pair dimensions must be positive", ErrInvalidArgument)
-	}
-	switch variant {
-	case PrefillPairDefault, PrefillPairWide:
-	default:
-		return fmt.Errorf("%w: hip: unknown prefill narrow pair variant %d", ErrInvalidArgument, variant)
-	}
-	// Dtype capability and K/N alignment validation belong to C++ yuuka_plan_add;
-	// Go keeps only shape and handle prechecks so tables cannot drift.
-	if err := p.check(a, b, x, outA, outB); err != nil {
-		return err
-	}
-	op := C.yuuka_op{code: C.YUUKA_OP_PREFILL_Q8_0_PAIR}
-	op.route = C.uint32_t(variant)
-	op.buf[0], op.buf[1], op.buf[2], op.buf[3], op.buf[4] = a.ptr, b.ptr, x.ptr, outA.ptr, outB.ptr
-	op.off[0], op.off[1], op.off[2] = C.uint64_t(aOff), C.uint64_t(bOff), C.uint64_t(xOff)
-	op.off[3], op.off[4] = C.uint64_t(outAOff), C.uint64_t(outBOff)
-	op.n[0], op.n[1], op.n[2] = C.uint64_t(nIn), C.uint64_t(nOut), C.uint64_t(rows)
-	op.u[0], op.u[1] = C.uint32_t(dtype), C.uint32_t(dtype)
-	return p.add(op)
-}
-
-// AddPackedHCDownBF16 appends the gfx1151 10240-by-320 projection using the
-// prepacked weight operand layout, BF16 activations, and FP32 output and scratch.
-func (p *Plan) AddPackedHCDownBF16(w, x16, scratch, out *Buffer, batch int64) error {
-	return p.addGemmBlasTypedAt(w, 0, x16, scratch, out, 0, 10240, 320, batch,
-		tensor.BF16, C.YUUKA_GEMM_PATH_BF16_HC_PACKED, C.YUUKA_OP_FLAG_BF16_SCRATCH)
-}
-
-// AddPackedHCDownBF16FromNorm appends the 512-row packed HC down projection.
-// The plan marks the preceding HC norm to write a packed activation into x16.
-// Only this GEMM may consume that activation before x16 is overwritten.
-func (p *Plan) AddPackedHCDownBF16FromNorm(w, x16, scratch, out *Buffer) error {
-	return p.addGemmBlasTypedAt(w, 0, x16, scratch, out, 0, 10240, 320, 512,
-		tensor.BF16, C.YUUKA_GEMM_PATH_BF16_HC_PACKED, C.YUUKA_OP_FLAG_BF16_SCRATCH|C.YUUKA_OP_FLAG_HC_PACKED_INPUT)
-}
-
-func (p *Plan) addGemmBlasTypedAt(w *Buffer, wOff uint64, x16, out16, out *Buffer, outOff uint64, nIn, nOut, batch int64,
-	dtype tensor.DType, route GemmPath, flags C.uint32_t) error {
-	if nIn <= 0 || nOut <= 0 || batch <= 0 {
-		return errors.New("hip: GEMM dimensions must be positive")
-	}
-	// Dtype validation (F16/BF16 only) is authoritative in C++ yuuka_plan_add.
-	if err := p.check(w, x16, out16, out); err != nil {
-		return err
-	}
-	want, err := dtype.RowBytes(nIn)
-	if err != nil {
-		return fmt.Errorf("hip: rocBLAS GEMM shape: %w", err)
-	}
-	if wOff > w.bytes || int64(want)*nOut > int64(w.bytes-wOff) {
-		return fmt.Errorf("hip: rocBLAS GEMM weight buffer holds %d bytes, want %d",
-			w.bytes-wOff, int64(want)*nOut)
-	}
-	if batch*nIn*2 > int64(x16.bytes) {
-		return fmt.Errorf("hip: rocBLAS GEMM activation buffer holds %d bytes, want %d",
-			x16.bytes, batch*nIn*2)
-	}
-	if nOut*batch*2 > int64(out16.bytes) {
-		return fmt.Errorf("hip: rocBLAS GEMM scratch buffer holds %d bytes, want %d",
-			out16.bytes, nOut*batch*2)
-	}
-	op := C.yuuka_op{code: C.YUUKA_OP_GEMM}
-	op.off[0] = C.uint64_t(wOff)
-	op.off[2] = C.uint64_t(outOff)
-	op.buf[0] = w.ptr
-	op.buf[1] = x16.ptr
-	op.buf[2] = out.ptr
-	op.buf[3] = out16.ptr
-	op.n[0] = C.uint64_t(nIn)
-	op.n[1] = C.uint64_t(nOut)
-	op.n[2] = C.uint64_t(batch)
-	op.flags = flags
-	if flags&C.YUUKA_OP_FLAG_BF16_SCRATCH != 0 {
-		op.n[3] = C.uint64_t(out16.bytes)
-	}
-	op.u[0] = C.uint32_t(dtype)
-	op.u[1] = C.uint32_t(route)
-	return p.add(op)
-}
 
 const (
 	// MoEFlagCompactAct indexes intermediate Q8 and split gate/up activations
