@@ -8,7 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	enginecpu "github.com/yuuka-ai/yuuka/engine/cpu"
+	"github.com/yuuka-ai/yuuka/memory"
 	"io"
 	"math"
 	"os"
@@ -20,7 +20,6 @@ import (
 
 	"github.com/yuuka-ai/yuuka/backend/npu"
 	"github.com/yuuka-ai/yuuka/engine"
-	"github.com/yuuka-ai/yuuka/gguf"
 	"github.com/yuuka-ai/yuuka/internal/modelload"
 	"github.com/yuuka-ai/yuuka/model/qwen35"
 	"github.com/yuuka-ai/yuuka/model/qwen4exp"
@@ -67,11 +66,7 @@ commands:
 }
 
 type loadedModel struct {
-	reader    *gguf.Reader
-	tokenizer *tokenizer.Tokenizer
-	qwen      *qwen35.Model
-	qwen4     *qwen4exp.Model
-	arch      string
+	*modelload.Loaded
 }
 
 func runNPUProbe() error {
@@ -104,54 +99,11 @@ func loadWithShards(path string, shards []string) (*loadedModel, error) {
 	if path == "" {
 		return nil, errors.New("--model is required")
 	}
-	r, err := gguf.OpenWithShards(path, shards)
+	l, err := modelload.Open(path, shards)
 	if err != nil {
 		return nil, err
 	}
-	tok, err := tokenizer.NewFromGGUF(r)
-	if err != nil {
-		return nil, errors.Join(err, r.Close())
-	}
-	arch, err := r.String("general.architecture")
-	if err != nil {
-		return nil, errors.Join(err, r.Close())
-	}
-	loaded := &loadedModel{reader: r, tokenizer: tok, arch: arch}
-	switch arch {
-	case qwen35.Architecture, qwen35.MoEArchitecture:
-		loaded.qwen, err = qwen35.Load(r)
-	case qwen4exp.Architecture:
-		loaded.qwen4, err = qwen4exp.Load(r)
-	default:
-		err = fmt.Errorf("model architecture %q is not supported", arch)
-	}
-	if err != nil {
-		return nil, errors.Join(err, r.Close())
-	}
-	return loaded, nil
-}
-
-func (l *loadedModel) Close() error { return l.reader.Close() }
-
-func (l *loadedModel) contextLength() int {
-	if l.qwen4 != nil {
-		return int(l.qwen4.Config.ContextLength)
-	}
-	return l.qwen.Config.ContextLength
-}
-
-func (l *loadedModel) vocabSize() int {
-	if l.qwen4 != nil {
-		return int(l.qwen4.Config.VocabSize)
-	}
-	return l.qwen.Config.VocabSize
-}
-
-func (l *loadedModel) cpuEngine(capacity int, sampler *engine.Sampler, format qwen35.KVFormat) (*engine.Engine, error) {
-	if l.qwen4 != nil {
-		return enginecpu.NewQwen4ExpEngineWithKVFormat(l.qwen4, l.tokenizer, capacity, sampler, format)
-	}
-	return enginecpu.NewEngineWithKVFormat(l.qwen, l.tokenizer, capacity, sampler, format)
+	return &loadedModel{Loaded: l}, nil
 }
 
 func parseShardPaths(value string) []string {
@@ -182,19 +134,19 @@ func runInspect(args []string) (err error) {
 			err = errors.Join(err, closeErr)
 		}
 	}()
-	fmt.Printf("model: %s\n", l.reader.Path())
-	fmt.Printf("gguf_version: %d\n", l.reader.Version())
-	fmt.Printf("alignment: %d\n", l.reader.Alignment())
-	fmt.Printf("architecture: %s\n", l.arch)
-	fmt.Printf("tensors: %d\n", len(l.reader.Tensors()))
-	if l.qwen4 != nil {
-		printQwen4Topology(l.qwen4)
+	fmt.Printf("model: %s\n", l.Reader.Path())
+	fmt.Printf("gguf_version: %d\n", l.Reader.Version())
+	fmt.Printf("alignment: %d\n", l.Reader.Alignment())
+	fmt.Printf("architecture: %s\n", l.Arch)
+	fmt.Printf("tensors: %d\n", len(l.Reader.Tensors()))
+	if l.Qwen4 != nil {
+		printQwen4Topology(l.Qwen4)
 	} else {
-		printQwen35Topology(l.qwen.Config)
+		printQwen35Topology(l.Qwen35.Config)
 	}
 	fmt.Printf("tokenizer: model=%s pre=%s vocab=%d eos=%d\n",
-		l.tokenizerModel(), l.tokenizerPre(), l.tokenizer.VocabSize(), l.tokenizer.EOSToken())
-	summary := l.reader.DTypeSummary()
+		l.tokenizerModel(), l.tokenizerPre(), l.Tokenizer.VocabSize(), l.Tokenizer.EOSToken())
+	summary := l.Reader.DTypeSummary()
 	types := make([]tensor.DType, 0, len(summary))
 	for dtype := range summary {
 		types = append(types, dtype)
@@ -206,12 +158,12 @@ func runInspect(args []string) (err error) {
 	}
 	fmt.Println()
 	if *tensors {
-		for _, info := range l.reader.Tensors() {
+		for _, info := range l.Reader.Tensors() {
 			fmt.Printf("%-40s %-10s %s\n", info.Name, info.DType, info.ShapeString())
 		}
 	}
 	if *hash {
-		sum, err := fileSHA256(l.reader.Path())
+		sum, err := fileSHA256(l.Reader.Path())
 		if err != nil {
 			return err
 		}
@@ -269,13 +221,13 @@ func printQwen4Topology(m *qwen4exp.Model) {
 
 // Small helpers avoid exporting display-only metadata from the reader.
 func (l *loadedModel) tokenizerModel() string {
-	value, _ := l.reader.MetadataValue("tokenizer.ggml.model")
+	value, _ := l.Reader.MetadataValue("tokenizer.ggml.model")
 	s, _ := value.AsString()
 	return s
 }
 
 func (l *loadedModel) tokenizerPre() string {
-	value, _ := l.reader.MetadataValue("tokenizer.ggml.pre")
+	value, _ := l.Reader.MetadataValue("tokenizer.ggml.pre")
 	s, _ := value.AsString()
 	return s
 }
@@ -334,7 +286,7 @@ func runGenerate(args []string) error {
 		return err
 	}
 	requestNPU(*npuOpt)
-	kvFormat, err := qwen35.ParseKVFormat(*kvType)
+	kvFormat, err := memory.ParseKVFormat(*kvType)
 	if err != nil {
 		return err
 	}
@@ -355,7 +307,7 @@ func runGenerate(args []string) error {
 		return errors.New("prompt is empty")
 	}
 	if *chat {
-		text, err = l.tokenizer.RenderPrompt(*system, text, tokenizer.ChatOptions{
+		text, err = l.Tokenizer.RenderPrompt(*system, text, tokenizer.ChatOptions{
 			AddGenerationPrompt: true,
 			EnableThinking:      *thinking,
 		})
@@ -363,19 +315,19 @@ func runGenerate(args []string) error {
 			return err
 		}
 	}
-	ids, err := l.tokenizer.EncodePrompt(text)
+	ids, err := l.Tokenizer.EncodePrompt(text)
 	if err != nil {
 		return err
 	}
-	if *contextSize > l.contextLength() {
-		return fmt.Errorf("--ctx %d exceeds model context %d", *contextSize, l.contextLength())
+	if *contextSize > l.ContextLength() {
+		return fmt.Errorf("--ctx %d exceeds model context %d", *contextSize, l.ContextLength())
 	}
 	sampler, err := engine.NewSampler(engine.SamplerConfig{
 		Temperature: float32(*temperature),
 		TopK:        *topK,
 		TopP:        float32(*topP),
 		Seed:        *seed,
-	}, l.vocabSize())
+	}, l.VocabSize())
 	if err != nil {
 		return err
 	}
@@ -444,7 +396,7 @@ func runBench(args []string) error {
 		return err
 	}
 	requestNPU(*npuOpt)
-	kvFormat, err := qwen35.ParseKVFormat(*kvType)
+	kvFormat, err := memory.ParseKVFormat(*kvType)
 	if err != nil {
 		return err
 	}
@@ -457,7 +409,7 @@ func runBench(args []string) error {
 	}
 	defer l.Close()
 	corpus := strings.Repeat("The quick brown fox jumps over the lazy dog. ", (*promptTokens+8)/8+2)
-	ids, err := l.tokenizer.EncodePrompt(corpus)
+	ids, err := l.Tokenizer.EncodePrompt(corpus)
 	if err != nil {
 		return err
 	}
@@ -469,10 +421,10 @@ func runBench(args []string) error {
 	if capacity == 0 {
 		capacity = *promptTokens + *decodeTokens + 64
 	}
-	if capacity > l.contextLength() {
-		return fmt.Errorf("--ctx %d exceeds model context %d", capacity, l.contextLength())
+	if capacity > l.ContextLength() {
+		return fmt.Errorf("--ctx %d exceeds model context %d", capacity, l.ContextLength())
 	}
-	sampler, err := engine.NewSampler(engine.SamplerConfig{}, l.vocabSize())
+	sampler, err := engine.NewSampler(engine.SamplerConfig{}, l.VocabSize())
 	if err != nil {
 		return err
 	}
@@ -510,11 +462,11 @@ func runBench(args []string) error {
 		decodeSamples = append(decodeSamples, result.DecodeTime.Seconds())
 		ttftSamples = append(ttftSamples, result.TimeToFirst.Seconds())
 	}
-	fmt.Printf("model: %s\n", l.reader.Path())
+	fmt.Printf("model: %s\n", l.Reader.Path())
 	fmt.Printf("architecture: %s  quantization: %s  backend: %s  kv: %s\n",
-		l.arch, l.quantizationLabel(), *backend, kvFormat)
+		l.Arch, l.QuantizationLabel(), *backend, kvFormat)
 	if *hash {
-		sum, err := fileSHA256(l.reader.Path())
+		sum, err := fileSHA256(l.Reader.Path())
 		if err != nil {
 			return err
 		}
@@ -560,7 +512,7 @@ func percentile(values []float64, p float64) float64 {
 	return sorted[index]
 }
 
-const defaultChunkSize = 512
+const defaultChunkSize = modelload.DefaultPrefillChunk
 
 type chunkSizeOption struct {
 	rows         int
@@ -590,13 +542,13 @@ func (c chunkSizeOption) resolve(arch string, cfg *qwen35.Config, quantization s
 func buildEngine(l *loadedModel, capacity int, sampler *engine.Sampler, backend string, chunk chunkSizeOption, format qwen35.KVFormat, graph, noPackedHCDown, prefillExact, reencodePrefill bool) (*engine.Engine, error) {
 	switch backend {
 	case "cpu":
-		return l.cpuEngine(capacity, sampler, format)
+		return l.NewCPUEngine(capacity, sampler, format)
 	case "hip":
 		runtime, err := newHIPRuntime(l, capacity, format, chunk, graph, noPackedHCDown, prefillExact, reencodePrefill)
 		if err != nil {
 			return nil, err
 		}
-		runner, err := engine.NewWithRuntime(runtime, l.tokenizer, sampler)
+		runner, err := engine.NewWithRuntime(runtime, l.Tokenizer, sampler)
 		if err != nil {
 			return nil, errors.Join(err, runtime.Close())
 		}
@@ -604,8 +556,4 @@ func buildEngine(l *loadedModel, capacity int, sampler *engine.Sampler, backend 
 	default:
 		return nil, fmt.Errorf("unknown backend %q (want cpu or hip)", backend)
 	}
-}
-
-func (l *loadedModel) quantizationLabel() string {
-	return modelload.QuantizationLabel(l.reader)
 }

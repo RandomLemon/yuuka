@@ -1,63 +1,23 @@
 package main
 
 import (
-	"fmt"
-	servicpu "github.com/yuuka-ai/yuuka/serving/cpu"
-
 	"github.com/yuuka-ai/yuuka/gguf"
-	"github.com/yuuka-ai/yuuka/model/qwen35"
-	"github.com/yuuka-ai/yuuka/model/qwen4exp"
+	"github.com/yuuka-ai/yuuka/internal/modelload"
 	"github.com/yuuka-ai/yuuka/serving"
 )
 
-type loadedServerModel struct {
-	arch          string
-	contextLength int
-	vocabSize     int
-	qwen35        *qwen35.Model
-	qwen4         *qwen4exp.Model
-}
+type loadedServerModel = modelload.Loaded
 
 func loadServerModel(reader *gguf.Reader) (*loadedServerModel, error) {
-	arch, err := reader.String("general.architecture")
-	if err != nil {
-		return nil, err
-	}
-	switch arch {
-	case qwen35.Architecture, qwen35.MoEArchitecture:
-		model, err := qwen35.Load(reader)
-		if err != nil {
-			return nil, err
-		}
-		return &loadedServerModel{
-			arch: arch, contextLength: model.Config.ContextLength,
-			vocabSize: model.Config.VocabSize, qwen35: model,
-		}, nil
-	case qwen4exp.Architecture:
-		model, err := qwen4exp.Load(reader)
-		if err != nil {
-			return nil, err
-		}
-		return &loadedServerModel{
-			arch: arch, contextLength: int(model.Config.ContextLength),
-			vocabSize: int(model.Config.VocabSize), qwen4: model,
-		}, nil
-	default:
-		return nil, fmt.Errorf("server: unsupported model architecture %q", arch)
-	}
+	return modelload.Load(reader)
 }
 
 // newBackend selects the CPU or HIP serving backend for the loaded model.
-func newBackend(reader *gguf.Reader, model *loadedServerModel, cfg backendConfig) (serving.Backend, error) {
-	switch cfg.Backend {
-	case "cpu":
-		if model.qwen4 != nil {
-			return servicpu.NewQwen4ExpBackendWithFormat(model.qwen4, cfg.ModelKey, cfg.Blocks, cfg.BlockSize, cfg.KVFormat)
-		}
-		return servicpu.NewQwen35BackendWithFormat(model.qwen35, cfg.ModelKey, cfg.Blocks, cfg.BlockSize, cfg.KVFormat)
-	case "hip":
-		return newHIPBackend(reader, model, cfg)
-	default:
-		return nil, fmt.Errorf("unknown backend %q", cfg.Backend)
-	}
+func newBackend(model *loadedServerModel, cfg backendConfig) (serving.Backend, error) {
+	return modelload.NewServingBackend(model, modelload.ServingBackendConfig{
+		Backend: cfg.Backend, Blocks: cfg.Blocks, BlockSize: cfg.BlockSize,
+		PrefillChunk: cfg.PrefillChunk, PrefillExact: cfg.PrefillExact,
+		NoPackedHCDown: cfg.NoPackedHCDown, ReencodePrefillQ8: cfg.ReencodePrefillQ8,
+		Graph: cfg.Graph, ModelKey: cfg.ModelKey, KVFormat: cfg.KVFormat,
+	})
 }

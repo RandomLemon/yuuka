@@ -85,7 +85,7 @@ func TestCPUEngineAcceptsKVFormatForQwen35(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer loaded.Close()
-	runner, err := loaded.cpuEngine(16, nil, qwen35.KVQ8_0)
+	runner, err := loaded.NewCPUEngine(16, nil, qwen35.KVQ8_0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,10 +104,10 @@ func TestCPUEngineLoadsQwen35MoE(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer loaded.Close()
-	if loaded.qwen == nil || !loaded.qwen.Config.IsMoE() {
+	if loaded.Qwen35 == nil || !loaded.Qwen35.Config.IsMoE() {
 		t.Fatal("qwen35moe fixture did not load as a MoE model")
 	}
-	runner, err := loaded.cpuEngine(16, nil, qwen35.KVQ8_0)
+	runner, err := loaded.NewCPUEngine(16, nil, qwen35.KVQ8_0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +147,7 @@ func TestQwen4StopsOnBothIDs(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	runner, err := l.cpuEngine(16, nil, qwen35.KVF16)
+	runner, err := l.NewCPUEngine(16, nil, qwen35.KVF16)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,13 +157,13 @@ func TestQwen4StopsOnBothIDs(t *testing.T) {
 		}
 	})
 	prompt := []int32{1, 2, 3}
-	for _, stop := range []int32{l.tokenizer.EOSToken(), int32(l.qwen4.Config.PLE.EOSTokenID)} {
+	for _, stop := range []int32{l.Tokenizer.EOSToken(), int32(l.Qwen4.Config.PLE.EOSTokenID)} {
 		// Construct a head with one positive logit at the requested stop.
-		h, v := l.qwen4.Config.HiddenSize, l.qwen4.Config.VocabSize
+		h, v := l.Qwen4.Config.HiddenSize, l.Qwen4.Config.VocabSize
 		data := make([]byte, 4*h*v)
 		firstWeight := data[int64(stop)*h*4:]
 		binary.LittleEndian.PutUint32(firstWeight, math.Float32bits(1))
-		l.qwen4.Output = tensor.Matrix{Rows: v, Cols: h, DType: tensor.F32, Data: data}
+		l.Qwen4.Output = tensor.Matrix{Rows: v, Cols: h, DType: tensor.F32, Data: data}
 		if err := runner.Runtime.Reset(); err != nil {
 			t.Fatal(err)
 		}

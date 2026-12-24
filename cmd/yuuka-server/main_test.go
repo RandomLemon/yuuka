@@ -109,7 +109,7 @@ func newTestServerWithConfig(t *testing.T, backend serving.Backend, tok *tokeniz
 func newTestServer(t *testing.T) *server {
 	t.Helper()
 	_, tok, model := loadTiny(t)
-	backend, err := servicpu.NewQwen35Backend(model.qwen35, "tiny-server-test", 64, 8)
+	backend, err := servicpu.NewQwen35Backend(model.Qwen35, "tiny-server-test", 64, 8)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -481,7 +481,7 @@ func waitForScheduler(t *testing.T, s *server, check func(scheduler.Metrics) boo
 
 func TestStreamQueueFullReturnsHTTP429(t *testing.T) {
 	_, tok, model := loadTiny(t)
-	base, err := servicpu.NewQwen35Backend(model.qwen35, "tiny-queue-full-test", 64, 8)
+	base, err := servicpu.NewQwen35Backend(model.Qwen35, "tiny-queue-full-test", 64, 8)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -575,7 +575,7 @@ func TestStreamQueueFullReturnsHTTP429(t *testing.T) {
 
 func TestStreamClientCancellationReleasesBlocks(t *testing.T) {
 	_, tok, model := loadTiny(t)
-	base, err := servicpu.NewQwen35Backend(model.qwen35, "tiny-cancel-test", 64, 8)
+	base, err := servicpu.NewQwen35Backend(model.Qwen35, "tiny-cancel-test", 64, 8)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -668,7 +668,7 @@ func TestQwen4ServerChatCompletionsAndStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := backendConfig{Backend: "cpu", ModelKey: "qwen4-server", Blocks: 48, BlockSize: 16, KVFormat: memory.KVF16}
-	backend, err := newBackend(reader, model, cfg)
+	backend, err := newBackend(model, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -748,10 +748,10 @@ func TestQwen4ServerChatCompletionsAndStream(t *testing.T) {
 		t.Fatalf("unexpected SSE response: %s", stream.Body)
 	}
 
-	m := model.qwen4
+	m := model.Qwen4
 	eot := int32(m.Config.PLE.EOSTokenID)
-	if tok.EOSToken() == eot || !slices.Equal(model.qwen4.Config.DefaultStopTokens(), []int32{eot}) {
-		t.Fatalf("expected distinct tokenizer and PLE stop IDs, got %d and %v", tok.EOSToken(), model.qwen4.Config.DefaultStopTokens())
+	if tok.EOSToken() == eot || !slices.Equal(model.Qwen4.Config.DefaultStopTokens(), []int32{eot}) {
+		t.Fatalf("expected distinct tokenizer and PLE stop IDs, got %d and %v", tok.EOSToken(), model.Qwen4.Config.DefaultStopTokens())
 	}
 	prompt, err := tok.RenderChat([]tokenizer.Message{{Role: "user", Content: "Hello"}},
 		tokenizer.ChatOptions{AddGenerationPrompt: true})

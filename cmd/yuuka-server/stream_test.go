@@ -93,7 +93,7 @@ func (f *fakeConnWriter) Close() error { f.aborted.Store(true); return nil }
 
 func TestSlowStreamWriterDoesNotBlockOthersAndTimesOut(t *testing.T) {
 	_, tok, model := loadTiny(t)
-	base, err := servicpu.NewQwen35Backend(model.qwen35, "slow-writer-test", 128, 8)
+	base, err := servicpu.NewQwen35Backend(model.Qwen35, "slow-writer-test", 128, 8)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +253,7 @@ func TestStreamWriteErrorCancelsAndJoins(t *testing.T) {
 
 func TestStreamClientDisconnectJoinsGoroutines(t *testing.T) {
 	_, tok, model := loadTiny(t)
-	base, err := servicpu.NewQwen35Backend(model.qwen35, "stream-disc-test", 64, 8)
+	base, err := servicpu.NewQwen35Backend(model.Qwen35, "stream-disc-test", 64, 8)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -340,7 +340,7 @@ func TestPprofSeparatedAndHTTPServerTimeouts(t *testing.T) {
 
 func TestShutdownServersBoundedSharedBudget(t *testing.T) {
 	_, tok, model := loadTiny(t)
-	base, err := servicpu.NewQwen35Backend(model.qwen35, "shutdown-budget-test", 64, 8)
+	base, err := servicpu.NewQwen35Backend(model.Qwen35, "shutdown-budget-test", 64, 8)
 	if err != nil {
 		t.Fatal(err)
 	}

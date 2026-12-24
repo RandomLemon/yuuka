@@ -1187,6 +1187,24 @@ policy. CPU-specific `engine.Engine` constructors
 assertions live in `engine/cpu` (`engine/cpu -> engine` is the legal
 implementation direction, never `engine -> engine/cpu`).
 
+Assembly is owned by `internal/modelload` rather than duplicated in the CLI
+and server. `modelload.Open(path, shards)` / `modelload.Load(reader)` return a
+`modelload.Loaded` holding `Reader`, `Tokenizer`, `Arch`, and the loaded model
+(exactly one of `Qwen35`/`Qwen4` non-nil); that single loader switch is the only
+architecture switch in assembly. `Loaded` exposes `ContextLength()`,
+`VocabSize()`, `DefaultStopTokens()`, `QuantizationLabel()`,
+`ParseKVFormat` (delegating to `memory.ParseKVFormat`), and `NewCPUEngine`.
+`modelload.NewServingBackend` and `modelload.NewHIPRuntime` assemble CPU or HIP
+backends/runtimes through explicit parameter structs; the HIP factories live in
+`//go:build hip && linux` files and non-HIP builds compile pure-Go stubs
+returning `"HIP backend is not built; use 'go build -tags hip'"` (default
+`go list -deps ./internal/modelload` contains no HIP/GPU packages). Both
+`cmd/yuuka` and `cmd/yuuka-server` reference `modelload.DefaultPrefillChunk`
+(512) for their default prefill chunk flags and `memory.ParseKVFormat` for KV
+format parsing (so defaults stay unchanged and identical, with existing
+`--chunk-size`/`--prefill-chunk` overrides preserved), and contain no model
+union structs or `switch arch` blocks.
+
 Model-specific default stop tokens are exposed via the optional
 `DefaultStopTokens() []int32` provider interfaces (`engine.DefaultStopTokenProvider`
 on `Runtime` implementations and `serving.DefaultStopTokenProvider` on

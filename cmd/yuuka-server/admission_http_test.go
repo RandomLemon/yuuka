@@ -83,7 +83,7 @@ func TestStreamClosedBeforeAdmissionReturnsHTTP503JSON(t *testing.T) {
 
 func TestStreamQueueTimeoutBeforeBuildReturnsHTTP503NotSSE200(t *testing.T) {
 	_, tok, model := loadTiny(t)
-	base, err := servicpu.NewQwen35Backend(model.qwen35, "queue-timeout-http-test", 64, 8)
+	base, err := servicpu.NewQwen35Backend(model.Qwen35, "queue-timeout-http-test", 64, 8)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestStreamKVReservationFullReturnsHTTP503BeforeSSE(t *testing.T) {
 	_, tok, model := loadTiny(t)
 	// Tiny pool of 16 blocks of 16 tokens = 256 positions. Each request with a
 	// ~40-token prompt and max_tokens 96 reserves 136 positions = 9 blocks -> only 1 fits.
-	base, err := servicpu.NewQwen35Backend(model.qwen35, "kv-reserve-http-test", 16, 16)
+	base, err := servicpu.NewQwen35Backend(model.Qwen35, "kv-reserve-http-test", 16, 16)
 	if err != nil {
 		t.Fatal(err)
 	}

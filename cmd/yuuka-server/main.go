@@ -79,7 +79,7 @@ func main() {
 	kvBlocks := flag.Int("kv-blocks", 0, "total KV blocks (0 derives from ctx and concurrency)")
 	concurrency := flag.Int("max-concurrency", 4, "maximum active requests")
 	queue := flag.Int("max-queue", 64, "maximum pending queue length (0 disables queueing beyond max-concurrency; negative rejected)")
-	prefillChunk := flag.Int("prefill-chunk", 512, "prompt tokens processed per prefill opportunity (0 selects the shared recommended default)")
+	prefillChunk := flag.Int("prefill-chunk", modelload.DefaultPrefillChunk, "prompt tokens processed per prefill opportunity (0 selects the shared recommended default)")
 	noPackedHCDown := flag.Bool("no-packed-hc-down", false, "use the original HC down weights for qwen4exp HIP prefill")
 	prefillExact := flag.Bool("prefill-exact", false, "keep the tier-1 bitwise qwen4exp prefill route")
 	reencodePrefill := flag.Bool("prefill-reencode-q8", false, "re-encode quantized qwen4exp prefill weights to Q8_0 at load")
@@ -191,8 +191,8 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	if *contextSize > model.contextLength {
-		log.Fatalf("--ctx %d exceeds model context %d", *contextSize, model.contextLength)
+	if *contextSize > model.ContextLength() {
+		log.Fatalf("--ctx %d exceeds model context %d", *contextSize, model.ContextLength())
 	}
 	// Resolve effective prefill chunk once so backend and scheduler agree.
 	prefillChunkRows := *prefillChunk
@@ -202,13 +202,13 @@ func main() {
 			arch = "gfx1151"
 		}
 		var cfg *qwen35.Config
-		if model.qwen35 != nil {
-			cfg = model.qwen35.Config
+		if model.Qwen35 != nil {
+			cfg = model.Qwen35.Config
 		}
 		prefillChunkRows = modelload.RecommendedPrefillChunk(arch, cfg,
 			modelload.QuantizationLabel(reader), kvFormat, 0, modelload.DefaultPrefillChunk)
 	}
-	backend, err := newBackend(reader, model, backendConfig{
+	backend, err := newBackend(model, backendConfig{
 		Backend:           *backendName,
 		Blocks:            *kvBlocks,
 		BlockSize:         *blockSize,
@@ -441,9 +441,9 @@ func (s *server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":           "ok",
 		"model":            s.modelName,
-		"architecture":     s.model.arch,
+		"architecture":     s.model.Arch,
 		"context":          s.contextSize,
-		"vocab_size":       s.model.vocabSize,
+		"vocab_size":       s.model.VocabSize(),
 		"backend":          s.backend,
 		"graph":            s.graph,
 		"prefix_cache":     metrics.Prefix.MaxEntries > 0,
@@ -549,9 +549,9 @@ func (s *server) handleModels(w http.ResponseWriter, r *http.Request) {
 			"created":  s.started.Unix(),
 			"owned_by": "yuuka",
 			"meta": map[string]any{
-				"architecture": s.model.arch,
+				"architecture": s.model.Arch,
 				"context":      s.contextSize,
-				"vocab_size":   s.model.vocabSize,
+				"vocab_size":   s.model.VocabSize(),
 				"backend":      s.backend,
 				"graph":        s.graph,
 				"block_size":   s.manager.BlockSize(),
@@ -755,7 +755,7 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 		TopK:        topK,
 		TopP:        float32(topP),
 		Seed:        seed,
-	}, s.model.vocabSize)
+	}, s.model.VocabSize())
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error(), id)
 		return
