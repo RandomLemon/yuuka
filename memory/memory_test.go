@@ -159,16 +159,30 @@ func TestTableSplitPrefixCopiesPartialBlock(t *testing.T) {
 	if len(prefix) != 2 {
 		t.Fatalf("prefix blocks = %v, want two", prefix)
 	}
-	remaining := table.Blocks()
-	if len(remaining) != 2 {
-		t.Fatalf("remaining blocks = %v, want two", remaining)
+	// SplitPrefix keeps the table's absolute logical mapping intact (12 positions).
+	if table.Len() != 3 || table.Bytes() != 12 {
+		t.Fatalf("table mapping changed size: len=%d bytes=%d, want 3/12", table.Len(), table.Bytes())
 	}
-	if contents[remaining[0]] != contents[prefix[1]] {
+	// Map positions 0..3 to the shared prefix[0] block; positions 4..7 to the table's
+	// private copy of the partial block; positions 8..11 to the untouched suffix block.
+	for pos := 0; pos < 12; pos++ {
+		b, off, err := table.Map(pos)
+		if err != nil || off != pos%4 {
+			t.Fatalf("Map(%d) = (%d, %d, %v)", pos, b, off, err)
+		}
+	}
+	bMap4, _, _ := table.Map(4)
+	bMap8, _, _ := table.Map(8)
+	bMap11, _, _ := table.Map(11)
+	if bMap4 == prefix[1] {
+		t.Fatal("table partial tail block still aliases cached prefix block")
+	}
+	if contents[bMap4] != contents[prefix[1]] {
 		t.Fatalf("partial block was not copied: cached %q table %q",
-			contents[prefix[1]], contents[remaining[0]])
+			contents[prefix[1]], contents[bMap4])
 	}
-	if prefix[0] == remaining[0] || prefix[1] == remaining[0] {
-		t.Fatalf("table still aliases cached blocks: prefix %v table %v", prefix, remaining)
+	if bMap8 != table.Blocks()[2] || bMap11 != table.Blocks()[2] || bMap8 == prefix[0] {
+		t.Fatalf("suffix positions not mapped to original suffix block: %d", bMap8)
 	}
 	for _, id := range prefix {
 		if err := a.Release(id); err != nil {
@@ -195,11 +209,17 @@ func TestTableSplitPrefixAligned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(prefix) != 2 || table.Len() != 2 {
-		t.Fatalf("prefix %v, remaining %v", prefix, table.Blocks())
+	if len(prefix) != 2 || table.Len() != 4 {
+		t.Fatalf("prefix %v, table blocks %v (table must keep absolute mapping)", prefix, table.Blocks())
 	}
 	if prefix[0] != all[0] || prefix[1] != all[1] {
 		t.Fatalf("prefix %v does not match original head %v", prefix, all)
+	}
+	for pos := 0; pos < 16; pos++ {
+		b, off, err := table.Map(pos)
+		if err != nil || b != all[pos/4] || off != pos%4 {
+			t.Fatalf("Map(%d) = (%d, %d, %v), want original block %d offset %d", pos, b, off, err, all[pos/4], pos%4)
+		}
 	}
 	for _, id := range prefix {
 		if err := a.Release(id); err != nil {

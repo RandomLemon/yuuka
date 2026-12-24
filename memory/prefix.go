@@ -40,8 +40,13 @@ type CacheStats struct {
 	MaxBlocks  int    `json:"max_blocks"`
 }
 
+type entryKey struct {
+	hash [32]byte
+	tag  string
+}
+
 type prefixEntry struct {
-	key    [32]byte
+	key    entryKey
 	tokens []int32
 	blocks []int
 	state  []byte
@@ -60,7 +65,7 @@ type PrefixCache struct {
 	maxBlocks int
 
 	mu       sync.Mutex
-	entries  map[[32]byte]*prefixEntry
+	entries  map[entryKey]*prefixEntry
 	order    *list.List // most recently used at the front
 	blocks   int
 	hits     uint64
@@ -80,7 +85,7 @@ func NewPrefixCache(a *Allocator, cfg PrefixConfig) *PrefixCache {
 		keyPrefix: []byte(cfg.Key),
 		maxEntry:  cfg.MaxEntries,
 		maxBlocks: cfg.MaxBlocks,
-		entries:   make(map[[32]byte]*prefixEntry),
+		entries:   make(map[entryKey]*prefixEntry),
 		order:     list.New(),
 	}
 	a.SetEvictor(c.EvictBlocks)
@@ -147,9 +152,21 @@ func (m *Match) Release(a *Allocator) {
 	m.taken = true
 }
 
-// Lookup returns the longest cached token prefix of prompt. The returned match
-// holds retained block references that the caller must take or release.
+// Lookup returns the longest cached token prefix of prompt across all entry
+// tags. The returned match holds retained block references that the caller
+// must take or release.
 func (c *PrefixCache) Lookup(prompt []int32) *Match {
+	return c.LookupFiltered(prompt, nil)
+}
+
+// LookupFiltered returns the longest cached token prefix of prompt for which
+// accept(state) is true (or any entry when accept is nil). This lets callers
+// that require a specific snapshot capability (such as an MTP-ready envelope)
+// fall back to a shorter acceptable cached prefix instead of missing on a
+// longer incompatible entry. On equal token lengths, untagged entries are
+// preferred deterministically. The returned match holds retained block
+// references that the caller must take or release.
+func (c *PrefixCache) LookupFiltered(prompt []int32, accept func(state []byte) bool) *Match {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	var best *prefixEntry
@@ -157,10 +174,14 @@ func (c *PrefixCache) Lookup(prompt []int32) *Match {
 		if len(entry.tokens) == 0 || len(entry.tokens) > len(prompt) {
 			continue
 		}
-		if best != nil && len(entry.tokens) <= len(best.tokens) {
-			continue
+		if best != nil {
+			if len(entry.tokens) < len(best.tokens) ||
+				(len(entry.tokens) == len(best.tokens) && entry.key.tag != "") {
+				continue
+			}
 		}
-		if slices.Equal(entry.tokens, prompt[:len(entry.tokens)]) {
+		if slices.Equal(entry.tokens, prompt[:len(entry.tokens)]) &&
+			(accept == nil || accept(entry.state)) {
 			best = entry
 		}
 	}
@@ -189,12 +210,23 @@ func (c *PrefixCache) Lookup(prompt []int32) *Match {
 	}
 }
 
-// Insert adds a prefix covering len(tokens) token positions. blocks must hold
-// exactly the references covering those positions; ownership transfers to the
-// cache on success and remains with the caller on error. state is the model
-// snapshot at len(tokens) and logits is the serialized model output for the
-// same position. Both are retained by the cache without copying.
+// Insert adds an untagged prefix covering len(tokens) token positions. blocks
+// must hold exactly the references covering those positions; ownership
+// transfers to the cache on success and remains with the caller on error.
+// state is the model snapshot at len(tokens) and logits is the serialized model
+// output for the same position. Both are retained by the cache without copying.
 func (c *PrefixCache) Insert(tokens []int32, blocks []int, state, logits []byte) error {
+	return c.InsertTagged("", tokens, blocks, state, logits)
+}
+
+// InsertTagged inserts a prefix under a caller-supplied capability tag (for
+// example "" for plain snapshots and "mtp" for MTP draft envelopes) so entries
+// for identical token sequences with different snapshot capabilities coexist
+// rather than overwriting each other. Rejection is transactional: capacity
+// checks and LRU victim selection run before any entry (including an existing
+// entry for the same key+tag) is removed, so a rejected insert never destroys
+// an existing cache entry or its contents.
+func (c *PrefixCache) InsertTagged(tag string, tokens []int32, blocks []int, state, logits []byte) error {
 	if len(tokens) == 0 {
 		return fmt.Errorf("memory: prefix tokens must not be empty")
 	}
@@ -208,30 +240,46 @@ func (c *PrefixCache) Insert(tokens []int32, blocks []int, state, logits []byte)
 			return fmt.Errorf("memory: prefix block %d is not referenced", id)
 		}
 	}
-	key := c.Key(tokens)
+	key := entryKey{hash: c.Key(tokens), tag: tag}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if existing, ok := c.entries[key]; ok {
-		c.removeLocked(existing, false)
-	}
 	if c.maxBlocks > 0 && len(blocks) > c.maxBlocks {
 		c.rejected++
 		return ErrCacheFull
 	}
-	for len(c.entries)+1 > c.maxEntry {
-		if !c.evictLocked() {
-			c.rejected++
-			return ErrCacheFull
-		}
+	existing := c.entries[key]
+	simCount := len(c.entries)
+	simBlocks := c.blocks
+	if existing != nil {
+		simCount--
+		simBlocks -= len(existing.blocks)
 	}
-	if c.maxBlocks > 0 {
-		for c.blocks+len(blocks) > c.maxBlocks {
-			if !c.evictLocked() {
-				c.rejected++
-				return ErrCacheFull
-			}
+	var victims []*prefixEntry
+	for el := c.order.Back(); el != nil; el = el.Prev() {
+		if simCount+1 <= c.maxEntry &&
+			(c.maxBlocks <= 0 || simBlocks+len(blocks) <= c.maxBlocks) {
+			break
 		}
+		cand := el.Value.(*prefixEntry)
+		if cand == existing {
+			continue
+		}
+		victims = append(victims, cand)
+		simCount--
+		simBlocks -= len(cand.blocks)
+	}
+	if simCount+1 > c.maxEntry ||
+		(c.maxBlocks > 0 && simBlocks+len(blocks) > c.maxBlocks) {
+		c.rejected++
+		return ErrCacheFull
+	}
+	// Commit phase: capacity fit is guaranteed from here on.
+	for _, v := range victims {
+		c.removeLocked(v, true)
+	}
+	if existing != nil {
+		c.removeLocked(existing, false)
 	}
 	entry := &prefixEntry{
 		key:    key,
@@ -247,22 +295,42 @@ func (c *PrefixCache) Insert(tokens []int32, blocks []int, state, logits []byte)
 	return nil
 }
 
-// EvictBlocks releases least-recently-used entries until need block references
-// have been released or no entry remains. It is the allocator eviction hook.
+// EvictBlocks releases least-recently-used entries and returns the number of
+// blocks whose reference count actually reached zero (and were returned to the
+// allocator free list). Entries with no immediately releasable block (no block
+// with Refs(id) == 1, e.g. every block is also held by an active request) are
+// skipped so they are not evicted without freeing memory. It is the allocator eviction hook and is safe to call with
+// need <= 0 (returns 0).
 func (c *PrefixCache) EvictBlocks(need int) int {
+	if need <= 0 {
+		return 0
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	released := 0
-	for released < need {
-		element := c.order.Back()
-		if element == nil {
+	// Snapshot LRU order oldest-first so skipping shared-only entries visits
+	// each current entry at most once.
+	ordered := make([]*prefixEntry, 0, c.order.Len())
+	for el := c.order.Back(); el != nil; el = el.Prev() {
+		ordered = append(ordered, el.Value.(*prefixEntry))
+	}
+	freedBlocks := 0
+	for _, entry := range ordered {
+		if freedBlocks >= need {
 			break
 		}
-		entry := element.Value.(*prefixEntry)
-		released += len(entry.blocks)
-		c.removeLocked(entry, true)
+		canFree := false
+		for _, id := range entry.blocks {
+			if c.alloc.Refs(id) == 1 {
+				canFree = true
+				break
+			}
+		}
+		if !canFree {
+			continue
+		}
+		freedBlocks += c.removeLocked(entry, true)
 	}
-	return released
+	return freedBlocks
 }
 
 // Purge releases every cached prefix entry.
@@ -293,26 +361,27 @@ func (c *PrefixCache) Stats() CacheStats {
 	}
 }
 
-func (c *PrefixCache) evictLocked() bool {
-	element := c.order.Back()
-	if element == nil {
-		return false
+// removeLocked removes entry from the cache maps/order and releases the
+// cache's reference on each block, returning the number of blocks that
+// actually reached refcount zero.
+func (c *PrefixCache) removeLocked(entry *prefixEntry, eviction bool) int {
+	if c.entries[entry.key] != entry {
+		return 0
 	}
-	entry := element.Value.(*prefixEntry)
-	c.removeLocked(entry, true)
-	return true
-}
-
-func (c *PrefixCache) removeLocked(entry *prefixEntry, eviction bool) {
 	if entry.elem != nil {
 		c.order.Remove(entry.elem)
+		entry.elem = nil
 	}
 	delete(c.entries, entry.key)
+	freed := 0
 	for _, id := range entry.blocks {
-		_ = c.alloc.Release(id)
+		if didFree, err := c.alloc.releaseBlock(id); err == nil && didFree {
+			freed++
+		}
 	}
 	c.blocks -= len(entry.blocks)
 	if eviction {
 		c.evicted++
 	}
+	return freed
 }

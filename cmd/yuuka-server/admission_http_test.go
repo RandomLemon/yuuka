@@ -232,3 +232,29 @@ func TestValidateSchedulingLimits(t *testing.T) {
 		}
 	}
 }
+
+func TestHTTPStreamMTPUnsupportedReturns400BeforeSSE(t *testing.T) {
+	s := newTestServer(t)
+	s.mtpDraft = 2 // enables MTP option in handler on a non-MTP qwen35 backend
+	httpServer := httptest.NewServer(testMux(s))
+	defer httpServer.Close()
+	resp, err := http.Post(httpServer.URL+"/v1/chat/completions", "application/json",
+		bytes.NewBufferString(`{"messages":[{"role":"user","content":"hello"}],"max_tokens":4,"temperature":0,"stream":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest || resp.Header.Get("Content-Type") == "text/event-stream" {
+		t.Fatalf("MTP on non-MTP server status=%d ct=%s body=%s, want 400 JSON", resp.StatusCode, resp.Header.Get("Content-Type"), body)
+	}
+	var p struct {
+		Error struct {
+			Code      string `json:"code"`
+			Retryable bool   `json:"retryable"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(body, &p); err != nil || p.Error.Code != "unsupported_parameter" || p.Error.Retryable {
+		t.Fatalf("body = %s, want non-retryable unsupported_parameter", body)
+	}
+}

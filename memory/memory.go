@@ -82,31 +82,53 @@ func (a *Allocator) SetEvictor(evict func(need int) int) {
 	a.mu.Unlock()
 }
 
-// Acquire returns a block with reference count one. When the free list is
-// empty, the evictor is called outside the allocator lock.
-func (a *Allocator) Acquire() (int, error) {
-	for {
-		a.mu.Lock()
-		if n := len(a.free); n > 0 {
-			id := a.free[n-1]
-			a.free = a.free[:n-1]
-			a.refs[id] = 1
-			a.allocated++
-			a.mu.Unlock()
-			return id, nil
-		}
-		evict := a.evictor
-		a.mu.Unlock()
-		if evict == nil {
-			return 0, ErrOutOfBlocks
-		}
-		a.evictMu.Lock()
-		freed := evict(1)
-		a.evictMu.Unlock()
-		if freed == 0 {
-			return 0, ErrOutOfBlocks
-		}
+// acquireFreeLocked pops one free block under a.mu. The caller must hold a.mu.
+func (a *Allocator) acquireFreeLocked() (int, bool) {
+	n := len(a.free)
+	if n == 0 {
+		return 0, false
 	}
+	id := a.free[n-1]
+	a.free = a.free[:n-1]
+	a.refs[id] = 1
+	a.allocated++
+	return id, true
+}
+
+// Acquire returns a block with reference count one. When the free list is
+// empty, the evictor is called once outside the allocator lock. Success is
+// decided by an actual free-list block appearing (never by the evictor's
+// reported count alone), so shared blocks that are still referenced cannot
+// trigger cascading eviction of unrelated cached entries.
+func (a *Allocator) Acquire() (int, error) {
+	a.mu.Lock()
+	id, ok := a.acquireFreeLocked()
+	if ok {
+		a.mu.Unlock()
+		return id, nil
+	}
+	evict := a.evictor
+	a.mu.Unlock()
+	if evict == nil {
+		return 0, ErrOutOfBlocks
+	}
+	a.evictMu.Lock()
+	defer a.evictMu.Unlock()
+	// Re-check under evictMu: another goroutine may have freed a block.
+	a.mu.Lock()
+	id, ok = a.acquireFreeLocked()
+	a.mu.Unlock()
+	if ok {
+		return id, nil
+	}
+	evict(1)
+	a.mu.Lock()
+	id, ok = a.acquireFreeLocked()
+	a.mu.Unlock()
+	if !ok {
+		return 0, ErrOutOfBlocks
+	}
+	return id, nil
 }
 
 // Retain adds one reference to an existing block.
@@ -126,20 +148,28 @@ func (a *Allocator) Retain(id int) error {
 // Release drops one reference. The block returns to the free list when the
 // last reference is released. Releasing a free block is an error.
 func (a *Allocator) Release(id int) error {
+	_, err := a.releaseBlock(id)
+	return err
+}
+
+// releaseBlock drops one reference atomically under a.mu and reports whether
+// that release returned the block to the free list (refcount reached zero).
+func (a *Allocator) releaseBlock(id int) (bool, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if id < 0 || id >= len(a.refs) {
-		return ErrInvalidBlock
+		return false, ErrInvalidBlock
 	}
 	if a.refs[id] <= 0 {
-		return fmt.Errorf("memory: Release of free block %d", id)
+		return false, fmt.Errorf("memory: Release of free block %d", id)
 	}
 	a.refs[id]--
 	a.released++
 	if a.refs[id] == 0 {
 		a.free = append(a.free, id)
+		return true, nil
 	}
-	return nil
+	return false, nil
 }
 
 // Refs returns the current reference count, or zero for an invalid block.
@@ -267,11 +297,23 @@ func (t *Table) Map(pos int) (block, offset int, err error) {
 // Bytes returns the maximum positions mapped by the table.
 func (t *Table) Bytes() int { return len(t.blocks) * t.alloc.blockSize }
 
-// SplitPrefix transfers the blocks covering the first positions token positions
-// to the caller for prefix caching. When positions is not block-aligned, the
-// partial block is copied through copyBlock into a fresh table-owned block so
-// later writes cannot corrupt the cached prefix. The caller owns the returned
-// references and must insert them into a prefix cache or release them.
+// SplitPrefix produces references to the blocks covering the first positions
+// token positions for prefix caching while keeping the table's absolute logical
+// mapping (t.blocks indices and Map(pos)) intact for every position it covers.
+// For positions 0..need-2 the table Retains its existing full blocks for the
+// caller (shared read-only). For the last prefix block:
+//   - aligned (positions is a multiple of blockSize): the block is shared via
+//     Retain like the preceding full blocks;
+//   - non-aligned: the block is copied via copyBlock into a fresh block newID,
+//     t.blocks[need-1] is replaced in place by newID (which the table keeps for
+//     subsequent writes/positions >= positions), and the original block's table
+//     reference is transferred to the caller.
+//
+// On return the caller owns need independent block references (the entries of
+// the returned slice) and must insert them into a prefix cache or Release each
+// one; table.Release still releases the table's own references on every slot
+// and is idempotent. Map(pos) for positions >= positions (and beyond after
+// Cover/Grow) maps to the correct physical blocks with no reference leaks.
 func (t *Table) SplitPrefix(positions int, copyBlock func(dst, src int) error) ([]int, error) {
 	if t.released {
 		return nil, ErrTableReleased
@@ -284,24 +326,48 @@ func (t *Table) SplitPrefix(positions int, copyBlock func(dst, src int) error) (
 		return nil, fmt.Errorf("memory: prefix of %d positions exceeds %d mapped positions",
 			positions, t.Bytes())
 	}
-	out := append([]int(nil), t.blocks[:need]...)
+	out := make([]int, need)
 	if positions%t.alloc.blockSize == 0 {
-		t.blocks = append([]int(nil), t.blocks[need:]...)
+		for i := 0; i < need; i++ {
+			id := t.blocks[i]
+			if err := t.alloc.Retain(id); err != nil {
+				for _, r := range out[:i] {
+					_ = t.alloc.Release(r)
+				}
+				return nil, err
+			}
+			out[i] = id
+		}
 		return out, nil
 	}
 	if copyBlock == nil {
 		return nil, fmt.Errorf("memory: partial prefix split needs a block copy function")
 	}
+	origLast := t.blocks[need-1]
 	newID, err := t.alloc.Acquire()
 	if err != nil {
 		return nil, err
 	}
-	if err := copyBlock(newID, out[need-1]); err != nil {
+	if err := copyBlock(newID, origLast); err != nil {
 		_ = t.alloc.Release(newID)
 		return nil, err
 	}
-	rest := append([]int(nil), t.blocks[need:]...)
-	t.blocks = append([]int{newID}, rest...)
+	// Swap the partial block slot before retaining earlier full blocks so a
+	// Retain failure can roll back cleanly to the original table state.
+	t.blocks[need-1] = newID
+	for i := 0; i < need-1; i++ {
+		id := t.blocks[i]
+		if err := t.alloc.Retain(id); err != nil {
+			for _, r := range out[:i] {
+				_ = t.alloc.Release(r)
+			}
+			t.blocks[need-1] = origLast
+			_ = t.alloc.Release(newID)
+			return nil, err
+		}
+		out[i] = id
+	}
+	out[need-1] = origLast // table's reference on origLast transfers to caller
 	return out, nil
 }
 

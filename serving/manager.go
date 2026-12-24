@@ -55,6 +55,8 @@ type Manager struct {
 	closeOnce sync.Once
 }
 
+const prefixTagMTP = "mtp"
+
 type managerBudget struct{ m *Manager }
 
 func (b managerBudget) CheckAdmission(prompt, output int) error {
@@ -404,19 +406,17 @@ func (m *Manager) build(req Request, maxTokens int, started time.Time) (*managed
 				}
 			}
 		} else if m.mtpBackend != nil {
-			if match := m.cache.Lookup(req.Prompt); match != nil {
-				if m.mtpBackend.MTPPrefixReady(match.State) {
-					var ok bool
-					// MTP resume writes the draft KV row at position-1, so the
-					// last cached block must be private even when it is full.
-					cached, state, logits, ok = m.applyPrefix(table, match, true)
-					if !ok {
-						cached = 0
-						state = nil
-						logits = nil
-					}
-				} else {
-					match.Release(m.alloc)
+			// Filter by MTP readiness during lookup so a longer plain-only
+			// cached prefix never hides a shorter reusable MTP prefix.
+			if match := m.cache.LookupFiltered(req.Prompt, m.mtpBackend.MTPPrefixReady); match != nil {
+				var ok bool
+				// MTP resume writes the draft KV row at position-1, so the
+				// last cached block must be private even when it is full.
+				cached, state, logits, ok = m.applyPrefix(table, match, true)
+				if !ok {
+					cached = 0
+					state = nil
+					logits = nil
 				}
 			}
 		}
@@ -605,7 +605,15 @@ func (m *Manager) finalize(t *managedTask) {
 	if err != nil {
 		return
 	}
-	if err := m.cache.Insert(tokens, blocks, state, logits); err != nil {
+	var insertErr error
+	if t.mtp != nil {
+		// Store MTP envelopes under a separate capability tag so plain inserts
+		// for identical tokens never clobber the MTP draft state.
+		insertErr = m.cache.InsertTagged(prefixTagMTP, tokens, blocks, state, logits)
+	} else {
+		insertErr = m.cache.Insert(tokens, blocks, state, logits)
+	}
+	if insertErr != nil {
 		for _, id := range blocks {
 			_ = m.alloc.Release(id)
 		}

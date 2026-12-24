@@ -223,22 +223,50 @@ QSA compression ratio, including ratio 4 for Qwen3.8-Flash-Next.
 A prefix-cache entry represents one complete prompt processed by an earlier
 request.
 
-- **Key:** a digest over a cache version tag, the model identity supplied by the
-  server (by default the GGUF file SHA-256 plus the KV format), the block size,
-  the token count, and every token. Lookup additionally compares the full token
-  slice, so a hash collision cannot produce incorrect reuse.
+- **Key and capability tag:** the map key pairs a digest (over a cache version
+  tag, model identity supplied by the server (by default GGUF file SHA-256 plus
+  KV format), block size, token count, and every token) with a snapshot
+  capability tag: `""` (untagged, plain snapshots) or `"mtp"` (MTP draft
+  envelopes, via `InsertTagged("mtp", ...)`). Plain and MTP entries for the exact
+  same token sequence therefore coexist in the map and never overwrite one
+  another. `Lookup(prompt)` searches all tags for the longest token match (ties
+  prefer untagged entries deterministically) and compares the full token slice,
+  so a hash collision cannot produce incorrect reuse. `LookupFiltered(prompt,
+  accept)` returns the longest match whose `accept(state)` predicate passes.
 - **Payload:** block references covering the prompt, the recurrent
   convolution/matrix state snapshot at the prompt boundary, and the logits for
   the last prompt token. The logits let a full-prompt hit sample immediately.
-- **Partial final block:** when the prompt is not block-aligned, the cache owns
-  the original partial block and the request receives a private copy, so later
-  decode writes cannot corrupt the cached KV.
-- **Eviction:** least-recently-used. The allocator invokes the cache when no
-  free block remains; cache entries release their own references while
-  request-held references keep shared blocks alive.
-- **Insertion:** after a completed prompt, the serving manager splits the prompt
-  prefix out of the request table and inserts it. Cache failure or allocation
-  pressure never changes the request's generated output.
+- **Split and partial final block (`Table.SplitPrefix`):** `SplitPrefix(positions,
+  copyBlock)` returns `ceil(positions/blockSize)` independently owned block
+  references for the caller (for `cache.Insert` or direct `Release`) while
+  leaving `t.blocks` at its original length and absolute indices so `Map(pos)`
+  stays valid for every position the table maps (including `pos >= positions`
+  and after further `Cover`/`Grow`). Full prefix blocks are shared with the
+  cache via `Retain` (they are read-only). For a non-aligned prefix, `copyBlock`
+  copies the partial block into a fresh block `newID`, `t.blocks[need-1]` is
+  replaced in place with `newID` (kept by the table for its own writes), and the
+  original partial block's reference transfers to the cache. Subsequent decode
+  writes into the table never touch the cached partial block. `table.Release()`
+  releases only the table's own references; every caller must release its
+  returned slice (or insert it into a cache). Serving's `finalize` inserts and
+  immediately releases the table, and on insert rejection releases every
+  returned block reference.
+- **Eviction:** least-recently-used. When the allocator has no free block it
+  invokes `EvictBlocks` under `evictMu` without holding `a.mu`. `EvictBlocks`
+  skips entries with no immediately releasable block (no block at `Refs == 1`,
+  e.g. all blocks are also held by active requests) and evicts other LRU entries
+  until enough **actual** blocks reach reference count zero. It returns the real
+  number of blocks freed to the free list, not `len(entry.blocks)` of shared
+  entries. `Allocator.Acquire` runs the evictor at most once per attempt and
+  verifies an actual free-list block appeared; if no block was freed it returns
+  `ErrOutOfBlocks` rather than cascade-evicting unrelated cached entries. Shared
+  entries that could not be freed remain in the cache.
+- **Transactional insertion:** `Insert` / `InsertTagged` check hard capacity
+  limits and simulate LRU victims (excluding an existing entry with the same
+  key+tag) before removing anything. Commit happens only when the new entry is
+  guaranteed to fit `MaxEntries` and `MaxBlocks`; a rejected insert (`ErrCacheFull`
+  or argument validation failure) leaves existing cache entries, LRU order, and
+  caller block references untouched.
 
 Hit rate and cache occupancy are reported by `/metrics`.
 
@@ -432,15 +460,21 @@ The serving layer exposes an opt-in per-request speculative contract for
 - MTP prefix reuse is explicit and self-describing. `MTPSequence.SnapshotMTP`
   wraps the prompt-boundary YQ4S state with the draft position, last prompt
   token, and the two pending target hidden rows; `MTPBackend.MTPPrefixReady`
-  identifies entries carrying that sidecar. On an MTP lookup the manager uses
-  only an MTP-ready match (a plain snapshot causes a miss and fresh prefill),
+  identifies entries carrying that sidecar via an O(1), zero-allocation
+  header/bounds check (`MTPPrefixSnapshotReady` checks magic, version, YQ4S
+  length/offset bounds, embedded `YQ4S` magic, position/token bounds, and sidecar
+  byte alignment without decoding or copying pending hidden rows). On an MTP
+  lookup the manager uses `LookupFiltered` with `MTPBackend.MTPPrefixReady` so
+  it selects the longest MTP-ready prefix even if a longer plain-only prefix is
+  cached (no acceptable match causes a fresh prefill),
   copies the last cached block even when it is full so the draft KV row written
   at position-1 is private, and resumes the session: an exact full-prompt hit
   starts decode from the cached anchor, and a shorter prefix resumes the draft
-  boundary and prefills only the suffix. The resulting prompt snapshot is
-  inserted for later MTP and plain requests; a plain request restores the
-  embedded YQ4S state and ignores the draft sidecar, and its own snapshot is
-  plain-only.
+  boundary and prefills only the suffix. The resulting MTP prompt snapshot is
+  inserted under the `"mtp"` capability tag; a plain request may restore the
+  MTP envelope (its embedded YQ4S state) or a plain entry, and its own snapshot
+  is inserted under the untagged (`""`) plain key so it never overwrites an
+  MTP-ready entry for the same tokens.
 - `yuuka-server --mtp-draft N` attaches `Request.MTP` to greedy requests when
   the loaded HIP `qwen4exp` model has an MTP block; non-greedy server requests
   keep the plain decode path. `--mtp-checkpoint-mb` must be positive when MTP

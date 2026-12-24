@@ -105,12 +105,27 @@ func decodeQwen4MTPPrefixSnapshot(data []byte) (qwen4MTPPrefixState, bool) {
 // YQ4S snapshots return false. The embedded model state is validated when a
 // session restores it.
 func MTPPrefixSnapshotReady(state []byte) bool {
-	parsed, ok := decodeQwen4MTPPrefixSnapshot(state)
-	if !ok {
+	// Cheap O(1) header/bounds check: does not decode or copy the pending
+	// hidden rows (full parsing happens once when the session restores state).
+	if len(state) < mtpPrefixHeaderSize || string(state[:4]) != mtpPrefixMagic ||
+		binary.LittleEndian.Uint32(state[4:]) != mtpPrefixVersion {
 		return false
 	}
-	return len(parsed.yq4s) >= 4 && string(parsed.yq4s[:4]) == "YQ4S" &&
-		parsed.mtpPos >= 0 && parsed.lastToken >= 0
+	yq4sLen := binary.LittleEndian.Uint64(state[8:])
+	if yq4sLen < 4 || yq4sLen > uint64(len(state)-mtpPrefixHeaderSize) {
+		return false
+	}
+	if string(state[mtpPrefixHeaderSize:mtpPrefixHeaderSize+4]) != "YQ4S" {
+		return false
+	}
+	if binary.LittleEndian.Uint64(state[16:]) > uint64(math.MaxInt) {
+		return false
+	}
+	if int32(binary.LittleEndian.Uint32(state[24:])) < 0 {
+		return false
+	}
+	restLen := len(state) - mtpPrefixHeaderSize - int(yq4sLen)
+	return restLen > 0 && restLen%8 == 0
 }
 
 // SnapshotMTP serializes the session state at an MTP prompt boundary: the
