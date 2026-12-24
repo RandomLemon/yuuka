@@ -4,10 +4,10 @@ package gpu
 
 import (
 	"context"
+	qwen4ref "github.com/yuuka-ai/yuuka/model/qwen4exp/ref"
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/memory"
-	"github.com/yuuka-ai/yuuka/model/qwen4exp"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -35,15 +35,15 @@ func TestQwen4MTPCycleStateMatchesCPU(t *testing.T) {
 	}
 
 	all := append(append([]int32(nil), prompt...), emitted...)
-	cpuState, err := qwen4exp.NewStateWithFormat(model.Config, 64, memory.KVF32)
+	cpuState, err := qwen4ref.NewStateWithFormat(model.Config, 64, memory.KVF32)
 	qwen4OK(t, err)
 	hNextn := make([][]float32, len(all))
-	trace := qwen4exp.Trace{Layer: func(pos, layer int, residual []float32) {
+	trace := qwen4ref.Trace{Layer: func(pos, layer int, residual []float32) {
 		if layer == len(model.Layers)-1 && pos >= 0 && pos < len(hNextn) {
 			hNextn[pos] = append([]float32(nil), residual...)
 		}
 	}}
-	_, err = model.ForwardTrace(all[:len(all)-1], cpuState, trace)
+	_, err = qwen4ref.ForwardTrace(model, all[:len(all)-1], cpuState, trace)
 	qwen4OK(t, err)
 	zeros := make([]float32, model.Config.HCCount*model.Config.HiddenSize)
 	for k := 0; k < len(all)-1; k++ {
@@ -51,7 +51,7 @@ func TestQwen4MTPCycleStateMatchesCPU(t *testing.T) {
 		if k > 0 {
 			prev = hNextn[k-1]
 		}
-		if _, _, err := model.MTPForward(cpuState, all[k], prev, false); err != nil {
+		if _, _, err := qwen4ref.MTPForward(model, cpuState, all[k], prev, false); err != nil {
 			t.Fatalf("cpu MTP replay %d: %v", k, err)
 		}
 	}
@@ -59,7 +59,7 @@ func TestQwen4MTPCycleStateMatchesCPU(t *testing.T) {
 	h := append([]float32(nil), hNextn[len(all)-2]...)
 	want := make([]int32, 0, 2)
 	for range 2 {
-		logits, nextn, err := model.MTPForward(cpuState, token, h, true)
+		logits, nextn, err := qwen4ref.MTPForward(model, cpuState, token, h, true)
 		qwen4OK(t, err)
 		tok := int32(qwen4Argmax(logits))
 		want = append(want, tok)

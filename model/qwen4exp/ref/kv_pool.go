@@ -1,7 +1,8 @@
-package qwen4exp
+package ref
 
 import (
 	"fmt"
+	qwen4exp "github.com/yuuka-ai/yuuka/model/qwen4exp"
 	"math"
 
 	"github.com/yuuka-ai/yuuka/memory"
@@ -15,7 +16,7 @@ type kvLayer struct {
 // KVPool stores main key/value rows and compressed indexer keys for each QSA
 // layer. Both tracks are addressed by the same allocator block IDs.
 type KVPool struct {
-	config                  *Config
+	config                  *qwen4exp.Config
 	blocks, blockSize       int
 	format, indexFormat     memory.KVFormat
 	rowBytes, indexRowBytes int
@@ -24,7 +25,7 @@ type KVPool struct {
 
 // NewKVPool allocates packed pages in format. Each page contains an integral
 // number of compressed rows for each sparse-attention layer.
-func NewKVPool(c *Config, blocks, blockSize int, format memory.KVFormat) (*KVPool, error) {
+func NewKVPool(c *qwen4exp.Config, blocks, blockSize int, format memory.KVFormat) (*KVPool, error) {
 	if c == nil || blocks <= 0 || blockSize <= 0 {
 		return nil, fmt.Errorf("qwen4exp: invalid KV pool configuration")
 	}
@@ -32,10 +33,10 @@ func NewKVPool(c *Config, blocks, blockSize int, format memory.KVFormat) (*KVPoo
 	if format == memory.KVF32 {
 		indexFormat = memory.KVF32
 	}
-	if c.kvWidth > math.MaxInt/4 || c.IndexerHeadDim > math.MaxInt/4 {
+	if c.KVWidth() > math.MaxInt/4 || c.IndexerHeadDim > math.MaxInt/4 {
 		return nil, fmt.Errorf("qwen4exp: KV row width overflows")
 	}
-	rowBytes, err := format.RowBytes(int(c.kvWidth))
+	rowBytes, err := format.RowBytes(int(c.KVWidth()))
 	if err != nil {
 		return nil, err
 	}

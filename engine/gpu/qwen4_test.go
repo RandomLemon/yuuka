@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	qwen4ref "github.com/yuuka-ai/yuuka/model/qwen4exp/ref"
 	"math"
 	"os"
 	"path/filepath"
@@ -119,11 +120,11 @@ func qwen4Tokens(n int) []int32 {
 	return tokens
 }
 
-func qwen4CPUTrace(t *testing.T, model *qwen4exp.Model, state *qwen4exp.State, tokens []int32) ([]float32, [][]float32) {
+func qwen4CPUTrace(t *testing.T, model *qwen4exp.Model, state *qwen4ref.State, tokens []int32) ([]float32, [][]float32) {
 	t.Helper()
 	last := state.Pos + len(tokens) - 1
 	layers := make([][]float32, len(model.Layers))
-	logits, err := model.ForwardTrace(tokens, state, qwen4exp.Trace{
+	logits, err := qwen4ref.ForwardTrace(model, tokens, state, qwen4ref.Trace{
 		Layer: func(pos, layer int, residual []float32) {
 			if pos == last {
 				layers[layer] = slices.Clone(residual)
@@ -282,7 +283,7 @@ func TestQwen4GPUMatchesCPU(t *testing.T) {
 		limit float64
 	}{{tensor.F32, memory.KVF32, 1e-3}, {tensor.F16, memory.KVF16, 5e-3}} {
 		t.Run(tc.dtype.String(), func(t *testing.T) {
-			cpu, err := qwen4exp.NewStateWithFormat(model.Config, 64, tc.kv)
+			cpu, err := qwen4ref.NewStateWithFormat(model.Config, 64, tc.kv)
 			qwen4OK(t, err)
 			gpu, err := NewQwen4RuntimeWithKVType(model, 64, tc.dtype)
 			qwen4OK(t, err)
@@ -305,7 +306,7 @@ func TestQwen4GPUMatchesCPU(t *testing.T) {
 				}
 				got, err = gpu.Step(next)
 				qwen4OK(t, err)
-				want, err = model.Step(next, cpu)
+				want, err = qwen4ref.Step(model, next, cpu)
 				qwen4OK(t, err)
 				qwen4Compare(t, got, want, tc.limit)
 			}
@@ -363,7 +364,7 @@ func TestQwen4FusedMTPDecodeMatchesCPU(t *testing.T) {
 		limit float64
 	}{{tensor.F32, memory.KVF32, 1e-3}, {tensor.F16, memory.KVF16, 5e-3}} {
 		t.Run(tc.dtype.String(), func(t *testing.T) {
-			cpu, err := qwen4exp.NewStateWithFormat(model.Config, 64, tc.kv)
+			cpu, err := qwen4ref.NewStateWithFormat(model.Config, 64, tc.kv)
 			qwen4OK(t, err)
 			gpu, err := NewQwen4RuntimeWithKVType(model, 64, tc.dtype)
 			qwen4OK(t, err)
@@ -386,7 +387,7 @@ func TestQwen4FusedMTPDecodeMatchesCPU(t *testing.T) {
 				}
 				got, err = gpu.Step(next)
 				qwen4OK(t, err)
-				want, err = model.Step(next, cpu)
+				want, err = qwen4ref.Step(model, next, cpu)
 				qwen4OK(t, err)
 				qwen4Compare(t, got, want, tc.limit)
 			}
@@ -400,7 +401,7 @@ func TestQwen4FusedMTPPrefillMatchesCPU(t *testing.T) {
 	qwen4RequireHIP(t)
 	_, model := qwen4FusedMTPFixture(t)
 	const capacity = 160
-	cpu, err := qwen4exp.NewStateWithFormat(model.Config, capacity, memory.KVF16)
+	cpu, err := qwen4ref.NewStateWithFormat(model.Config, capacity, memory.KVF16)
 	qwen4OK(t, err)
 	gpu, err := NewQwen4RuntimeWithOptions(model, capacity, Options{PrefillChunk: qwen4PrefillRowCap + 5}, Qwen4ExpOptions{})
 	qwen4OK(t, err)
@@ -543,9 +544,9 @@ func TestQwen4GPUSnapshotAndReset(t *testing.T) {
 	for i := range want {
 		qwen4Bitwise(t, got[i], want[i])
 	}
-	cpu, err := qwen4exp.NewStateWithFormat(model.Config, 32, memory.KVF32)
+	cpu, err := qwen4ref.NewStateWithFormat(model.Config, 32, memory.KVF32)
 	qwen4OK(t, err)
-	_, err = model.Forward(tokens[:7], cpu)
+	_, err = qwen4ref.Forward(model, tokens[:7], cpu)
 	qwen4OK(t, err)
 	qwen4OK(t, gpu.RestoreState(cpu.Snapshot(), position))
 	got, err = gpu.PrefillLogits(tokens[7:])
@@ -603,20 +604,20 @@ func TestQwen4GPUCopyBlock(t *testing.T) {
 	branches := []struct {
 		session *Qwen4Session
 		tokens  []int32
-		cpu     *qwen4exp.State
+		cpu     *qwen4ref.State
 	}{{session: s, tokens: []int32{13, 70, 3, 58}}, {session: f, tokens: []int32{93, 22, 256, 65}}}
 	for i := range branches {
 		b := &branches[i]
-		b.cpu, err = qwen4exp.NewStateWithFormat(model.Config, capacity, memory.KVF32)
+		b.cpu, err = qwen4ref.NewStateWithFormat(model.Config, capacity, memory.KVF32)
 		qwen4OK(t, err)
-		_, err = model.Forward(prefix, b.cpu)
+		_, err = qwen4ref.Forward(model, prefix, b.cpu)
 		qwen4OK(t, err)
 	}
 	for i := range branches[0].tokens {
 		for _, b := range branches {
 			got, err := b.session.Decode(b.tokens[i])
 			qwen4OK(t, err)
-			want, err := model.Step(b.tokens[i], b.cpu)
+			want, err := qwen4ref.Step(model, b.tokens[i], b.cpu)
 			qwen4OK(t, err)
 			qwen4Compare(t, got, want, 1e-5)
 		}
@@ -626,18 +627,18 @@ func TestQwen4GPUCopyBlock(t *testing.T) {
 func TestQwen4GPUQSAEvictionBoundary(t *testing.T) {
 	qwen4RequireHIP(t)
 	_, model := qwen4Fixture(t)
-	cpu, err := qwen4exp.NewStateWithFormat(model.Config, 2064, memory.KVF32)
+	cpu, err := qwen4ref.NewStateWithFormat(model.Config, 2064, memory.KVF32)
 	qwen4OK(t, err)
 	gpu, err := NewQwen4RuntimeWithOptions(model, 2064, Options{PrefillChunk: 1, KVType: tensor.F32, KVTypeSet: true}, Qwen4ExpOptions{})
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, gpu.Close()) }()
 	tokens := qwen4Tokens(2053)
-	_, err = model.Prefill(tokens[:2050], cpu, false)
+	_, err = qwen4ref.Prefill(model, tokens[:2050], cpu, false)
 	qwen4OK(t, err)
 	_, err = gpu.Forward(tokens[:2050])
 	qwen4OK(t, err)
 	for i := 2050; i < len(tokens); i++ {
-		want, err := model.Step(tokens[i], cpu)
+		want, err := qwen4ref.Step(model, tokens[i], cpu)
 		qwen4OK(t, err)
 		got, err := gpu.Step(tokens[i])
 		qwen4OK(t, err)
@@ -667,13 +668,13 @@ func TestQwen4GPUChunkedPrefillMatrix(t *testing.T) {
 			if u := r.MemoryUsage(); u.PrefillBytes != 0 {
 				t.Fatalf("single-token plan allocated %d prefill bytes", u.PrefillBytes)
 			}
-			cpu, err := qwen4exp.NewStateWithFormat(model.Config, capacity, tc.format)
+			cpu, err := qwen4ref.NewStateWithFormat(model.Config, capacity, tc.format)
 			qwen4OK(t, err)
-			want, err := model.Forward(prompt, cpu)
+			want, err := qwen4ref.Forward(model, prompt, cpu)
 			qwen4OK(t, err)
 			baseline := [][]float32{slices.Clone(want)}
 			for range 8 {
-				want, err = model.Step(qwen4Argmax(want), cpu)
+				want, err = qwen4ref.Step(model, qwen4Argmax(want), cpu)
 				qwen4OK(t, err)
 				baseline = append(baseline, slices.Clone(want))
 			}
@@ -754,10 +755,10 @@ func TestQwen4GPUChunkedPrefillEvictionBoundary(t *testing.T) {
 	r, err := NewQwen4RuntimeWithOptions(model, capacity, Options{PrefillChunk: 256, KVType: tensor.F32, KVTypeSet: true}, Qwen4ExpOptions{})
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, r.Close()) }()
-	cpu, err := qwen4exp.NewStateWithFormat(model.Config, capacity, memory.KVF32)
+	cpu, err := qwen4ref.NewStateWithFormat(model.Config, capacity, memory.KVF32)
 	qwen4OK(t, err)
 	tokens := qwen4Tokens(2053)
-	want, err := model.Forward(tokens, cpu)
+	want, err := qwen4ref.Forward(model, tokens, cpu)
 	qwen4OK(t, err)
 	got, err := r.Forward(tokens)
 	qwen4OK(t, err)

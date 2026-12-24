@@ -1,7 +1,8 @@
-package qwen4exp
+package ref
 
 import (
 	"github.com/yuuka-ai/yuuka/backend/cpu"
+	qwen4exp "github.com/yuuka-ai/yuuka/model/qwen4exp"
 	"math"
 	"slices"
 	"testing"
@@ -11,18 +12,18 @@ import (
 
 func TestQSABoundary(t *testing.T) {
 	const ratio, budget, evicted, runnerUp = 4, 512, 19, 20
-	c := &Config{
+	c := &qwen4exp.Config{
 		BlockCount: 1, ContextLength: 4096, HiddenSize: 5, VocabSize: 2,
 		HeadCount: 1, KVHeadCount: 1, HeadDim: 2, RoPEDim: 2, RoPEFreqBase: 10000,
 		RMSNormEps: 1e-6, CompressRatios: []int64{ratio},
 		IndexerHeadCount: 1, IndexerHeadDim: 2, IndexerTopK: ratio * budget,
-		queryWidth: 2, kvWidth: 2, indexerWidth: 2,
 	}
+	c.DeriveWidths()
 	st, err := NewStateWithFormat(c, 2053, memory.KVF32)
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := &QSA{
+	w := &qwen4exp.QSA{
 		IndexerK:     f32Matrix(5, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0),
 		IndexerQ:     f32Matrix(5, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0),
 		IndexerQNorm: []float32{1, 1}, IndexerKNorm: []float32{1, 1},

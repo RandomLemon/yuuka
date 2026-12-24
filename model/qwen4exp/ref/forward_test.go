@@ -1,41 +1,17 @@
-package qwen4exp
+package ref
 
 import (
 	"bytes"
 	"encoding/binary"
+	qwen4exp "github.com/yuuka-ai/yuuka/model/qwen4exp"
 	"math"
-	"path/filepath"
 	"slices"
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/backend/cpu"
 	"github.com/yuuka-ai/yuuka/memory"
 	"github.com/yuuka-ai/yuuka/tensor"
-	"github.com/yuuka-ai/yuuka/tests/fixture"
 )
-
-func fixture4(t *testing.T) *Model {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "tiny4.gguf")
-	if err := fixture.WriteTinyQwen4Exp4Layer(path); err != nil {
-		t.Fatal(err)
-	}
-	r := openModel(t, path)
-	for _, dtype := range []tensor.DType{tensor.F32, tensor.F16, tensor.BF16, tensor.Q2_0, tensor.Q4_K,
-		tensor.Q5_K, tensor.Q6_K, tensor.Q8_0, tensor.IQ4NL, tensor.IQ4XS, tensor.IQ2S, tensor.IQ3XXS, tensor.IQ3S} {
-		if r.DTypeSummary()[dtype] == 0 {
-			t.Fatalf("fixture lacks %s", dtype)
-		}
-	}
-	m, err := Load(r)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(m.Layers) != 4 || m.Layers[1].PLE == nil || m.Layers[3].QSA == nil || m.Config.HCCount != 4 {
-		t.Fatal("incorrect four-layer topology")
-	}
-	return m
-}
 
 func f32Matrix(cols int, values ...float32) tensor.Matrix {
 	data := make([]byte, 4*len(values))
@@ -68,13 +44,13 @@ func sameLogitBits(t *testing.T, got, want []float32) {
 }
 
 func TestHyperConnectionMixAndWrite(t *testing.T) {
-	c := &Config{HiddenSize: 2, HCCount: 4, RMSNormEps: 1e-6}
+	c := &qwen4exp.Config{HiddenSize: 2, HCCount: 4, RMSNormEps: 1e-6}
 	s := &scratch{
 		residual:   []float32{1, -2, 3, 1, -8, 2, 4, 9},
 		normalized: make([]float32, 8), gate: make([]float32, 8),
 		lowRank: make([]float32, 1), inject: make([]float32, 4), in: make([]float32, 2), out: []float32{2, -3},
 	}
-	w := HyperConnection{
+	w := qwen4exp.HyperConnection{
 		Norm: []float32{1, 2, 1.5, 0.5, 0.25, 1, 1, 0.75},
 		Down: f32Matrix(8, 2, 0, 0, 0, -1, 0, 0, 0),
 		Up:   f32Matrix(1, 1, 0, 1.5, -1, 0.5, 0, 2, -2),
@@ -121,7 +97,7 @@ func TestHyperConnectionMixAndWrite(t *testing.T) {
 
 func TestPLEHistoryAndConvolution(t *testing.T) {
 	const eos int32 = 248044
-	p := PLEConfig{
+	p := qwen4exp.PLEConfig{
 		EOSTokenID: int64(eos), HeadsPerNGram: 1,
 		LayerMultipliers: []uint64{23703573157769, 20109073645365, 8052911324071},
 		HeadOffsets:      []uint64{0, 101}, HeadVocabSizes: []uint64{101, 97},
@@ -203,7 +179,7 @@ func TestChunkedForwardAndPagedRestore(t *testing.T) {
 			}
 			ref, chunked, fork := newState(), newState(), newState()
 			for pos, id := range tokens {
-				want, err := m.Step(id, ref)
+				want, err := Step(m, id, ref)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -241,7 +217,7 @@ func TestChunkedForwardAndPagedRestore(t *testing.T) {
 						t.Fatal("invalid tail mutated state or was accepted")
 					}
 				} else if pos == 16 || pos == 18 {
-					got, err := m.Step(id, fork)
+					got, err := Step(m, id, fork)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -249,7 +225,7 @@ func TestChunkedForwardAndPagedRestore(t *testing.T) {
 				}
 				if pos == len(tokens)-1 {
 					for _, span := range [][2]int{{0, 2}, {2, 5}, {5, 10}, {10, 17}, {17, len(tokens)}} {
-						got, err := m.Prefill(tokens[span[0]:span[1]], chunked, span[1] == len(tokens))
+						got, err := Prefill(m, tokens[span[0]:span[1]], chunked, span[1] == len(tokens))
 						if err != nil {
 							t.Fatal(err)
 						}
@@ -284,13 +260,14 @@ func TestChunkedForwardAndPagedRestore(t *testing.T) {
 }
 
 func TestPLEPipeline(t *testing.T) {
-	c := &Config{HiddenSize: 2, HCCount: 4, hcWidth: 8, RMSNormEps: 1e-6, PLE: PLEConfig{
+	c := &qwen4exp.Config{HiddenSize: 2, HCCount: 4, RMSNormEps: 1e-6, PLE: qwen4exp.PLEConfig{
 		Layers: []int64{1}, NGramSize: 3, HeadsPerNGram: 1, HeadCount: 2, HeadDim: 1,
 		ConvKernel: 4, EOSTokenID: 248044, LayerMultipliers: []uint64{3, 5, 7},
 		HeadOffsets: []uint64{0, 1}, HeadVocabSizes: []uint64{1, 1},
 	}}
-	m := &Model{Config: c, PLETable: f32Matrix(1, 1, 3)}
-	w := &PLE{
+	c.DeriveWidths()
+	m := &qwen4exp.Model{Config: c, PLETable: f32Matrix(1, 1, 3)}
+	w := &qwen4exp.PLE{
 		Key:       f32Matrix(2, 1, 0, 0, 1, -1, 0, 0, -1, 1, 0, 0, -1, -1, 0, 0, 1),
 		Value:     f32Matrix(2, 1, 0, 0, 1),
 		NormKey:   []float32{1, 2, 1, 0.5, 0.4, 1, 1.5, 1},
@@ -329,7 +306,7 @@ func TestPLEPipeline(t *testing.T) {
 			want[ch] += float32(gated + sum/(1+math.Exp(-sum)))
 		}
 	}
-	if err := m.applyPLE(w, hist, s, 12); err != nil {
+	if err := applyPLE(m, w, hist, s, 12); err != nil {
 		t.Fatal(err)
 	}
 	closeFloats(t, s.residual, want, 1e-6)

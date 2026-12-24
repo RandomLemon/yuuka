@@ -1,8 +1,9 @@
-package qwen4exp
+package ref
 
 import (
 	"encoding/binary"
 	"fmt"
+	qwen4exp "github.com/yuuka-ai/yuuka/model/qwen4exp"
 	"math"
 
 	"github.com/yuuka-ai/yuuka/backend/cpu"
@@ -43,55 +44,23 @@ type State struct {
 	// mtpPos counts positions consumed by the MTP draft block. It runs ahead of
 	// Pos while drafts are speculative and is rebuilt from verified rows.
 	mtpPos   int
-	config   *Config
+	config   *qwen4exp.Config
 	pool     *KVPool
 	table    *memory.Table
 	layers   []layerState
 	work     scratch
 	mtpNextn []float32
-	codec    *SnapshotCodec
+	codec    *qwen4exp.SnapshotCodec
 }
 
 // NewState allocates a private KV pool with the default F16 storage format.
-func NewState(c *Config, capacity int) (*State, error) {
+func NewState(c *qwen4exp.Config, capacity int) (*State, error) {
 	return NewStateWithFormat(c, capacity, memory.DefaultKVFormat)
-}
-
-// KVPageGeometry returns the page size and block count for capacity. Pages are
-// aligned to the least common multiple of the nonzero compression ratios so
-// every sparse layer starts a page on a ratio boundary.
-func (c *Config) KVPageGeometry(capacity int) (blockSize, blocks int, err error) {
-	if err := validateCapacity(c, capacity); err != nil {
-		return 0, 0, err
-	}
-	alignment := int64(1)
-	for _, ratio := range c.AllRatios() {
-		if ratio == 0 {
-			continue
-		}
-		if ratio < 1 {
-			return 0, 0, fmt.Errorf("qwen4exp: invalid compression ratio %d", ratio)
-		}
-		gcd := alignment
-		for b := ratio; b != 0; {
-			gcd, b = b, gcd%b
-		}
-		if alignment/gcd > math.MaxInt64/ratio {
-			return 0, 0, fmt.Errorf("qwen4exp: KV page alignment overflows")
-		}
-		alignment = alignment / gcd * ratio
-		if alignment > math.MaxInt {
-			return 0, 0, fmt.Errorf("qwen4exp: KV page alignment overflows")
-		}
-	}
-	blockSize = ((min(16, capacity)-1)/int(alignment) + 1) * int(alignment)
-	blocks = (capacity-1)/blockSize + 1
-	return blockSize, blocks, nil
 }
 
 // NewStateWithFormat creates a request state with its own pool and block table
 // for the requested context capacity.
-func NewStateWithFormat(c *Config, capacity int, format memory.KVFormat) (*State, error) {
+func NewStateWithFormat(c *qwen4exp.Config, capacity int, format memory.KVFormat) (*State, error) {
 	blockSize, blocks, err := c.KVPageGeometry(capacity)
 	if err != nil {
 		return nil, err
@@ -114,8 +83,8 @@ func NewStateWithFormat(c *Config, capacity int, format memory.KVFormat) (*State
 // NewPagedState binds a request to a pool and a preallocated table. All tables
 // sharing a pool must use the same allocator. The caller owns the table and
 // supplies private writable pages for positions the request will overwrite.
-func NewPagedState(c *Config, p *KVPool, table *memory.Table, capacity int) (*State, error) {
-	if err := validateCapacity(c, capacity); err != nil {
+func NewPagedState(c *qwen4exp.Config, p *KVPool, table *memory.Table, capacity int) (*State, error) {
+	if err := c.ValidateCapacity(capacity); err != nil {
 		return nil, err
 	}
 	if p == nil || p.config != c || table == nil || table.Allocator().BlockSize() != p.blockSize ||
@@ -125,50 +94,43 @@ func NewPagedState(c *Config, p *KVPool, table *memory.Table, capacity int) (*St
 	if c.VocabSize > math.MaxInt32+1 || c.PLE.EOSTokenID > math.MaxInt32 {
 		return nil, fmt.Errorf("qwen4exp: token IDs exceed int32")
 	}
-	codec, err := NewSnapshotCodec(c)
+	codec, err := qwen4exp.NewSnapshotCodec(c)
 	if err != nil {
 		return nil, err
 	}
 	ratios := c.AllRatios()
 	s := &State{
 		Capacity: capacity, config: c, pool: p, table: table, codec: codec,
-		layers: make([]layerState, len(ratios)), mtpNextn: make([]float32, c.hcWidth),
+		layers: make([]layerState, len(ratios)), mtpNextn: make([]float32, c.HCWidth()),
 	}
 	for _, layer := range c.PLE.Layers {
 		s.layers[layer].ple = &pleState{
 			prev: make([]int32, c.PLE.NGramSize-1),
-			conv: make([]float32, (c.PLE.ConvKernel-1)*c.PLE.NGramSize*c.hcWidth),
+			conv: make([]float32, (c.PLE.ConvKernel-1)*c.PLE.NGramSize*c.HCWidth()),
 		}
 	}
 	for i, ratio := range ratios {
 		l := &s.layers[i]
 		l.ratio = int(ratio)
 		if ratio == 0 {
-			l.rec = cpu.NewGDNState(c.gdnConfig())
+			l.rec = cpu.NewGDNState(gdnConfig(c))
 		} else {
 			l.indexer = &indexerState{raw: make([]float32, (ratio-1)*c.IndexerHeadDim)}
 		}
 	}
 	s.work = scratch{
-		residual: make([]float32, c.hcWidth), normalized: make([]float32, c.hcWidth),
-		lowRank: make([]float32, c.HCLowRank), gate: make([]float32, c.hcWidth), inject: make([]float32, c.HCCount),
+		residual: make([]float32, c.HCWidth()), normalized: make([]float32, c.HCWidth()),
+		lowRank: make([]float32, c.HCLowRank), gate: make([]float32, c.HCWidth()), inject: make([]float32, c.HCCount),
 		in: make([]float32, c.HiddenSize), out: make([]float32, c.HiddenSize), logits: make([]float32, c.VocabSize),
 		mtpConcat: make([]float32, 2*c.HiddenSize),
-		gdn:       cpu.NewGDNScratchStep(c.gdnConfig()), moe: cpu.NewMoEScratch(c.moeConfig()),
+		gdn:       cpu.NewGDNScratchStep(gdnConfig(c)), moe: cpu.NewMoEScratch(moeConfig(c)),
 		ple: newPLEScratch(c), qsa: newQSAScratch(c, capacity),
 	}
 	s.Reset()
 	return s, nil
 }
 
-func validateCapacity(c *Config, capacity int) error {
-	if c == nil || capacity <= 0 || int64(capacity) > c.ContextLength {
-		return fmt.Errorf("qwen4exp: invalid context capacity %d", capacity)
-	}
-	return nil
-}
-
-func (c *Config) gdnConfig() cpu.GDNConfig {
+func gdnConfig(c *qwen4exp.Config) cpu.GDNConfig {
 	return cpu.GDNConfig{
 		SSMGroupCount: int(c.SSMGroupCount), SSMTimeStepRank: int(c.SSMTimeStepRank),
 		SSMStateSize: int(c.SSMStateSize), SSMConvKernel: int(c.SSMConvKernel),
@@ -176,7 +138,7 @@ func (c *Config) gdnConfig() cpu.GDNConfig {
 	}
 }
 
-func (c *Config) moeConfig() cpu.MoEConfig {
+func moeConfig(c *qwen4exp.Config) cpu.MoEConfig {
 	return cpu.MoEConfig{
 		HiddenSize: int(c.HiddenSize), ExpertCount: int(c.ExpertCount), ExpertUsedCount: int(c.ExpertUsedCount),
 		ExpertFFNSize: int(c.ExpertFFNSize), SharedFFNSize: int(c.SharedFFNSize),
@@ -229,18 +191,18 @@ func (s *State) Snapshot() []byte {
 		layer := &s.layers[part.Layer]
 		payload := data[s.codec.Offset(i) : s.codec.Offset(i)+part.Size]
 		switch part.Kind {
-		case SnapshotPLEHistory:
+		case qwen4exp.SnapshotPLEHistory:
 			for j, id := range layer.ple.prev {
 				binary.LittleEndian.PutUint32(payload[4*j:], uint32(id))
 			}
-		case SnapshotPLEConvolution:
+		case qwen4exp.SnapshotPLEConvolution:
 			putSnapshotFloats(payload, layer.ple.conv)
-		case SnapshotRecurrentConvolution:
+		case qwen4exp.SnapshotRecurrentConvolution:
 			putSnapshotFloats(payload, layer.rec.Conv)
-		case SnapshotRecurrentState:
+		case qwen4exp.SnapshotRecurrentState:
 			putSnapshotFloats(payload, layer.rec.S)
-		case SnapshotIndexerTail:
-			PutIndexerTailLength(payload, layer.indexer.length)
+		case qwen4exp.SnapshotIndexerTail:
+			qwen4exp.PutIndexerTailLength(payload, layer.indexer.length)
 			used := layer.indexer.length * int(s.config.IndexerHeadDim)
 			putSnapshotFloats(payload[4:], layer.indexer.raw[:used])
 		}
@@ -283,18 +245,18 @@ func (s *State) restore(data []byte, pos int) error {
 		layer := &s.layers[part.Layer]
 		payload := data[s.codec.Offset(i) : s.codec.Offset(i)+part.Size]
 		switch part.Kind {
-		case SnapshotPLEHistory:
+		case qwen4exp.SnapshotPLEHistory:
 			for j := range layer.ple.prev {
 				layer.ple.prev[j] = int32(binary.LittleEndian.Uint32(payload[4*j:]))
 			}
-		case SnapshotPLEConvolution:
+		case qwen4exp.SnapshotPLEConvolution:
 			getSnapshotFloats(layer.ple.conv, payload)
-		case SnapshotRecurrentConvolution:
+		case qwen4exp.SnapshotRecurrentConvolution:
 			getSnapshotFloats(layer.rec.Conv, payload)
-		case SnapshotRecurrentState:
+		case qwen4exp.SnapshotRecurrentState:
 			getSnapshotFloats(layer.rec.S, payload)
-		case SnapshotIndexerTail:
-			layer.indexer.length = IndexerTailLength(payload)
+		case qwen4exp.SnapshotIndexerTail:
+			layer.indexer.length = qwen4exp.IndexerTailLength(payload)
 			getSnapshotFloats(layer.indexer.raw, payload[4:])
 		}
 	}

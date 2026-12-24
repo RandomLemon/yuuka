@@ -126,3 +126,33 @@ func TestTensorAndCPUBackendImportBoundaries(t *testing.T) {
 		return strings.Contains(p, "/backend/hip") || strings.Contains(p, "/model/") || strings.Contains(p, "yuuka/gguf")
 	})
 }
+
+func TestRootModelPackagesDoNotImportRuntimeOrRef(t *testing.T) {
+	root := filepath.Join("..", "..")
+	for _, rel := range []string{"model/qwen35", "model/qwen4exp"} {
+		files, err := filepath.Glob(filepath.Join(root, rel, "*.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range files {
+			if strings.HasSuffix(f, "_test.go") {
+				continue
+			}
+			src, err := os.ReadFile(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fset := token.NewFileSet()
+			af, err := parser.ParseFile(fset, f, src, parser.ImportsOnly)
+			if err != nil {
+				t.Fatalf("%s: %v", f, err)
+			}
+			for _, imp := range af.Imports {
+				p := strings.Trim(imp.Path.Value, `"`)
+				if strings.HasSuffix(p, "/ref") || strings.HasSuffix(p, "/engine/cpu") || strings.HasSuffix(p, "/serving") {
+					t.Errorf("root model file %s imports forbidden package %q", f, p)
+				}
+			}
+		}
+	}
+}

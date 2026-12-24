@@ -1,8 +1,9 @@
-package qwen4exp
+package ref
 
 import (
 	"fmt"
 	"github.com/yuuka-ai/yuuka/backend/cpu"
+	qwen4exp "github.com/yuuka-ai/yuuka/model/qwen4exp"
 )
 
 // Trace observes the per-layer residual streams and sparse attention choices.
@@ -13,31 +14,31 @@ type Trace struct {
 }
 
 // Forward consumes tokens and returns the last logits, owned by the state.
-func (m *Model) Forward(tokens []int32, st *State) ([]float32, error) {
-	return m.Prefill(tokens, st, true)
+func Forward(m *qwen4exp.Model, tokens []int32, st *State) ([]float32, error) {
+	return Prefill(m, tokens, st, true)
 }
 
 // ForwardTrace is Forward with optional callbacks for CPU reference checks.
-func (m *Model) ForwardTrace(tokens []int32, st *State, trace Trace) ([]float32, error) {
-	return m.prefill(tokens, st, true, trace)
+func ForwardTrace(m *qwen4exp.Model, tokens []int32, st *State, trace Trace) ([]float32, error) {
+	return prefill(m, tokens, st, true, trace)
 }
 
 // Step consumes one token and returns logits valid until the next forward call.
-func (m *Model) Step(token int32, st *State) ([]float32, error) {
-	return m.Forward([]int32{token}, st)
+func Step(m *qwen4exp.Model, token int32, st *State) ([]float32, error) {
+	return Forward(m, []int32{token}, st)
 }
 
 // Prefill consumes tokens and optionally returns logits from the final token.
-func (m *Model) Prefill(tokens []int32, st *State, wantLogits bool) ([]float32, error) {
-	return m.prefill(tokens, st, wantLogits, Trace{})
+func Prefill(m *qwen4exp.Model, tokens []int32, st *State, wantLogits bool) ([]float32, error) {
+	return prefill(m, tokens, st, wantLogits, Trace{})
 }
 
-func (m *Model) prefill(tokens []int32, st *State, wantLogits bool, trace Trace) ([]float32, error) {
-	if err := m.validateInput(tokens, st); err != nil {
+func prefill(m *qwen4exp.Model, tokens []int32, st *State, wantLogits bool, trace Trace) ([]float32, error) {
+	if err := validateInput(m, tokens, st); err != nil {
 		return nil, err
 	}
 	for i, token := range tokens {
-		if err := m.forwardOne(token, st, wantLogits && i == len(tokens)-1, trace); err != nil {
+		if err := forwardOne(m, token, st, wantLogits && i == len(tokens)-1, trace); err != nil {
 			return nil, err
 		}
 	}
@@ -49,13 +50,13 @@ func (m *Model) prefill(tokens []int32, st *State, wantLogits bool, trace Trace)
 
 // PrefillLogits returns independent logits for each token for speculative
 // verification. The caller owns the returned slices.
-func (m *Model) PrefillLogits(tokens []int32, st *State) ([][]float32, error) {
-	if err := m.validateInput(tokens, st); err != nil {
+func PrefillLogits(m *qwen4exp.Model, tokens []int32, st *State) ([][]float32, error) {
+	if err := validateInput(m, tokens, st); err != nil {
 		return nil, err
 	}
 	result := make([][]float32, len(tokens))
 	for i, token := range tokens {
-		if err := m.forwardOne(token, st, true, Trace{}); err != nil {
+		if err := forwardOne(m, token, st, true, Trace{}); err != nil {
 			return nil, err
 		}
 		result[i] = append([]float32(nil), st.work.logits...)
@@ -63,7 +64,7 @@ func (m *Model) PrefillLogits(tokens []int32, st *State) ([][]float32, error) {
 	return result, nil
 }
 
-func (m *Model) validateInput(tokens []int32, st *State) error {
+func validateInput(m *qwen4exp.Model, tokens []int32, st *State) error {
 	if st == nil || st.config != m.Config {
 		return fmt.Errorf("qwen4exp: incompatible model state")
 	}
@@ -86,7 +87,7 @@ func (m *Model) validateInput(tokens []int32, st *State) error {
 	return nil
 }
 
-func (m *Model) forwardOne(token int32, st *State, wantLogits bool, trace Trace) error {
+func forwardOne(m *qwen4exp.Model, token int32, st *State, wantLogits bool, trace Trace) error {
 	c, s := m.Config, &st.work
 	width := int(c.HiddenSize)
 	stride, err := m.Embedding.DType.RowBytes(m.Embedding.Cols)
@@ -100,7 +101,7 @@ func (m *Model) forwardOne(token int32, st *State, wantLogits bool, trace Trace)
 		copy(s.residual[off:off+width], s.residual[:width])
 	}
 	for i := range m.Layers {
-		if err := m.forwardLayer(i, token, st, trace); err != nil {
+		if err := forwardLayer(m, i, token, st, trace); err != nil {
 			return fmt.Errorf("qwen4exp: layer %d at position %d: %w", i, st.Pos, err)
 		}
 		if trace.Layer != nil {
@@ -119,18 +120,18 @@ func (m *Model) forwardOne(token int32, st *State, wantLogits bool, trace Trace)
 	return nil
 }
 
-func (m *Model) forwardLayer(i int, token int32, st *State, trace Trace) error {
-	return m.forwardBlock(&m.Layers[i], i, token, st, trace)
+func forwardLayer(m *qwen4exp.Model, i int, token int32, st *State, trace Trace) error {
+	return forwardBlock(m, &m.Layers[i], i, token, st, trace)
 }
 
 // forwardBlock runs one decoder block on the current residual. The trunk layers
 // call it through forwardLayer; the MTP draft head calls it with its own block
 // and the extra layer index.
-func (m *Model) forwardBlock(layer *Layer, i int, token int32, st *State, trace Trace) error {
+func forwardBlock(m *qwen4exp.Model, layer *qwen4exp.Layer, i int, token int32, st *State, trace Trace) error {
 	c, s := m.Config, &st.work
 	history := &st.layers[i]
 	if layer.PLE != nil {
-		if err := m.applyPLE(layer.PLE, history.ple, s, token); err != nil {
+		if err := applyPLE(m, layer.PLE, history.ple, s, token); err != nil {
 			return fmt.Errorf("PLE: %w", err)
 		}
 	}
@@ -139,7 +140,7 @@ func (m *Model) forwardBlock(layer *Layer, i int, token int32, st *State, trace 
 	}
 	if rec := layer.Recurrent; rec != nil {
 		w := toCPUGDNWeights(rec)
-		if err := cpu.GDNStep(s.out, s.in, w, history.rec, &s.gdn, c.gdnConfig()); err != nil {
+		if err := cpu.GDNStep(s.out, s.in, w, history.rec, &s.gdn, gdnConfig(c)); err != nil {
 			return err
 		}
 	} else if err := st.qsaStep(i, layer.QSA, trace); err != nil {
@@ -149,7 +150,7 @@ func (m *Model) forwardBlock(layer *Layer, i int, token int32, st *State, trace 
 	if err := hcMix(s, c, layer.FFNHC, true); err != nil {
 		return err
 	}
-	if err := cpu.MoEStep(s.out, s.in, toCPUMoEWeights(&layer.MoE), &s.moe, c.moeConfig()); err != nil {
+	if err := cpu.MoEStep(s.out, s.in, toCPUMoEWeights(&layer.MoE), &s.moe, moeConfig(c)); err != nil {
 		return err
 	}
 	hcCombine(s)
@@ -161,7 +162,7 @@ func (m *Model) forwardBlock(layer *Layer, i int, token int32, st *State, trace 
 // token whose successor the draft predicts, and the block runs at the state's
 // current draft position. It returns the draft logits and the new draft hidden
 // state; both are valid only until the next call.
-func (m *Model) MTPForward(st *State, token int32, hNextn []float32, wantLogits bool) ([]float32, []float32, error) {
+func MTPForward(m *qwen4exp.Model, st *State, token int32, hNextn []float32, wantLogits bool) ([]float32, []float32, error) {
 	if m.MTP == nil {
 		return nil, nil, fmt.Errorf("qwen4exp: model has no MTP draft block")
 	}
@@ -169,8 +170,8 @@ func (m *Model) MTPForward(st *State, token int32, hNextn []float32, wantLogits 
 		return nil, nil, fmt.Errorf("qwen4exp: incompatible model state")
 	}
 	c, s := m.Config, &st.work
-	if len(hNextn) != int(c.hcWidth) {
-		return nil, nil, fmt.Errorf("qwen4exp: MTP hidden state has %d values, want %d", len(hNextn), c.hcWidth)
+	if len(hNextn) != int(c.HCWidth()) {
+		return nil, nil, fmt.Errorf("qwen4exp: MTP hidden state has %d values, want %d", len(hNextn), c.HCWidth())
 	}
 	if token < 0 || int64(token) >= c.VocabSize {
 		return nil, nil, fmt.Errorf("qwen4exp: MTP token ID %d is out of range", token)
@@ -198,7 +199,7 @@ func (m *Model) MTPForward(st *State, token int32, hNextn []float32, wantLogits 
 	}
 	saved := st.Pos
 	st.Pos = st.mtpPos
-	err = m.forwardBlock(&m.MTP.Block, int(c.BlockCount), token, st, Trace{})
+	err = forwardBlock(m, &m.MTP.Block, int(c.BlockCount), token, st, Trace{})
 	st.Pos = saved
 	if err != nil {
 		return nil, nil, fmt.Errorf("MTP block at position %d: %w", st.mtpPos, err)
@@ -219,7 +220,7 @@ func (m *Model) MTPForward(st *State, token int32, hNextn []float32, wantLogits 
 
 // toCPUGDNWeights and toCPUMoEWeights convert model weight structs by field
 // name so source field order carries no contract.
-func toCPUGDNWeights(rec *Recurrent) cpu.GDNWeights {
+func toCPUGDNWeights(rec *qwen4exp.Recurrent) cpu.GDNWeights {
 	return cpu.GDNWeights{
 		QKV: rec.QKV, Gate: rec.Gate, Out: rec.Out,
 		Alpha: rec.Alpha, Beta: rec.Beta,
@@ -227,7 +228,7 @@ func toCPUGDNWeights(rec *Recurrent) cpu.GDNWeights {
 	}
 }
 
-func toCPUMoEWeights(moe *MoE) cpu.MoEWeights {
+func toCPUMoEWeights(moe *qwen4exp.MoE) cpu.MoEWeights {
 	return cpu.MoEWeights{
 		Router: moe.Router, SharedGate: moe.SharedGate, SharedGateMat: moe.SharedGateMat,
 		SharedUp: moe.SharedUp, SharedDown: moe.SharedDown,

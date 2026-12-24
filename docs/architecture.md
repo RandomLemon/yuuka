@@ -1169,6 +1169,22 @@ measurements or a scope change recorded in the same change.
 
 ## 11. Extensibility rules
 
+CPU reference execution state ownership is separated from model definitions.
+Root packages `model/qwen35` and `model/qwen4exp` hold only `Config`, loader and
+weight structs/types, logical weight bindings, `KVFormat`, and (for qwen4exp)
+`SnapshotCodec` plus `KVPageGeometry`. `SnapshotCodec` intentionally stays in the
+root package because CPU and HIP share the YQ4S snapshot format and the codec
+operates on byte layouts without importing `State` (so there is no cycle).
+Per-request CPU `State`, `KVPool`, reference `Forward`/`Step`/`Prefill`/
+`PrefillLogits`/`ForwardTrace`/`MTPForward` functions (the former `Model`
+methods), and CPU reference tests live in `model/qwen35/ref` and
+`model/qwen4exp/ref` (`package ref`). `ref` imports its root model package, never
+the reverse (enforced by `tests/kernelpolicy` alongside `go list` rules).
+`engine/cpu` and the serving CPU backends both construct `ref` states and pools
+through these shared `ref` constructors; their prefill and decode logits and
+nonpaged snapshots are verified bit-identical in
+`engine/cpu/consistency_test.go`.
+
 Package responsibilities for tensor formats and backend kernels are strictly
 layered: `tensor` holds backend-independent GGUF dtype and block-layout
 descriptors (`BlockLayout`/`RowBytes`), `Matrix` byte views (`Validate()` checks

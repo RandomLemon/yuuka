@@ -1,14 +1,15 @@
-package qwen4exp
+package ref
 
 import (
 	"bytes"
+	qwen4exp "github.com/yuuka-ai/yuuka/model/qwen4exp"
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
 func TestCPUMoEWeightsFieldMapping(t *testing.T) {
-	m := &MoE{
+	m := &qwen4exp.MoE{
 		Router:        tensor.Matrix{Data: []byte{10}},
 		SharedGate:    []float32{11},
 		SharedGateMat: tensor.Matrix{Data: []byte{12}}, SharedUp: tensor.Matrix{Data: []byte{13}},

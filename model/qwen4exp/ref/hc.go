@@ -1,8 +1,9 @@
-package qwen4exp
+package ref
 
 import (
 	"fmt"
 	"github.com/yuuka-ai/yuuka/backend/cpu"
+	qwen4exp "github.com/yuuka-ai/yuuka/model/qwen4exp"
 )
 
 func groupedNorm(dst, src, weight []float32, width int, eps float32) {
@@ -12,7 +13,7 @@ func groupedNorm(dst, src, weight []float32, width int, eps float32) {
 	}
 }
 
-func hcMix(s *scratch, c *Config, hc HyperConnection, write bool) error {
+func hcMix(s *scratch, c *qwen4exp.Config, hc qwen4exp.HyperConnection, write bool) error {
 	n := int(c.HiddenSize)
 	inv := 1 / float32(c.HCCount)
 	groupedNorm(s.normalized, s.residual, hc.Norm, n, float32(c.RMSNormEps))

@@ -1,9 +1,10 @@
-package qwen4exp
+package ref
 
 import (
 	"cmp"
 	"fmt"
 	"github.com/yuuka-ai/yuuka/backend/cpu"
+	qwen4exp "github.com/yuuka-ai/yuuka/model/qwen4exp"
 	"math"
 	"slices"
 )
@@ -20,7 +21,7 @@ type qsaScratch struct {
 	selected, positions           []int
 }
 
-func newQSAScratch(c *Config, capacity int) qsaScratch {
+func newQSAScratch(c *qwen4exp.Config, capacity int) qsaScratch {
 	maxCandidates, maxVisible := 0, 0
 	for _, ratio := range c.AllRatios() {
 		if ratio != 0 {
@@ -33,10 +34,10 @@ func newQSAScratch(c *Config, capacity int) qsaScratch {
 		return qsaScratch{}
 	}
 	return qsaScratch{
-		q: make([]float32, 2*c.queryWidth), k: make([]float32, c.kvWidth),
-		v: make([]float32, c.kvWidth), attn: make([]float32, c.queryWidth),
-		row: make([]float32, c.kvWidth), scores: make([]float32, maxVisible),
-		indexQ: make([]float32, c.indexerWidth), raw: make([]float32, c.IndexerHeadDim),
+		q: make([]float32, 2*c.QueryWidth()), k: make([]float32, c.KVWidth()),
+		v: make([]float32, c.KVWidth()), attn: make([]float32, c.QueryWidth()),
+		row: make([]float32, c.KVWidth()), scores: make([]float32, maxVisible),
+		indexQ: make([]float32, c.IndexerWidth()), raw: make([]float32, c.IndexerHeadDim),
 		pooled: make([]float32, c.IndexerHeadDim), indexKey: make([]float32, c.IndexerHeadDim),
 		ranking:   make([]scoredBlock, maxCandidates),
 		selected:  make([]int, 0, min(maxCandidates, int(c.IndexerTopK))),
@@ -44,7 +45,7 @@ func newQSAScratch(c *Config, capacity int) qsaScratch {
 	}
 }
 
-func (s *State) updateIndexer(layer int, w *QSA) error {
+func (s *State) updateIndexer(layer int, w *qwen4exp.QSA) error {
 	c := s.config
 	l := &s.layers[layer]
 	idx := l.indexer
@@ -84,7 +85,7 @@ func (s *State) updateIndexer(layer int, w *QSA) error {
 	return nil
 }
 
-func (s *State) selectQSA(layer int, w *QSA) error {
+func (s *State) selectQSA(layer int, w *qwen4exp.QSA) error {
 	c, q := s.config, &s.work.qsa
 	ratio := s.layers[layer].ratio
 	visible := s.Pos + 1
@@ -146,7 +147,7 @@ func normHeads(values, norm []float32, heads, stride, dim int, eps float32) {
 	}
 }
 
-func (s *State) qsaStep(layer int, w *QSA, trace Trace) error {
+func (s *State) qsaStep(layer int, w *qwen4exp.QSA, trace Trace) error {
 	if err := s.updateIndexer(layer, w); err != nil {
 		return fmt.Errorf("update indexer: %w", err)
 	}

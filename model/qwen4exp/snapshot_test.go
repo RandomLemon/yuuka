@@ -1,31 +1,18 @@
 package qwen4exp
 
-import (
-	"bytes"
-	"testing"
+import "testing"
 
-	"github.com/yuuka-ai/yuuka/memory"
-)
-
-// TestSnapshotCodecLayout pins the shared YQ4S component order and verifies
-// that the CPU state encodes exactly the layout the codec declares.
+// TestSnapshotCodecLayout pins the shared YQ4S component order and payload
+// offsets declared by SnapshotCodec. The CPU state round-trip that consumes
+// this layout is tested in model/qwen4exp/ref.
 func TestSnapshotCodecLayout(t *testing.T) {
 	m := fixture4(t)
 	codec, err := NewSnapshotCodec(m.Config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := NewStateWithFormat(m.Config, 16, memory.KVF32)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tokens := []int32{1, 5, 9, 13, 17, 21}
-	if _, err := m.Prefill(tokens, st, true); err != nil {
-		t.Fatal(err)
-	}
-	snapshot := st.Snapshot()
-	if len(snapshot) != codec.Size() {
-		t.Fatalf("snapshot is %d bytes, codec declares %d", len(snapshot), codec.Size())
+	if codec.Size() <= 0 || len(codec.Buffer()) != codec.Size() {
+		t.Fatalf("codec size %d inconsistent with buffer %d", codec.Size(), len(codec.Buffer()))
 	}
 	want := map[SnapshotPartKind]int{
 		SnapshotPLEHistory:           1,
@@ -56,15 +43,5 @@ func TestSnapshotCodecLayout(t *testing.T) {
 		if have[kind] != count {
 			t.Fatalf("kind %d appears %d times, want %d", kind, have[kind], count)
 		}
-	}
-	fork, err := NewStateWithFormat(m.Config, 16, memory.KVF32)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := fork.RestoreAt(snapshot, st.Pos); err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(fork.Snapshot(), snapshot) {
-		t.Fatal("CPU snapshot round trip is not byte-identical")
 	}
 }

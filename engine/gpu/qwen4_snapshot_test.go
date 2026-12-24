@@ -4,6 +4,7 @@ package gpu
 
 import (
 	"bytes"
+	qwen4ref "github.com/yuuka-ai/yuuka/model/qwen4exp/ref"
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/memory"
@@ -20,9 +21,9 @@ func TestQwen4SnapshotCodecRoundTrip(t *testing.T) {
 	const capacity = 32
 	tokens := qwen4Tokens(8)
 
-	cpuState, err := qwen4exp.NewStateWithFormat(model.Config, capacity, memory.KVF32)
+	cpuState, err := qwen4ref.NewStateWithFormat(model.Config, capacity, memory.KVF32)
 	qwen4OK(t, err)
-	_, err = model.Forward(tokens, cpuState)
+	_, err = qwen4ref.Forward(model, tokens, cpuState)
 	qwen4OK(t, err)
 	cpuSnapshot := cpuState.Snapshot()
 
@@ -82,7 +83,7 @@ func TestQwen4SnapshotCodecRoundTrip(t *testing.T) {
 	}
 
 	// GPU encoder, CPU decoder.
-	fromGPU, err := qwen4exp.NewStateWithFormat(model.Config, capacity, memory.KVF32)
+	fromGPU, err := qwen4ref.NewStateWithFormat(model.Config, capacity, memory.KVF32)
 	qwen4OK(t, err)
 	qwen4OK(t, fromGPU.RestoreAt(deviceSnapshot, len(tokens)))
 	if back := fromGPU.Snapshot(); !bytes.Equal(back, deviceSnapshot) {

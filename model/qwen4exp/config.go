@@ -366,3 +366,65 @@ func (p *PLEConfig) validate(layers, hidden int64) error {
 	}
 	return nil
 }
+
+func validateCapacity(c *Config, capacity int) error {
+	if c == nil || capacity <= 0 || int64(capacity) > c.ContextLength {
+		return fmt.Errorf("qwen4exp: invalid context capacity %d", capacity)
+	}
+	return nil
+}
+
+// ValidateCapacity reports whether capacity is a positive context capacity
+// within the model context length.
+func (c *Config) ValidateCapacity(capacity int) error {
+	return validateCapacity(c, capacity)
+}
+
+// KVPageGeometry returns the page size and block count for capacity. Pages are
+// aligned to the least common multiple of the nonzero compression ratios so
+// every sparse layer starts a page on a ratio boundary.
+func (c *Config) KVPageGeometry(capacity int) (blockSize, blocks int, err error) {
+	if err := validateCapacity(c, capacity); err != nil {
+		return 0, 0, err
+	}
+	alignment := int64(1)
+	for _, ratio := range c.AllRatios() {
+		if ratio == 0 {
+			continue
+		}
+		if ratio < 1 {
+			return 0, 0, fmt.Errorf("qwen4exp: invalid compression ratio %d", ratio)
+		}
+		gcd := alignment
+		for b := ratio; b != 0; {
+			gcd, b = b, gcd%b
+		}
+		if alignment/gcd > math.MaxInt64/ratio {
+			return 0, 0, fmt.Errorf("qwen4exp: KV page alignment overflows")
+		}
+		alignment = alignment / gcd * ratio
+		if alignment > math.MaxInt {
+			return 0, 0, fmt.Errorf("qwen4exp: KV page alignment overflows")
+		}
+	}
+	blockSize = ((min(16, capacity)-1)/int(alignment) + 1) * int(alignment)
+	blocks = (capacity-1)/blockSize + 1
+	return blockSize, blocks, nil
+}
+
+// Width geometry accessors expose derived packed widths to subpackages such
+// as model/qwen4exp/ref without exporting Config fields.
+// DeriveWidths computes the derived packed widths from Config dimensions
+// for callers constructing a Config directly rather than via LoadConfig.
+func (c *Config) DeriveWidths() {
+	c.hcWidth = c.HCCount * c.HiddenSize
+	c.queryWidth = c.HeadCount * c.HeadDim
+	c.kvWidth = c.KVHeadCount * c.HeadDim
+	c.indexerWidth = c.IndexerHeadCount * c.IndexerHeadDim
+	c.convWidth = 2*c.SSMGroupCount*c.SSMStateSize + c.SSMInnerSize
+}
+
+func (c *Config) HCWidth() int64      { return c.hcWidth }
+func (c *Config) QueryWidth() int64   { return c.queryWidth }
+func (c *Config) KVWidth() int64      { return c.kvWidth }
+func (c *Config) IndexerWidth() int64 { return c.indexerWidth }

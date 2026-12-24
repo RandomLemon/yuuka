@@ -1,8 +1,9 @@
-package qwen4exp
+package ref
 
 import (
 	"bytes"
 	"encoding/binary"
+	qwen4exp "github.com/yuuka-ai/yuuka/model/qwen4exp"
 	"math"
 	"os"
 	"os/exec"
@@ -95,7 +96,7 @@ func TestRealQwen4ExpCPUAlignment(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping real-model CPU alignment in -short mode")
 	}
-	m, err := Load(openModel(t, path))
+	m, err := qwen4exp.Load(openModel(t, path))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +107,7 @@ func TestRealQwen4ExpCPUAlignment(t *testing.T) {
 		t.Fatal(err)
 	}
 	residuals := make([][]float32, len(m.Layers))
-	logits, err := m.ForwardTrace(tokens, st, Trace{Layer: func(pos, layer int, residual []float32) {
+	logits, err := ForwardTrace(m, tokens, st, Trace{Layer: func(pos, layer int, residual []float32) {
 		if pos == len(tokens)-1 {
 			residuals[layer] = slices.Clone(residual)
 		}
@@ -116,11 +117,11 @@ func TestRealQwen4ExpCPUAlignment(t *testing.T) {
 	}
 	for _, mode := range []string{"native", "fp32"} {
 		t.Run(mode, func(t *testing.T) {
-			ref := llamaReference(t, oracle, path, mode, tokens, int(m.Config.hcWidth))
+			ref := llamaReference(t, oracle, path, mode, tokens, int(m.Config.HCWidth()))
 			want := referenceVector(t, ref, len(logits))
 			layers := make([]float64, len(residuals))
 			for i, residual := range residuals {
-				_, layers[i] = vectorError(t, residual, referenceVector(t, ref, int(m.Config.hcWidth)))
+				_, layers[i] = vectorError(t, residual, referenceVector(t, ref, int(m.Config.HCWidth())))
 			}
 			if ref.Len() != 0 {
 				t.Fatalf("unexpected %d trailing oracle bytes", ref.Len())

@@ -4,13 +4,13 @@ package gpu
 
 import (
 	"context"
+	qwen4ref "github.com/yuuka-ai/yuuka/model/qwen4exp/ref"
 	"math"
 	"reflect"
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/engine"
 	"github.com/yuuka-ai/yuuka/memory"
-	"github.com/yuuka-ai/yuuka/model/qwen4exp"
 	"github.com/yuuka-ai/yuuka/tensor"
 	"github.com/yuuka-ai/yuuka/tokenizer"
 )
@@ -21,16 +21,16 @@ import (
 func TestQwen4FusedMTPHeadMatchesCPU(t *testing.T) {
 	qwen4RequireHIP(t)
 	_, model := qwen4FusedMTPFixture(t)
-	cpuState, err := qwen4exp.NewStateWithFormat(model.Config, 64, memory.KVF32)
+	cpuState, err := qwen4ref.NewStateWithFormat(model.Config, 64, memory.KVF32)
 	qwen4OK(t, err)
 	tokens := []int32{5, 9, 3, 7, 11}
 	hNextn := make([][]float32, len(tokens))
-	trace := qwen4exp.Trace{Layer: func(pos, layer int, residual []float32) {
+	trace := qwen4ref.Trace{Layer: func(pos, layer int, residual []float32) {
 		if layer == len(model.Layers)-1 {
 			hNextn[pos] = append([]float32(nil), residual...)
 		}
 	}}
-	_, err = model.ForwardTrace(tokens[:len(tokens)-1], cpuState, trace)
+	_, err = qwen4ref.ForwardTrace(model, tokens[:len(tokens)-1], cpuState, trace)
 	qwen4OK(t, err)
 
 	rt, err := NewQwen4RuntimeWithKVType(model, 64, tensor.F32)
@@ -43,14 +43,14 @@ func TestQwen4FusedMTPHeadMatchesCPU(t *testing.T) {
 		if k > 0 {
 			prev = hNextn[k-1]
 		}
-		if _, _, err := model.MTPForward(cpuState, tokens[k], prev, false); err != nil {
+		if _, _, err := qwen4ref.MTPForward(model, cpuState, tokens[k], prev, false); err != nil {
 			t.Fatalf("cpu MTP replay %d: %v", k, err)
 		}
 		if _, _, err := rt.session.MTPStep(tokens[k], k, prev, false); err != nil {
 			t.Fatalf("gpu MTP replay %d: %v", k, err)
 		}
 	}
-	cpuLogits, cpuNextn, err := model.MTPForward(cpuState, tokens[len(tokens)-1], hNextn[len(tokens)-2], true)
+	cpuLogits, cpuNextn, err := qwen4ref.MTPForward(model, cpuState, tokens[len(tokens)-1], hNextn[len(tokens)-2], true)
 	qwen4OK(t, err)
 	gpuLogits, gpuNextn, err := rt.session.MTPStep(tokens[len(tokens)-1], len(tokens)-1, hNextn[len(tokens)-2], true)
 	qwen4OK(t, err)
@@ -91,15 +91,15 @@ func TestQwen4MTPDraftMatchesCPU(t *testing.T) {
 
 	// CPU oracle: prefill all but the last prompt token, replay the draft KV,
 	// then draft autoregressively.
-	cpuState, err := qwen4exp.NewStateWithFormat(model.Config, 64, memory.KVF32)
+	cpuState, err := qwen4ref.NewStateWithFormat(model.Config, 64, memory.KVF32)
 	qwen4OK(t, err)
 	hNextn := make([][]float32, len(tokens))
-	trace := qwen4exp.Trace{Layer: func(pos, layer int, residual []float32) {
+	trace := qwen4ref.Trace{Layer: func(pos, layer int, residual []float32) {
 		if layer == len(model.Layers)-1 {
 			hNextn[pos] = append([]float32(nil), residual...)
 		}
 	}}
-	_, err = model.ForwardTrace(tokens[:len(tokens)-1], cpuState, trace)
+	_, err = qwen4ref.ForwardTrace(model, tokens[:len(tokens)-1], cpuState, trace)
 	qwen4OK(t, err)
 	zeros := make([]float32, model.Config.HCCount*model.Config.HiddenSize)
 	for k := 0; k < len(tokens)-1; k++ {
@@ -107,7 +107,7 @@ func TestQwen4MTPDraftMatchesCPU(t *testing.T) {
 		if k > 0 {
 			prev = hNextn[k-1]
 		}
-		if _, _, err := model.MTPForward(cpuState, tokens[k], prev, false); err != nil {
+		if _, _, err := qwen4ref.MTPForward(model, cpuState, tokens[k], prev, false); err != nil {
 			t.Fatalf("cpu MTP replay %d: %v", k, err)
 		}
 	}
@@ -115,7 +115,7 @@ func TestQwen4MTPDraftMatchesCPU(t *testing.T) {
 	token := tokens[len(tokens)-1]
 	h := append([]float32(nil), hNextn[len(tokens)-2]...)
 	for range maxDraft {
-		logits, nextn, err := model.MTPForward(cpuState, token, h, true)
+		logits, nextn, err := qwen4ref.MTPForward(model, cpuState, token, h, true)
 		qwen4OK(t, err)
 		tok := int32(qwen4Argmax(logits))
 		want = append(want, tok)
@@ -159,15 +159,15 @@ func TestQwen4MTPPrefillChunksMatchCPU(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			cpuState, err := qwen4exp.NewStateWithFormat(model.Config, 64, memory.KVF32)
+			cpuState, err := qwen4ref.NewStateWithFormat(model.Config, 64, memory.KVF32)
 			qwen4OK(t, err)
 			hNextn := make([][]float32, len(tc.tokens))
-			trace := qwen4exp.Trace{Layer: func(pos, layer int, residual []float32) {
+			trace := qwen4ref.Trace{Layer: func(pos, layer int, residual []float32) {
 				if layer == len(model.Layers)-1 {
 					hNextn[pos] = append([]float32(nil), residual...)
 				}
 			}}
-			_, err = model.ForwardTrace(tc.tokens[:len(tc.tokens)-1], cpuState, trace)
+			_, err = qwen4ref.ForwardTrace(model, tc.tokens[:len(tc.tokens)-1], cpuState, trace)
 			qwen4OK(t, err)
 			zeros := make([]float32, model.Config.HCCount*model.Config.HiddenSize)
 			for k := 0; k < len(tc.tokens)-1; k++ {
@@ -175,7 +175,7 @@ func TestQwen4MTPPrefillChunksMatchCPU(t *testing.T) {
 				if k > 0 {
 					prev = hNextn[k-1]
 				}
-				if _, _, err := model.MTPForward(cpuState, tc.tokens[k], prev, false); err != nil {
+				if _, _, err := qwen4ref.MTPForward(model, cpuState, tc.tokens[k], prev, false); err != nil {
 					t.Fatalf("cpu MTP replay %d: %v", k, err)
 				}
 			}
@@ -183,7 +183,7 @@ func TestQwen4MTPPrefillChunksMatchCPU(t *testing.T) {
 			token := tc.tokens[len(tc.tokens)-1]
 			h := append([]float32(nil), hNextn[len(tc.tokens)-2]...)
 			for range maxDraft {
-				logits, nextn, err := model.MTPForward(cpuState, token, h, true)
+				logits, nextn, err := qwen4ref.MTPForward(model, cpuState, token, h, true)
 				qwen4OK(t, err)
 				tok := int32(qwen4Argmax(logits))
 				want = append(want, tok)

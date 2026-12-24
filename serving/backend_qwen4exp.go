@@ -2,6 +2,7 @@ package serving
 
 import (
 	"fmt"
+	qwen4ref "github.com/yuuka-ai/yuuka/model/qwen4exp/ref"
 
 	"github.com/yuuka-ai/yuuka/memory"
 	"github.com/yuuka-ai/yuuka/model/qwen4exp"
@@ -11,7 +12,7 @@ import (
 type Qwen4ExpBackend struct {
 	backendBase
 	model *qwen4exp.Model
-	pool  *qwen4exp.KVPool
+	pool  *qwen4ref.KVPool
 }
 
 // NewQwen4ExpBackend creates a CPU backend with the default F16 main KV pool.
@@ -29,7 +30,7 @@ func NewQwen4ExpBackendWithFormat(model *qwen4exp.Model, key string, blocks, blo
 	if err != nil {
 		return nil, err
 	}
-	pool, err := qwen4exp.NewKVPool(model.Config, blocks, blockSize, format)
+	pool, err := qwen4ref.NewKVPool(model.Config, blocks, blockSize, format)
 	if err != nil {
 		return nil, err
 	}
@@ -64,7 +65,7 @@ func (b *Qwen4ExpBackend) NewSession(table *memory.Table, capacity, position int
 	if table == nil || table.Allocator() != b.alloc || (position != 0 && len(state) == 0) {
 		return nil, fmt.Errorf("serving: qwen4exp needs a local block table and a snapshot at nonzero position")
 	}
-	st, err := qwen4exp.NewPagedState(b.model.Config, b.pool, table, capacity)
+	st, err := qwen4ref.NewPagedState(b.model.Config, b.pool, table, capacity)
 	if err != nil {
 		return nil, err
 	}
@@ -74,10 +75,14 @@ func (b *Qwen4ExpBackend) NewSession(table *memory.Table, capacity, position int
 		}
 	}
 	m := b.model
-	return &stateSequence[*qwen4exp.State]{
-		prefill: m.Prefill,
-		step:    m.Step,
-		state:   st,
+	return &stateSequence[*qwen4ref.State]{
+		prefill: func(tokens []int32, state *qwen4ref.State, final bool) ([]float32, error) {
+			return qwen4ref.Prefill(m, tokens, state, final)
+		},
+		step: func(token int32, state *qwen4ref.State) ([]float32, error) {
+			return qwen4ref.Step(m, token, state)
+		},
+		state: st,
 	}, nil
 }
 
@@ -89,5 +94,5 @@ func (b *Qwen4ExpBackend) Close() error { return nil }
 
 var (
 	_ Backend  = (*Qwen4ExpBackend)(nil)
-	_ Sequence = (*stateSequence[*qwen4exp.State])(nil)
+	_ Sequence = (*stateSequence[*qwen4ref.State])(nil)
 )

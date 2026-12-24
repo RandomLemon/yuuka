@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"encoding/binary"
 	"fmt"
+	qwen4ref "github.com/yuuka-ai/yuuka/model/qwen4exp/ref"
 	"math"
 	"os"
 	"os/exec"
@@ -332,7 +333,7 @@ func TestRealQwen4ExpGPUDecode(t *testing.T) {
 	defer release()
 	t.Logf("HIP model open (reused=%t) completed in %v", reused, time.Since(openStart).Round(time.Millisecond))
 
-	cpu, err := qwen4exp.NewStateWithFormat(model.Config, capacity, memory.KVF16)
+	cpu, err := qwen4ref.NewStateWithFormat(model.Config, capacity, memory.KVF16)
 	qwen4OK(t, err)
 	cpuStart := time.Now()
 	cpuLogits, cpuLayers := qwen4CPUTrace(t, model, cpu, prompt)
@@ -543,7 +544,7 @@ func TestRealQwen4ExpGPUPrefillMultiRowParity(t *testing.T) {
 	}
 	cpuTrace := func(input []int32) ([]float32, [][]float32) {
 		t.Helper()
-		cpu, err := qwen4exp.NewStateWithFormat(model.Config, capacity, memory.KVF16)
+		cpu, err := qwen4ref.NewStateWithFormat(model.Config, capacity, memory.KVF16)
 		qwen4OK(t, err)
 		return qwen4CPUTrace(t, model, cpu, input)
 	}
@@ -657,7 +658,7 @@ func TestRealQwen4ExpGSQCPUPrefill(t *testing.T) {
 		if len(ids) < 3 {
 			t.Fatalf("prompt %q tokenized to %d tokens", text, len(ids))
 		}
-		cpu, err := qwen4exp.NewStateWithFormat(model.Config, capacity, memory.KVF16)
+		cpu, err := qwen4ref.NewStateWithFormat(model.Config, capacity, memory.KVF16)
 		qwen4OK(t, err)
 		cpuLogits, cpuLayers := qwen4CPUTrace(t, model, cpu, ids)
 		qwen4OK(t, r.session.Reset())
@@ -692,7 +693,7 @@ func TestRealQwen4ExpGSQCPUPrefill(t *testing.T) {
 			}
 			gpuStep, err = r.Step(gpuTokens[step])
 			qwen4OK(t, err)
-			cpuStep, err = model.Step(cpuTokens[step], cpu)
+			cpuStep, err = qwen4ref.Step(model, cpuTokens[step], cpu)
 			qwen4OK(t, err)
 			qwen4Compare(t, gpuStep, cpuStep, 1e-2)
 		}

@@ -1,6 +1,7 @@
-package qwen4exp
+package ref
 
 import (
+	qwen4exp "github.com/yuuka-ai/yuuka/model/qwen4exp"
 	"math"
 	"path/filepath"
 	"testing"
@@ -18,7 +19,7 @@ func TestMTPForwardBuildsDraftKV(t *testing.T) {
 	if err := fixture.WriteTinyQwen4ExpFusedMTP(path); err != nil {
 		t.Fatal(err)
 	}
-	m, err := Load(openModel(t, path))
+	m, err := qwen4exp.Load(openModel(t, path))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,27 +39,27 @@ func TestMTPForwardBuildsDraftKV(t *testing.T) {
 			hNextn[pos] = append([]float32(nil), residual...)
 		}
 	}}
-	if _, err := m.ForwardTrace(tokens[:len(tokens)-1], st, trace); err != nil {
+	if _, err := ForwardTrace(m, tokens[:len(tokens)-1], st, trace); err != nil {
 		t.Fatal(err)
 	}
-	zeros := make([]float32, m.Config.hcWidth)
+	zeros := make([]float32, m.Config.HCWidth())
 	for k := 0; k < len(tokens)-1; k++ {
 		prev := zeros
 		if k > 0 {
 			prev = hNextn[k-1]
 		}
-		if _, _, err := m.MTPForward(st, tokens[k], prev, false); err != nil {
+		if _, _, err := MTPForward(m, st, tokens[k], prev, false); err != nil {
 			t.Fatalf("MTP replay position %d: %v", k, err)
 		}
 	}
 	if st.mtpPos != len(tokens)-1 {
 		t.Fatalf("MTP position after replay is %d, want %d", st.mtpPos, len(tokens)-1)
 	}
-	logits, nextn, err := m.MTPForward(st, tokens[len(tokens)-1], hNextn[len(tokens)-2], true)
+	logits, nextn, err := MTPForward(m, st, tokens[len(tokens)-1], hNextn[len(tokens)-2], true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(logits) != int(m.Config.VocabSize) || len(nextn) != int(m.Config.hcWidth) {
+	if len(logits) != int(m.Config.VocabSize) || len(nextn) != int(m.Config.HCWidth()) {
 		t.Fatalf("MTP outputs are %d logits and %d hidden values", len(logits), len(nextn))
 	}
 	best, spread := 0, float32(0)

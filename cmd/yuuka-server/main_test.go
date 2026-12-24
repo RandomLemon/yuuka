@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	qwen4ref "github.com/yuuka-ai/yuuka/model/qwen4exp/ref"
 	"io"
 	"math"
 	"net/http"
@@ -20,7 +21,6 @@ import (
 
 	"github.com/yuuka-ai/yuuka/gguf"
 	"github.com/yuuka-ai/yuuka/memory"
-	"github.com/yuuka-ai/yuuka/model/qwen4exp"
 	"github.com/yuuka-ai/yuuka/scheduler"
 	"github.com/yuuka-ai/yuuka/serving"
 	"github.com/yuuka-ai/yuuka/tensor"
@@ -768,11 +768,11 @@ func TestQwen4ServerChatCompletionsAndStream(t *testing.T) {
 		row := weights[int64(stop)*h*4:]
 		binary.LittleEndian.PutUint32(row, math.Float32bits(1))
 		m.Output = tensor.Matrix{Rows: v, Cols: h, DType: tensor.F32, Data: weights}
-		state, err := qwen4exp.NewState(m.Config, s.contextSize)
+		state, err := qwen4ref.NewState(m.Config, s.contextSize)
 		if err != nil {
 			t.Fatal(err)
 		}
-		logits, err := m.Forward(ids, state)
+		logits, err := qwen4ref.Forward(m, ids, state)
 		if err != nil || logits[stop] == 0 {
 			t.Fatalf("fixture did not provide a nonzero stop logit: %v", err)
 		}

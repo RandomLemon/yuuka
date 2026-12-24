@@ -1,8 +1,9 @@
-package qwen4exp
+package ref
 
 import (
 	"fmt"
 	"github.com/yuuka-ai/yuuka/backend/cpu"
+	qwen4exp "github.com/yuuka-ai/yuuka/model/qwen4exp"
 	"math"
 
 	"github.com/yuuka-ai/yuuka/tensor"
@@ -14,35 +15,15 @@ type pleScratch struct {
 	key, query, gated, normGate []float32
 }
 
-func newPLEScratch(c *Config) pleScratch {
+func newPLEScratch(c *qwen4exp.Config) pleScratch {
 	if len(c.PLE.Layers) == 0 {
 		return pleScratch{}
 	}
 	return pleScratch{
 		rows: make([]uint64, c.PLE.HeadCount),
 		emb:  make([]float32, c.HiddenSize), value: make([]float32, c.HiddenSize),
-		key: make([]float32, c.hcWidth), query: make([]float32, c.hcWidth),
-		gated: make([]float32, c.hcWidth), normGate: make([]float32, c.hcWidth),
-	}
-}
-
-// HashRows writes HeadCount PLE row indices using NGramSize-1 preceding
-// tokens in oldest-to-newest order. Use -1 for positions before the sequence.
-func (p *PLEConfig) HashRows(dst []uint64, token int32, prev []int32) {
-	eos := int32(p.EOSTokenID)
-	mixed := uint64(token) * p.LayerMultipliers[0]
-	cut := false
-	head := 0
-	for offset := 1; offset <= len(prev); offset++ {
-		id := prev[len(prev)-offset]
-		if cut || id < 0 || id == eos {
-			id, cut = eos, true
-		}
-		mixed ^= uint64(id) * p.LayerMultipliers[offset]
-		for range p.HeadsPerNGram {
-			dst[head] = mixed%p.HeadVocabSizes[head] + p.HeadOffsets[head]
-			head++
-		}
+		key: make([]float32, c.HCWidth()), query: make([]float32, c.HCWidth()),
+		gated: make([]float32, c.HCWidth()), normGate: make([]float32, c.HCWidth()),
 	}
 }
 
@@ -51,7 +32,7 @@ func lookupRow(dst []float32, m tensor.Matrix, token uint64, stride uint64) erro
 	return cpu.DequantizeRow(dst, m.DType, m.Data[start:start+stride])
 }
 
-func (m *Model) applyPLE(w *PLE, history *pleState, s *scratch, token int32) error {
+func applyPLE(m *qwen4exp.Model, w *qwen4exp.PLE, history *pleState, s *scratch, token int32) error {
 	c := m.Config
 	p := &s.ple
 	dim := int(c.PLE.HeadDim)

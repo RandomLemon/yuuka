@@ -7,6 +7,7 @@ package cpu
 import (
 	"fmt"
 	qwen35ref "github.com/yuuka-ai/yuuka/model/qwen35/ref"
+	qwen4ref "github.com/yuuka-ai/yuuka/model/qwen4exp/ref"
 
 	"github.com/yuuka-ai/yuuka/memory"
 	"github.com/yuuka-ai/yuuka/model/qwen35"
@@ -90,7 +91,7 @@ func (r *Runtime) RestoreState(data []byte, position int) error {
 // reference model.
 type Qwen4Runtime struct {
 	model  *qwen4exp.Model
-	state  *qwen4exp.State
+	state  *qwen4ref.State
 	closed bool
 }
 
@@ -100,7 +101,7 @@ func NewQwen4Runtime(model *qwen4exp.Model, capacity int, format memory.KVFormat
 	if model == nil || model.Config == nil {
 		return nil, fmt.Errorf("cpu: qwen4exp model is required")
 	}
-	state, err := qwen4exp.NewStateWithFormat(model.Config, capacity, format)
+	state, err := qwen4ref.NewStateWithFormat(model.Config, capacity, format)
 	if err != nil {
 		return nil, err
 	}
@@ -119,12 +120,12 @@ func (r *Qwen4Runtime) Reset() error {
 
 // Forward processes prompt tokens and returns the final token's logits.
 func (r *Qwen4Runtime) Forward(tokens []int32) ([]float32, error) {
-	return r.model.Forward(tokens, r.state)
+	return qwen4ref.Forward(r.model, tokens, r.state)
 }
 
 // Step feeds one token and returns logits for the next position.
 func (r *Qwen4Runtime) Step(token int32) ([]float32, error) {
-	return r.model.Step(token, r.state)
+	return qwen4ref.Step(r.model, token, r.state)
 }
 
 // Capacity returns the state's token capacity.
@@ -144,7 +145,7 @@ func (r *Qwen4Runtime) Close() error {
 
 // PrefillLogits returns independent logits for every token.
 func (r *Qwen4Runtime) PrefillLogits(tokens []int32) ([][]float32, error) {
-	return r.model.PrefillLogits(tokens, r.state)
+	return qwen4ref.PrefillLogits(r.model, tokens, r.state)
 }
 
 // SnapshotState returns the YQ4S payload and its absolute position.
