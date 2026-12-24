@@ -164,9 +164,9 @@ int test_graph_released_buffers(context & ctx) {
     return 0;
 }
 
-int test_abi52_destructors(context & ctx) {
-    CHECK(YUUKA_HIP_ABI_VERSION == 52);
-    CHECK(yuuka_abi_version() == 52);
+int test_abi_destructors(context & ctx) {
+    CHECK(YUUKA_HIP_ABI_VERSION == 53);
+    CHECK(yuuka_abi_version() == 53);
     CHECK(yuuka_buffer_free(nullptr) == YUUKA_OK);
     CHECK(yuuka_device_close(nullptr) == YUUKA_OK);
     CHECK(yuuka_stream_destroy(nullptr) == YUUKA_OK);
@@ -528,7 +528,7 @@ int main() {
     if (rc == 0) rc = test_error_paths(ctx);
     if (rc == 0) rc = test_buffer_retain(ctx);
     if (rc == 0) rc = test_graph_released_buffers(ctx);
-    if (rc == 0) rc = test_abi52_destructors(ctx);
+    if (rc == 0) rc = test_abi_destructors(ctx);
     if (rc == 0) rc = test_parallel_runtime_error_closure(ctx);
     if (rc == 0) rc = test_graph_capture_error_cleanup(ctx);
     if (rc == 0) rc = test_dynamic_set_stream_order(ctx);

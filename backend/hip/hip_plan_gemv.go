@@ -261,6 +261,18 @@ func (p *Plan) AddGemmPathAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, out
 // byte offsets, and ABI flags. GemmFlagRouterLegacy is the only accepted flag:
 // it keeps the legacy 64x64 FP32 router tile for a 2048->256 F32 GEMM.
 func (p *Plan) AddGemmPathFlagsAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType, path GemmPath, flags uint32) error {
+	return p.AddGemmPathFlagsOrderAt(w, wOff, x, xOff, out, outOff, nIn, nOut, batch, dtype, path, flags, 0)
+}
+
+// AddGemmPathFlagsOrderAt is AddGemmPathFlagsAt with an explicit FP32 router
+// grid order override in u[2]: 0 measured default (row-major up to 512 rows),
+// 1 force row-major, 2 force column-major. Non-zero routerOrder requires the
+// F32 AUTO/WMMA router route.
+func (p *Plan) AddGemmPathFlagsOrderAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType, path GemmPath, flags uint32, routerOrder uint32) error {
+	if routerOrder > 2 || (routerOrder != 0 &&
+		(dtype != tensor.F32 || (path != GemmAuto && path != GemmWMMA))) {
+		return fmt.Errorf("hip: invalid F32 router order %d (want 0..2 on F32 AUTO/WMMA)", routerOrder)
+	}
 	if nIn <= 0 || nOut <= 0 || batch <= 0 {
 		return errors.New("hip: GEMM dimensions must be positive")
 	}
@@ -305,6 +317,7 @@ func (p *Plan) AddGemmPathFlagsAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64
 	op.n[2] = C.uint64_t(batch)
 	op.u[0] = C.uint32_t(dtype)
 	op.u[1] = C.uint32_t(path)
+	op.u[2] = C.uint32_t(routerOrder)
 	return p.add(op)
 }
 
@@ -320,6 +333,17 @@ func (p *Plan) AddGemmPathFlagsAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64
 func (p *Plan) AddGemmF16ActAt(w *Buffer, wOff uint64, x16 *Buffer, x16Off uint64,
 	out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType,
 	channelTile, threads uint32, variant GemmF16Variant) error {
+	return p.AddGemmF16ActRasterAt(w, wOff, x16, x16Off, out, outOff, nIn, nOut, batch,
+		dtype, channelTile, threads, variant, false)
+}
+
+// AddGemmF16ActRasterAt is AddGemmF16ActAt with an explicit large-activation
+// raster policy field n[3]: false selects the measured all-channel raster group
+// for >24 MiB F16 activations and disableLargeRaster=true keeps the four-block
+// raster rule. Launch order only; outputs are bit-identical.
+func (p *Plan) AddGemmF16ActRasterAt(w *Buffer, wOff uint64, x16 *Buffer, x16Off uint64,
+	out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType,
+	channelTile, threads uint32, variant GemmF16Variant, disableLargeRaster bool) error {
 	if nIn <= 0 || nOut <= 0 || batch <= 0 {
 		return errors.New("hip: GEMM dimensions must be positive")
 	}
@@ -371,6 +395,9 @@ func (p *Plan) AddGemmF16ActAt(w *Buffer, wOff uint64, x16 *Buffer, x16Off uint6
 	op.u[1] = C.uint32_t(GemmF16)
 	op.u[2] = C.uint32_t(channelTile)
 	op.u[3] = C.uint32_t(threads)
+	if disableLargeRaster {
+		op.n[3] = 1
+	}
 	op.route = C.uint32_t(variant)
 	return p.add(op)
 }
@@ -950,6 +977,18 @@ func (p *Plan) AddGemmMmqAt(w *Buffer, wOff uint64, qs, ds *Buffer, out *Buffer,
 // It exists for row-tiled callers that keep one staging buffer for the whole
 // chunk and submit each working-set-sized block independently.
 func (p *Plan) AddGemmMmqOffAt(w *Buffer, wOff uint64, qs *Buffer, qsOff uint64, ds *Buffer, dsOff uint64, out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType) error {
+	return p.AddGemmMmqOffPolicyAt(w, wOff, qs, qsOff, ds, dsOff, out, outOff,
+		nIn, nOut, batch, dtype, 0, 0)
+}
+
+// AddGemmMmqOffPolicyAt is AddGemmMmqOffAt with explicit MMQ direct-policy fields
+// in u[2] (tile J override: 0 auto measured table, 32 or 64) and u[3] (swizzle
+// override: 0 auto measured policy table, 1 force on, 2 force off). Both are
+// validated here and again by yuuka_plan_add.
+func (p *Plan) AddGemmMmqOffPolicyAt(w *Buffer, wOff uint64, qs *Buffer, qsOff uint64, ds *Buffer, dsOff uint64, out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType, directJ, swizzle uint32) error {
+	if !(directJ == 0 || directJ == 32 || directJ == 64) || swizzle > 2 {
+		return fmt.Errorf("hip: invalid MMQ policy overrides directJ=%d swizzle=%d", directJ, swizzle)
+	}
 	if nIn <= 0 || nOut <= 0 || batch <= 0 {
 		return errors.New("hip: GEMM dimensions must be positive")
 	}
@@ -1001,6 +1040,8 @@ func (p *Plan) AddGemmMmqOffAt(w *Buffer, wOff uint64, qs *Buffer, qsOff uint64,
 	op.n[2] = C.uint64_t(batch)
 	op.u[0] = C.uint32_t(dtype)
 	op.u[1] = C.uint32_t(GemmMMQ)
+	op.u[2] = C.uint32_t(directJ)
+	op.u[3] = C.uint32_t(swizzle)
 	return p.add(op)
 }
 

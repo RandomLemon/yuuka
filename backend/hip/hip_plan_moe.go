@@ -396,12 +396,13 @@ func (p *Plan) addMoEDownQ8(actQ8, actDS, downExps, counts, assignRows, assignSl
 }
 
 // AddMoEGateUpMMQCompactTilesFlags consumes compact assignments and pre-built
-// work-tile descriptors with optional ABI flags (such as MoEFlagCompactAct).
-func (p *Plan) AddMoEGateUpMMQCompactTilesFlags(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut, offsets, tiles *Buffer, hidden, ffn, rows, experts, used, tileJ int64, dtype tensor.DType, flags uint32) error {
+// work-tile descriptors with optional ABI flags and schedule (0 auto policy,
+// 1 force direct-all, 2 force flat; fused paths ignore schedule).
+func (p *Plan) AddMoEGateUpMMQCompactTilesFlags(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut, offsets, tiles *Buffer, hidden, ffn, rows, experts, used, tileJ int64, dtype tensor.DType, flags uint32, schedule int) error {
 	if err := p.check(offsets, tiles); err != nil {
 		return err
 	}
-	return p.addMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut, offsets, tiles, hidden, ffn, rows, experts, used, tileJ, dtype, C.YUUKA_MOE_GATE_UP_MMQ_SPLIT, C.uint32_t(flags))
+	return p.addMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut, offsets, tiles, hidden, ffn, rows, experts, used, tileJ, dtype, C.YUUKA_MOE_GATE_UP_MMQ_SPLIT, C.uint32_t(flags), schedule)
 }
 
 // checkMoEMMQWeight verifies the expert dtype and its K alignment.
@@ -444,15 +445,16 @@ func MoEMMQTile(tileJ int64) bool {
 // matrices must share dtype. tileJ is the assignment tile width the kernel
 // walks the bucket with; it must be one of the measured widths.
 func (p *Plan) AddMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut *Buffer, hidden, ffn, rows, experts, used, tileJ int64, dtype tensor.DType) error {
-	return p.addMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut, nil, nil, hidden, ffn, rows, experts, used, tileJ, dtype, C.YUUKA_MOE_GATE_UP_MMQ_SPLIT, 0)
+	return p.addMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut, nil, nil, hidden, ffn, rows, experts, used, tileJ, dtype, C.YUUKA_MOE_GATE_UP_MMQ_SPLIT, 0, 0)
 }
 
-// AddMoEGateUpMMQCompact consumes compact assignments with int8 WMMA.
-func (p *Plan) AddMoEGateUpMMQCompact(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut *Buffer, offsets *Buffer, hidden, ffn, rows, experts, used, tileJ int64, dtype tensor.DType) error {
+// AddMoEGateUpMMQCompact consumes compact assignments with int8 WMMA. schedule
+// selects schedule table (0 auto measured policy, 1 direct-all, 2 flat).
+func (p *Plan) AddMoEGateUpMMQCompact(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut *Buffer, offsets *Buffer, hidden, ffn, rows, experts, used, tileJ int64, dtype tensor.DType, schedule int) error {
 	if err := p.check(offsets); err != nil {
 		return err
 	}
-	return p.addMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut, offsets, nil, hidden, ffn, rows, experts, used, tileJ, dtype, C.YUUKA_MOE_GATE_UP_MMQ_SPLIT, 0)
+	return p.addMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut, offsets, nil, hidden, ffn, rows, experts, used, tileJ, dtype, C.YUUKA_MOE_GATE_UP_MMQ_SPLIT, 0, schedule)
 }
 
 // AddMoEGateUpSwiGLUQ8MMQCompact appends the compact bucket projections and
@@ -461,7 +463,7 @@ func (p *Plan) AddMoEGateUpSwiGLUQ8MMQCompact(normQ8, normDS, gateExps, upExps, 
 	if err := p.check(offsets); err != nil {
 		return err
 	}
-	return p.addMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, actQ8, actDS, offsets, nil, hidden, ffn, rows, experts, used, tileJ, dtype, C.YUUKA_MOE_GATE_UP_MMQ_SWIGLU_Q8, 0)
+	return p.addMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, actQ8, actDS, offsets, nil, hidden, ffn, rows, experts, used, tileJ, dtype, C.YUUKA_MOE_GATE_UP_MMQ_SWIGLU_Q8, 0, 0)
 }
 
 // AddMoEGateUpSwiGLUQ8MMQCompactTilesFlags runs fused SwiGLU+Q8 gate/up using
@@ -470,10 +472,10 @@ func (p *Plan) AddMoEGateUpSwiGLUQ8MMQCompactTilesFlags(normQ8, normDS, gateExps
 	if err := p.check(offsets, tiles); err != nil {
 		return err
 	}
-	return p.addMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, actQ8, actDS, offsets, tiles, hidden, ffn, rows, experts, used, tileJ, dtype, C.YUUKA_MOE_GATE_UP_MMQ_SWIGLU_Q8, C.uint32_t(flags))
+	return p.addMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, actQ8, actDS, offsets, tiles, hidden, ffn, rows, experts, used, tileJ, dtype, C.YUUKA_MOE_GATE_UP_MMQ_SWIGLU_Q8, C.uint32_t(flags), 0)
 }
 
-func (p *Plan) addMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, out, outAux, offsets, tiles *Buffer, hidden, ffn, rows, experts, used, tileJ int64, dtype tensor.DType, mode, flags C.uint32_t) error {
+func (p *Plan) addMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, out, outAux, offsets, tiles *Buffer, hidden, ffn, rows, experts, used, tileJ int64, dtype tensor.DType, mode, flags C.uint32_t, schedule int) error {
 	if hidden <= 0 || ffn <= 0 || rows <= 0 || experts <= 0 || used <= 0 || used > experts {
 		return errors.New("hip: invalid MMQ MoE gate/up dimensions")
 	}
@@ -495,6 +497,18 @@ func (p *Plan) addMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignR
 	if want := rows * (hidden / 32) * 8; int64(normDS.bytes) < want {
 		return fmt.Errorf("hip: MMQ norm scales hold %d bytes, want %d", normDS.bytes, want)
 	}
+	if schedule < 0 || schedule > 2 {
+		return fmt.Errorf("hip: MMQ schedule override must be 0 (auto), 1 (direct-all), or 2 (flat), got %d", schedule)
+	}
+	directAll := false
+	if mode != C.YUUKA_MOE_GATE_UP_MMQ_SWIGLU_Q8 {
+		switch schedule {
+		case 0:
+			directAll = SelectMoEMMQDirectAll(dtype, tileJ, rows, hidden, ffn)
+		case 1:
+			directAll = true
+		}
+	}
 	if mode == C.YUUKA_MOE_GATE_UP_MMQ_SWIGLU_Q8 &&
 		(out.bytes/uint64(rows)/uint64(used) < uint64(ffn) ||
 			outAux.bytes/uint64(rows)/uint64(used) < uint64(ffn/4)) {
@@ -503,7 +517,7 @@ func (p *Plan) addMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignR
 	op := C.yuuka_op{code: C.YUUKA_OP_MOE_GATE_UP, route: C.uint32_t(RouteMoEMMQ), flags: flags}
 	if err := setOpFields(&op,
 		[]uint64{uint64(hidden), uint64(ffn), uint64(rows), uint64(experts), uint64(used), uint64(tileJ)},
-		[]uint32{uint32(dtype), uint32(mode)}, nil, nil,
+		[]uint32{uint32(dtype), uint32(mode), moeBoolU32(directAll)}, nil, nil,
 		normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, out, outAux, offsets, tiles); err != nil {
 		return err
 	}
@@ -939,4 +953,11 @@ func (p *Plan) AddMoEReduceHCCombineQ8(a MoEReduceHCCombineArgs) error {
 		[]float32{a.Eps},
 		a.Residual, a.ExpertOut, a.Weights, a.SharedOut, a.SharedGate, a.SharedNorm,
 		a.Inject, a.NormWeight, a.InjectW, a.InjectOut, a.Scales, a.QS, a.DS)
+}
+
+func moeBoolU32(v bool) uint32 {
+	if v {
+		return 1
+	}
+	return 0
 }

@@ -441,6 +441,9 @@ type RecurrentChunkArgs struct {
 	// chunk/prepared/split-register selection; GDNRowSplit runs the fused
 	// per-value-head kernel and cannot be combined with Scratch or Prepared.
 	Variant GDNVariant
+	// DisableRowPairConv disables the K4 row-pair depthwise convolution path in
+	// favor of the plain per-channel convolution (A/B opt-out; default false).
+	DisableRowPairConv bool
 	// ConvApplied reports that QKV holds the fused SSM projection's output:
 	// every row is already convolved except the first three of each 32-token
 	// tile, which stay raw, and Conv holds the convolved rows. The op patches
@@ -546,6 +549,9 @@ func (p *Plan) AddRecurrentChunkWithGate(a RecurrentChunkArgs, mode uint32) erro
 	op.n[4] = C.uint64_t(a.ConvDim)
 	op.n[5] = C.uint64_t(a.Inner)
 	op.u[0] = C.uint32_t(a.Kernel)
+	if a.DisableRowPairConv {
+		op.u[2] = 1
+	}
 	op.f[0] = C.float(a.Eps)
 	op.f[1] = C.float(a.QScale)
 	return p.add(op)

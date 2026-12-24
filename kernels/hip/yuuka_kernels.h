@@ -74,7 +74,7 @@ void launch_gemv_batch_q6_k(float * out, const float * x, const void * w,
 
 void launch_gemm_f32(float * out, const float * x, const float * w,
                      uint64_t n_in, uint64_t n_out, uint64_t batch,
-                     uint32_t flags, hipStream_t stream);
+                     uint32_t flags, uint32_t order_mode, hipStream_t stream);
 void launch_gemm_f16(float * out, const float * x, const void * w,
                      uint64_t n_in, uint64_t n_out, uint64_t batch,
                      hipStream_t stream);
@@ -105,7 +105,8 @@ void launch_gemm_wmma_f32out(float * out, const float * x, const void * w,
 bool launch_gemm_f16_wide(float * out, const void * x, const void * w,
                           uint64_t n_in, uint64_t n_out, uint64_t batch,
                           uint32_t dtype, uint32_t flags, uint32_t channel_tile,
-                          uint32_t threads, bool legacy, hipStream_t stream);
+                          uint32_t threads, bool legacy, bool disable_large_raster,
+                          hipStream_t stream);
 
 /* Fused attention projection epilogues on the wide F16 dense tile. With
  * norm_rope the epilogue applies per-head RMSNorm and RoPE to the active head
@@ -200,7 +201,7 @@ void launch_gemm_swiglu_q8_tiled(void * out_tiled, const void * qs, const void *
 void launch_gemm_mmq_f32out(float * out, const void * qs, const void * ds,
                             const void * w, uint64_t n_in, uint64_t n_out,
                             uint64_t batch, uint32_t dtype, bool direct, int tile_j,
-                            bool tiled_act, hipStream_t stream);
+                            bool tiled_act, bool swizzle, hipStream_t stream);
 void launch_quantize_q8_1_tiled(void * out_tiled, const float * x, uint64_t n,
                                 uint64_t batch, hipStream_t stream);
 void launch_silu_mul_quantize_q8_1_tiled(void * out_tiled, const float * gate,
@@ -735,7 +736,7 @@ int launch_moe_gate_up_mmq(const int8_t * norm_qs, const float2 * norm_ds,
                            int hidden, int ffn, uint64_t hidden_row_bytes,
                            uint32_t dtype, int tile_j, const int32_t * offsets,
                            hipStream_t stream, const void * tiles = nullptr,
-                           uint32_t flags = 0);
+                           uint32_t flags = 0, bool direct_all = false);
 int launch_moe_gate_up_swiglu_q8_mmq(
     const int8_t * norm_qs, const float2 * norm_ds, const void * gate_exps,
     const void * up_exps, const int32_t * counts, const int32_t * assign_rows,
@@ -849,7 +850,7 @@ void launch_recurrent_chunk_f32(float * conv_state, float * rec_state,
                                 int conv_dim, int inner, int conv_kernel,
                                 float eps, float q_scale, uint32_t mode,
                                 bool conv_applied, bool row_split,
-                                hipStream_t stream);
+                                bool row_pair_enabled, hipStream_t stream);
 
 } // namespace yuuka
 

@@ -371,6 +371,10 @@ yuuka_status validate_moe_gate_up_mmq_plan_op(const yuuka_op & op) {
     if (!fused && op.u[1] != YUUKA_MOE_GATE_UP_MMQ_SPLIT) {
         return fail(YUUKA_ERR_UNSUPPORTED, "unknown MMQ MoE gate/up mode %u", op.u[1]);
     }
+    if (op.u[2] > 1 || op.u[3] != 0 || (fused && op.u[2] != 0)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "MMQ MoE direct-all schedule u[2] must be 0 or 1 (non-fused) and u[3] zero");
+    }
     if (hidden == 0 || ffn == 0 || rows == 0 || experts == 0 || used == 0 ||
         used > experts || hidden % 128 != 0 || ffn % 128 != 0 ||
         !check_moe_mmq_dtype(hidden, dtype) || !check_moe_mmq_tile(tile_j)) {
@@ -1269,7 +1273,7 @@ yuuka_status dispatch_moe_gate_up_mmq(const yuuka_op & op, const OpContext & ctx
         op_ptr<const int32_t>(op, 6), op_ptr<float>(op, 7),
         op_ptr<float>(op, 8), rows, experts, used, hidden, ffn,
         hidden_row_bytes, op.u[0], tile_j, op_ptr<const int32_t>(op, 9),
-        stream, op_ptr<const void>(op, 10), op.flags);
+        stream, op_ptr<const void>(op, 10), op.flags, (op.u[2] != 0));
     const hipError_t err = hipGetLastError();
     if (err != hipSuccess) {
         return fail(YUUKA_ERR_DEVICE, "MMQ MoE gate/up launch: %s", hip_error(err));

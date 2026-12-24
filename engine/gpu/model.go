@@ -448,6 +448,22 @@ type Qwen4ExpOptions struct {
 	// plan inputs; both are bit-identical, and the wide tile is the measured
 	// default (docs/kernels.md section 5.5).
 	DisableRouterTile bool
+
+	// Kernel/launcher policy overrides moved out of C launchers (Step 4.3).
+	// Defaults preserve the measured launcher behavior bit for bit.
+	// DisableDenseLargeRaster keeps the four-block raster group on large (>24 MiB)
+	// F16 activations instead of all-channel raster (launch order only, bit-identical).
+	DisableDenseLargeRaster bool
+	// DisableGDNRowPair disables the K4 row-pair depthwise convolution path.
+	DisableGDNRowPair bool
+	// F32RouterOrder: 0 measured (row-major grid up to 512 rows), 1 row-major, 2 col-major.
+	F32RouterOrder int
+	// MMQDirectTileJ: 0 measured direct Q8 policy table, or explicit 32/64.
+	MMQDirectTileJ int
+	// MMQDirectSwizzle: 0 measured policy table, 1 force swizzle on, 2 force off.
+	MMQDirectSwizzle int
+	// MoEMMQDirectAllSchedule: 0 auto policy table, 1 force direct-all, 2 force flat.
+	MoEMMQDirectAllSchedule int
 }
 
 // qwen4ModelOptions is the merged option pair stored on a Qwen4Model.

@@ -1585,21 +1585,18 @@ __global__ __launch_bounds__(Threads) void gemm_wmma_wide_kernel(
 // activation exceeds 24 MiB the group covers every channel block so each
 // activation row tile is shared across the whole output width. The result is
 // zero for the ungrouped weight-fastest order when no group applies.
-// YUUKA_QWEN4_NO_DENSE_LARGE_RASTER=1 keeps the pre-P5.5 rule for A/B and the
-// bitwise oracle; the mapping changes only the launch order, not any value.
+// disable_large_raster is supplied by the plan op (n[3]) from Go config so
+// launchers never read environment variables. The mapping changes only launch
+// order, not any value.
 inline int dense_raster_group(int64_t rows, int64_t n_in, int64_t n_out,
-                              int tile_n, bool act_f16) {
+                              int tile_n, bool act_f16, bool disable_large_raster) {
     const unsigned channels = static_cast<unsigned>(n_out / tile_n);
     if (channels <= 1) {
         return 0;
     }
     const int64_t activation_bytes =
         rows * n_in * static_cast<int64_t>(act_f16 ? 2 : 4);
-    bool large = activation_bytes > (24 << 20);
-    const char * disabled = std::getenv("YUUKA_QWEN4_NO_DENSE_LARGE_RASTER");
-    if (disabled != nullptr && std::atoi(disabled) != 0) {
-        large = false;
-    }
+    const bool large = !disable_large_raster && activation_bytes > (24 << 20);
     unsigned group = large
                          ? channels
                          : ((channels >= 16 && channels % 4 == 0) ? 4u : 1u);
@@ -1612,10 +1609,11 @@ template <uint32_t DType, int TileN, int ChanFrags, int Threads, int StepK,
 void launch_wmma_wide_tile(float * out, const void * x, const uint8_t * w,
                            int64_t n_in, int64_t n_out, int64_t rows,
                            uint64_t row_bytes, hipStream_t stream,
-                           const float * conv_w = nullptr, float * raw_out = nullptr) {
+                           const float * conv_w = nullptr, float * raw_out = nullptr,
+                           bool disable_large_raster = false) {
     const dim3 grid(static_cast<unsigned>((rows + TileM - 1) / TileM),
                     static_cast<unsigned>(n_out / TileN));
-    const int raster = dense_raster_group(rows, n_in, n_out, TileN, ActF16);
+    const int raster = dense_raster_group(rows, n_in, n_out, TileN, ActF16, disable_large_raster);
     gemm_wmma_wide_kernel<DType, TileN, ChanFrags, Threads, StepK, ActF16, Transpose, Conv,
                           TileM, false, false, Prefetch>
         <<<grid, Threads, 0, stream>>>(out, x, w, n_in, n_out, rows, row_bytes, conv_w,
@@ -1640,7 +1638,7 @@ void launch_wmma_wide_attn_tile(float * out, const void * x, const uint8_t * w,
                                    attn_norm, attn_table, attn_head_dim, attn_head_stride,
                                    attn_rot_dim, attn_eps, attn_rope_base, attn_block_size,
                                    attn_pool_dtype, attn_position,
-                                   dense_raster_group(rows, n_in, n_out, 256, true));
+                                   dense_raster_group(rows, n_in, n_out, 256, true, false));
 }
 
 // launch_wmma_wide selects the measured wide dense form. The 256-channel tile
@@ -1652,7 +1650,7 @@ template <uint32_t DType, bool ActF16>
 bool launch_wmma_wide(float * out, const void * x, const uint8_t * w, int64_t n_in,
                       int64_t n_out, int64_t rows, uint64_t row_bytes,
                       uint32_t channel_tile, uint32_t threads, bool legacy,
-                      hipStream_t stream) {
+                      bool disable_large_raster, hipStream_t stream) {
     if (rows < 128 || n_in <= 0 || n_in % 64 != 0 || n_out <= 0 || n_out % 128 != 0 ||
         reinterpret_cast<uintptr_t>(w) % 2 != 0) {
         return false;
@@ -1675,11 +1673,11 @@ bool launch_wmma_wide(float * out, const void * x, const uint8_t * w, int64_t n_
                 if (legacy) {
                     launch_wmma_wide_tile<DType, 256, 2, 512, 64, ActF16, false, false,
                                           128, false>(
-                        out, x, w, n_in, n_out, rows, row_bytes, stream);
+                        out, x, w, n_in, n_out, rows, row_bytes, stream, nullptr, nullptr, disable_large_raster);
                 } else {
                     launch_wmma_wide_tile<DType, 256, 2, 512, 64, ActF16, false, false,
                                           128, true>(
-                        out, x, w, n_in, n_out, rows, row_bytes, stream);
+                        out, x, w, n_in, n_out, rows, row_bytes, stream, nullptr, nullptr, disable_large_raster);
                 }
                 return true;
             }
@@ -1690,7 +1688,7 @@ bool launch_wmma_wide(float * out, const void * x, const uint8_t * w, int64_t n_
                 // legacy staging loop for its resource-limited register budget.
                 launch_wmma_wide_tile<DType, 256, 2, 256, 64, ActF16, true, false,
                                       128, false>(
-                    out, x, w, n_in, n_out, rows, row_bytes, stream);
+                    out, x, w, n_in, n_out, rows, row_bytes, stream, nullptr, nullptr, disable_large_raster);
                 return true;
             }
         }
@@ -1701,11 +1699,11 @@ bool launch_wmma_wide(float * out, const void * x, const uint8_t * w, int64_t n_
             if (legacy) {
                 launch_wmma_wide_tile<DType, 128, 1, 512, 64, ActF16, false, false,
                                       128, false>(
-                    out, x, w, n_in, n_out, rows, row_bytes, stream);
+                    out, x, w, n_in, n_out, rows, row_bytes, stream, nullptr, nullptr, disable_large_raster);
             } else {
                 launch_wmma_wide_tile<DType, 128, 1, 512, 64, ActF16, false, false,
                                       128, true>(
-                    out, x, w, n_in, n_out, rows, row_bytes, stream);
+                    out, x, w, n_in, n_out, rows, row_bytes, stream, nullptr, nullptr, disable_large_raster);
             }
             return true;
         }
@@ -1717,11 +1715,11 @@ bool launch_wmma_wide(float * out, const void * x, const uint8_t * w, int64_t n_
         if (legacy) {
             launch_wmma_wide_tile<DType, 128, 1, 256, 64, ActF16, false, false, 128,
                                   false>(
-                out, x, w, n_in, n_out, rows, row_bytes, stream);
+                out, x, w, n_in, n_out, rows, row_bytes, stream, nullptr, nullptr, disable_large_raster);
         } else {
             launch_wmma_wide_tile<DType, 128, 1, 256, 64, ActF16, false, false, 128,
                                   true>(
-                out, x, w, n_in, n_out, rows, row_bytes, stream);
+                out, x, w, n_in, n_out, rows, row_bytes, stream, nullptr, nullptr, disable_large_raster);
         }
         return true;
     }
@@ -2695,7 +2693,8 @@ void launch_prefill_narrow_pair(float * out0, float * out1, const float * x,
 bool launch_gemm_f16_wide(float * out, const void * x, const void * w,
                           uint64_t n_in, uint64_t n_out, uint64_t batch,
                           uint32_t dtype, uint32_t flags, uint32_t channel_tile,
-                          uint32_t threads, bool legacy, hipStream_t stream) {
+                          uint32_t threads, bool legacy, bool disable_large_raster,
+                          hipStream_t stream) {
 #if defined(YUUKA_DIRECT_FP16_WMMA)
     const uint64_t row_bytes = yuuka_packed_row_bytes(dtype, n_in);
     if (row_bytes == 0) {
@@ -2757,37 +2756,37 @@ bool launch_gemm_f16_wide(float * out, const void * x, const void * w,
             return launch_wmma_wide<YUUKA_DTYPE_Q8_0, true>(
                 out, x, weights, static_cast<int64_t>(n_in),
                 static_cast<int64_t>(n_out), static_cast<int64_t>(batch),
-                row_bytes, channel_tile, threads, legacy, stream);
+                row_bytes, channel_tile, threads, legacy, disable_large_raster, stream);
         case YUUKA_DTYPE_BF16:
             return launch_wmma_wide<YUUKA_DTYPE_BF16, true>(
                 out, x, weights, static_cast<int64_t>(n_in),
                 static_cast<int64_t>(n_out), static_cast<int64_t>(batch),
-                row_bytes, channel_tile, threads, legacy, stream);
+                row_bytes, channel_tile, threads, legacy, disable_large_raster, stream);
         case YUUKA_DTYPE_F16:
             return launch_wmma_wide<YUUKA_DTYPE_F16, true>(
                 out, x, weights, static_cast<int64_t>(n_in),
                 static_cast<int64_t>(n_out), static_cast<int64_t>(batch),
-                row_bytes, channel_tile, threads, legacy, stream);
+                row_bytes, channel_tile, threads, legacy, disable_large_raster, stream);
         case YUUKA_DTYPE_Q4_K:
             return launch_wmma_wide<YUUKA_DTYPE_Q4_K, true>(
                 out, x, weights, static_cast<int64_t>(n_in),
                 static_cast<int64_t>(n_out), static_cast<int64_t>(batch),
-                row_bytes, channel_tile, threads, legacy, stream);
+                row_bytes, channel_tile, threads, legacy, disable_large_raster, stream);
         case YUUKA_DTYPE_Q5_K:
             return launch_wmma_wide<YUUKA_DTYPE_Q5_K, true>(
                 out, x, weights, static_cast<int64_t>(n_in),
                 static_cast<int64_t>(n_out), static_cast<int64_t>(batch),
-                row_bytes, channel_tile, threads, legacy, stream);
+                row_bytes, channel_tile, threads, legacy, disable_large_raster, stream);
         case YUUKA_DTYPE_Q6_K:
             return launch_wmma_wide<YUUKA_DTYPE_Q6_K, true>(
                 out, x, weights, static_cast<int64_t>(n_in),
                 static_cast<int64_t>(n_out), static_cast<int64_t>(batch),
-                row_bytes, channel_tile, threads, legacy, stream);
+                row_bytes, channel_tile, threads, legacy, disable_large_raster, stream);
         case YUUKA_DTYPE_IQ4_XS:
             return launch_wmma_wide<YUUKA_DTYPE_IQ4_XS, true>(
                 out, x, weights, static_cast<int64_t>(n_in),
                 static_cast<int64_t>(n_out), static_cast<int64_t>(batch),
-                row_bytes, channel_tile, threads, legacy, stream);
+                row_bytes, channel_tile, threads, legacy, disable_large_raster, stream);
         default:
             return false;
     }

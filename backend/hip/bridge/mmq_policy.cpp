@@ -97,26 +97,38 @@ bool mmq_measured_direct_shape(uint32_t dtype, int64_t n_in, int64_t n_out, int6
     return false;
 }
 
-// direct_q8_tile_j selects the token tile of a direct Q8_0 GEMM. The measured
+// mmq_direct_q8_tile_j selects the token tile of a direct Q8_0 GEMM. The measured
 // 8192->256 cell (the hyper-connection down projection) is 1.47x faster with
 // the 32-token tile at 512 rows; every other measured direct cell keeps the
-// 64-token tile. YUUKA_MMQ_DIRECT_J overrides the choice for A/B runs.
-int mmq_direct_q8_tile_j(int64_t n_in, int64_t n_out) {
-    static const int override = [] {
-        const char * value = std::getenv("YUUKA_MMQ_DIRECT_J");
-        if (value == nullptr) {
-            return 0;
-        }
-        const int tile_j = std::atoi(value);
-        return tile_j == 32 || tile_j == 64 ? tile_j : 0;
-    }();
-    if (override != 0) {
-        return override;
+// 64-token tile. The override comes from the plan op field (validated at
+// yuuka_plan_add); environment variables are never read here.
+int mmq_direct_q8_tile_j(int64_t n_in, int64_t n_out, uint32_t override_j) {
+    if (override_j == 32 || override_j == 64) {
+        return static_cast<int>(override_j);
     }
     if (n_in >= 8192 && n_out <= 256) {
         return 32;
     }
     return static_cast<int>(kDirectTileJ);
+}
+
+bool mmq_direct_swizzle(uint32_t dtype, int64_t n_in, int64_t n_out, int64_t rows,
+                        uint32_t override_mode) {
+    if (override_mode == 1) {
+        return true;
+    }
+    if (override_mode == 2) {
+        return false;
+    }
+    if (dtype == YUUKA_DTYPE_Q4_K || dtype == YUUKA_DTYPE_Q5_K) {
+        // Measured wide direct Q4_K/Q5_K cells: N >= 8192 aligned to the
+        // 8x128 = 1024 channel group and rows <= 4096.
+        return n_out >= 8192 && n_out % 1024 == 0 && rows <= 4096;
+    }
+    if (dtype == YUUKA_DTYPE_Q6_K) {
+        return n_in == 2560 && (n_out == 10240 || n_out == 12288);
+    }
+    return false;
 }
 
 bool mmq_direct_serves(uint32_t dtype, uint64_t n_in, uint64_t n_out, uint64_t batch) {

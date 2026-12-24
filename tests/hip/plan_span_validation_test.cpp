@@ -405,6 +405,68 @@ int test_launcher_rejects_invalid_params(context & ctx) {
     return st != YUUKA_OK ? 0 : 1;
 }
 
+int test_policy_field_overrides(context & ctx) {
+    bool ok = true;
+    // GEMM F32 router order u[2] in {0,1,2} accepted with real non-overlapping buffers.
+    yuuka_buffer * w = upload(ctx, nullptr, 2048ULL * 256 * 4);
+    yuuka_buffer * x = upload(ctx, nullptr, 512ULL * 2048 * 4);
+    yuuka_buffer * out = upload(ctx, nullptr, 512ULL * 256 * 4);
+    CHECK(w && x && out);
+    for (uint32_t order = 0; order <= 2; ++order) {
+        yuuka_op op{};
+        op.code = YUUKA_OP_GEMM;
+        op.buf[0] = w; op.buf[1] = x; op.buf[2] = out;
+        op.n[0] = 2048; op.n[1] = 256; op.n[2] = 512;
+        op.u[0] = YUUKA_DTYPE_F32; op.u[1] = YUUKA_GEMM_PATH_AUTO;
+        op.u[2] = order;
+        ok &= expect_plan_add(ctx, op, YUUKA_OK, "valid router order");
+    }
+    {
+        yuuka_op bad{};
+        bad.code = YUUKA_OP_GEMM;
+        bad.buf[0] = w; bad.buf[1] = x; bad.buf[2] = out;
+        bad.n[0] = 2048; bad.n[1] = 256; bad.n[2] = 512;
+        bad.u[0] = YUUKA_DTYPE_F32; bad.u[1] = YUUKA_GEMM_PATH_AUTO;
+        bad.u[2] = 3;
+        ok &= expect_plan_add(ctx, bad, YUUKA_ERR_INVALID_ARGUMENT, "bad router order", "router order");
+    }
+    {
+        yuuka_op bad{};
+        bad.code = YUUKA_OP_GEMM;
+        bad.buf[0] = w; bad.buf[1] = x; bad.buf[2] = out;
+        bad.n[0] = 128; bad.n[1] = 128; bad.n[2] = 128;
+        bad.u[0] = YUUKA_DTYPE_Q8_0; bad.u[1] = YUUKA_GEMM_PATH_MMQ;
+        bad.u[2] = 16;
+        ok &= expect_plan_add(ctx, bad, YUUKA_ERR_INVALID_ARGUMENT, "bad MMQ J", "MMQ direct tile");
+        bad.u[2] = 32; bad.u[3] = 3;
+        ok &= expect_plan_add(ctx, bad, YUUKA_ERR_INVALID_ARGUMENT, "bad MMQ swizzle", "swizzle");
+    }
+    {
+        yuuka_op bad{};
+        bad.code = YUUKA_OP_GEMM;
+        bad.buf[0] = w; bad.buf[1] = x; bad.buf[2] = out;
+        bad.n[0] = 128; bad.n[1] = 256; bad.n[2] = 128;
+        bad.u[0] = YUUKA_DTYPE_Q8_0; bad.u[1] = YUUKA_GEMM_PATH_F16_128;
+        bad.n[3] = 2;
+        ok &= expect_plan_add(ctx, bad, YUUKA_ERR_INVALID_ARGUMENT, "bad raster n[3]", "large-raster");
+    }
+    {
+        yuuka_op bad{};
+        bad.code = YUUKA_OP_RECURRENT_CHUNK;
+        bad.u[2] = 2;
+        ok &= expect_plan_add(ctx, bad, YUUKA_ERR_INVALID_ARGUMENT, "bad row pair u[2]", "row-pair");
+    }
+    {
+        yuuka_op bad{};
+        bad.code = YUUKA_OP_MOE_GATE_UP; bad.route = YUUKA_ROUTE_MOE_MMQ;
+        bad.u[1] = YUUKA_MOE_GATE_UP_MMQ_SPLIT;
+        bad.u[2] = 2;
+        ok &= expect_plan_add(ctx, bad, YUUKA_ERR_INVALID_ARGUMENT, "bad MMQ direct-all", "direct-all");
+    }
+    yuuka_buffer_free(w); yuuka_buffer_free(x); yuuka_buffer_free(out);
+    return ok ? 0 : 1;
+}
+
 } // namespace
 
 int main() {
@@ -418,6 +480,7 @@ int main() {
     if (test_selected_moe_and_recurrent(ctx) != 0) rc = 1;
     if (test_qsa_block_size(ctx) != 0) rc = 1;
     if (test_launcher_rejects_invalid_params(ctx) != 0) rc = 1;
+    if (test_policy_field_overrides(ctx) != 0) rc = 1;
     teardown(ctx);
     if (rc == 0) {
         std::printf("plan span and offset validation: pass\n");

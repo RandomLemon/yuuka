@@ -99,9 +99,9 @@ func (m *Qwen4Model) addQwen4PrefillSharedExpertPlan(bc *qwen4PlanBuildContext, 
 		err = p.AddGemmMmqTiledLegacyAt(shDown.buf, 0, pf.sharedQ8, 0, pf.sharedOut, 0,
 			shared, h, rows, shDown.dtype)
 	case sharedF16Ready:
-		err = p.AddGemmF16ActAt(shDown.buf, 0, pf.xF16, 0, pf.sharedOut, 0,
+		err = p.AddGemmF16ActRasterAt(shDown.buf, 0, pf.xF16, 0, pf.sharedOut, 0,
 			shared, h, rows, shDown.dtype, m.qwen4DenseChannelTile(), m.qwen4DenseThreads(),
-			m.qwen4DenseVariant())
+			m.qwen4DenseVariant(), m.opts.DisableDenseLargeRaster)
 	default:
 		err = m.addQwen4ProjectionsQ8(bc, p, pf.sharedGate, 0, shared, rows, pf.sharedQ8, pf.sharedDS, false,
 			qwen4Projection{name: prefix + "ffn_down_shexp.weight", out: pf.sharedOut, width: h})
@@ -441,8 +441,12 @@ func (m *Qwen4Model) addQwen4PrefillMoE(bc *qwen4PlanBuildContext, p *hip.Plan, 
 		if m.opts.DisableRouterTile && router.dtype == tensor.F32 {
 			routerFlags |= hip.GemmFlagRouterLegacy
 		}
-		err = p.AddGemmPathFlagsAt(router.buf, 0, pf.subIn, 0, pf.moeLogits, 0,
-			h, e, rows, router.dtype, hip.GemmAuto, routerFlags)
+		routerOrder := uint32(0)
+		if router.dtype == tensor.F32 {
+			routerOrder = uint32(m.opts.F32RouterOrder)
+		}
+		err = p.AddGemmPathFlagsOrderAt(router.buf, 0, pf.subIn, 0, pf.moeLogits, 0,
+			h, e, rows, router.dtype, hip.GemmAuto, routerFlags, routerOrder)
 	} else {
 		for i := int64(0); i < rows; i += hip.MaxLMHeadRows {
 			n := min(int64(hip.MaxLMHeadRows), rows-i)
@@ -587,10 +591,10 @@ func (m *Qwen4Model) addQwen4PrefillMoE(bc *qwen4PlanBuildContext, p *hip.Plan, 
 					// without disturbing the production Q8 tensors in pf.moeQ8/pf.moeDS.
 					if tiles != nil {
 						err = p.AddMoEGateUpMMQCompactTilesFlags(pf.xQ8, pf.xDS, gate.buf, up.buf, counts, rr, ss,
-							pf.moeGate, pf.moeUp, offsets, tiles, h, f, rows, e, u, gateTile, gate.dtype, compactFlag)
+							pf.moeGate, pf.moeUp, offsets, tiles, h, f, rows, e, u, gateTile, gate.dtype, compactFlag, m.opts.MoEMMQDirectAllSchedule)
 					} else {
 						err = p.AddMoEGateUpMMQCompact(pf.xQ8, pf.xDS, gate.buf, up.buf, counts, rr, ss,
-							pf.moeGate, pf.moeUp, offsets, h, f, rows, e, u, gateTile, gate.dtype)
+							pf.moeGate, pf.moeUp, offsets, h, f, rows, e, u, gateTile, gate.dtype, m.opts.MoEMMQDirectAllSchedule)
 					}
 					if err != nil {
 						return false, err
@@ -603,10 +607,10 @@ func (m *Qwen4Model) addQwen4PrefillMoE(bc *qwen4PlanBuildContext, p *hip.Plan, 
 				if gatePath == hip.MoEPrefillMMQ {
 					if tiles != nil {
 						err = p.AddMoEGateUpMMQCompactTilesFlags(pf.xQ8, pf.xDS, gate.buf, up.buf, counts, rr, ss,
-							pf.moeGate, pf.moeUp, offsets, tiles, h, f, rows, e, u, gateTile, gate.dtype, compactFlag)
+							pf.moeGate, pf.moeUp, offsets, tiles, h, f, rows, e, u, gateTile, gate.dtype, compactFlag, m.opts.MoEMMQDirectAllSchedule)
 					} else {
 						err = p.AddMoEGateUpMMQCompact(pf.xQ8, pf.xDS, gate.buf, up.buf, counts, rr, ss,
-							pf.moeGate, pf.moeUp, offsets, h, f, rows, e, u, gateTile, gate.dtype)
+							pf.moeGate, pf.moeUp, offsets, h, f, rows, e, u, gateTile, gate.dtype, m.opts.MoEMMQDirectAllSchedule)
 					}
 				} else {
 					err = p.AddMoEGateUpQ8Compact(pf.xQ8, pf.xDS, gate.buf, up.buf, counts, rr, ss,

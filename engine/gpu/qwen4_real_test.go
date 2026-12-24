@@ -23,6 +23,7 @@ import (
 	"github.com/yuuka-ai/yuuka/gguf"
 	"github.com/yuuka-ai/yuuka/memory"
 	"github.com/yuuka-ai/yuuka/model/qwen4exp"
+	"github.com/yuuka-ai/yuuka/tensor"
 	"github.com/yuuka-ai/yuuka/tokenizer"
 )
 
@@ -1480,11 +1481,12 @@ func TestRealQwen4ExpPrefillLargeChunk(t *testing.T) {
 	}
 	collect := func(r *Qwen4Runtime, chunk int, oldRaster bool) ([]float32, []int, []uint32, []int32) {
 		t.Helper()
-		if oldRaster {
-			qwen4OK(t, os.Setenv("YUUKA_QWEN4_NO_DENSE_LARGE_RASTER", "1"))
-		} else {
-			qwen4OK(t, os.Unsetenv("YUUKA_QWEN4_NO_DENSE_LARGE_RASTER"))
-		}
+		// Set explicit plan-build raster option and invalidate cached plans
+		// (no process environment mutation on a running model).
+		r.model.stepMu.Lock()
+		r.model.opts.DisableDenseLargeRaster = oldRaster
+		r.model.prefillGen++
+		r.model.stepMu.Unlock()
 		qwen4OK(t, r.SetPrefillChunk(chunk))
 		qwen4OK(t, r.session.Reset())
 		logits, err := r.Forward(stream[:prompt])
@@ -1527,7 +1529,6 @@ func TestRealQwen4ExpPrefillLargeChunk(t *testing.T) {
 	large, largeRows, largeRoutes, largeGreedy := collect(r, 4096, false)
 	again, _, _, _ := collect(r, 4096, false)
 	oldRaster, _, _, _ := collect(r, 4096, true)
-	qwen4OK(t, os.Unsetenv("YUUKA_QWEN4_NO_DENSE_LARGE_RASTER"))
 	if r.PrefillChunk() != 4096 {
 		t.Fatalf("chunk after large resize = %d, want 4096", r.PrefillChunk())
 	}
@@ -1895,8 +1896,10 @@ func TestRealQwen4ExpPrefillPairWideBitwise(t *testing.T) {
 		t.Fatalf("tokenized prompt too short: %d < 2048", len(stream))
 	}
 	type pairArm struct {
-		logits map[int][]float32
-		routes map[int]map[uint32]int
+		logits        map[int][]float32
+		routes        map[int]map[uint32]int
+		expectedRoute map[int]uint32
+		betaDType     tensor.DType
 	}
 	collect := func(disable bool) pairArm {
 		r, err := NewQwen4RuntimeWithOptions(reader, spec, capacity,
@@ -1908,10 +1911,20 @@ func TestRealQwen4ExpPrefillPairWideBitwise(t *testing.T) {
 		qwen4OK(t, err)
 		defer func() { qwen4OK(t, r.Close()) }()
 		out := pairArm{
-			logits: make(map[int][]float32, 3),
-			routes: make(map[int]map[uint32]int, 3),
+			logits:        make(map[int][]float32, 3),
+			routes:        make(map[int]map[uint32]int, 3),
+			expectedRoute: make(map[int]uint32, 3),
 		}
+		betaDType := r.model.prefillWeight("blk.0.ssm_beta.weight").dtype
+		out.betaDType = betaDType
 		for _, n := range []int{128, 512, 2048} {
+			// Documented contract: Q8_0 beta/alpha arms below qwen4PairWideMinRows
+			// keep measured route 0; other aligned arms select wide route 1.
+			wantRoute := uint32(hip.RoutePrefillPairWide)
+			if disable || (betaDType == tensor.Q8_0 && n < qwen4PairWideMinRows) {
+				wantRoute = 0
+			}
+			out.expectedRoute[n] = wantRoute
 			qwen4OK(t, r.session.Reset())
 			logits, err := r.Forward(stream[:n])
 			qwen4OK(t, err)
@@ -1936,16 +1949,18 @@ func TestRealQwen4ExpPrefillPairWideBitwise(t *testing.T) {
 	for _, n := range []int{128, 512, 2048} {
 		qwen4Bitwise(t, current.logits[n], route0.logits[n])
 		qwen4Bitwise(t, current.logits[n], currentAgain.logits[n])
-		if current.routes[n][hip.RoutePrefillPairWide] == 0 ||
-			current.routes[n][0] != 0 {
-			t.Fatalf("wide pair routes at %d rows = %v", n, current.routes[n])
+		// Verify route counts match the documented selector rule for this
+		// checkpoint's beta/alpha dtype and row count, and op count is unchanged.
+		if current.routes[n][current.expectedRoute[n]] == 0 ||
+			len(current.routes[n]) != 1 {
+			t.Fatalf("current pair routes at %d rows = %v, want only route %d (betaDType=%v)", n, current.routes[n], current.expectedRoute[n], current.betaDType)
 		}
-		if route0.routes[n][0] == 0 || route0.routes[n][hip.RoutePrefillPairWide] != 0 {
-			t.Fatalf("route-0 pair routes at %d rows = %v", n, route0.routes[n])
+		if route0.routes[n][0] == 0 || len(route0.routes[n]) != 1 {
+			t.Fatalf("route-0 pair routes at %d rows = %v, want only route 0", n, route0.routes[n])
 		}
-		if current.routes[n][hip.RoutePrefillPairWide] != route0.routes[n][0] {
-			t.Fatalf("pair op counts at %d rows: wide=%d route0=%d", n,
-				current.routes[n][hip.RoutePrefillPairWide], route0.routes[n][0])
+		if current.routes[n][current.expectedRoute[n]] != route0.routes[n][0] {
+			t.Fatalf("pair op counts at %d rows: current=%d route0=%d", n,
+				current.routes[n][current.expectedRoute[n]], route0.routes[n][0])
 		}
 		t.Logf("P6 pair-wide prompt=%d wide_routes=%v route0_routes=%v bitwise=equal",
 			n, current.routes[n], route0.routes[n])

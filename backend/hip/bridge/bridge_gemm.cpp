@@ -76,6 +76,23 @@ yuuka_status validate_gemm_plan_op(const yuuka_op & op) {
     const bool mmq_tiled_legacy = (op.flags & YUUKA_OP_FLAG_MMQ_TILED_LEGACY) != 0;
     const bool mmq_silu_f16 = (op.flags & YUUKA_OP_FLAG_MMQ_SILU_F16) != 0;
     const bool input_16bit = path == YUUKA_GEMM_PATH_BLAS || packed_hc;
+    if (dtype == YUUKA_DTYPE_F32 && !wide_f16 && (op.u[2] > 2 || op.u[3] != 0)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "F32 router order u[2] must be 0..2 and u[3] must be zero");
+    }
+    if (path == YUUKA_GEMM_PATH_MMQ &&
+        !(op.u[2] == 0 || op.u[2] == 32 || op.u[2] == 64)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "MMQ direct tile override u[2] must be 0, 32, or 64");
+    }
+    if (path == YUUKA_GEMM_PATH_MMQ && op.u[3] > 2) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "MMQ swizzle override u[3] must be 0, 1, or 2");
+    }
+    if (wide_f16 && !attn_epi && (op.n[3] > 1 || (ssm_conv && op.n[3] != 0))) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "plain wide F16 dense large-raster flag n[3] must be 0 or 1 (and 0 on SSM conv)");
+    }
     if (wide_f16) {
         if (op.route != YUUKA_ROUTE_DEFAULT &&
             op.route != YUUKA_ROUTE_GEMM_F16_LEGACY) {
@@ -542,7 +559,7 @@ yuuka_status launch_gemm_dispatch(yuuka_op const & op, yuuka_stream * owner,
             launched = yuuka::launch_gemm_f16_wide(
                 out, op_ptr<const void>(op, 1), w, n_in, n_out, batch, dtype,
                 op.flags, op.u[2], op.u[3], op.route == YUUKA_ROUTE_GEMM_F16_LEGACY,
-                stream);
+                op.n[3] != 0, stream);
         }
         if (!launched) {
             return fail(YUUKA_ERR_UNSUPPORTED,
@@ -621,11 +638,14 @@ yuuka_status launch_gemm_dispatch(yuuka_op const & op, yuuka_stream * owner,
             dtype, static_cast<int64_t>(n_in), static_cast<int64_t>(n_out),
             static_cast<int64_t>(batch));
         const int tile_j = yuuka::mmq_direct_q8_tile_j(
-            static_cast<int64_t>(n_in), static_cast<int64_t>(n_out));
+            static_cast<int64_t>(n_in), static_cast<int64_t>(n_out), op.u[2]);
+        const bool swizzle = yuuka::mmq_direct_swizzle(
+            dtype, static_cast<int64_t>(n_in), static_cast<int64_t>(n_out),
+            static_cast<int64_t>(batch), op.u[3]);
         yuuka::launch_gemm_mmq_f32out(out, op_ptr<const void>(op, 1),
                                       op_ptr<const void>(op, 3), w, n_in, n_out,
                                       batch, dtype, direct, tile_j, tiled_act,
-                                      stream);
+                                      swizzle, stream);
         return YUUKA_OK;
     }
     if (path == YUUKA_GEMM_PATH_WMMA ||
@@ -645,7 +665,7 @@ yuuka_status launch_gemm_dispatch(yuuka_op const & op, yuuka_stream * owner,
     }
     yuuka::launch_gemm_f32(out, op_ptr<const float>(op, 1),
                            static_cast<const float *>(w), n_in, n_out, batch,
-                           op.flags, stream);
+                           op.flags, op.u[2], stream);
     return YUUKA_OK;
 }
 

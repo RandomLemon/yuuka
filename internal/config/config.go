@@ -6,6 +6,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -69,6 +70,16 @@ type RuntimeEnv struct {
 	PrefillDenseTile    int
 	PrefillDenseThreads int
 
+	// Migrated Step 4.3 settings (formerly read by C launchers/bridge):
+	// DisableDenseLargeRaster keeps the four-block dense raster cap.
+	DisableDenseLargeRaster bool
+	// DisableGDNRowPair disables the K4 row-pair depthwise convolution path.
+	DisableGDNRowPair bool
+	// F32RouterOrder: 0 measured default, 1 force row-major grid, 2 force col-major.
+	F32RouterOrder int
+	// MMQDirectTileJ: 0 auto measured policy, or explicit 32/64 token tile.
+	MMQDirectTileJ int
+
 	// AppliedEnv lists sorted names of runtime env vars explicitly set to a
 	// non-empty value in the environment snapshot. Names only (no values), safe
 	// for health/metrics diagnostics.
@@ -88,9 +99,9 @@ type envSpec struct {
 	apply func(out *RuntimeEnv, value string) error
 }
 
-// runtimeSpecs is the single table of runtime-accepted qwen4exp env vars,
-// sorted by name.
-var runtimeSpecs = []envSpec{
+// extraSpecsMigrated holds the four migrated Step 4.3 specs; merged into
+// runtimeSpecs in sorted order by sortedRuntimeSpecs below.
+var rawEnvSpecs = []envSpec{
 	{
 		name: "YUUKA_QWEN4_DENSE_THREADS",
 		apply: func(out *RuntimeEnv, value string) error {
@@ -362,17 +373,62 @@ var runtimeSpecs = []envSpec{
 	},
 }
 
-// CEnvNames lists environment variables still read by the C++/HIP kernels or
-// bridge (Step 4.3 maps them to explicit plan routes/flags and removes their
-// C getenv calls). They are intentionally NOT parsed into RuntimeEnv while C
-// reads them, so non-hip Go config tests and hip model open never double-apply.
+var runtimeSpecs []envSpec
+
+func init() {
+	rawEnvSpecs = append(rawEnvSpecs,
+		envSpec{name: "YUUKA_F32_ROUTER_ROWMAJOR", apply: func(out *RuntimeEnv, value string) error {
+			switch value {
+			case "":
+				out.F32RouterOrder = 0
+			case "1":
+				out.F32RouterOrder = 1
+			case "0":
+				out.F32RouterOrder = 2
+			default:
+				return fmt.Errorf("YUUKA_F32_ROUTER_ROWMAJOR=%q: expected \"0\", \"1\", or unset", value)
+			}
+			return nil
+		}},
+		envSpec{name: "YUUKA_GDN_ROW_PAIR", apply: func(out *RuntimeEnv, value string) error {
+			switch value {
+			case "", "1":
+				out.DisableGDNRowPair = false
+			case "0":
+				out.DisableGDNRowPair = true
+			default:
+				return fmt.Errorf("YUUKA_GDN_ROW_PAIR=%q: expected \"0\" or \"1\"", value)
+			}
+			return nil
+		}},
+		envSpec{name: "YUUKA_MMQ_DIRECT_J", apply: func(out *RuntimeEnv, value string) error {
+			switch value {
+			case "", "0":
+				out.MMQDirectTileJ = 0
+			case "32":
+				out.MMQDirectTileJ = 32
+			case "64":
+				out.MMQDirectTileJ = 64
+			default:
+				return fmt.Errorf("YUUKA_MMQ_DIRECT_J=%q: expected 32, 64, or unset/0", value)
+			}
+			return nil
+		}},
+		envSpec{name: "YUUKA_QWEN4_NO_DENSE_LARGE_RASTER", apply: func(out *RuntimeEnv, value string) error {
+			out.DisableDenseLargeRaster = value == "1"
+			return nil
+		}},
+	)
+	slices.SortFunc(rawEnvSpecs, func(a, b envSpec) int { return strings.Compare(a.name, b.name) })
+	runtimeSpecs = append([]envSpec(nil), rawEnvSpecs...)
+}
+
+// CEnvNames returns environment variables still read directly by C++/HIP
+// kernel or bridge production code. Step 4.3 migrated all four legacy C envs
+// into RuntimeEnv, so this list is now empty; the name is retained for callers
+// and tests that verify no C-side env reads remain.
 func CEnvNames() []string {
-	return []string{
-		"YUUKA_F32_ROUTER_ROWMAJOR",
-		"YUUKA_GDN_ROW_PAIR",
-		"YUUKA_MMQ_DIRECT_J",
-		"YUUKA_QWEN4_NO_DENSE_LARGE_RASTER",
-	}
+	return nil
 }
 
 // testOnlyQwen4EnvNames is the explicit catalog of YUUKA_QWEN4_* variables read

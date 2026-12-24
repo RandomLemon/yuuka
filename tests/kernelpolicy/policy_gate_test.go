@@ -1,0 +1,89 @@
+package kernelpolicy
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// TestNoGetenvInKernelOrBridgeProduction asserts AGENTS/architecture rule that
+// kernel and bridge production translation units never read environment
+// variables at launch or dispatch time: every A/B or route choice must arrive as
+// an explicit plan flag/route/field validated at yuuka_plan_add.
+func TestNoGetenvInKernelOrBridgeProduction(t *testing.T) {
+	repoRoot := filepath.Join("..", "..")
+	dirs := []string{
+		filepath.Join(repoRoot, "kernels", "hip"),
+		filepath.Join(repoRoot, "backend", "hip", "bridge"),
+	}
+	exts := map[string]bool{".hip": true, ".cpp": true, ".h": true, ".hpp": true, ".cuh": true}
+	found := []string{}
+	for _, root := range dirs {
+		err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() {
+				return nil
+			}
+			if !exts[filepath.Ext(path)] {
+				return nil
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			for i, line := range strings.Split(string(data), "\n") {
+				trim := strings.TrimSpace(line)
+				if strings.HasPrefix(trim, "//") || strings.HasPrefix(trim, "*") {
+					continue
+				}
+				if strings.Contains(trim, "getenv(") {
+					rel, _ := filepath.Rel(repoRoot, path)
+					found = append(found, rel+":"+itoa(i+1)+": "+trim)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(found) > 0 {
+		t.Fatalf("C++/HIP production sources still read getenv (must be plan params instead):\n%s",
+			strings.Join(found, "\n"))
+	}
+
+	// Also Go bridge package must not read process env on runtime paths.
+	bFiles, err := filepath.Glob(filepath.Join(repoRoot, "backend", "hip", "*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range bFiles {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		data, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), "os.Getenv(") || strings.Contains(string(data), "os.LookupEnv(") {
+			t.Errorf("backend/hip Go production file %s reads process env directly", f)
+		}
+	}
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var b [20]byte
+	i := len(b)
+	for n > 0 {
+		i--
+		b[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(b[i:])
+}

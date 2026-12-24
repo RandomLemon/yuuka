@@ -62,7 +62,8 @@ std::vector<uint8_t> make_weights(uint32_t dtype, int64_t n_in, int64_t n_out,
 int run_arm(context & ctx, yuuka_buffer * w, yuuka_buffer * x, yuuka_buffer * x16,
             yuuka_buffer * out, int64_t n_in, int64_t n_out, int64_t rows,
             uint32_t dtype, bool act_f16, uint32_t channel_tile, uint32_t threads,
-            uint32_t route, std::vector<float> & result) {
+            uint32_t route, std::vector<float> & result,
+            uint64_t raster_flag = 0) {
     yuuka_plan * plan = nullptr;
     CHECK_STATUS(yuuka_plan_create(ctx.device, &plan));
     yuuka_op op{};
@@ -79,6 +80,7 @@ int run_arm(context & ctx, yuuka_buffer * w, yuuka_buffer * x, yuuka_buffer * x1
     op.u[1] = YUUKA_GEMM_PATH_F16_128;
     op.u[2] = channel_tile;
     op.u[3] = threads;
+    op.n[3] = raster_flag; // explicit plain wide F16 large-raster opt-out (plan field)
     const yuuka_status added = yuuka_plan_add(plan, &op);
     if (added != YUUKA_OK) {
         std::fprintf(stderr, "plan_add failed for tile=%u threads=%u: %s\n",
@@ -164,11 +166,10 @@ int run_case(context & ctx, uint32_t dtype, int64_t n_in, int64_t n_out, int64_t
     }
     const bool large_activation = size_t(rows) * size_t(n_in) * 2 > (24u << 20);
     if (status == 0 && large_activation) {
-        // The P5.5 large-activation raster must be a pure launch-order change.
-        setenv("YUUKA_QWEN4_NO_DENSE_LARGE_RASTER", "1", 1);
+        // The P5.5 large-activation raster must be a pure launch-order change;
+        // raster_flag=1 is the explicit plan field (no environment variable).
         status = run_arm(ctx, w, xb, x16, out_raster, n_in, n_out, rows, dtype, true,
-                         256, 512, YUUKA_ROUTE_DEFAULT, raster);
-        unsetenv("YUUKA_QWEN4_NO_DENSE_LARGE_RASTER");
+                         256, 512, YUUKA_ROUTE_DEFAULT, raster, 1);
     }
     if (status != 0) {
         return status;

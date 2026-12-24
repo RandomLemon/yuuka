@@ -102,8 +102,9 @@ bool add_recurrent(yuuka_plan * plan, yuuka_buffer * conv_state, yuuka_buffer * 
                    yuuka_buffer * a, yuuka_buffer * norm, yuuka_buffer * out,
                    yuuka_buffer * conv, yuuka_buffer * prepared, int64_t rows,
                    int64_t groups, int64_t heads, int64_t state, int64_t conv_dim,
-                   int64_t inner, bool fused) {
+                   int64_t inner, bool fused, uint32_t disable_row_pair = 0) {
     yuuka_op op{};
+    op.u[2] = disable_row_pair;
     op.code = YUUKA_OP_RECURRENT_CHUNK;
     if (fused) {
         op.flags |= YUUKA_OP_FLAG_SSM_CONV_APPLIED;
@@ -210,7 +211,8 @@ int compare_round(const geometry & g, int64_t rows, int round,
 // run_case submits both arms with identical inputs over two chunks so the
 // second chunk's boundary rows read the first chunk's carry state.
 int run_case(context & ctx, const geometry & g, int64_t rows, uint32_t seed,
-             uint32_t dtype, uint32_t route = YUUKA_ROUTE_DEFAULT) {
+             uint32_t dtype, uint32_t route = YUUKA_ROUTE_DEFAULT,
+             uint32_t split_disable_row_pair = 0) {
     const int64_t key_dim = g.groups * g.state;
     CHECK(2 * key_dim + g.inner == g.conv_dim);
     CHECK(g.inner == g.heads * g.state);
@@ -288,7 +290,7 @@ int run_case(context & ctx, const geometry & g, int64_t rows, uint32_t seed,
          add_recurrent(split, conv_state[0].buf, rec_state[0].buf, qkv_ref.buf, zb.buf,
                        alphab.buf, betab.buf, convwb.buf, dtb.buf, ab.buf, normb.buf,
                        out_ref.buf, conv_ref.buf, prepared[0].buf, rows, g.groups, g.heads,
-                       g.state, g.conv_dim, g.inner, false);
+                       g.state, g.conv_dim, g.inner, false, split_disable_row_pair);
     ok = ok && add_cast(fused, xb.buf, x16.buf, uint64_t(n_in) * uint64_t(rows)) &&
          add_gemm(fused, w.buf, x16.buf, conv_out.buf, raw.buf, tapsb.buf, g.hidden,
                   g.conv_dim, rows, dtype, true, route) &&
@@ -344,6 +346,12 @@ int main() {
     if (status == 0) status = run_case(ctx, g, 129, 16, YUUKA_DTYPE_Q5_K);
     if (status == 0) status = run_case(ctx, g, 129, 17, YUUKA_DTYPE_Q6_K);
     if (status == 0) status = run_case(ctx, g, 129, 18, YUUKA_DTYPE_IQ4_XS);
+    // Explicit plan field u[2]=1 disables the K4 row-pair convolution; its
+    // arithmetic must be bit-identical to the default u[2]=0 row-pair path.
+    if (status == 0) status = run_case(ctx, g, 129, 19, YUUKA_DTYPE_Q4_K,
+                                       YUUKA_ROUTE_DEFAULT, 1);
+    if (status == 0) status = run_case(ctx, g, 512, 20, YUUKA_DTYPE_Q8_0,
+                                       YUUKA_ROUTE_DEFAULT, 1);
 
     teardown(ctx);
     if (status == 0) {

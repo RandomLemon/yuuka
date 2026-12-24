@@ -12,7 +12,7 @@
 extern "C" {
 #endif
 
-#define YUUKA_HIP_ABI_VERSION 52
+#define YUUKA_HIP_ABI_VERSION 53
 
 #if defined(_WIN32)
 #define YUUKA_API __declspec(dllexport)

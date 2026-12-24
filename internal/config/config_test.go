@@ -277,3 +277,69 @@ func TestEnvClassificationConsistencyAndDocsWhitelist(t *testing.T) {
 		}
 	}
 }
+
+func TestMigratedCEnvOptionsInRuntimeParser(t *testing.T) {
+	if got := CEnvNames(); len(got) != 0 {
+		t.Fatalf("CEnvNames still non-empty after Step 4.3 migration: %v", got)
+	}
+	// All four migrated env names are in runtime specs now.
+	rtSet := map[string]bool{}
+	for _, n := range RuntimeEnvNames() {
+		rtSet[n] = true
+	}
+	for _, n := range []string{
+		"YUUKA_QWEN4_NO_DENSE_LARGE_RASTER", "YUUKA_GDN_ROW_PAIR",
+		"YUUKA_F32_ROUTER_ROWMAJOR", "YUUKA_MMQ_DIRECT_J",
+	} {
+		if !rtSet[n] {
+			t.Fatalf("migrated env %s missing from RuntimeEnvNames", n)
+		}
+	}
+
+	// GDN row pair default-on: unset or "1" keeps enabled (Disable=false), "0" disables.
+	for val, wantDis := range map[string]bool{"": false, "1": false, "0": true} {
+		env, err := ParseRuntimeEnv(func(k string) (string, bool) {
+			return val, k == "YUUKA_GDN_ROW_PAIR"
+		})
+		if err != nil || env.DisableGDNRowPair != wantDis {
+			t.Fatalf("GDN_ROW_PAIR=%q -> disable=%v err=%v, want %v", val, env.DisableGDNRowPair, err, wantDis)
+		}
+	}
+	// Router order: "" -> 0 measured, "1" -> 1 row-major, "0" -> 2 column-major.
+	for val, wantOrder := range map[string]int{"": 0, "1": 1, "0": 2} {
+		env, err := ParseRuntimeEnv(func(k string) (string, bool) {
+			return val, k == "YUUKA_F32_ROUTER_ROWMAJOR"
+		})
+		if err != nil || env.F32RouterOrder != wantOrder {
+			t.Fatalf("F32_ROUTER_ROWMAJOR=%q -> order=%d err=%v, want %d", val, env.F32RouterOrder, err, wantOrder)
+		}
+	}
+	// MMQ direct J: "" or "0" -> 0 auto, "32"/"64" explicit.
+	for val, wantJ := range map[string]int{"": 0, "0": 0, "32": 32, "64": 64} {
+		env, err := ParseRuntimeEnv(func(k string) (string, bool) {
+			return val, k == "YUUKA_MMQ_DIRECT_J"
+		})
+		if err != nil || env.MMQDirectTileJ != wantJ {
+			t.Fatalf("MMQ_DIRECT_J=%q -> j=%d err=%v, want %d", val, env.MMQDirectTileJ, err, wantJ)
+		}
+	}
+	// Invalid values error with env name.
+	for _, bad := range [][2]string{
+		{"YUUKA_GDN_ROW_PAIR", "2"}, {"YUUKA_F32_ROUTER_ROWMAJOR", "3"},
+		{"YUUKA_MMQ_DIRECT_J", "16"}, {"YUUKA_MMQ_DIRECT_J", "bad"},
+	} {
+		_, err := ParseRuntimeEnv(func(k string) (string, bool) {
+			return map[string]string{bad[0]: bad[1]}[k], k == bad[0]
+		})
+		if err == nil || !strings.Contains(err.Error(), bad[0]) {
+			t.Fatalf("%s=%s error = %v, want named env error", bad[0], bad[1], err)
+		}
+	}
+	// Dense large raster opt-out: exact "1" only.
+	env, err := ParseRuntimeEnv(func(k string) (string, bool) {
+		return "1", k == "YUUKA_QWEN4_NO_DENSE_LARGE_RASTER"
+	})
+	if err != nil || !env.DisableDenseLargeRaster {
+		t.Fatalf("NO_DENSE_LARGE_RASTER=1 not parsed: %+v %v", env, err)
+	}
+}

@@ -280,8 +280,9 @@ func (m *Qwen4Model) addQwen4HCMixQ8RowsUpdate(bc *qwen4PlanBuildContext, p *hip
 		}
 		return nil
 	}
-	if err := p.AddGemmMmqOffAt(down.buf, 0, pf.xQ8, q8Bytes, pf.xDS, dsBytes,
-		a.hcLowRank, lowBytes, width, c.HCLowRank, rows, down.dtype); err != nil {
+	if err := p.AddGemmMmqOffPolicyAt(down.buf, 0, pf.xQ8, q8Bytes, pf.xDS, dsBytes,
+		a.hcLowRank, lowBytes, width, c.HCLowRank, rows, down.dtype,
+		uint32(m.opts.MMQDirectTileJ), uint32(m.opts.MMQDirectSwizzle)); err != nil {
 		return fmt.Errorf("gpu: %sQ8 down: %w", prefix, err)
 	}
 	if variant == hip.HCMixLegacy {

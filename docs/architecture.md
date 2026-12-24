@@ -401,7 +401,7 @@ and `GraphModeForceOff` forces capture off even when the model was opened with
 `Options.EnableGraph = true` (previously impossible because `EnableGraph` was
 OR-ed). `NewSession` returns an error on an out-of-range `GraphMode`.
 
-Runtime env whitelist (34 variables, all parsed at `OpenQwen4` and working in
+Runtime env whitelist (38 variables, all parsed at `OpenQwen4` and working in
 production `yuuka` and `yuuka-server` binaries, not just test binaries):
 
 | Env variable | Target setting / meaning |
@@ -437,6 +437,10 @@ production `yuuka` and `yuuka-server` binaries, not just test binaries):
 | `YUUKA_QWEN4_MOE_F16_REFERENCE` | `MoEF16ReferenceRoute` |
 | `YUUKA_QWEN4_HC_NORM_BF16` | `HCNormBF16` (measurement-only numerics toggle) |
 | `YUUKA_QWEN4_MTP_ADAPTIVE` | `MTPAdaptiveDepth` |
+| `YUUKA_QWEN4_NO_DENSE_LARGE_RASTER` | `DisableDenseLargeRaster` (`n[3]` plain wide F16 raster override) |
+| `YUUKA_GDN_ROW_PAIR` | `DisableGDNRowPair` (`"0"` disables row pair; `RECURRENT_CHUNK` `u[2]`) |
+| `YUUKA_F32_ROUTER_ROWMAJOR` | `F32RouterOrder` (`"1"` row-major `u[2]=1`, `"0"` col-major `u[2]=2`) |
+| `YUUKA_MMQ_DIRECT_J` | `MMQDirectTileJ` (`"32"`/`"64"` direct MMQ tile override `u[2]`) |
 
 Harness-only `YUUKA_QWEN4_*` variables (read ONLY by `_test.go` benchmark/diagnostic
 harnesses, never by model `Open`; catalogued in `config.TestOnlyEnvNames()` and
@@ -459,18 +463,13 @@ exactly one of runtime, C-side, or harness-only, and that lists are sorted and
 disjoint. The same test enforces that no production `engine/gpu` file calls
 `os.Getenv`/`os.LookupEnv`.
 
-C-side environment variables still read in C++/HIP today (Step 4.3 migrates them
-to plan-build routes/flags and deletes their `getenv` calls; until then Go does
-not parse them so they are not double-applied):
-
-| C env variable | Current read site and behavior | Planned Step 4.3 replacement |
-| --- | --- | --- |
-| `YUUKA_F32_ROUTER_ROWMAJOR` | `kernels/hip/gemm/gemm.hip` launcher chooses row-major router variant via `getenv` | Explicit planner route/flag chosen from a Go config option at plan build |
-| `YUUKA_GDN_ROW_PAIR` | `kernels/hip/prefill/prefill.hip` launcher selects row-pair GDN variant via `getenv` | Explicit planner route/variant on GDN op chosen by Go dispatch at plan build |
-| `YUUKA_QWEN4_NO_DENSE_LARGE_RASTER` | `kernels/hip/gemm/wmma_gemm.hip` per-launch uncached `getenv` disables all-channel raster on large F16 activations | Go option parsed once + planner selects raster mode at plan build (`DisableDenseLargeRaster` option) |
-| `YUUKA_MMQ_DIRECT_J` | `backend/hip/bridge/mmq_policy.cpp` static-cached `getenv` overrides direct-J MMQ policy | Planner MMQ route/tile policy parameter computed once at plan build and validated by bridge |
-
-## 5. Execution model
+All four former C-side `getenv` variables have been migrated into the Go
+`internal/config` runtime parser (`CEnvNames()` returns empty), and C++/HIP
+kernel and bridge production sources contain **zero** `getenv` calls (enforced
+by `tests/kernelpolicy.TestNoGetenvInKernelOrBridgeProduction`):
+`YUUKA_F32_ROUTER_ROWMAJOR`, `YUUKA_GDN_ROW_PAIR`, `YUUKA_MMQ_DIRECT_J`, and
+`YUUKA_QWEN4_NO_DENSE_LARGE_RASTER` are all parsed once at `OpenQwen4` into
+`Qwen4ExpOptions` and emitted as plan fields.## 5. Execution model
 
 ```text
 Open and validate GGUF
@@ -950,6 +949,31 @@ dispatch details are described in the
   synchronization. Removing the per-stream pinned staging eliminates both the
   back-to-back host-staging overwrite race and the `hipHostFree` implicit
   device synchronization previously triggered by `yuuka_stream_destroy`.
+- ABI 53 removes every remaining C-side environment read and launcher-embedded
+  model-coordinate / position branches without changing `yuuka_op` layout
+  (`sizeof(yuuka_op)` stays 352 bytes, `route` at offset 8). Explicit plan
+  fields carry the former overrides and schedule variants, validated by
+  `yuuka_plan_add`: F32 `GEMM` `u[2]` router grid order (0 measured row/column
+  cutoff at 512 rows, 1 force row-major, 2 force column-major; `u[3]=0`); plain
+  non-epilogue wide F16 `GEMM` `n[3]` dense large-raster opt-out (`0` or `1`, and
+  must be `0` on fused SSM conv and other paths); MMQ `GEMM` `u[2]` direct Q8
+  tile-J override (`0`/`32`/`64`) and `u[3]` swizzle override (`0` auto policy
+  table, `1` force on, `2` force off); `RECURRENT_CHUNK` `u[2]` GDN K4 row-pair
+  opt-out (`0` allow, `1` disable; `u[3]=0`); MMQ `MOE_GATE_UP` `u[2]` direct-all
+  schedule (`0` flat schedule, `1` direct-all on non-fused SPLIT only, `u[3]=0`).
+  Kernel launchers now only execute the passed variant/tile/split/order params.
+  The IQ2_XXS `2048->512`, `rows=512`, `tile_j=32` direct-all schedule special
+  case moved out of `moe_mmq.hip` into Go `SelectMoEMMQDirectAll`
+  (`backend/hip/route_policy.go`) emitting `u[2]=1`; the Q4_K/Q5_K and Q6_K
+  swizzle tables moved into `mmq_policy.cpp` `mmq_direct_swizzle` (pure host
+  policy, override via `u[3]`). Paged prefill attention split count is computed
+  by host dispatch policy `attention_prefill_measured_splits` (or explicit
+  `PREFILL_SPLIT_*` flags) and passed to `launch_attention_prefill_paged_f32` as
+  a plain split count, so the `.hip` launcher has no position-dependent variant
+  choice. Paged prefill attention is non-capturable (`Never` capture policy), so
+  HIP Graph replay is unaffected and behavior remains bit-identical for every
+  position and explicit `PREFILL_SPLIT_*` flag.
+
 - ABI 52 lifetime contract: `yuuka_buffer_free`, `yuuka_device_close`,
   `yuuka_stream_destroy`, `yuuka_event_destroy`, `yuuka_graph_destroy`, and
   `yuuka_plan_destroy` return `yuuka_status`. `yuuka_buffer_free` marks the

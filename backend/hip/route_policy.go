@@ -122,3 +122,13 @@ func DenseF16ShapeEligible(device string, dtype tensor.DType, rows, nIn, nOut in
 	}
 	return false
 }
+
+// SelectMoEMMQDirectAll reports whether the MMQ MoE gate/up prefill uses the
+// direct contiguous-assignment schedule (All bucket) for one shape and tile.
+// This is the measured shape table formerly hard-coded inside moe_mmq.hip as
+// an IQ2_XXS 512-row, 2048->512, tile 32 coordinate check. It is pure and
+// returns the production default when MoEMMQDirectAllSchedule is auto (0).
+func SelectMoEMMQDirectAll(dtype tensor.DType, tileJ, rows, hidden, ffn int64) bool {
+	return dtype == tensor.IQ2XXS && tileJ == 32 && rows == 512 &&
+		hidden == 2048 && ffn == 512
+}

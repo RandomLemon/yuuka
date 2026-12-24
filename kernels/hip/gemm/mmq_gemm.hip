@@ -780,22 +780,6 @@ template <uint32_t DType, bool Direct = false, bool FixedShape = Direct,
 void launch_mmq_tile(float * out, const int8_t * xs, const float2 * xds,
                      const uint8_t * w, int64_t n_in, int64_t n_out, int64_t rows,
                      uint64_t row_bytes, hipStream_t stream) {
-    if constexpr (Direct && !Swizzle && (DType == YUUKA_DTYPE_Q4_K || DType == YUUKA_DTYPE_Q5_K)) {
-        // Direct admits only the measured K-quant shapes, already aligned to
-        // 128 channels. The swizzled wide cells must also fill each group.
-        if (n_out >= 8192 && n_out % (kChannelGroup * kDirectTileI) == 0 && rows <= 4096) {
-            launch_mmq_tile<DType, Direct, FixedShape, MaskRows, true, PackedW, TileJ, TiledAct>(
-                out, xs, xds, w, n_in, n_out, rows, row_bytes, stream);
-            return;
-        }
-    }
-    if constexpr (Direct && !Swizzle && DType == YUUKA_DTYPE_Q6_K) {
-        if (n_in == 2560 && (n_out == 10240 || n_out == 12288)) {
-            launch_mmq_tile<DType, Direct, FixedShape, MaskRows, true, PackedW, TileJ, TiledAct>(
-                out, xs, xds, w, n_in, n_out, rows, row_bytes, stream);
-            return;
-        }
-    }
     static const hipError_t attribute = hipFuncSetAttribute(
         reinterpret_cast<const void *>(
             &gemm_mmq_kernel<DType, Direct, FixedShape, MaskRows, Swizzle, PackedW, TileJ, TiledAct>),
@@ -814,12 +798,28 @@ void launch_mmq_tile(float * out, const int8_t * xs, const float2 * xds,
             out, xs, xds, w, n_in, n_out, rows, row_bytes);
 }
 
+template <uint32_t DType, bool MaskRows, bool PackedW, int TileJ>
+void launch_direct_mmq_tile_mode(float * out, const int8_t * xs, const float2 * xds,
+                                 const uint8_t * w, int64_t n_in, int64_t n_out, int64_t rows,
+                                 uint64_t row_bytes, bool swizzle, hipStream_t stream) {
+    if (swizzle) {
+        launch_mmq_tile<DType, true, false, MaskRows, true, PackedW, TileJ>(
+            out, xs, xds, w, n_in, n_out, rows, row_bytes, stream);
+    } else {
+        launch_mmq_tile<DType, true, false, MaskRows, false, PackedW, TileJ>(
+            out, xs, xds, w, n_in, n_out, rows, row_bytes, stream);
+    }
+}
+
 template <uint32_t DType, bool PackedW = false>
 void launch_direct_mmq(float * out, const int8_t * xs, const float2 * xds,
                        const uint8_t * w, int64_t n_in, int64_t n_out, int64_t rows,
-                       uint64_t row_bytes, int tile_j, hipStream_t stream) {
+                       uint64_t row_bytes, int tile_j, bool swizzle, hipStream_t stream) {
+    // swizzle is chosen by the host MMQ policy table and passed by the bridge;
+    // this launcher only dispatches on the explicit parameter.
     if constexpr (DType == YUUKA_DTYPE_Q8_0) {
         if (tile_j == 32) {
+            // Q8_0 direct is never swizzled; keep only non-swizzle instantiations.
             if (rows % 32 != 0) {
                 launch_mmq_tile<DType, true, false, true, false, PackedW, 32>(
                     out, xs, xds, w, n_in, n_out, rows, row_bytes, stream);
@@ -831,11 +831,11 @@ void launch_direct_mmq(float * out, const int8_t * xs, const float2 * xds,
         }
     }
     if (rows % kTileJ != 0) {
-        launch_mmq_tile<DType, true, false, true, false, PackedW>(
-            out, xs, xds, w, n_in, n_out, rows, row_bytes, stream);
+        launch_direct_mmq_tile_mode<DType, true, PackedW, kDirectTileJ>(
+            out, xs, xds, w, n_in, n_out, rows, row_bytes, swizzle, stream);
     } else {
-        launch_mmq_tile<DType, true, false, false, false, PackedW>(
-            out, xs, xds, w, n_in, n_out, rows, row_bytes, stream);
+        launch_direct_mmq_tile_mode<DType, false, PackedW, kDirectTileJ>(
+            out, xs, xds, w, n_in, n_out, rows, row_bytes, swizzle, stream);
     }
 }
 
@@ -1794,7 +1794,7 @@ void launch_w8a8_q8_silu_f16(void * out, const void * x_tiled, const void * w,
 void launch_gemm_mmq_f32out(float * out, const void * qs, const void * ds,
                             const void * w, uint64_t n_in, uint64_t n_out,
                             uint64_t batch, uint32_t dtype, bool direct, int tile_j,
-                            bool tiled_act, hipStream_t stream) {
+                            bool tiled_act, bool swizzle, hipStream_t stream) {
     if (n_in == 0 || n_out == 0 || batch == 0 || n_in % kStepK != 0) {
         return;
     }
@@ -1831,7 +1831,7 @@ void launch_gemm_mmq_f32out(float * out, const void * qs, const void * ds,
             }
             if (use_direct) {
                 launch_direct_mmq<YUUKA_DTYPE_Q4_K>(
-                    out, activations, scales, weights, in, on, m, row_bytes, kDirectTileJ, stream);
+                    out, activations, scales, weights, in, on, m, row_bytes, kDirectTileJ, swizzle, stream);
                 break;
             }
             launch_mmq_tile<YUUKA_DTYPE_Q4_K>(out, activations, scales, weights, in,
@@ -1840,7 +1840,7 @@ void launch_gemm_mmq_f32out(float * out, const void * qs, const void * ds,
         case YUUKA_DTYPE_Q5_K:
             if (use_direct) {
                 launch_direct_mmq<YUUKA_DTYPE_Q5_K>(
-                    out, activations, scales, weights, in, on, m, row_bytes, kDirectTileJ, stream);
+                    out, activations, scales, weights, in, on, m, row_bytes, kDirectTileJ, swizzle, stream);
                 break;
             }
             launch_mmq_tile<YUUKA_DTYPE_Q5_K>(out, activations, scales, weights, in,
@@ -1849,7 +1849,7 @@ void launch_gemm_mmq_f32out(float * out, const void * qs, const void * ds,
         case YUUKA_DTYPE_Q6_K:
             if (use_direct) {
                 launch_direct_mmq<YUUKA_DTYPE_Q6_K>(
-                    out, activations, scales, weights, in, on, m, row_bytes, kDirectTileJ, stream);
+                    out, activations, scales, weights, in, on, m, row_bytes, kDirectTileJ, swizzle, stream);
                 break;
             }
             launch_mmq_tile<YUUKA_DTYPE_Q6_K>(out, activations, scales, weights, in,
@@ -1858,7 +1858,7 @@ void launch_gemm_mmq_f32out(float * out, const void * qs, const void * ds,
         case YUUKA_DTYPE_IQ4_NL:
             if (use_direct) {
                 launch_direct_mmq<YUUKA_DTYPE_IQ4_NL>(
-                    out, activations, scales, weights, in, on, m, row_bytes, kDirectTileJ, stream);
+                    out, activations, scales, weights, in, on, m, row_bytes, kDirectTileJ, swizzle, stream);
                 break;
             }
             launch_mmq_tile<YUUKA_DTYPE_IQ4_NL>(out, activations, scales, weights, in,
@@ -1867,7 +1867,7 @@ void launch_gemm_mmq_f32out(float * out, const void * qs, const void * ds,
         case YUUKA_DTYPE_IQ4_XS:
             if (use_direct) {
                 launch_direct_mmq<YUUKA_DTYPE_IQ4_XS>(
-                    out, activations, scales, weights, in, on, m, row_bytes, kDirectTileJ, stream);
+                    out, activations, scales, weights, in, on, m, row_bytes, kDirectTileJ, swizzle, stream);
                 break;
             }
             launch_mmq_tile<YUUKA_DTYPE_IQ4_XS>(out, activations, scales, weights, in,
@@ -1883,7 +1883,7 @@ void launch_gemm_mmq_f32out(float * out, const void * qs, const void * ds,
                         in, on, m, row_bytes, tile_j, stream);
                 } else {
                     launch_direct_mmq<YUUKA_DTYPE_Q8_0>(
-                        out, activations, scales, weights, in, on, m, row_bytes, tile_j, stream);
+                        out, activations, scales, weights, in, on, m, row_bytes, tile_j, swizzle, stream);
                 }
             }
             break;

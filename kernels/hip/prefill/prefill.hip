@@ -818,20 +818,12 @@ hipError_t launch_attention_prefill_paged_f32(float * out, const float * q,
         block_size <= 0) {
         return hipErrorInvalidValue;
     }
-    if (partial != nullptr) {
-        const bool f16 = dtype == YUUKA_DTYPE_F16;
-        const bool measured_rows = rows == 512 || (f16 && (rows == 1024 || rows == 2048));
-        const bool measured_tail = f16 && (rows == 64 || rows == 513) &&
-            position >= 7680;
-        const int min_position = dtype == YUUKA_DTYPE_Q8_0 ? 8192 : 6144;
-        const int measured_splits = (measured_rows || measured_tail) &&
-            position >= min_position && position <= 14336 ? 4 : 0;
-        const int splits = forced_splits != 0 ? forced_splits : measured_splits;
-        if (splits != 0) {
-            return launch_attention_prefill_paged_split(
-                out, q, k_pool, v_pool, block_table, block_size, kv_heads, heads,
-                kv_dim, rows, position, scale, partial, splits, dtype, stream);
-        }
+    // forced_splits is the explicit split count chosen by host dispatch for
+    // this launch; the launcher itself has no position-based shape branches.
+    if (partial != nullptr && forced_splits > 0) {
+        return launch_attention_prefill_paged_split(
+            out, q, k_pool, v_pool, block_table, block_size, kv_heads, heads,
+            kv_dim, rows, position, scale, partial, forced_splits, dtype, stream);
     }
     if (prefer_wmma &&
         attention_wmma_supported(heads, kv_heads, head_dim, block_size, dtype)) {
@@ -866,7 +858,7 @@ void launch_recurrent_chunk_f32(float * conv_state, float * rec_state,
                                 int conv_dim, int inner, int conv_kernel,
                                 float eps, float q_scale, uint32_t mode,
                                 bool conv_applied, bool row_split,
-                                hipStream_t stream) {
+                                bool row_pair_enabled, hipStream_t stream) {
     if (rows <= 0 || groups <= 0 || heads <= 0 || state_size <= 0) {
         return;
     }
@@ -880,10 +872,6 @@ void launch_recurrent_chunk_f32(float * conv_state, float * rec_state,
             qkv, conv_weights, conv_state, conv, rows, conv_dim, conv_dim);
     } else {
 #if defined(YUUKA_GDN_K4_ROW_TILE)
-        static const bool row_pair_enabled = [] {
-            const char * value = std::getenv("YUUKA_GDN_ROW_PAIR");
-            return value == nullptr || std::atoi(value) != 0;
-        }();
         // The row-pair convolution has no chunk-size dependence; the upper
         // bound is the planner's largest prefill submission.
         const bool use_row_pair = row_pair_enabled && (prepared != nullptr || row_split) &&

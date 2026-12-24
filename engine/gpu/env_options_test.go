@@ -67,6 +67,10 @@ func TestApplyRuntimeEnvPrecedenceAndValidate(t *testing.T) {
 		{"bad dense tile", Options{}, Qwen4ExpOptions{PrefillDenseTile: 64}},
 		{"bad dense threads", Options{}, Qwen4ExpOptions{PrefillDenseThreads: 128}},
 		{"negative row limit", Options{}, Qwen4ExpOptions{PrefillRowLimit: -5}},
+		{"bad router order", Options{}, Qwen4ExpOptions{F32RouterOrder: 3}},
+		{"bad MMQ direct J", Options{}, Qwen4ExpOptions{MMQDirectTileJ: 16}},
+		{"bad MMQ swizzle", Options{}, Qwen4ExpOptions{MMQDirectSwizzle: 3}},
+		{"bad MoE direct-all schedule", Options{}, Qwen4ExpOptions{MoEMMQDirectAllSchedule: 3}},
 	}
 	for _, tc := range badCases {
 		if err := tc.q4.Validate(tc.opts); err == nil {
@@ -211,5 +215,23 @@ func TestOpenQwen4FailsOnInvalidRuntimeEnv(t *testing.T) {
 				t.Fatalf("OpenQwen4 with %s=%s returned m=%v err=%v, want named env error", kv[0], kv[1], m != nil, err)
 			}
 		})
+	}
+}
+
+func TestOpenQwen4AppliesMigratedKernelPolicyEnv(t *testing.T) {
+	qwen4RequireHIP(t)
+	reader, model := qwen4Fixture(t)
+	t.Setenv("YUUKA_QWEN4_NO_DENSE_LARGE_RASTER", "1")
+	t.Setenv("YUUKA_GDN_ROW_PAIR", "0")
+	t.Setenv("YUUKA_F32_ROUTER_ROWMAJOR", "1")
+	t.Setenv("YUUKA_MMQ_DIRECT_J", "64")
+	gpu, err := OpenQwen4(reader, model, Options{
+		BlockSize: 16, Blocks: 4, PrefillChunk: 128, KVType: tensor.F32, KVTypeSet: true,
+	}, Qwen4ExpOptions{})
+	qwen4OK(t, err)
+	defer func() { qwen4OK(t, gpu.Close()) }()
+	if !gpu.opts.DisableDenseLargeRaster || !gpu.opts.DisableGDNRowPair ||
+		gpu.opts.F32RouterOrder != 1 || gpu.opts.MMQDirectTileJ != 64 {
+		t.Fatalf("migrated env not applied at Open: %+v", gpu.opts)
 	}
 }

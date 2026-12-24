@@ -144,6 +144,10 @@ yuuka_status validate_recurrent_chunk_plan_op(const yuuka_op & op) {
     if (op.u[1] > YUUKA_GATE_SIGMOID) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid recurrent chunk gate mode");
     }
+    if (op.u[2] > 1 || op.u[3] != 0) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "recurrent chunk row-pair override u[2] must be 0 or 1 and u[3] zero");
+    }
     const bool conv_applied = (op.flags & YUUKA_OP_FLAG_SSM_CONV_APPLIED) != 0;
     if ((op.flags & ~(YUUKA_OP_FLAG_TAIL | YUUKA_OP_FLAG_SSM_CONV_APPLIED)) != 0) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT, "unsupported recurrent chunk flags");
@@ -375,7 +379,7 @@ yuuka_status dispatch_recurrent_chunk(const yuuka_op & op, const OpContext & ctx
         int(op.n[0]), int(op.n[1]), int(op.n[2]), int(op.n[3]),
         int(op.n[4]), int(op.n[5]), int(op.u[0]), op.f[0], op.f[1],
         op.u[1], (op.flags & YUUKA_OP_FLAG_SSM_CONV_APPLIED) != 0,
-        op.route == YUUKA_ROUTE_GDN_ROWSPLIT, stream);
+        op.route == YUUKA_ROUTE_GDN_ROWSPLIT, (op.u[2] == 0), stream);
     return YUUKA_OK;
 }
 

@@ -445,7 +445,7 @@ namespace yuuka {
 
 void launch_gemm_f32(float * out, const float * x, const float * w,
                      uint64_t n_in, uint64_t n_out, uint64_t batch,
-                     uint32_t flags, hipStream_t stream) {
+                     uint32_t flags, uint32_t order_mode, hipStream_t stream) {
     // The router projection is the only measured cell. Submissions up to the
     // prefill row cap use the wide 104x256 tile from 256 rows upward and the
     // 64x64 tile below it; both include a partial final row block and keep one
@@ -455,10 +455,6 @@ void launch_gemm_f32(float * out, const float * x, const float * w,
     if (n_in == 2048 && n_out == 256 && batch > 0 && batch <= kRouterMaxRows &&
         reinterpret_cast<uintptr_t>(x) % alignof(float4) == 0 &&
         reinterpret_cast<uintptr_t>(w) % alignof(float4) == 0) {
-        static const int order = [] {
-            const char * value = std::getenv("YUUKA_F32_ROUTER_ROWMAJOR");
-            return value == nullptr ? -1 : std::atoi(value);
-        }();
         const bool legacy = (flags & YUUKA_OP_FLAG_F32_ROUTER_LEGACY) != 0;
         if (!legacy && batch >= kRouterWideMinRows) {
             const unsigned row_blocks = static_cast<unsigned>(
@@ -471,8 +467,9 @@ void launch_gemm_f32(float * out, const float * x, const float * w,
         // chunk the 2 MiB weight matrix is the cold operand, so the row blocks
         // of one channel block run back to back; above it the 4-16 MiB
         // activation is, so the channel blocks of one row block run together.
-        // YUUKA_F32_ROUTER_ROWMAJOR forces either arm for the A/B.
-        const bool row_first = order >= 0 ? order == 1 : batch <= 512;
+        // order_mode is the plan-supplied A/B choice: 0 = measured row/column
+        // cutoff at 512 rows, 1 = row-major grid, 2 = column-major grid.
+        const bool row_first = order_mode == 1 ? true : (order_mode == 2 ? false : batch <= 512);
         const unsigned row_blocks = static_cast<unsigned>((batch + kRouterRows - 1) / kRouterRows);
         const dim3 block(16, 16);
         if (row_first) {

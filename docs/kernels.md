@@ -457,7 +457,9 @@ weight stage stays resident across the row sweep; narrower outputs keep the
 original weight-fastest order. When the cached F16 activation of a wide
 submission exceeds 24 MiB, the launch groups every channel block so each row
 tile is shared across the full output width instead; this is a launch-order
-change only and `YUUKA_QWEN4_NO_DENSE_LARGE_RASTER=1` restores the four-block
+change only and `YUUKA_QWEN4_NO_DENSE_LARGE_RASTER=1` (now parsed once in Go at
+`OpenQwen4` into `Options.DisableDenseLargeRaster` and passed in `n[3]`, never
+via a launcher `getenv`) restores the four-block
 rule for A/B and the bitwise comparison.
 `YUUKA_ROUTE_GEMM_F16_LEGACY` on the F16_128 op
 and `Options.DisablePrefillDensePrefetch` / `YUUKA_QWEN4_NO_DENSE_PREFETCH=1`
@@ -1166,7 +1168,7 @@ top-10, greedy, and teacher-forced PPL gates pass and the cosine range stays
 recorded as 0.988-0.997. The op requires four streams, `hidden % 4 == 0`,
 `(hidden * streams) % 128 == 0`, and a row that fits the 56 KiB LDS stage.
 
-ABI 50 is the current version. It adds `YUUKA_ROUTE_PREFILL_PAIR_WIDE` (route 1)
+ABI 50 added `YUUKA_ROUTE_PREFILL_PAIR_WIDE` (route 1)
 on `PREFILL_Q8_0_PAIR`: the 64-output paired kernel computes 32 channels of both
 beta and alpha matrices per wave, shares one activation operand across four
 WMMA accumulators, uses panel-local accumulator arrays, and supports every dense
@@ -1921,3 +1923,34 @@ committed swap are joined into the returned error. Benchmark-only route setters
 (`SetPackedHCDown`, `SetMoEVerifySelected`, `SetMTPAdaptiveDepth`) reject calls
 made while more than one session is active on the model (`m.active > 1`) so
 concurrent multi-session serving never races model-global route switches.
+
+
+### Kernel policy boundaries (ABI 53)
+
+Kernel and bridge launchers read no environment variables (ABI 53). All former
+C-side A/B variables (`YUUKA_F32_ROUTER_ROWMAJOR`, `YUUKA_GDN_ROW_PAIR`,
+`YUUKA_MMQ_DIRECT_J`, `YUUKA_QWEN4_NO_DENSE_LARGE_RASTER`) are parsed once by
+Go `internal/config` at `OpenQwen4` and passed as explicit plan fields (`u[2]`,
+`u[3]`, `n[3]` documented in `architecture.md` ABI 53). Launchers in `.hip`
+files contain no model-coordinate special cases: MoE MMQ direct-all schedule is
+selected by Go `SelectMoEMMQDirectAll` (`backend/hip/route_policy.go`) and passed
+in `MOE_GATE_UP` `u[2]`; direct MMQ swizzle is selected by `mmq_direct_swizzle`
+in `mmq_policy.cpp` with explicit `u[3]` override. Paged prefill attention split
+counts come from host dispatch policy `attention_prefill_measured_splits` (same
+measured thresholds as before: 4 splits for rows 512 or F16 1024/2048 and F16
+64/513 tail at `position >= 7680`, within `[min_position, 14336]` where
+`min_position` is 8192 for Q8_0 and 6144 otherwise, and only when split scratch
+`buf[6]` is present; explicit `PREFILL_SPLIT_*` flags still win). `position` in
+the `.hip` attention launcher is used only for KV window addressing, never for
+kernel variant choice, and `ATTENTION_PREFILL` is never HIP-Graph captured.
+
+Measured value of the relocated MoE MMQ direct-all schedule (gfx1151, AMD
+Radeon 8060S / Ryzen AI Max+ 395 UMA, ROCm 10.1 / HIP 7.16, random synthetic
+packed IQ2_XXS weights seeded deterministically, 32-token assignment tile,
+512x2048x512 cell, back-to-back plan submissions on one stream, 20 warmup +
+7 rounds x 200 launches, median): direct-all schedule is faster than the flat
+schedule by ~7.5%–9.6% across (experts, used) = (64,4), (64,8), (256,8), (128,8)
+(flat 1323.46 / 1802.86 / 1889.31 / 1847.96 us vs direct-all 1196.23 / 1668.09 /
+1712.81 / 1692.00 us) and outputs are **bit-identical** in all four cases, so
+the schedule is retained in the measured Go policy table and no model-specific
+branch remains in the kernel.

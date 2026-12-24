@@ -330,7 +330,8 @@ func (m *Qwen4Model) addQwen4ProjectionsQ8(bc *qwen4PlanBuildContext, p *hip.Pla
 					rowReady = true
 					tiledReadyWidth = 0
 				}
-				err = p.AddGemmMmqAt(w.buf, 0, qs, ds, proj.out, 0, nIn, nOut, rows, w.dtype)
+				err = p.AddGemmMmqOffPolicyAt(w.buf, 0, qs, 0, ds, 0, proj.out, 0, nIn, nOut, rows, w.dtype,
+					uint32(m.opts.MMQDirectTileJ), uint32(m.opts.MMQDirectSwizzle))
 			}
 		case hip.PrefillF16:
 			if !f16Ready {
@@ -359,8 +360,8 @@ func (m *Qwen4Model) addQwen4ProjectionsQ8(bc *qwen4PlanBuildContext, p *hip.Pla
 					proj.ssmConv.raw, 0, proj.ssmConv.weights, 0, nIn, nOut, rows, w.dtype,
 					m.qwen4DenseVariant())
 			} else {
-				err = p.AddGemmF16ActAt(w.buf, 0, pf.xF16, 0, proj.out, 0, nIn, nOut, rows, w.dtype,
-					m.qwen4DenseChannelTile(), m.qwen4DenseThreads(), m.qwen4DenseVariant())
+				err = p.AddGemmF16ActRasterAt(w.buf, 0, pf.xF16, 0, proj.out, 0, nIn, nOut, rows, w.dtype,
+					m.qwen4DenseChannelTile(), m.qwen4DenseThreads(), m.qwen4DenseVariant(), m.opts.DisableDenseLargeRaster)
 			}
 		case hip.PrefillBLAS:
 			if castDType != w.dtype {
@@ -831,7 +832,8 @@ func (m *Qwen4Model) addQwen4PrefillGDN(bc *qwen4PlanBuildContext, p *hip.Plan, 
 		variant = hip.GDNRowSplit
 	}
 	if err := p.AddRecurrentChunkWithGate(hip.RecurrentChunkArgs{
-		ConvState: s.conv[layer], State: s.recState[layer], QKV: pf.qkv, Z: pf.z, Alpha: pf.alpha,
+		DisableRowPairConv: m.opts.DisableGDNRowPair,
+		ConvState:          s.conv[layer], State: s.recState[layer], QKV: pf.qkv, Z: pf.z, Alpha: pf.alpha,
 		Beta: pf.beta, ConvWeights: weight("ssm_conv1d.weight"), DT: weight("ssm_dt.bias"),
 		A: weight("ssm_a"), Norm: weight("ssm_norm.weight"), Conv: pf.conv, Out: pf.gdnNorm,
 		Prepared: prepared, Variant: variant,

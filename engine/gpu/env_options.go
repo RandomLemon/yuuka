@@ -66,6 +66,14 @@ func applyRuntimeEnv(opts *Options, q4 *Qwen4ExpOptions, env config.RuntimeEnv) 
 	orTrue(&q4.MoEF16ReferenceRoute, env.MoEF16ReferenceRoute)
 	orTrue(&q4.HCNormBF16, env.HCNormBF16)
 	orTrue(&q4.MTPAdaptiveDepth, env.MTPAdaptiveDepth)
+	orTrue(&q4.DisableDenseLargeRaster, env.DisableDenseLargeRaster)
+	orTrue(&q4.DisableGDNRowPair, env.DisableGDNRowPair)
+	if env.F32RouterOrder != 0 && q4.F32RouterOrder == 0 {
+		q4.F32RouterOrder = env.F32RouterOrder
+	}
+	if env.MMQDirectTileJ != 0 && q4.MMQDirectTileJ == 0 {
+		q4.MMQDirectTileJ = env.MMQDirectTileJ
+	}
 }
 
 // Validate checks Qwen4ExpOptions mutual-exclusion rules and enum-like numeric
@@ -96,6 +104,18 @@ func (q Qwen4ExpOptions) Validate(opts Options) error {
 	}
 	if q.PrefillRowLimit < 0 {
 		return fmt.Errorf("gpu: PrefillRowLimit must not be negative, got %d", q.PrefillRowLimit)
+	}
+	if q.F32RouterOrder < 0 || q.F32RouterOrder > 2 {
+		return fmt.Errorf("gpu: F32RouterOrder must be 0, 1, or 2, got %d", q.F32RouterOrder)
+	}
+	if q.MMQDirectTileJ != 0 && q.MMQDirectTileJ != 32 && q.MMQDirectTileJ != 64 {
+		return fmt.Errorf("gpu: MMQDirectTileJ must be 0, 32, or 64, got %d", q.MMQDirectTileJ)
+	}
+	if q.MMQDirectSwizzle < 0 || q.MMQDirectSwizzle > 2 {
+		return fmt.Errorf("gpu: MMQDirectSwizzle must be 0, 1, or 2, got %d", q.MMQDirectSwizzle)
+	}
+	if q.MoEMMQDirectAllSchedule < 0 || q.MoEMMQDirectAllSchedule > 2 {
+		return fmt.Errorf("gpu: MoEMMQDirectAllSchedule must be 0, 1, or 2, got %d", q.MoEMMQDirectAllSchedule)
 	}
 	return nil
 }

@@ -1399,17 +1399,16 @@ int launch_moe_mmq(void * out, const int8_t * xs, const float2 * xds,
                    uint32_t dtype, int tile_j, const int32_t * offsets, hipStream_t stream,
                    const uint8_t * up_w = nullptr, int8_t * act_qs = nullptr,
                    float2 * act_ds = nullptr, const void * tiles = nullptr,
-                   bool compact_act = false) {
+                   bool compact_act = false, bool direct_all = false) {
     if (rows <= 0 || experts <= 0 || used <= 0 || n_in <= 0 || n_out <= 0 ||
         !supported_tile(tile_j) || ((tiles != nullptr || compact_act) && offsets == nullptr)) {
         return YUUKA_ERR_INVALID_ARGUMENT;
     }
-    // The measured qwen35moe gate/up cell. The direct layout keeps both
-    // (assignment, pair) operands contiguous and applies one FP32 scale after
-    // the exact int32 dot of each 32-value group.
+    // Explicit plan schedule parameter chosen by Go SelectMoEMMQDirectAll
+    // policy table. The direct layout keeps (assignment, pair) operands
+    // contiguous with one FP32 scale per 32-value group dot.
     if constexpr (!kActivationBySlot && !kFused && !kOutBF16) {
-        if (dtype == YUUKA_DTYPE_IQ2_XXS && tile_j == 32 && rows == 512 &&
-            n_in == 2048 && n_out == 512) {
+        if (direct_all) {
             launch_tile<YUUKA_DTYPE_IQ2_XXS, 32, 128, false, true>(
                 out, xs, xds, w, row_bytes, counts, assign_rows, assign_slots,
                 rows, experts, used, n_in, n_out, offsets, stream, nullptr, nullptr,
@@ -1513,7 +1512,7 @@ int launch_moe_gate_up_mmq(const int8_t * norm_qs, const float2 * norm_ds,
                           int hidden, int ffn, uint64_t hidden_row_bytes,
                           uint32_t dtype, int tile_j, const int32_t * offsets,
                           hipStream_t stream, const void * tiles,
-                          uint32_t flags) {
+                          uint32_t flags, bool direct_all) {
     if ((flags & ~(YUUKA_OP_FLAG_TAIL | YUUKA_OP_FLAG_MOE_COMPACT_ACT)) != 0u) {
         return YUUKA_ERR_UNSUPPORTED;
     }
@@ -1522,7 +1521,7 @@ int launch_moe_gate_up_mmq(const int8_t * norm_qs, const float2 * norm_ds,
         gate_out, norm_qs, norm_ds, static_cast<const uint8_t *>(gate_exps),
         hidden_row_bytes, counts, assign_rows, assign_slots, rows, experts, used,
         hidden, ffn, dtype, tile_j, offsets, stream, nullptr, nullptr, nullptr,
-        tiles, compact_act);
+        tiles, compact_act, direct_all);
     if (status != YUUKA_OK) {
         return status;
     }
@@ -1533,7 +1532,7 @@ int launch_moe_gate_up_mmq(const int8_t * norm_qs, const float2 * norm_ds,
         up_out, norm_qs, norm_ds, static_cast<const uint8_t *>(up_exps),
         hidden_row_bytes, counts, assign_rows, assign_slots, rows, experts, used,
         hidden, ffn, dtype, tile_j, offsets, stream, nullptr, nullptr, nullptr,
-        tiles, compact_act);
+        tiles, compact_act, direct_all);
 }
 
 int launch_moe_gate_up_swiglu_q8_mmq(

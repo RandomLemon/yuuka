@@ -200,6 +200,15 @@ if(YUUKA_ENABLE_HIP)
             add_test(NAME ${test_name} COMMAND ${target})
             set_tests_properties(${test_name} PROPERTIES SKIP_RETURN_CODE 77)
         endfunction()
+
+# Host-only MMQ policy table test (links mmq_policy.cpp directly; no GPU needed).
+add_executable(yuuka_hip_mmq_policy_test
+    tests/hip/mmq_policy_test.cpp
+    backend/hip/bridge/mmq_policy.cpp)
+target_include_directories(yuuka_hip_mmq_policy_test PRIVATE backend/hip/bridge)
+target_compile_options(yuuka_hip_mmq_policy_test PRIVATE -Wall -Wextra -Werror)
+add_test(NAME hip_mmq_policy COMMAND yuuka_hip_mmq_policy_test)
+
         yuuka_add_hip_test(yuuka_hip_abi_test hip_abi_smoke tests/hip/abi_smoke.cpp)
         if(_yuuka_gfx1151)
             target_compile_definitions(yuuka_hip_abi_test PRIVATE YUUKA_TEST_PACKED_HC_DOWN)
