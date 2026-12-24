@@ -8,6 +8,7 @@ import (
 )
 
 // MoEWeights holds the router, routed experts, and sigmoid-gated shared expert.
+// Field order is not a contract; callers map fields by name.
 type MoEWeights struct {
 	Router                              tensor.Matrix
 	SharedGate                          []float32

@@ -39,7 +39,8 @@ type FFN struct {
 	Down tensor.Matrix
 }
 
-// MoEFFN holds the routed experts and shared expert used by qwen35moe.
+// MoEFFN holds the routed experts and shared expert used by qwen35moe. Field
+// order is not a contract; CPU conversions map fields by name.
 // GateExps, UpExps, and DownExps are rank-3 packed expert tensors exposed as
 // contiguous expert slices.
 type MoEFFN struct {

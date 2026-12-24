@@ -211,21 +211,33 @@ func (m *Model) forwardFullAttention(index int, layer *Layer, st *State) error {
 	return m.forwardFFN(layer, st)
 }
 
-// forwardRecurrent and forwardMoEFFN convert the model weight structs to their
-// backend/cpu forms, which requires identical field names, types, and order.
-// Keep the assertions beside the conversions so a layout change fails in this
-// file instead of at a distant call site.
-var (
-	_ = cpu.GDNWeights(Recurrent{})
-	_ = cpu.MoEWeights(MoEFFN{})
-)
+// toCPUGDNWeights converts recurrent weights by field name. Field order in
+// Recurrent and cpu.GDNWeights is free; a missing or retyped field fails to
+// compile here.
+func toCPUGDNWeights(rec *Recurrent) cpu.GDNWeights {
+	return cpu.GDNWeights{
+		QKV: rec.QKV, Gate: rec.Gate, Out: rec.Out,
+		Beta: rec.Beta, Alpha: rec.Alpha,
+		Conv: rec.Conv, DT: rec.DT, A: rec.A, Norm: rec.Norm,
+	}
+}
+
+// toCPUMoEWeights converts MoE weights by field name without any struct
+// field-order dependency.
+func toCPUMoEWeights(moe *MoEFFN) cpu.MoEWeights {
+	return cpu.MoEWeights{
+		Router: moe.Router, SharedGate: moe.SharedGate, SharedGateMat: moe.SharedGateMat,
+		SharedUp: moe.SharedUp, SharedDown: moe.SharedDown,
+		GateExps: moe.GateExps, UpExps: moe.UpExps, DownExps: moe.DownExps,
+	}
+}
 
 func (m *Model) forwardRecurrent(index int, layer *Layer, st *State) error {
 	cfg := m.Config
 	s := &st.scratch
 	rec := layer.Rec
 	cpu.RMSNorm(s.norm, s.x, layer.AttnNorm, cfg.RMSNormEps)
-	if err := cpu.GDNStep(s.tmp, s.norm, cpu.GDNWeights(*rec), st.rec[index], &s.recurrent, cfg.cpuGDN()); err != nil {
+	if err := cpu.GDNStep(s.tmp, s.norm, toCPUGDNWeights(rec), st.rec[index], &s.recurrent, cfg.cpuGDN()); err != nil {
 		return err
 	}
 	cpu.AddInPlace(s.x, s.tmp)
@@ -265,7 +277,7 @@ func (m *Model) forwardMoEFFN(layer *Layer, st *State) error {
 		return fmt.Errorf("qwen35: MoE layer has no expert tensors")
 	}
 	cpu.RMSNorm(s.norm, s.x, layer.PostNorm, cfg.RMSNormEps)
-	if err := cpu.MoEStep(s.tmp, s.norm, cpu.MoEWeights(*moe), &s.moe, cfg.cpuMoE()); err != nil {
+	if err := cpu.MoEStep(s.tmp, s.norm, toCPUMoEWeights(moe), &s.moe, cfg.cpuMoE()); err != nil {
 		return err
 	}
 	cpu.AddInPlace(s.x, s.tmp)

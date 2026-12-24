@@ -139,10 +139,7 @@ func (m *Model) forwardBlock(layer *Layer, i int, token int32, st *State, trace 
 		return err
 	}
 	if rec := layer.Recurrent; rec != nil {
-		w := cpu.GDNWeights{
-			QKV: rec.QKV, Gate: rec.Gate, Out: rec.Out, Alpha: rec.Alpha, Beta: rec.Beta,
-			Conv: rec.Conv, DT: rec.DT, A: rec.A, Norm: rec.Norm,
-		}
+		w := toCPUGDNWeights(rec)
 		if err := cpu.GDNStep(s.out, s.in, w, history.rec, &s.gdn, c.gdnConfig()); err != nil {
 			return err
 		}
@@ -153,7 +150,7 @@ func (m *Model) forwardBlock(layer *Layer, i int, token int32, st *State, trace 
 	if err := hcMix(s, c, layer.FFNHC, true); err != nil {
 		return err
 	}
-	if err := cpu.MoEStep(s.out, s.in, cpu.MoEWeights(layer.MoE), &s.moe, c.moeConfig()); err != nil {
+	if err := cpu.MoEStep(s.out, s.in, toCPUMoEWeights(&layer.MoE), &s.moe, c.moeConfig()); err != nil {
 		return err
 	}
 	hcCombine(s)
@@ -219,4 +216,22 @@ func (m *Model) MTPForward(st *State, token int32, hNextn []float32, wantLogits 
 		return nil, nil, fmt.Errorf("MTP output projection: %w", err)
 	}
 	return s.logits, st.mtpNextn, nil
+}
+
+// toCPUGDNWeights and toCPUMoEWeights convert model weight structs by field
+// name so source field order carries no contract.
+func toCPUGDNWeights(rec *Recurrent) cpu.GDNWeights {
+	return cpu.GDNWeights{
+		QKV: rec.QKV, Gate: rec.Gate, Out: rec.Out,
+		Alpha: rec.Alpha, Beta: rec.Beta,
+		Conv: rec.Conv, DT: rec.DT, A: rec.A, Norm: rec.Norm,
+	}
+}
+
+func toCPUMoEWeights(moe *MoE) cpu.MoEWeights {
+	return cpu.MoEWeights{
+		Router: moe.Router, SharedGate: moe.SharedGate, SharedGateMat: moe.SharedGateMat,
+		SharedUp: moe.SharedUp, SharedDown: moe.SharedDown,
+		GateExps: moe.GateExps, UpExps: moe.UpExps, DownExps: moe.DownExps,
+	}
 }

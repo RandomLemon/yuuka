@@ -40,7 +40,8 @@ type QSA struct {
 }
 
 // MoE holds the router, shared expert, and routed experts. The last three
-// matrices expose rank-3 storage as contiguous rows grouped by expert.
+// matrices expose rank-3 storage as contiguous rows grouped by expert. Field
+// order is not a contract; CPU conversions map fields by name.
 type MoE struct {
 	Router                              tensor.Matrix
 	SharedGate                          []float32

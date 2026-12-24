@@ -369,6 +369,7 @@ const (
 )
 
 // GDNWeights holds the projections and vectors for one Gated DeltaNet layer.
+// Field order is not a contract; callers map fields by name.
 type GDNWeights struct {
 	QKV               tensor.Matrix
 	Gate              tensor.Matrix
