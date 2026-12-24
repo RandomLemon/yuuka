@@ -302,6 +302,10 @@ func (s *Qwen4Session) MTPDecodeCycle(ctx context.Context, anchor int32, limit i
 	if err != nil {
 		return nil, drafted, accepted, 0, err
 	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		// Cycle completed to a consistent boundary, but honour cancellation.
+		return nil, drafted, accepted, 0, ctxErr
+	}
 	return append([]int32(nil), emit...), drafted, accepted, nextAnchor, nil
 }
 
@@ -701,11 +705,19 @@ func (s *Qwen4Session) restoreMTPCheckpointLocked(cp *qwen4MTPCheckpoint) error 
 // parts are exactly the ones the host snapshot serializes, so a speculative
 // rollback keeps the same state while replacing a ~93 MiB host round trip with
 // device copies on the model stream.
-func (s *Qwen4Session) ensureMTPTargetCheckpointLocked() (err error) {
-	if s.mtpCkpt != nil {
+func (s *Qwen4Session) ensureMTPTargetCheckpointLocked() error {
+	if s.mtpCkpt != nil && s.mtpSavePlan != nil && s.mtpRestorePlan != nil {
 		return nil
 	}
 	m := s.model
+	// Clean any defensive partial leftovers before rebuilding from scratch.
+	if s.mtpSavePlan != nil || s.mtpRestorePlan != nil || s.mtpCkpt != nil {
+		ckpt, save, restore := s.mtpCkpt, s.mtpSavePlan, s.mtpRestorePlan
+		s.mtpCkpt, s.mtpSavePlan, s.mtpRestorePlan = nil, nil, nil
+		if cleanErr := s.cleanupLocalMTPCheckpoint(ckpt, save, restore); cleanErr != nil {
+			return cleanErr
+		}
+	}
 	var bytes uint64
 	for _, p := range s.stateParts {
 		if p.buf == nil {
@@ -719,16 +731,24 @@ func (s *Qwen4Session) ensureMTPTargetCheckpointLocked() (err error) {
 	if bytes == 0 {
 		return nil
 	}
-	if s.mtpCkpt, err = s.alloc(bytes); err != nil {
-		return err
+	newPlan := m.device.NewPlan
+	if s.mtpCkptPlanHook != nil {
+		newPlan = s.mtpCkptPlanHook
 	}
-	save, err := m.device.NewPlan()
+	// Build everything into locals and only commit to session fields once every
+	// allocation and plan operation succeeded. Any failure releases all partial
+	// resources immediately so a later call retries from a clean slate.
+	ckptBuf, err := s.alloc(bytes)
 	if err != nil {
 		return err
 	}
-	restore, err := m.device.NewPlan()
+	save, err := newPlan()
 	if err != nil {
-		return errors.Join(err, save.Close())
+		return errors.Join(err, s.cleanupLocalMTPCheckpoint(ckptBuf, nil, nil))
+	}
+	restore, err := newPlan()
+	if err != nil {
+		return errors.Join(err, s.cleanupLocalMTPCheckpoint(ckptBuf, save, nil))
 	}
 	var off uint64
 	for _, p := range s.stateParts {
@@ -736,17 +756,39 @@ func (s *Qwen4Session) ensureMTPTargetCheckpointLocked() (err error) {
 			continue
 		}
 		n := int64(p.buf.Bytes() / 4)
-		if err := errors.Join(
-			save.AddCopyAt(s.mtpCkpt, off, p.buf, 0, n),
-			restore.AddCopyAt(p.buf, 0, s.mtpCkpt, off, n),
-		); err != nil {
+		if addErr := errors.Join(
+			save.AddCopyAt(ckptBuf, off, p.buf, 0, n),
+			restore.AddCopyAt(p.buf, 0, ckptBuf, off, n),
+		); addErr != nil {
 			return fmt.Errorf("gpu: qwen4exp MTP checkpoint plan: %w",
-				errors.Join(err, save.Close(), restore.Close()))
+				errors.Join(addErr, s.cleanupLocalMTPCheckpoint(ckptBuf, save, restore)))
 		}
 		off += p.buf.Bytes()
 	}
-	s.mtpSavePlan, s.mtpRestorePlan = save, restore
+	s.mtpCkpt, s.mtpSavePlan, s.mtpRestorePlan = ckptBuf, save, restore
 	return nil
+}
+
+// cleanupLocalMTPCheckpoint closes partially built checkpoint plans and the
+// checkpoint buffer on failure and removes the closed buffer from s.buffers so
+// session teardown does not revisit it. Returns joined cleanup errors.
+func (s *Qwen4Session) cleanupLocalMTPCheckpoint(buf *hip.Buffer, plans ...*hip.Plan) error {
+	var errs []error
+	for _, p := range plans {
+		if p != nil {
+			errs = append(errs, p.Close())
+		}
+	}
+	if buf != nil {
+		errs = append(errs, buf.Close())
+		for i, b := range s.buffers {
+			if b == buf {
+				s.buffers = append(s.buffers[:i], s.buffers[i+1:]...)
+				break
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // saveMTPTargetCheckpointLocked records the target's non-paged state before a
@@ -935,6 +977,14 @@ func (s *Qwen4Session) mtpCycleLocked(ctx context.Context, anchor int32, limit i
 		}
 	}
 	prof.tDraft += time.Since(ts)
+	// Safe cancellation point: draft KV advanced only draft positions; target
+	// non-paged/KV state has not been modified by verify yet. Mark mtpReady false
+	// so a partially advanced draft chain cannot be reused without fresh prompt
+	// preparation, and skip verify/restore/rebuild entirely.
+	if err := ctx.Err(); err != nil {
+		s.mtpReady = false
+		return nil, 0, 0, 0, err
+	}
 	ts = time.Now()
 	if err := s.saveMTPTargetCheckpointLocked(); err != nil {
 		return nil, 0, 0, 0, err
@@ -1108,11 +1158,39 @@ func (s *Qwen4Session) mtpDecodeRunLocked(ctx context.Context, logits []float32,
 			truncated := cycleDrafted == limit && limit < depthChosen
 			depthCtl.observeCycle(cycleDrafted, cycleAccepted, len(emit), int64(time.Since(cycleStart)), truncated)
 		}
+		// Safe cancellation point after a fully committed/rebuilt cycle: all
+		// tokens in out are consistent with device state, and no further cycle
+		// or user callback runs after ctx cancellation.
+		if err := ctx.Err(); err != nil {
+			return out, drafted, accepted, err
+		}
 		if onToken != nil {
 			for _, tok := range emit {
-				stop, err := onToken(tok)
-				if err != nil {
-					return out, drafted, accepted, err
+				posBefore, seqBefore := s.position, s.stateSeq
+				// Release stepMu around the user callback so read-only reentrant
+				// calls (Position, SnapshotState) or even session Close do not
+				// self-deadlock. The inner closure's defer re-locks stepMu even if
+				// onToken panics, keeping the outer defer unlock balanced.
+				stop, cbErr := func() (bool, error) {
+					m.stepMu.Unlock()
+					defer m.stepMu.Lock()
+					return onToken(tok)
+				}()
+				if s.closed {
+					return out, drafted, accepted, errors.New("gpu: qwen4exp session closed during MTP token callback")
+				}
+				if s.failed != nil {
+					return out, drafted, accepted, s.failed
+				}
+				if s.stateSeq != seqBefore || s.position != posBefore {
+					// Callback reset/restored/moved the session; abort the loop
+					// with an explicit error and forbid reusing MTP draft state
+					// without a fresh prompt (never set s.failed for user reset).
+					s.mtpReady = false
+					return out, drafted, accepted, errors.New("gpu: qwen4exp session state reset or position changed during MTP token callback")
+				}
+				if cbErr != nil {
+					return out, drafted, accepted, cbErr
 				}
 				if stop {
 					return out, drafted, accepted, nil

@@ -280,6 +280,48 @@ These contracts must be explicit in every implementation:
   and state buffers, and returns joined close errors; it does not release KV
   block table references (those belong to the serving manager). Position,
   `GraphActive`, and `QSASelection` reads also run under the model lock.
+- **qwen4exp session concurrency, PLE gather, and graph state contracts.**
+  - `stepMu` remains the model execution/workspace lock (shared activations and
+    model stream across sessions are intentionally not half-split). User
+    callbacks are never invoked while holding `stepMu`: `MTPDecodeEmit`'s
+    `mtpDecodeRunLocked` releases `stepMu` around each `onToken` call (re-locking
+    in a `defer` even if the callback panics). On re-lock it checks `s.closed`,
+    `s.failed`, and a monotonic `s.stateSeq` (incremented on reset, restore, and
+    close) plus `s.position`: read-only reentrant calls (`Position`,
+    `SnapshotState`) and even `Close` are safe and never deadlock; a callback
+    that resets, restores, or moves the session aborts the loop with an explicit
+    error and clears `mtpReady` without setting `s.failed` for a user reset.
+  - MTP target checkpoint initialization (`ensureMTPTargetCheckpointLocked`)
+    builds the buffer, save plan, and restore plan into local variables and
+    commits to `s.mtpCkpt`/`s.mtpSavePlan`/`s.mtpRestorePlan` only when all
+    succeed. The completeness check requires all three non-nil; any failure
+    closes and untracks partial plans/buffer with `errors.Join` cleanup errors,
+    leaving session fields nil so a subsequent call retries cleanly.
+  - PLE hashing uses one lazily created process-wide bounded worker pool of
+    `qwen4PLEWorkers` (8) persistent goroutines (process-lifetime pool, zero
+    per-chunk goroutine spawns, `WaitGroup` barrier before returning results so
+    error returns still observe all segment writes). `Qwen4Session.Prefill`
+    runs multi-token PLE CPU gather (`gatherPLEHostPure`) OUTSIDE `stepMu` on
+    local history snapshots and caller-local scratch (never mutating
+    `s.plePrev`, `s.pleGatherScratch`, or `s.pleRowIDs`); `m.pleReadAdvice` is
+    applied under `stepMu`. Upload, submit, event wait/commit, and logit
+    download run under `stepMu` with `finishChunk` completing before the lock
+    is released again, so model-shared prefill staging buffers are never
+    modified by another session while a chunk kernel is still in flight. `Close`
+    can acquire `stepMu` during CPU gather and `Prefill` observes `s.closed` on
+    re-lock and exits cleanly.
+  - Decode graph capture follows an explicit state machine in
+    `noteGraphCaptureLocked`: success installs the graph and sets `graphTried`;
+    `errors.Is(err, hip.ErrUnsupported)` disables capture permanently on the
+    first attempt; other (possibly transient) capture errors keep `graphTried`
+    false and retry up to `qwen4GraphMaxCaptureRetries` (1) before setting
+    `graphTried` permanently. `graphTried` is therefore only set when capture
+    will not be retried. Replay failure retires the graph via
+    `noteGraphReplayFailureLocked` (sets `graphTried`, records reason, runs
+    direct plans without recapture). `Session.Reset` with no live graph resets
+    the capture budget. `graphLastErr` and `graphDisabledReason` are exposed via
+    `Qwen4Session.GraphDiagnostics() (active, tried bool, disabledReason string,
+    lastErr error)`.
 - **Device selection.** The target device is chosen when the backend is
   constructed, not implicitly per operator.
 - **Replay validity.** Graph replay must validate buffer addresses, shapes, and

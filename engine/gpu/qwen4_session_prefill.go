@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
 )
@@ -20,6 +21,70 @@ type qwen4PLEGatherScratch struct {
 	prev   []int32
 	rowIDs []uint64
 	err    error
+}
+
+// qwen4PLEWorkItem is one segment of a PLE gather dispatched to the shared
+// persistent worker pool. Each segment owns disjoint dst/prev/rowIDs slices and
+// writes only to its own errSlot.
+type qwen4PLEWorkItem struct {
+	model   *Qwen4Model
+	dst     []byte
+	tokens  []int32
+	rowSize int
+	prev    []int32
+	rowIDs  []uint64
+	wg      *sync.WaitGroup
+	errSlot *error
+}
+
+type qwen4PLEPool struct {
+	tasks chan qwen4PLEWorkItem
+}
+
+var (
+	qwen4PLEPoolOnce    sync.Once
+	qwen4PLEPoolShared  *qwen4PLEPool
+	qwen4PLEPoolStartsN atomic.Int64
+)
+
+// qwen4PLEPoolWorkerStarts returns how many persistent pool worker goroutines
+// have been started (diagnostic counter for tests).
+func qwen4PLEPoolWorkerStarts() int64 { return qwen4PLEPoolStartsN.Load() }
+
+// getQwen4PLEPool lazily starts the single process-wide pool of qwen4PLEWorkers
+// persistent goroutines. Bounded worker pool lifetime: the pool goroutines live
+// until process exit (never per session or per chunk), so session Close never
+// blocks on worker teardown and chunk gathers never spawn new goroutines.
+func getQwen4PLEPool() *qwen4PLEPool {
+	qwen4PLEPoolOnce.Do(func() {
+		p := &qwen4PLEPool{tasks: make(chan qwen4PLEWorkItem, qwen4PLEWorkers)}
+		for range qwen4PLEWorkers {
+			qwen4PLEPoolStartsN.Add(1)
+			go func() {
+				for item := range p.tasks {
+					*item.errSlot = item.model.gatherPLERange(item.dst, item.tokens, item.rowSize,
+						item.prev, item.rowIDs)
+					item.wg.Done()
+				}
+			}()
+		}
+		qwen4PLEPoolShared = p
+	})
+	return qwen4PLEPoolShared
+}
+
+// run submits items to the pool and blocks until every item has finished
+// writing its output range and error slot. Never called recursively by workers.
+func (p *qwen4PLEPool) run(items []qwen4PLEWorkItem) {
+	var wg sync.WaitGroup
+	wg.Add(len(items))
+	for i := range items {
+		items[i].wg = &wg
+	}
+	for i := range items {
+		p.tasks <- items[i]
+	}
+	wg.Wait()
 }
 
 func (s *Qwen4Session) closePrefillPlans() error {
@@ -178,30 +243,91 @@ func (s *Qwen4Session) gatherPLEBatch(dst []byte, tokens []int32, rowSize int, p
 		}
 	}
 
-	var wg sync.WaitGroup
-	wg.Add(qwen4PLEWorkers)
-	for i := range s.pleGatherScratch {
+	var items [qwen4PLEWorkers]qwen4PLEWorkItem
+	for i := 0; i < qwen4PLEWorkers; i++ {
 		worker := &s.pleGatherScratch[i]
-		go func() {
-			defer wg.Done()
-			begin := i * len(tokens) / qwen4PLEWorkers
-			end := (i + 1) * len(tokens) / qwen4PLEWorkers
-			// HashRows handles EOS and sequence start from the raw history.
-			take := min(begin, len(worker.prev))
-			cut := len(worker.prev) - take
-			copy(worker.prev[:cut], prev[take:])
-			copy(worker.prev[cut:], tokens[begin-take:begin])
-			worker.err = m.gatherPLERange(dst[begin*rowSize:end*rowSize], tokens[begin:end], rowSize,
-				worker.prev, worker.rowIDs)
-		}()
+		begin := i * len(tokens) / qwen4PLEWorkers
+		end := (i + 1) * len(tokens) / qwen4PLEWorkers
+		// HashRows handles EOS and sequence start from the raw history.
+		take := min(begin, len(worker.prev))
+		cut := len(worker.prev) - take
+		copy(worker.prev[:cut], prev[take:])
+		copy(worker.prev[cut:], tokens[begin-take:begin])
+		worker.err = nil
+		items[i] = qwen4PLEWorkItem{
+			model: m, dst: dst[begin*rowSize : end*rowSize], tokens: tokens[begin:end],
+			rowSize: rowSize, prev: worker.prev, rowIDs: worker.rowIDs, errSlot: &worker.err,
+		}
 	}
-	wg.Wait()
+	getQwen4PLEPool().run(items[:])
 	for i := range s.pleGatherScratch {
 		if err := s.pleGatherScratch[i].err; err != nil {
 			return nil, err
 		}
 	}
 	return s.pleGatherScratch[qwen4PLEWorkers-1].prev, nil
+}
+
+// qwen4PLEHostWorker is caller-provided local scratch for lock-free pure PLE
+// gathers; it is never shared across concurrent gathers.
+type qwen4PLEHostWorker struct {
+	prev   []int32
+	rowIDs []uint64
+}
+
+// gatherPLEHostPure gathers PLE rows for tokens starting from the explicit prev
+// history into dst using only caller-local scratch and the persistent worker
+// pool. It never reads or writes s.plePrev, s.pleGatherScratch, s.pleRowIDs, or
+// m.pleReadAdvice and does not require m.stepMu. This lets Prefill hash chunks
+// on CPU outside the model lock so session Close and other model work are never
+// blocked behind CPU hashing. Caller is responsible for m.pleReadAdvice (under
+// lock) before calling. Returns a freshly allocated next history on success.
+func (s *Qwen4Session) gatherPLEHostPure(dst []byte, tokens []int32, rowSize, rowIDsLen int,
+	prev []int32, workers []qwen4PLEHostWorker) ([]int32, error) {
+	m := s.model
+	if len(tokens) < qwen4PLEParallelMinRows {
+		next := slices.Clone(prev)
+		rowIDs := make([]uint64, rowIDsLen)
+		if err := m.gatherPLERange(dst, tokens, rowSize, next, rowIDs); err != nil {
+			return nil, err
+		}
+		return next, nil
+	}
+	if len(workers) < qwen4PLEWorkers {
+		workers = make([]qwen4PLEHostWorker, qwen4PLEWorkers)
+	}
+	var errs [qwen4PLEWorkers]error
+	var items [qwen4PLEWorkers]qwen4PLEWorkItem
+	for i := 0; i < qwen4PLEWorkers; i++ {
+		w := &workers[i]
+		if cap(w.prev) < len(prev) {
+			w.prev = make([]int32, len(prev))
+		} else {
+			w.prev = w.prev[:len(prev)]
+		}
+		if cap(w.rowIDs) < rowIDsLen {
+			w.rowIDs = make([]uint64, rowIDsLen)
+		} else {
+			w.rowIDs = w.rowIDs[:rowIDsLen]
+		}
+		begin := i * len(tokens) / qwen4PLEWorkers
+		end := (i + 1) * len(tokens) / qwen4PLEWorkers
+		take := min(begin, len(w.prev))
+		cut := len(w.prev) - take
+		copy(w.prev[:cut], prev[take:])
+		copy(w.prev[cut:], tokens[begin-take:begin])
+		items[i] = qwen4PLEWorkItem{
+			model: m, dst: dst[begin*rowSize : end*rowSize], tokens: tokens[begin:end],
+			rowSize: rowSize, prev: w.prev, rowIDs: w.rowIDs, errSlot: &errs[i],
+		}
+	}
+	getQwen4PLEPool().run(items[:])
+	for i := range errs {
+		if errs[i] != nil {
+			return nil, errs[i]
+		}
+	}
+	return slices.Clone(workers[qwen4PLEWorkers-1].prev), nil
 }
 
 // stageChunk gathers the PLE rows of one chunk and uploads them with the
@@ -298,68 +424,126 @@ func (s *Qwen4Session) runChunk(tokens []int32, mode prefillOutput, final, profi
 
 // Prefill processes prompt chunks. When final is false it advances state and
 // returns no logits. A final call returns the session-owned last-token logits.
-// Chunk i runs on slot i%2: after submitting it, the next chunk is gathered
-// and uploaded into the other slot while the device works, and the wait for
-// chunk i happens before the next submission.
+// PLE CPU hashing for multi-token chunks runs OUTSIDE m.stepMu on caller-local
+// staging and scratch so a slow CPU gather never holds up session Close or other
+// model users. Upload, chunk plan submission, event wait/commit, and position
+// updates run under m.stepMu in the same order as submission; device stream
+// ordering and double-buffer slots are preserved. Each chunk's event wait
+// completes before m.stepMu is released for the next CPU gather, so shared model
+// prefill buffers are never modified while an earlier chunk kernel is in flight.
 func (s *Qwen4Session) Prefill(tokens []int32, final bool) ([]float32, error) {
 	m := s.model
 	m.stepMu.Lock()
-	defer m.stepMu.Unlock()
 	if err := s.checkTokens(tokens); err != nil {
+		m.stepMu.Unlock()
 		return nil, err
 	}
 	s.clearMTPPromptLocked()
 	if err := s.syncPrefillPlans(); err != nil {
+		m.stepMu.Unlock()
 		return nil, err
 	}
+	m.stepMu.Unlock()
+
 	slot := 0
-	staged := false
-	var prev, nextPrev []int32
+	var dstBuf []byte
+	workers := make([]qwen4PLEHostWorker, qwen4PLEWorkers)
 	for len(tokens) > 0 {
+		m.stepMu.Lock()
+		if s.closed {
+			m.stepMu.Unlock()
+			return nil, errors.New("gpu: qwen4exp session is closed")
+		}
+		if s.failed != nil {
+			err := s.failed
+			m.stepMu.Unlock()
+			return nil, fmt.Errorf("gpu: qwen4exp session failed during prefill: %w", err)
+		}
 		n := min(m.prefillRows, len(tokens))
 		last := final && n == len(tokens)
 		if n == 1 {
-			if _, err := s.runStep(tokens[0], s.plan, last, false); err != nil {
+			_, err := s.runStep(tokens[0], s.plan, last, false)
+			m.stepMu.Unlock()
+			if err != nil {
 				return nil, err
 			}
 			tokens = tokens[1:]
 			continue
 		}
-		if !staged {
-			var err error
-			if prev, err = s.stageChunk(tokens[:n], slot, nil); err != nil {
+		chunk := tokens[:n]
+		rowIDsLen := len(s.pleRowIDs)
+		rowSize := rowIDsLen * int(m.pleRowBytes)
+		prevSnap := slices.Clone(s.plePrev)
+		posBefore, seqBefore := s.position, s.stateSeq
+		if n >= qwen4PLEParallelMinRows && m.pleReadAdvice != nil {
+			if err := m.pleReadAdvice.AdviseRandomRead(); err != nil {
+				m.stepMu.Unlock()
 				return nil, err
 			}
+			m.pleReadAdvice = nil
 		}
+		m.stepMu.Unlock()
+
+		// Pure CPU gather outside the model lock. dstBuf is reused only after
+		// the synchronous Upload below returns on the next iteration.
+		needBytes := n * rowSize
+		if cap(dstBuf) < needBytes {
+			dstBuf = make([]byte, needBytes)
+		} else {
+			dstBuf = dstBuf[:needBytes]
+		}
+		nextPrev, err := s.gatherPLEHostPure(dstBuf, chunk, rowSize, rowIDsLen, prevSnap, workers)
+		if err != nil {
+			return nil, err
+		}
+
+		m.stepMu.Lock()
+		if s.closed {
+			m.stepMu.Unlock()
+			return nil, errors.New("gpu: qwen4exp session closed during prefill PLE gather")
+		}
+		if s.failed != nil {
+			err := s.failed
+			m.stepMu.Unlock()
+			return nil, fmt.Errorf("gpu: qwen4exp session failed during prefill: %w", err)
+		}
+		if s.position != posBefore || s.stateSeq != seqBefore {
+			m.stepMu.Unlock()
+			return nil, errors.New("gpu: qwen4exp session state changed concurrently during prefill PLE gather")
+		}
+		if err := m.device.Upload(m.prefillPLE(slot), dstBuf); err != nil {
+			m.stepMu.Unlock()
+			return nil, err
+		}
+		if err := m.device.UploadInt32(m.prefillTokens(slot), chunk); err != nil {
+			m.stepMu.Unlock()
+			return nil, err
+		}
+		s.plePrevStaged[slot] = append(s.plePrevStaged[slot][:0], nextPrev...)
 		mode := prefillLastLogit
 		if last && m.fastTailRows(int64(n), s.position) {
 			mode = prefillTailLogit
 		}
 		if _, err := s.submitChunk(n, mode, last, false, slot); err != nil {
 			s.failed = errors.Join(err, m.synchronizeStreams())
+			m.stepMu.Unlock()
 			return nil, s.failed
 		}
-		tokens = tokens[n:]
-		staged = false
-		if len(tokens) > 0 {
-			next := min(m.prefillRows, len(tokens))
-			var err error
-			if nextPrev, err = s.stageChunk(tokens[:next], 1-slot, prev); err != nil {
-				return nil, err
-			}
-			staged = true
-		}
-		if err := s.finishChunk(slot, n, prev); err != nil {
+		if err := s.finishChunk(slot, n, nextPrev); err != nil {
+			m.stepMu.Unlock()
 			return nil, err
 		}
-		if last && n > 1 {
+		if last {
 			if err := m.device.DownloadFloats(s.logits, m.act.logits); err != nil {
 				s.failed = err
+				m.stepMu.Unlock()
 				return nil, err
 			}
 		}
+		m.stepMu.Unlock()
+
+		tokens = tokens[n:]
 		slot = 1 - slot
-		prev = nextPrev
 	}
 	if !final {
 		return nil, nil

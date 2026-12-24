@@ -78,10 +78,19 @@ type Qwen4Session struct {
 	prefillGen               uint64
 	graph                    *hip.Graph
 	graphTried, graphEnabled bool
+	graphRetries             int
+	graphLastErr             error
+	graphDisabledReason      string
 	graphMin, decodeSteps    int
-	logits                   []float32
-	closed                   bool
-	failed                   error
+	// stateSeq increments on reset/restore/close to detect session state
+	// changes made by reentrant calls during unlocked callback windows.
+	stateSeq uint64
+	// mtpCkptPlanHook is a test-only fault-injection hook for plan creation
+	// during MTP target checkpoint initialization (nil uses device.NewPlan).
+	mtpCkptPlanHook func() (*hip.Plan, error)
+	logits          []float32
+	closed          bool
+	failed          error
 }
 
 // NewSession binds the table and optional YQ4S snapshot at position. The
@@ -325,14 +334,16 @@ func (s *Qwen4Session) runStep(token int32, plan *hip.Plan, tail, profile bool) 
 	}
 	decode := plan == s.plan && tail && !profile
 	if decode && s.graphEnabled && !s.graphTried && s.decodeSteps+1 >= s.graphMin {
-		s.graphTried = true
 		// Capture does not execute the plan. Direct execution is safe if
 		// capture is unavailable, using the same already-staged PLE rows.
+		var g *hip.Graph
+		var captureErr error
 		if plan.HasParallel() && m.sideStream != nil {
-			s.graph, _ = plan.CaptureGraphParallel(m.stream, m.sideStream, s.dyn, true)
+			g, captureErr = plan.CaptureGraphParallel(m.stream, m.sideStream, s.dyn, true)
 		} else {
-			s.graph, _ = plan.CaptureGraph(m.stream, s.dyn, true)
+			g, captureErr = plan.CaptureGraph(m.stream, s.dyn, true)
 		}
+		s.noteGraphCaptureLocked(g, captureErr)
 	}
 	var times []hip.OpTime
 	var err error
@@ -397,9 +408,70 @@ func (s *Qwen4Session) replayGraph(token int32) (bool, error) {
 	cleanupErr := errors.Join(s.graph.Close(), m.stream.Synchronize())
 	s.graph = nil
 	if cleanupErr != nil {
+		s.noteGraphReplayFailureLocked(errors.Join(err, cleanupErr))
 		return false, errors.Join(err, cleanupErr)
 	}
+	s.noteGraphReplayFailureLocked(err)
 	return false, nil
+}
+
+const qwen4GraphMaxCaptureRetries = 1
+
+// noteGraphCaptureLocked applies the decode graph capture state transition
+// under m.stepMu. State machine:
+//   - capture succeeded (g != nil, err == nil): install g, set graphTried so no
+//     recapture happens while a live graph exists, clear error/reason;
+//   - capture returned hip.ErrUnsupported: permanent capability limitation, set
+//     graphTried immediately and record graphDisabledReason (no retry);
+//   - other (possibly transient) error: keep graphTried false and increment
+//     graphRetries until qwen4GraphMaxCaptureRetries is exceeded, then set
+//     graphTried and record graphDisabledReason permanently for the session.
+//
+// graphTried is only set once capture will no longer be attempted; a failed
+// capture never installs a partial graph. Direct plan execution remains the
+// fallback in all failure cases.
+func (s *Qwen4Session) noteGraphCaptureLocked(g *hip.Graph, err error) {
+	if err == nil && g != nil {
+		s.graph = g
+		s.graphTried = true
+		s.graphLastErr = nil
+		s.graphDisabledReason = ""
+		return
+	}
+	if err == nil {
+		err = errors.New("graph capture returned nil graph without error")
+	}
+	s.graphLastErr = err
+	if errors.Is(err, hip.ErrUnsupported) {
+		s.graphTried = true
+		s.graphDisabledReason = fmt.Sprintf("graph capture unsupported: %v", err)
+		return
+	}
+	if s.graphRetries >= qwen4GraphMaxCaptureRetries {
+		s.graphTried = true
+		s.graphDisabledReason = fmt.Sprintf("graph capture failed after %d attempts: %v", s.graphRetries+1, err)
+		return
+	}
+	s.graphRetries++
+	s.graphTried = false
+}
+
+// noteGraphReplayFailureLocked retires the graph handle after a failed replay
+// and records the failure for diagnostics; subsequent steps run direct plans.
+func (s *Qwen4Session) noteGraphReplayFailureLocked(err error) {
+	s.graph = nil
+	s.graphTried = true
+	s.graphLastErr = err
+	s.graphDisabledReason = fmt.Sprintf("graph replay failed; retired graph and fell back to direct plan: %v", err)
+}
+
+// GraphDiagnostics reports graph activity, whether capture is retired for this
+// session (graphTried), the last disable reason, and the last capture/replay
+// error recorded. Safe for concurrent callers (acquires m.stepMu).
+func (s *Qwen4Session) GraphDiagnostics() (active, tried bool, disabledReason string, lastErr error) {
+	s.model.stepMu.Lock()
+	defer s.model.stepMu.Unlock()
+	return s.graph != nil, s.graphTried, s.graphDisabledReason, s.graphLastErr
 }
 
 // Decode consumes one token and returns logits owned by the session.
@@ -742,10 +814,12 @@ func (s *Qwen4Session) release() error {
 			err = errors.Join(err, p.Close())
 		}
 	}
+	s.mtpCkpt, s.mtpSavePlan, s.mtpRestorePlan = nil, nil, nil
 	for i := len(s.buffers) - 1; i >= 0; i-- {
 		err = errors.Join(err, s.buffers[i].Close())
 	}
 	s.buffers = nil
+	s.stateSeq++
 	return err
 }
 
@@ -853,6 +927,7 @@ func (s *Qwen4Session) restore(data []byte, position int) error {
 	}
 	s.position, s.mtpPos, s.failed = position, position, nil
 	s.mtpPromptStarted, s.mtpReady, s.mtpDecodePrepared, s.mtpPrefixResume = false, false, false, false
+	s.stateSeq++
 	if mtpState != nil {
 		s.mtpPos = mtpState.mtpPos
 		s.mtpLastToken = mtpState.lastToken
@@ -896,5 +971,13 @@ func (s *Qwen4Session) reset() error {
 	}
 	s.position, s.mtpPos, s.decodeSteps, s.failed = 0, 0, 0, nil
 	s.mtpPromptStarted, s.mtpReady, s.mtpDecodePrepared, s.mtpPrefixResume = false, false, false, false
+	s.stateSeq++
+	// A session reset starts a fresh capture budget when no live graph exists.
+	if s.graph == nil {
+		s.graphTried = false
+		s.graphRetries = 0
+		s.graphDisabledReason = ""
+		s.graphLastErr = nil
+	}
 	return nil
 }

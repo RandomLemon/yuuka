@@ -430,11 +430,24 @@ lookup path for A/B measurement, and runtimes without an MTP block keep the
 existing `SpeculativeRuntime` fallback. Emitted tokens are streamed to the
 engine callback after each verification cycle; stop tokens, callback `ErrStop`,
 and cancellation are checked per token/cycle, a callback error aborts the
-request, and state after an early stop or cancellation is unspecified until the
-runtime resets. The engine validates prompt capacity and clips the output budget
+request, and cancellation leaves session state consistent for reset or fresh
+MTP prefill. The engine validates prompt capacity and clips the output budget
 to the remaining context before entering the MTP loop; a cancelled request does
-not start the prefill. `MTPDecodeEmit` exposes the same context/callback
-contract on a session.
+not start the prefill. `MTPDecodeEmit` exposes the same context/callback contract
+on a session, with precise lock and cancellation semantics:
+
+- `onToken` callbacks run WITHOUT holding `m.stepMu`, so reentrant `Position()`
+  or `SnapshotState()` calls never deadlock. After re-locking, the session checks
+  `s.closed`, `s.failed`, and `stateSeq`/`position`; if the callback closed,
+  reset, or restored the session, `MTPDecodeEmit` aborts with an explicit error
+  rather than continuing on moved state.
+- Cancellation is observed at safe points: before prefill/cycles, after draft
+  chain and before target verify (clearing `mtpReady` so uncommitted draft KV
+  cannot be resumed without fresh prompt preparation), and after a cycle's
+  verify/restore/rebuild sequence commits to a consistent boundary (before
+  further cycles or callbacks). Pure context cancellation returns `ctx.Err()`
+  (wrapped or direct) and does not set sticky `s.failed`, so a subsequent fresh
+  `MTPDecodeEmit` (which resets the session first) runs cleanly.
 
 The serving layer exposes an opt-in per-request speculative contract for
 `qwen4exp`:
