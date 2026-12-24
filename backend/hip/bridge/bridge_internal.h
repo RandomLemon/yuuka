@@ -71,6 +71,9 @@ struct yuuka_plan {
     bool gfx1151 = false;
     int device_index = -1;
     std::vector<parallel_range> parallel;
+    // Dedicated plan-owned event for error-path side-to-main synchronization,
+    // so a failed range join_event can never leave main racing side work.
+    hipEvent_t error_event = nullptr;
 };
 
 struct yuuka_graph {

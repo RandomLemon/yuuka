@@ -5,7 +5,86 @@ package hip
 import (
 	"strings"
 	"testing"
+
+	"github.com/yuuka-ai/yuuka/tensor"
 )
+
+func TestParallelRuntimeErrorRecordsCompletion(t *testing.T) {
+	dev, err := Open(0)
+	if err != nil {
+		t.Skipf("no HIP device: %v", err)
+	}
+	defer dev.Close()
+	stream, err := dev.NewStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	side, err := dev.NewStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer side.Close()
+	ev, err := dev.NewEvent()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ev.Close()
+
+	src, err := dev.Alloc(256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	out, err := dev.Alloc(256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	kvPool, err := dev.Alloc(16 * 4 * 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer kvPool.Close()
+	table, err := dev.Alloc(64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer table.Close()
+
+	p, err := dev.NewPlan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if err := p.AddCopy(out, src, 32); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.AddKVWritePagedFormatAt(src, src, kvPool, kvPool, table,
+		16, 4, 4, tensor.F32); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.AddCopy(out, src, 4); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.AddParallel(0, 1, 2); err != nil {
+		t.Fatal(err)
+	}
+	// Position 16 exceeds capacity 4 -> runtime dispatch failure after side fork.
+	if err := p.ExecuteParallel(stream, side, 0, 16, false, ev); err == nil {
+		t.Fatal("ExecuteParallel with out-of-range KV position succeeded")
+	}
+	if err := ev.Wait(); err != nil {
+		t.Fatalf("completion event must be waitable after failed submission: %v", err)
+	}
+	// Subsequent valid execution on the same plan and streams succeeds.
+	if err := p.ExecuteParallel(stream, side, 0, 0, false, ev); err != nil {
+		t.Fatalf("ExecuteParallel after failure: %v", err)
+	}
+	if err := ev.Wait(); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestABI52AndCloseContracts(t *testing.T) {
 	if RequiredABI != 52 || ABIVersion() != RequiredABI {

@@ -1,6 +1,6 @@
 // Native lifetime and error-path checks for the C ABI: error message
 // robustness, buffer retain/release semantics, and graph lifetime checks.
-#include "yuuka_hip.h"
+#include "bridge_internal.h"
 #include "test_harness.h"
 
 #include <hip/hip_runtime.h>
@@ -175,6 +175,183 @@ int test_abi52_destructors(context & ctx) {
     return 0;
 }
 
+int test_parallel_runtime_error_closure(context & ctx) {
+    // Side range [0,1) copies 1 MiB into side_out on side stream; join is op 2.
+    // Op 1 on main stream is a paged KV write whose position is valid at
+    // plan_add (position is runtime) but position=capacity at execute fails
+    // inside dispatch_kv_write_paged_rows after side work was forked.
+    yuuka_stream * side = nullptr;
+    CHECK(yuuka_stream_create(ctx.device, &side) == YUUKA_OK);
+    const uint64_t side_floats = 262144; // 1 MiB
+    std::vector<float> src_vec(side_floats, 7.0f);
+    std::vector<float> zero_vec(side_floats, 0.0f);
+    yuuka_buffer * src = upload(ctx, src_vec.data(), side_floats * 4);
+    yuuka_buffer * side_out = upload(ctx, zero_vec.data(), side_floats * 4);
+    yuuka_buffer * k = upload(ctx, src_vec.data(), 64);
+    yuuka_buffer * kv_pool = upload(ctx, zero_vec.data(), 16 * 4 * 4);
+    int32_t block0 = 0;
+    yuuka_buffer * table = upload(ctx, &block0, 4);
+    CHECK(src != nullptr && side_out != nullptr && k != nullptr &&
+          kv_pool != nullptr && table != nullptr);
+
+    yuuka_plan * plan = nullptr;
+    CHECK(yuuka_plan_create(ctx.device, &plan) == YUUKA_OK);
+    yuuka_op c{};
+    c.code = YUUKA_OP_COPY;
+    c.buf[0] = side_out;
+    c.buf[1] = src;
+    c.n[0] = side_floats;
+    CHECK(yuuka_plan_add(plan, &c) == YUUKA_OK); // 0: side copy
+
+    yuuka_op kv{};
+    kv.code = YUUKA_OP_KV_WRITE;
+    kv.route = YUUKA_ROUTE_KV_WRITE_PAGED;
+    kv.buf[0] = k;
+    kv.buf[1] = k;
+    kv.buf[2] = kv_pool;
+    kv.buf[3] = kv_pool;
+    kv.buf[4] = table;
+    kv.n[0] = 16; // kv_dim
+    kv.u[0] = 4;  // block_size
+    kv.u[1] = 4;  // capacity (4 rows)
+    kv.u[2] = YUUKA_DTYPE_F32;
+    CHECK(yuuka_plan_add(plan, &kv) == YUUKA_OK); // 1: between end and join
+    yuuka_op main_op{};
+    main_op.code = YUUKA_OP_COPY;
+    main_op.buf[0] = table;
+    main_op.buf[1] = k;
+    main_op.n[0] = 1;
+    // Keep join op simple and valid: copy side_out[0] into side_out[1] is
+    // overlapping; instead copy src[0] into table? Table already has block 0.
+    // Use another small buffer to avoid clobbering table contents.
+    yuuka_buffer * join_out = upload(ctx, zero_vec.data(), 4);
+    CHECK(join_out != nullptr);
+    main_op.buf[0] = join_out;
+    main_op.buf[1] = src;
+    main_op.n[0] = 1;
+    CHECK(yuuka_plan_add(plan, &main_op) == YUUKA_OK); // 2: join op
+    CHECK(yuuka_plan_add_parallel(plan, 0, 1, 2) == YUUKA_OK);
+
+    // Plain parallel execute: position 16 exceeds capacity 4 at dispatch time.
+    for (int mode = 0; mode < 2; ++mode) {
+        CHECK(yuuka_memcpy_h2d(side_out, zero_vec.data(), side_floats * 4) == YUUKA_OK);
+        CHECK(yuuka_stream_synchronize(side) == YUUKA_OK);
+        yuuka_status st = YUUKA_OK;
+        if (mode == 0) {
+            st = yuuka_plan_execute_parallel(plan, ctx.stream, side, 0, 16, 1, ctx.event);
+        } else {
+            uint32_t codes[3] = {};
+            uint64_t times[3] = {};
+            uint64_t count = 0;
+            st = yuuka_plan_execute_profiled_parallel(
+                plan, ctx.stream, side, 0, 16, 1, codes, times, 3, &count, ctx.event);
+        }
+        CHECK(st == YUUKA_ERR_INVALID_ARGUMENT);
+        // Contract: completion is recorded on main even on post-submit failure,
+        // and main is ordered after the forked side range before returning.
+        CHECK(yuuka_event_wait(ctx.event) == YUUKA_OK);
+        std::vector<float> got(side_floats, -1.0f);
+        CHECK(yuuka_memcpy_d2h(got.data(), side_out, side_floats * 4) == YUUKA_OK);
+        CHECK(got[0] == 7.0f && got[side_floats - 1] == 7.0f);
+    }
+
+    // Valid position afterwards still executes cleanly on the same streams.
+    CHECK(yuuka_plan_execute_parallel(plan, ctx.stream, side, 0, 0, 1, ctx.event) ==
+          YUUKA_OK);
+    CHECK(yuuka_event_wait(ctx.event) == YUUKA_OK);
+
+    CHECK(yuuka_plan_destroy(plan) == YUUKA_OK);
+    yuuka_buffer_free(join_out);
+    yuuka_buffer_free(table);
+    yuuka_buffer_free(kv_pool);
+    yuuka_buffer_free(k);
+    yuuka_buffer_free(side_out);
+    yuuka_buffer_free(src);
+    CHECK(yuuka_stream_destroy(side) == YUUKA_OK);
+    return 0;
+}
+
+int test_graph_capture_error_cleanup(context & ctx) {
+    // Two failure positions in the parallel schedule:
+    //   A) op 0 fails inside side range right after fork (join_event not yet
+    //      recorded on side; side capture forked, not joined);
+    //   B) op 1 fails after side range completed but before main's join wait.
+    // Inject by appending valid RMSNORM ops and mutating plan->ops[k].route to
+    // an unknown value after validation (white-box test of internal plan state).
+    yuuka_stream * side = nullptr;
+    CHECK(yuuka_stream_create(ctx.device, &side) == YUUKA_OK);
+    std::vector<float> vals(64, 3.0f);
+    yuuka_buffer * src = upload(ctx, vals.data(), sizeof(float) * 64);
+    yuuka_buffer * s_out = upload(ctx, nullptr, sizeof(float) * 64);
+    yuuka_buffer * m_out = upload(ctx, nullptr, sizeof(float) * 64);
+    yuuka_buffer * m_out2 = upload(ctx, nullptr, sizeof(float) * 64);
+    yuuka_buffer * dyn = upload(ctx, nullptr, 8);
+    CHECK(src && s_out && m_out && m_out2 && dyn);
+
+    for (int fail_index = 0; fail_index <= 1; ++fail_index) {
+        yuuka_plan * plan = nullptr;
+        CHECK(yuuka_plan_create(ctx.device, &plan) == YUUKA_OK);
+        yuuka_op norm{};
+        norm.code = YUUKA_OP_RMSNORM;
+        norm.buf[0] = src;
+        norm.buf[1] = src;
+        norm.buf[2] = s_out;
+        norm.n[0] = 4;
+        norm.f[0] = 1e-5f;
+        CHECK(yuuka_plan_add(plan, &norm) == YUUKA_OK); // 0: side range
+        yuuka_op norm2 = norm;
+        norm2.buf[2] = m_out;
+        CHECK(yuuka_plan_add(plan, &norm2) == YUUKA_OK); // 1: between end and join
+        yuuka_op cp{};
+        cp.code = YUUKA_OP_COPY;
+        cp.buf[0] = m_out2;
+        cp.buf[1] = src;
+        cp.n[0] = 4;
+        CHECK(yuuka_plan_add(plan, &cp) == YUUKA_OK); // 2: join op
+        CHECK(yuuka_plan_add_parallel(plan, 0, 1, 2) == YUUKA_OK);
+
+        plan->ops[size_t(fail_index)].route = 99999u;
+
+        yuuka_graph * graph = nullptr;
+        const yuuka_status st =
+            yuuka_graph_create_parallel(plan, ctx.stream, side, dyn, 1, &graph);
+        CHECK(st == YUUKA_ERR_UNSUPPORTED);
+        CHECK(graph == nullptr);
+        CHECK(std::strstr(yuuka_last_error(), "unknown RMSNORM route") != nullptr);
+
+        hipStreamCaptureStatus main_cap = hipStreamCaptureStatusActive;
+        hipStreamCaptureStatus side_cap = hipStreamCaptureStatusActive;
+        CHECK(hipStreamIsCapturing(ctx.stream->stream, &main_cap) == hipSuccess);
+        CHECK(hipStreamIsCapturing(side->stream, &side_cap) == hipSuccess);
+        CHECK(main_cap == hipStreamCaptureStatusNone);
+        CHECK(side_cap == hipStreamCaptureStatusNone);
+
+        // Restore a valid route; subsequent execute and capture must succeed
+        // on the same streams, proving teardown left them usable.
+        plan->ops[size_t(fail_index)].route = YUUKA_ROUTE_DEFAULT;
+        CHECK(yuuka_plan_execute_parallel(plan, ctx.stream, side, 0, 0, 1, ctx.event) ==
+              YUUKA_OK);
+        CHECK(yuuka_event_wait(ctx.event) == YUUKA_OK);
+
+        yuuka_graph * g2 = nullptr;
+        CHECK(yuuka_graph_create_parallel(plan, ctx.stream, side, dyn, 1, &g2) ==
+              YUUKA_OK);
+        CHECK(yuuka_graph_replay(g2, ctx.stream, ctx.event) == YUUKA_OK);
+        CHECK(yuuka_event_wait(ctx.event) == YUUKA_OK);
+
+        CHECK(yuuka_graph_destroy(g2) == YUUKA_OK);
+        CHECK(yuuka_plan_destroy(plan) == YUUKA_OK);
+    }
+
+    yuuka_buffer_free(dyn);
+    yuuka_buffer_free(m_out2);
+    yuuka_buffer_free(m_out);
+    yuuka_buffer_free(s_out);
+    yuuka_buffer_free(src);
+    CHECK(yuuka_stream_destroy(side) == YUUKA_OK);
+    return 0;
+}
+
 } // namespace
 
 int main() {
@@ -186,6 +363,8 @@ int main() {
     if (rc == 0) rc = test_buffer_retain(ctx);
     if (rc == 0) rc = test_graph_released_buffers(ctx);
     if (rc == 0) rc = test_abi52_destructors(ctx);
+    if (rc == 0) rc = test_parallel_runtime_error_closure(ctx);
+    if (rc == 0) rc = test_graph_capture_error_cleanup(ctx);
     teardown(ctx);
     if (rc == 0) {
         std::printf("plan lifetime and error paths: pass\n");

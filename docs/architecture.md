@@ -671,6 +671,21 @@ dispatch details are described in the
   only be reused once the transfer that reads it has completed.
 - Every path that can fail after partial allocation must have a cleanup path
   that releases all acquired buffers and streams.
+- Parallel and graph-capture failure closure: if a side-stream range was
+  forked but not yet joined at the main stream when an error occurs, the error
+  path joins it before returning (recording a plan-owned error event on the
+  side stream and having the main stream wait on it, with a side-stream-only
+  `hipStreamSynchronize` fallback if event recording fails; never a
+  full-device sync). Plain, parallel, and profiled `yuuka_plan_execute*`
+  calls that fail after any work may have been submitted still record the
+  caller's `completion` event on the main stream (when non-NULL) after that
+  side join; pre-submission validation failures leave `completion`
+  untouched. Callers check the non-OK status and must wait on `completion`
+  (or synchronize the stream) before reusing or freeing buffers of the failed
+  submission. On graph-capture failure the bridge ends capture on both the
+  main and side streams (destroying any partial `hipGraph_t` handles and
+  reporting `EndCapture`/`hipGraphDestroy` failures with context), leaving
+  both streams out of capture and subsequent execute/capture usable.
 - ABI 52 lifetime contract: `yuuka_buffer_free`, `yuuka_device_close`,
   `yuuka_stream_destroy`, `yuuka_event_destroy`, `yuuka_graph_destroy`, and
   `yuuka_plan_destroy` return `yuuka_status`. `yuuka_buffer_free` marks the

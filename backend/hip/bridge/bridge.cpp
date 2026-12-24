@@ -418,7 +418,58 @@ template <typename Before, typename After>
 yuuka_status run_plan_ops_impl(yuuka_plan * plan, yuuka_stream * stream,
                                yuuka_stream * side_stream, int32_t token,
                                uint32_t position, int run_tail, bool parallel,
-                               Before before, After after) {
+                               Before before, After after,
+                               bool * may_have_submitted = nullptr) {
+    if (may_have_submitted != nullptr) {
+        *may_have_submitted = false;
+    }
+    // side_active tracks a side range that has been forked onto side_stream
+    // and whose work main stream has not yet been ordered after via join_event.
+    const parallel_range * active_side = nullptr;
+    bool side_active = false;
+    auto join_side_for_error = [&]() -> yuuka_status {
+        if (!side_active || active_side == nullptr) {
+            return YUUKA_OK;
+        }
+        side_active = false;
+        hipError_t err = hipEventRecord(plan->error_event, side_stream->stream);
+        if (err == hipSuccess) {
+            err = hipStreamWaitEvent(stream->stream, plan->error_event, 0);
+        }
+        if (err != hipSuccess) {
+            (void)hipGetLastError();
+            // Fallback if the join event itself failed (e.g. broken event):
+            // host-synchronizing only the side stream still guarantees that all
+            // side work submitted so far completed before any main-stream
+            // completion event recorded by the caller. Never a device sync.
+            err = hipStreamSynchronize(side_stream->stream);
+        }
+        if (err != hipSuccess) {
+            return fail(YUUKA_ERR_DEVICE, "parallel error-path side join: %s",
+                        hip_error(err));
+        }
+        return YUUKA_OK;
+    };
+    auto abort_loop = [&](yuuka_status st) -> yuuka_status {
+        char orig_msg[512] = {};
+        if (st != YUUKA_OK) {
+            std::snprintf(orig_msg, sizeof(orig_msg), "%s", yuuka_last_error());
+        }
+        const yuuka_status sync_st = join_side_for_error();
+        if (sync_st != YUUKA_OK) {
+            if (st != YUUKA_OK) {
+                char sync_msg[512] = {};
+                std::snprintf(sync_msg, sizeof(sync_msg), "%s", yuuka_last_error());
+                return fail(st, "%s; side-stream join failed: %s", orig_msg, sync_msg);
+            }
+            return sync_st;
+        }
+        if (st != YUUKA_OK) {
+            return fail(st, "%s", orig_msg);
+        }
+        return YUUKA_OK;
+    };
+
     size_t range_index = 0;
     for (size_t index = 0; index < plan->ops.size(); ++index) {
         const yuuka_op & op = plan->ops[index];
@@ -437,17 +488,32 @@ yuuka_status run_plan_ops_impl(yuuka_plan * plan, yuuka_stream * stream,
             if (range != nullptr && index == range->begin) {
                 hipError_t err = hipEventRecord(range->fork_event, stream->stream);
                 if (err != hipSuccess) {
-                    return fail(YUUKA_ERR_DEVICE, "parallel fork record: %s", hip_error(err));
+                    (void)hipGetLastError();
+                    return abort_loop(fail(YUUKA_ERR_DEVICE, "parallel fork record: %s",
+                                           hip_error(err)));
                 }
                 err = hipStreamWaitEvent(side_stream->stream, range->fork_event, 0);
                 if (err != hipSuccess) {
-                    return fail(YUUKA_ERR_DEVICE, "parallel fork wait: %s", hip_error(err));
+                    (void)hipGetLastError();
+                    return abort_loop(fail(YUUKA_ERR_DEVICE, "parallel fork wait: %s",
+                                           hip_error(err)));
                 }
+                if (may_have_submitted != nullptr) {
+                    *may_have_submitted = true;
+                }
+                active_side = range;
+                side_active = true;
             }
             if (range != nullptr && index == range->join) {
                 hipError_t err = hipStreamWaitEvent(stream->stream, range->join_event, 0);
                 if (err != hipSuccess) {
-                    return fail(YUUKA_ERR_DEVICE, "parallel join wait: %s", hip_error(err));
+                    (void)hipGetLastError();
+                    return abort_loop(fail(YUUKA_ERR_DEVICE, "parallel join wait: %s",
+                                           hip_error(err)));
+                }
+                if (active_side == range) {
+                    side_active = false;
+                    active_side = nullptr;
                 }
             }
         }
@@ -458,35 +524,62 @@ yuuka_status run_plan_ops_impl(yuuka_plan * plan, yuuka_stream * stream,
         if (range != nullptr && index >= range->begin && index < range->end) {
             owner = side_stream;
         }
+        if (may_have_submitted != nullptr) {
+            *may_have_submitted = true;
+        }
         const yuuka_status before_status = before(op, owner);
         if (before_status != YUUKA_OK) {
-            return before_status;
+            return abort_loop(before_status);
         }
         const yuuka_status executed = execute_op(op, token, position, owner);
         if (executed != YUUKA_OK) {
-            return executed;
+            return abort_loop(executed);
         }
         const yuuka_status after_status = after(op, owner);
         if (after_status != YUUKA_OK) {
-            return after_status;
+            return abort_loop(after_status);
         }
         if (parallel && range != nullptr && index + 1 == range->end) {
             hipError_t err = hipEventRecord(range->join_event, side_stream->stream);
             if (err != hipSuccess) {
-                return fail(YUUKA_ERR_DEVICE, "parallel join record: %s", hip_error(err));
+                (void)hipGetLastError();
+                return abort_loop(fail(YUUKA_ERR_DEVICE, "parallel join record: %s",
+                                       hip_error(err)));
             }
         }
     }
     return YUUKA_OK;
 }
 
+// On non-OK returns after work may have been submitted, still record the
+// caller's completion event on the main stream so the caller can safely wait
+// before reusing or freeing buffers. The main stream has already been ordered
+// after any active side range by run_plan_ops_impl. Pre-submission validation
+// failures do not call this helper and leave completion unrecorded.
+yuuka_status finish_error_completion(yuuka_stream * stream, yuuka_event * completion,
+                                     bool may_have_submitted, yuuka_status status) {
+    if (status == YUUKA_OK || !may_have_submitted || completion == nullptr) {
+        return status;
+    }
+    char orig_msg[512] = {};
+    std::snprintf(orig_msg, sizeof(orig_msg), "%s", yuuka_last_error());
+    (void)hipGetLastError();
+    const hipError_t err = hipEventRecord(completion->event, stream->stream);
+    if (err != hipSuccess) {
+        (void)hipGetLastError();
+        return fail(status, "%s; error completion record: %s", orig_msg, hip_error(err));
+    }
+    return fail(status, "%s", orig_msg);
+}
+
 template <typename Before, typename After>
 yuuka_status run_plan_ops(yuuka_plan * plan, yuuka_stream * stream, int32_t token,
-                          uint32_t position, int run_tail, Before before, After after) {
+                          uint32_t position, int run_tail, Before before, After after,
+                          bool * may_have_submitted = nullptr) {
     auto serial_before = [&](const yuuka_op & op, yuuka_stream *) { return before(op); };
     auto serial_after = [&](const yuuka_op & op, yuuka_stream *) { return after(op); };
     return run_plan_ops_impl(plan, stream, nullptr, token, position, run_tail, false,
-                             serial_before, serial_after);
+                             serial_before, serial_after, may_have_submitted);
 }
 
 bool same_device(const yuuka_stream * left, const yuuka_stream * right) {
@@ -585,19 +678,25 @@ yuuka_status execute_profiled_impl(
         }
         return YUUKA_OK;
     };
+    bool may_have_submitted = false;
     const yuuka_status loop_status =
         run_plan_ops_impl(plan, stream, side_stream, token, position, run_tail,
-                          parallel, before, after);
+                          parallel, before, after, &may_have_submitted);
     if (loop_status != YUUKA_OK) {
+        (void)finish_error_completion(stream, completion, may_have_submitted, loop_status);
         cleanup();
+        // finish_error_completion already stored the final error message; if
+        // cleanup touched nothing else it remains intact.
         return loop_status;
     }
     // The plain path reports a launch-configuration error here; do the same
     // before waiting on the events so both entry points fail identically.
     hipError_t err = hipGetLastError();
     if (err != hipSuccess) {
+        const yuuka_status st = finish_error_completion(
+            stream, completion, true, fail(YUUKA_ERR_DEVICE, "plan execute: %s", hip_error(err)));
         cleanup();
-        return fail(YUUKA_ERR_DEVICE, "plan execute: %s", hip_error(err));
+        return st;
     }
     err = hipStreamSynchronize(stream->stream);
     if (err != hipSuccess) {
@@ -683,16 +782,78 @@ yuuka_status graph_create_impl(yuuka_plan * plan, yuuka_stream * stream,
     if (err != hipSuccess) {
         return fail(YUUKA_ERR_UNSUPPORTED, "graph capture begin: %s", hip_error(err));
     }
-    auto abandon = [&]() {
-        hipGraph_t abandoned = nullptr;
-        (void)hipStreamEndCapture(stream->stream, &abandoned);
-        if (abandoned != nullptr) {
-            (void)hipGraphDestroy(abandoned);
+    // Capture cleanup uses only fixed buffers and non-throwing calls so no
+    // allocation failure can abort teardown halfway. side_capturing is true
+    // from fork until main's wait on the range join_event joins side capture
+    // back into main capture.
+    bool side_capturing = false;
+    auto abandon = [&](char * cleanup_msg, size_t cleanup_cap) noexcept {
+        cleanup_msg[0] = '\0';
+        auto append_err = [&](const char * label, hipError_t e) {
+            if (e == hipSuccess) {
+                return;
+            }
+            const size_t used = std::strlen(cleanup_msg);
+            if (used + 4 < cleanup_cap) {
+                std::snprintf(cleanup_msg + used, cleanup_cap - used, "%s%s: %s",
+                              used > 0 ? "; " : "", label, hip_error(e));
+            }
+        };
+        // If side capture has not joined back to main yet, try to close that
+        // dependency edge using the plan-owned error event. Ignore capture-
+        // invalidated errors here because capture may already be invalidated.
+        if (parallel && side_capturing && side_stream != nullptr) {
+            if (plan->error_event != nullptr) {
+                (void)hipEventRecord(plan->error_event, side_stream->stream);
+                (void)hipStreamWaitEvent(stream->stream, plan->error_event, 0);
+            }
+            (void)hipGetLastError();
         }
+        hipGraph_t abandoned = nullptr;
+        const hipError_t main_end = hipStreamEndCapture(stream->stream, &abandoned);
         (void)hipGetLastError();
+        // An invalidated capture returns hipErrorStreamCaptureInvalidated from
+        // EndCapture; that expected invalidation is already part of the primary
+        // failure context and is not reported as a cleanup failure.
+        if (main_end != hipSuccess && main_end != hipErrorStreamCaptureInvalidated) {
+            append_err("main EndCapture", main_end);
+        }
+        if (abandoned != nullptr) {
+            append_err("main graph destroy", hipGraphDestroy(abandoned));
+            (void)hipGetLastError();
+        }
+        if (parallel && side_stream != nullptr) {
+            hipStreamCaptureStatus side_cap = hipStreamCaptureStatusNone;
+            if (hipStreamIsCapturing(side_stream->stream, &side_cap) == hipSuccess &&
+                side_cap != hipStreamCaptureStatusNone) {
+                hipGraph_t side_graph = nullptr;
+                const hipError_t side_end = hipStreamEndCapture(side_stream->stream, &side_graph);
+                (void)hipGetLastError();
+                if (side_end != hipSuccess &&
+                    side_end != hipErrorStreamCaptureInvalidated) {
+                    append_err("side EndCapture", side_end);
+                }
+                if (side_graph != nullptr) {
+                    append_err("side graph destroy", hipGraphDestroy(side_graph));
+                    (void)hipGetLastError();
+                }
+            } else {
+                (void)hipGetLastError();
+            }
+        }
+        side_capturing = false;
+    };
+    auto fail_after_abandon = [&](yuuka_status st, const char * what) -> yuuka_status {
+        char orig_msg[512] = {};
+        std::snprintf(orig_msg, sizeof(orig_msg), "%s: %s", what, yuuka_last_error());
+        char cleanup_msg[1024] = {};
+        abandon(cleanup_msg, sizeof(cleanup_msg));
+        if (cleanup_msg[0] != '\0') {
+            return fail(st, "%s; capture cleanup: %s", orig_msg, cleanup_msg);
+        }
+        return fail(st, "%s", orig_msg);
     };
     size_t range_index = 0;
-    bool side_capturing = false;
     const int32_t * dynamic_ptr = reinterpret_cast<const int32_t *>(dynamic->ptr);
     for (size_t index = 0; index < plan->ops.size(); ++index) {
         const yuuka_op & op = plan->ops[index];
@@ -711,24 +872,27 @@ yuuka_status graph_create_impl(yuuka_plan * plan, yuuka_stream * stream,
             if (range != nullptr && index == range->begin) {
                 err = hipEventRecord(range->fork_event, stream->stream);
                 if (err != hipSuccess) {
-                    abandon();
-                    return fail(YUUKA_ERR_DEVICE, "parallel capture fork record: %s",
-                                hip_error(err));
+                    (void)hipGetLastError();
+                    fail(YUUKA_ERR_DEVICE, "%s", hip_error(err));
+                    return fail_after_abandon(YUUKA_ERR_DEVICE,
+                                              "parallel capture fork record");
                 }
                 err = hipStreamWaitEvent(side_stream->stream, range->fork_event, 0);
                 if (err != hipSuccess) {
-                    abandon();
-                    return fail(YUUKA_ERR_DEVICE, "parallel capture fork wait: %s",
-                                hip_error(err));
+                    (void)hipGetLastError();
+                    fail(YUUKA_ERR_DEVICE, "%s", hip_error(err));
+                    return fail_after_abandon(YUUKA_ERR_DEVICE,
+                                              "parallel capture fork wait");
                 }
                 side_capturing = true;
             }
             if (range != nullptr && index == range->join) {
                 err = hipStreamWaitEvent(stream->stream, range->join_event, 0);
                 if (err != hipSuccess) {
-                    abandon();
-                    return fail(YUUKA_ERR_DEVICE, "parallel capture join wait: %s",
-                                hip_error(err));
+                    (void)hipGetLastError();
+                    fail(YUUKA_ERR_DEVICE, "%s", hip_error(err));
+                    return fail_after_abandon(YUUKA_ERR_DEVICE,
+                                              "parallel capture join wait");
                 }
                 side_capturing = false;
             }
@@ -742,26 +906,43 @@ yuuka_status graph_create_impl(yuuka_plan * plan, yuuka_stream * stream,
         }
         const yuuka_status status = execute_op(op, 0, 0, owner, dynamic_ptr);
         if (status != YUUKA_OK) {
-            abandon();
-            return status;
+            // Preserve the execute_op message before EndCapture calls.
+            char exec_msg[512] = {};
+            std::snprintf(exec_msg, sizeof(exec_msg), "%s", yuuka_last_error());
+            char cleanup_msg[1024] = {};
+            abandon(cleanup_msg, sizeof(cleanup_msg));
+            if (cleanup_msg[0] != '\0') {
+                return fail(status, "%s; capture cleanup: %s", exec_msg, cleanup_msg);
+            }
+            return fail(status, "%s", exec_msg);
         }
         if (parallel && range != nullptr && index + 1 == range->end) {
             err = hipEventRecord(range->join_event, side_stream->stream);
             if (err != hipSuccess) {
-                abandon();
-                return fail(YUUKA_ERR_DEVICE, "parallel capture join record: %s",
-                            hip_error(err));
+                (void)hipGetLastError();
+                fail(YUUKA_ERR_DEVICE, "%s", hip_error(err));
+                return fail_after_abandon(YUUKA_ERR_DEVICE,
+                                          "parallel capture join record");
             }
         }
     }
-    (void)side_capturing;
     hipGraph_t captured = nullptr;
     err = hipStreamEndCapture(stream->stream, &captured);
     if (err != hipSuccess) {
+        char msg[512] = {};
+        std::snprintf(msg, sizeof(msg), "%s", hip_error(err));
+        (void)hipGetLastError();
+        char cleanup_msg[1024] = {};
+        abandon(cleanup_msg, sizeof(cleanup_msg));
         if (captured != nullptr) {
             (void)hipGraphDestroy(captured);
+            (void)hipGetLastError();
         }
-        return fail(YUUKA_ERR_UNSUPPORTED, "graph capture end: %s", hip_error(err));
+        if (cleanup_msg[0] != '\0') {
+            return fail(YUUKA_ERR_UNSUPPORTED, "graph capture end: %s; capture cleanup: %s",
+                        msg, cleanup_msg);
+        }
+        return fail(YUUKA_ERR_UNSUPPORTED, "graph capture end: %s", msg);
     }
     GraphGuard captured_guard{captured};
     hipGraphExec_t executable = nullptr;
@@ -1583,9 +1764,14 @@ YUUKA_API yuuka_status yuuka_plan_create(yuuka_device * dev, yuuka_plan ** out) 
         if (dev == nullptr) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT, "device handle is null");
         }
+        DeviceGuard device_guard(dev->index);
         auto plan = std::make_unique<yuuka_plan>();
         plan->gfx1151 = is_gfx1151(dev->prop.gcnArchName);
         plan->device_index = dev->index;
+        const hipError_t err = hipEventCreateWithFlags(&plan->error_event, hipEventDisableTiming);
+        if (err != hipSuccess) {
+            return fail(YUUKA_ERR_DEVICE, "plan error event create: %s", hip_error(err));
+        }
         *out = plan.release();
         return YUUKA_OK;
     });
@@ -1598,6 +1784,9 @@ YUUKA_API yuuka_status yuuka_plan_destroy(yuuka_plan * plan) {
         }
         DeviceGuard device_guard(plan->device_index);
         CleanupErrors cleanup;
+        if (plan->error_event != nullptr) {
+            cleanup.hip(hipEventDestroy(plan->error_event), "plan error event destroy");
+        }
         for (const parallel_range & range : plan->parallel) {
             if (range.fork_event != nullptr) {
                 cleanup.hip(hipEventDestroy(range.fork_event), "parallel fork event destroy");
@@ -1778,14 +1967,19 @@ YUUKA_API yuuka_status yuuka_plan_execute(yuuka_plan * plan, yuuka_stream * stre
             return bstatus;
         }
         const auto noop = [](const yuuka_op &) { return YUUKA_OK; };
+        bool may_have_submitted = false;
         const yuuka_status loop_status =
-            run_plan_ops(plan, stream, token, position, run_tail, noop, noop);
+            run_plan_ops(plan, stream, token, position, run_tail, noop, noop,
+                         &may_have_submitted);
         if (loop_status != YUUKA_OK) {
-            return loop_status;
+            return finish_error_completion(stream, completion, may_have_submitted,
+                                           loop_status);
         }
         hipError_t err = hipGetLastError();
         if (err != hipSuccess) {
-            return fail(YUUKA_ERR_DEVICE, "plan execute: %s", hip_error(err));
+            return finish_error_completion(
+                stream, completion, true,
+                fail(YUUKA_ERR_DEVICE, "plan execute: %s", hip_error(err)));
         }
         if (completion != nullptr) {
             err = hipEventRecord(completion->event, stream->stream);
@@ -1818,15 +2012,19 @@ YUUKA_API yuuka_status yuuka_plan_execute_parallel(
             return bstatus;
         }
         const auto noop = [](const yuuka_op &, yuuka_stream *) { return YUUKA_OK; };
+        bool may_have_submitted = false;
         const yuuka_status loop_status =
             run_plan_ops_impl(plan, stream, side_stream, token, position, run_tail,
-                              true, noop, noop);
+                              true, noop, noop, &may_have_submitted);
         if (loop_status != YUUKA_OK) {
-            return loop_status;
+            return finish_error_completion(stream, completion, may_have_submitted,
+                                           loop_status);
         }
         hipError_t err = hipGetLastError();
         if (err != hipSuccess) {
-            return fail(YUUKA_ERR_DEVICE, "plan execute: %s", hip_error(err));
+            return finish_error_completion(
+                stream, completion, true,
+                fail(YUUKA_ERR_DEVICE, "plan execute: %s", hip_error(err)));
         }
         if (completion != nullptr) {
             err = hipEventRecord(completion->event, stream->stream);

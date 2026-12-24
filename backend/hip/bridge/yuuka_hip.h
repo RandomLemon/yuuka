@@ -1175,6 +1175,16 @@ YUUKA_API yuuka_status yuuka_graph_replay(yuuka_graph * graph, yuuka_stream * st
 YUUKA_API yuuka_status yuuka_graph_destroy(yuuka_graph * graph);
 YUUKA_API yuuka_status yuuka_plan_create(yuuka_device * dev, yuuka_plan ** out);
 YUUKA_API yuuka_status yuuka_plan_destroy(yuuka_plan * plan);
+/* Execution and completion event contract:
+ * - Validation failures before any work is submitted leave completion untouched.
+ * - If execution fails after work may have been submitted (including after
+ *   forking a side stream), the bridge first orders the main stream after any
+ *   running side range and then still records completion on the main stream
+ *   (when completion is non-NULL), returning the non-OK status with the failure
+ *   message. Callers must check the return status, and before reusing or
+ *   freeing buffers referenced by the failed submission must wait on
+ *   completion (or otherwise synchronize the stream).
+ */
 YUUKA_API yuuka_status yuuka_plan_add(yuuka_plan * plan, const yuuka_op * op);
 YUUKA_API yuuka_status yuuka_plan_execute(yuuka_plan * plan, yuuka_stream * stream,
                                           int32_t token, uint32_t position,
