@@ -1,4 +1,8 @@
-package engine
+package engine_test
+
+import (
+	"github.com/yuuka-ai/yuuka/engine"
+)
 
 import (
 	"context"
@@ -12,28 +16,28 @@ func TestGenerateCancellationReturnsContextError(t *testing.T) {
 	prompt := []int32{1, 2, 3}
 
 	t.Run("before prefill plain", func(t *testing.T) {
-		runner, err := NewWithRuntime(&scriptedSpecRuntime{}, base.Tokenizer, nil)
+		runner, err := engine.NewWithRuntime(&scriptedSpecRuntime{}, base.Tokenizer, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer runner.Close()
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		_, err = runner.Generate(ctx, prompt, GenerateOptions{MaxTokens: 4, IgnoreEOS: true})
+		_, err = runner.Generate(ctx, prompt, engine.GenerateOptions{MaxTokens: 4, IgnoreEOS: true})
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("err = %v, want context.Canceled", err)
 		}
 	})
 
 	t.Run("during decode plain", func(t *testing.T) {
-		runner, err := NewWithRuntime(&scriptedSpecRuntime{}, base.Tokenizer, nil)
+		runner, err := engine.NewWithRuntime(&scriptedSpecRuntime{}, base.Tokenizer, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer runner.Close()
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		result, err := runner.Generate(ctx, prompt, GenerateOptions{
+		result, err := runner.Generate(ctx, prompt, engine.GenerateOptions{
 			MaxTokens: 8, IgnoreEOS: true,
 			OnToken: func(int32, string) error {
 				cancel()
@@ -49,16 +53,16 @@ func TestGenerateCancellationReturnsContextError(t *testing.T) {
 	})
 
 	t.Run("during decode speculative lookup", func(t *testing.T) {
-		runner, err := NewWithRuntime(&scriptedSpecRuntime{}, base.Tokenizer, nil)
+		runner, err := engine.NewWithRuntime(&scriptedSpecRuntime{}, base.Tokenizer, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer runner.Close()
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		result, err := runner.Generate(ctx, []int32{1, 2, 3, 1, 2}, GenerateOptions{
+		result, err := runner.Generate(ctx, []int32{1, 2, 3, 1, 2}, engine.GenerateOptions{
 			MaxTokens: 10, IgnoreEOS: true,
-			Speculative: &SpeculativeOptions{MaxDraft: 3, MinMatch: 1},
+			Speculative: &engine.SpeculativeOptions{MaxDraft: 3, MinMatch: 1},
 			OnToken: func(int32, string) error {
 				cancel()
 				return nil
@@ -73,13 +77,13 @@ func TestGenerateCancellationReturnsContextError(t *testing.T) {
 	})
 
 	t.Run("during speculative emit callback error with cancelled ctx", func(t *testing.T) {
-		runner, err := NewWithRuntime(&scriptedSpecRuntime{}, base.Tokenizer, nil)
+		runner, err := engine.NewWithRuntime(&scriptedSpecRuntime{}, base.Tokenizer, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer runner.Close()
 		ctx, cancel := context.WithCancel(context.Background())
-		result, err := runner.Generate(ctx, prompt, GenerateOptions{
+		result, err := runner.Generate(ctx, prompt, engine.GenerateOptions{
 			MaxTokens: 10, IgnoreEOS: true,
 			OnToken: func(int32, string) error {
 				cancel()
@@ -94,14 +98,14 @@ func TestGenerateCancellationReturnsContextError(t *testing.T) {
 	t.Run("during MTP runtime", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		rt := &scriptedMTPRuntime{hasMTP: true, tokens: []int32{3, 4, 5, 6}, after: cancel}
-		runner, err := NewWithRuntime(rt, base.Tokenizer, nil)
+		runner, err := engine.NewWithRuntime(rt, base.Tokenizer, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer runner.Close()
-		result, err := runner.Generate(ctx, prompt, GenerateOptions{
+		result, err := runner.Generate(ctx, prompt, engine.GenerateOptions{
 			MaxTokens: 5, IgnoreEOS: true,
-			Speculative: &SpeculativeOptions{MaxDraft: 4},
+			Speculative: &engine.SpeculativeOptions{MaxDraft: 4},
 		})
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("MTP err = %v, want context.Canceled", err)

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	enginecpu "github.com/yuuka-ai/yuuka/engine/cpu"
 	"io"
 	"math"
 	"os"
@@ -148,9 +149,9 @@ func (l *loadedModel) vocabSize() int {
 
 func (l *loadedModel) cpuEngine(capacity int, sampler *engine.Sampler, format qwen35.KVFormat) (*engine.Engine, error) {
 	if l.qwen4 != nil {
-		return engine.NewQwen4ExpWithKVFormat(l.qwen4, l.tokenizer, capacity, sampler, format)
+		return enginecpu.NewQwen4ExpEngineWithKVFormat(l.qwen4, l.tokenizer, capacity, sampler, format)
 	}
-	return engine.NewWithKVFormat(l.qwen, l.tokenizer, capacity, sampler, format)
+	return enginecpu.NewEngineWithKVFormat(l.qwen, l.tokenizer, capacity, sampler, format)
 }
 
 func (l *loadedModel) generationOptions(opts engine.GenerateOptions) engine.GenerateOptions {

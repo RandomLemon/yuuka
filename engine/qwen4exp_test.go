@@ -1,4 +1,9 @@
-package engine
+package engine_test
+
+import (
+	"github.com/yuuka-ai/yuuka/engine"
+	enginecpu "github.com/yuuka-ai/yuuka/engine/cpu"
+)
 
 import (
 	"path/filepath"
@@ -33,7 +38,7 @@ func TestQwen4SpeculationMatchesGreedy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e, err := NewQwen4Exp(m, tok, 32, nil)
+	e, err := enginecpu.NewQwen4ExpEngine(m, tok, 32, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,12 +48,12 @@ func TestQwen4SpeculationMatchesGreedy(t *testing.T) {
 		}
 	})
 	prompt := []int32{3, 13, 7, 3, 13}
-	opts := GenerateOptions{MaxTokens: 4, IgnoreEOS: true}
+	opts := engine.GenerateOptions{MaxTokens: 4, IgnoreEOS: true}
 	want, err := e.Generate(t.Context(), prompt, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	opts.Speculative = &SpeculativeOptions{MaxDraft: 1, MinMatch: 2}
+	opts.Speculative = &engine.SpeculativeOptions{MaxDraft: 1, MinMatch: 2}
 	got, err := e.Generate(t.Context(), prompt, opts)
 	if err != nil {
 		t.Fatal(err)

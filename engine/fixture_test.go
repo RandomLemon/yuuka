@@ -1,4 +1,9 @@
-package engine
+package engine_test
+
+import (
+	"github.com/yuuka-ai/yuuka/engine"
+	enginecpu "github.com/yuuka-ai/yuuka/engine/cpu"
+)
 
 import (
 	"context"
@@ -29,7 +34,7 @@ func TestTinyFixtureGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runner, err := New(model, tok, 16, nil)
+	runner, err := enginecpu.NewEngine(model, tok, 16, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +43,7 @@ func TestTinyFixtureGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := runner.Generate(context.Background(), prompt, GenerateOptions{
+	result, err := runner.Generate(context.Background(), prompt, engine.GenerateOptions{
 		MaxTokens: 3,
 	})
 	if err != nil {

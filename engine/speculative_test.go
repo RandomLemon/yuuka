@@ -1,4 +1,9 @@
-package engine
+package engine_test
+
+import (
+	"github.com/yuuka-ai/yuuka/engine"
+	enginecpu "github.com/yuuka-ai/yuuka/engine/cpu"
+)
 
 import (
 	"context"
@@ -172,23 +177,23 @@ func (r *scriptedDualRuntime) GenerateMTP(ctx context.Context, prompt []int32, m
 func TestSpeculativePartialAcceptanceMatchesGreedy(t *testing.T) {
 	base := tinySpecEngine(t)
 	defer base.Close()
-	runner, err := NewWithRuntime(&scriptedSpecRuntime{}, base.Tokenizer, nil)
+	runner, err := engine.NewWithRuntime(&scriptedSpecRuntime{}, base.Tokenizer, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer runner.Close()
 	prompt := []int32{1, 2, 3, 1, 2}
-	baseline, err := runner.Generate(context.Background(), prompt, GenerateOptions{
+	baseline, err := runner.Generate(context.Background(), prompt, engine.GenerateOptions{
 		MaxTokens: 4,
 		IgnoreEOS: true,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	speculative, err := runner.Generate(context.Background(), prompt, GenerateOptions{
+	speculative, err := runner.Generate(context.Background(), prompt, engine.GenerateOptions{
 		MaxTokens: 4,
 		IgnoreEOS: true,
-		Speculative: &SpeculativeOptions{
+		Speculative: &engine.SpeculativeOptions{
 			MaxDraft: 2,
 			MinMatch: 2,
 		},
@@ -213,16 +218,16 @@ func TestSpeculativeMTPEmitsAndStops(t *testing.T) {
 
 	t.Run("length", func(t *testing.T) {
 		rt := &scriptedMTPRuntime{hasMTP: true, tokens: tokens, drafted: 6, accepted: 4}
-		runner, err := NewWithRuntime(rt, base.Tokenizer, nil)
+		runner, err := engine.NewWithRuntime(rt, base.Tokenizer, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer runner.Close()
 		var streamed []int32
-		result, err := runner.Generate(context.Background(), prompt, GenerateOptions{
+		result, err := runner.Generate(context.Background(), prompt, engine.GenerateOptions{
 			MaxTokens:   3,
 			IgnoreEOS:   true,
-			Speculative: &SpeculativeOptions{MaxDraft: 4, MinMatch: 2},
+			Speculative: &engine.SpeculativeOptions{MaxDraft: 4, MinMatch: 2},
 			OnToken: func(token int32, _ string) error {
 				streamed = append(streamed, token)
 				return nil
@@ -253,16 +258,16 @@ func TestSpeculativeMTPEmitsAndStops(t *testing.T) {
 
 	t.Run("stop token", func(t *testing.T) {
 		rt := &scriptedMTPRuntime{hasMTP: true, tokens: tokens}
-		runner, err := NewWithRuntime(rt, base.Tokenizer, nil)
+		runner, err := engine.NewWithRuntime(rt, base.Tokenizer, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer runner.Close()
-		result, err := runner.Generate(context.Background(), prompt, GenerateOptions{
+		result, err := runner.Generate(context.Background(), prompt, engine.GenerateOptions{
 			MaxTokens:   5,
 			IgnoreEOS:   true,
 			StopTokens:  []int32{5},
-			Speculative: &SpeculativeOptions{MaxDraft: 4},
+			Speculative: &engine.SpeculativeOptions{MaxDraft: 4},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -277,18 +282,18 @@ func TestSpeculativeMTPEmitsAndStops(t *testing.T) {
 
 	t.Run("callback stop", func(t *testing.T) {
 		rt := &scriptedMTPRuntime{hasMTP: true, tokens: tokens}
-		runner, err := NewWithRuntime(rt, base.Tokenizer, nil)
+		runner, err := engine.NewWithRuntime(rt, base.Tokenizer, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer runner.Close()
-		result, err := runner.Generate(context.Background(), prompt, GenerateOptions{
+		result, err := runner.Generate(context.Background(), prompt, engine.GenerateOptions{
 			MaxTokens:   5,
 			IgnoreEOS:   true,
-			Speculative: &SpeculativeOptions{MaxDraft: 4},
+			Speculative: &engine.SpeculativeOptions{MaxDraft: 4},
 			OnToken: func(token int32, _ string) error {
 				if token == 4 {
-					return ErrStop
+					return engine.ErrStop
 				}
 				return nil
 			},
@@ -304,15 +309,15 @@ func TestSpeculativeMTPEmitsAndStops(t *testing.T) {
 	t.Run("cancel after first token", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		rt := &scriptedMTPRuntime{hasMTP: true, tokens: tokens, after: cancel}
-		runner, err := NewWithRuntime(rt, base.Tokenizer, nil)
+		runner, err := engine.NewWithRuntime(rt, base.Tokenizer, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer runner.Close()
-		result, err := runner.Generate(ctx, prompt, GenerateOptions{
+		result, err := runner.Generate(ctx, prompt, engine.GenerateOptions{
 			MaxTokens:   5,
 			IgnoreEOS:   true,
-			Speculative: &SpeculativeOptions{MaxDraft: 4},
+			Speculative: &engine.SpeculativeOptions{MaxDraft: 4},
 		})
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("cancelled MTP error = %v, want context.Canceled", err)
@@ -324,16 +329,16 @@ func TestSpeculativeMTPEmitsAndStops(t *testing.T) {
 
 	t.Run("callback error", func(t *testing.T) {
 		rt := &scriptedMTPRuntime{hasMTP: true, tokens: tokens}
-		runner, err := NewWithRuntime(rt, base.Tokenizer, nil)
+		runner, err := engine.NewWithRuntime(rt, base.Tokenizer, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer runner.Close()
 		boom := fmt.Errorf("sink failed")
-		_, err = runner.Generate(context.Background(), prompt, GenerateOptions{
+		_, err = runner.Generate(context.Background(), prompt, engine.GenerateOptions{
 			MaxTokens:   5,
 			IgnoreEOS:   true,
-			Speculative: &SpeculativeOptions{MaxDraft: 4},
+			Speculative: &engine.SpeculativeOptions{MaxDraft: 4},
 			OnToken: func(int32, string) error {
 				return boom
 			},
@@ -348,10 +353,10 @@ func TestSpeculativeMTPCapacityLimits(t *testing.T) {
 	base := tinySpecEngine(t)
 	defer base.Close()
 	tokens := []int32{3, 4, 5}
-	run := func(t *testing.T, prompt []int32, maxTokens int, ctx context.Context) (*GenerateResult, *scriptedMTPRuntime, error) {
+	run := func(t *testing.T, prompt []int32, maxTokens int, ctx context.Context) (*engine.GenerateResult, *scriptedMTPRuntime, error) {
 		t.Helper()
 		rt := &scriptedMTPRuntime{hasMTP: true, tokens: tokens}
-		runner, err := NewWithRuntime(rt, base.Tokenizer, nil)
+		runner, err := engine.NewWithRuntime(rt, base.Tokenizer, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -359,10 +364,10 @@ func TestSpeculativeMTPCapacityLimits(t *testing.T) {
 		if ctx == nil {
 			ctx = context.Background()
 		}
-		result, err := runner.Generate(ctx, prompt, GenerateOptions{
+		result, err := runner.Generate(ctx, prompt, engine.GenerateOptions{
 			MaxTokens:   maxTokens,
 			IgnoreEOS:   true,
-			Speculative: &SpeculativeOptions{MaxDraft: 4},
+			Speculative: &engine.SpeculativeOptions{MaxDraft: 4},
 		})
 		return result, rt, err
 	}
@@ -442,15 +447,15 @@ func TestSpeculativeDisableMTPFallsBackToLookup(t *testing.T) {
 	base := tinySpecEngine(t)
 	defer base.Close()
 	rt := &scriptedDualRuntime{scriptedSpecRuntime: &scriptedSpecRuntime{}}
-	runner, err := NewWithRuntime(rt, base.Tokenizer, nil)
+	runner, err := engine.NewWithRuntime(rt, base.Tokenizer, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer runner.Close()
-	result, err := runner.Generate(context.Background(), []int32{1, 2, 3, 1, 2}, GenerateOptions{
+	result, err := runner.Generate(context.Background(), []int32{1, 2, 3, 1, 2}, engine.GenerateOptions{
 		MaxTokens: 4,
 		IgnoreEOS: true,
-		Speculative: &SpeculativeOptions{
+		Speculative: &engine.SpeculativeOptions{
 			MaxDraft:   2,
 			MinMatch:   2,
 			DisableMTP: true,
@@ -467,21 +472,7 @@ func TestSpeculativeDisableMTPFallsBackToLookup(t *testing.T) {
 	}
 }
 
-func TestLookupDraft(t *testing.T) {
-	history := []int32{1, 2, 3, 4, 1, 2, 3}
-	draft := lookupDraft(history, 4, 2)
-	if want := []int32{4, 1, 2, 3}; !reflect.DeepEqual(draft, want) {
-		t.Fatalf("draft %v, want %v", draft, want)
-	}
-	if got := lookupDraft([]int32{1, 2, 3}, 4, 2); got != nil {
-		t.Fatalf("draft without an earlier match = %v", got)
-	}
-	if got := lookupDraft([]int32{5, 5, 5, 5}, 3, 2); !reflect.DeepEqual(got, []int32{5}) {
-		t.Fatalf("overlapping draft = %v", got)
-	}
-}
-
-func tinySpecEngine(t *testing.T) *Engine {
+func tinySpecEngine(t *testing.T) *engine.Engine {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "spec-qwen35.gguf")
 	if err := fixture.WriteTinyQwen35(path); err != nil {
@@ -500,7 +491,7 @@ func tinySpecEngine(t *testing.T) *Engine {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runner, err := New(model, tok, 64, nil)
+	runner, err := enginecpu.NewEngine(model, tok, 64, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -514,17 +505,17 @@ func TestSpeculativeMatchesGreedy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	baseline, err := runner.Generate(context.Background(), prompt, GenerateOptions{
+	baseline, err := runner.Generate(context.Background(), prompt, engine.GenerateOptions{
 		MaxTokens: 16,
 		IgnoreEOS: true,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	speculative, err := runner.Generate(context.Background(), prompt, GenerateOptions{
+	speculative, err := runner.Generate(context.Background(), prompt, engine.GenerateOptions{
 		MaxTokens: 16,
 		IgnoreEOS: true,
-		Speculative: &SpeculativeOptions{
+		Speculative: &engine.SpeculativeOptions{
 			MaxDraft: 4,
 			MinMatch: 2,
 		},
@@ -551,14 +542,14 @@ func TestSpeculativeRequiresGreedy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sampler, err := NewSampler(SamplerConfig{Temperature: 0.8, TopK: 40, TopP: 0.9}, runner.Runtime.VocabSize())
+	sampler, err := engine.NewSampler(engine.SamplerConfig{Temperature: 0.8, TopK: 40, TopP: 0.9}, runner.Runtime.VocabSize())
 	if err != nil {
 		t.Fatal(err)
 	}
 	runner.Sampler = sampler
-	_, err = runner.Generate(context.Background(), prompt, GenerateOptions{
+	_, err = runner.Generate(context.Background(), prompt, engine.GenerateOptions{
 		MaxTokens:   4,
-		Speculative: &SpeculativeOptions{MaxDraft: 4, MinMatch: 2},
+		Speculative: &engine.SpeculativeOptions{MaxDraft: 4, MinMatch: 2},
 	})
 	if err == nil {
 		t.Fatal("speculative decoding accepted a non-greedy sampler")

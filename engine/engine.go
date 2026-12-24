@@ -8,10 +8,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/yuuka-ai/yuuka/engine/cpu"
-	"github.com/yuuka-ai/yuuka/memory"
-	"github.com/yuuka-ai/yuuka/model/qwen35"
-	"github.com/yuuka-ai/yuuka/model/qwen4exp"
 	"github.com/yuuka-ai/yuuka/tokenizer"
 	"github.com/yuuka-ai/yuuka/tokenizer/stream"
 )
@@ -113,53 +109,11 @@ type Runtime interface {
 	Close() error
 }
 
-var (
-	_ Runtime            = (*cpu.Runtime)(nil)
-	_ SpeculativeRuntime = (*cpu.Runtime)(nil)
-	_ Runtime            = (*cpu.Qwen4Runtime)(nil)
-	_ SpeculativeRuntime = (*cpu.Qwen4Runtime)(nil)
-)
-
 // Engine owns a runtime, tokenizer, and sampler.
 type Engine struct {
 	Runtime   Runtime
 	Tokenizer *tokenizer.Tokenizer
 	Sampler   *Sampler
-}
-
-// New creates a CPU reference engine with a KV cache in DefaultKVFormat.
-// capacity must not exceed the model context length.
-func New(model *qwen35.Model, tok *tokenizer.Tokenizer, capacity int, sampler *Sampler) (*Engine, error) {
-	return NewWithKVFormat(model, tok, capacity, sampler, qwen35.DefaultKVFormat)
-}
-
-// NewWithKVFormat creates a CPU reference engine with an explicit KV cache
-// format.
-func NewWithKVFormat(model *qwen35.Model, tok *tokenizer.Tokenizer, capacity int, sampler *Sampler, format qwen35.KVFormat) (*Engine, error) {
-	runtime, err := cpu.NewRuntime(model, capacity, format)
-	if err != nil {
-		return nil, err
-	}
-	return NewWithRuntime(runtime, tok, sampler)
-}
-
-// NewQwen4Exp creates a Flash-Next CPU reference engine with F16 KV.
-// The model's GGUF reader must remain open while the engine is in use.
-func NewQwen4Exp(model *qwen4exp.Model, tok *tokenizer.Tokenizer, capacity int, sampler *Sampler) (*Engine, error) {
-	return NewQwen4ExpWithKVFormat(model, tok, capacity, sampler, memory.DefaultKVFormat)
-}
-
-// NewQwen4ExpWithKVFormat creates a Flash-Next CPU engine with packed KV in
-// the requested format and validates capacity against the model context.
-func NewQwen4ExpWithKVFormat(model *qwen4exp.Model, tok *tokenizer.Tokenizer, capacity int, sampler *Sampler, format memory.KVFormat) (*Engine, error) {
-	if model == nil || tok == nil {
-		return nil, fmt.Errorf("model and tokenizer are required")
-	}
-	runtime, err := cpu.NewQwen4Runtime(model, capacity, format)
-	if err != nil {
-		return nil, err
-	}
-	return NewWithRuntime(runtime, tok, sampler)
 }
 
 // Close releases the runtime. It is idempotent.

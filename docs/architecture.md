@@ -1169,6 +1169,16 @@ measurements or a scope change recorded in the same change.
 
 ## 11. Extensibility rules
 
+The root `engine` package depends only on stdlib, `tokenizer`, and stop/sampling
+types — `go list -deps ./engine` contains no `model/*`, `engine/cpu`, or
+`backend/*` packages. It keeps the `Runtime`/`SpeculativeRuntime`/`MTPRuntime`
+interfaces, `Engine` (`NewWithRuntime`), generation loop, sampling, and stop
+policy. CPU-specific `engine.Engine` constructors
+(`engine/cpu.NewEngine`, `NewEngineWithKVFormat`, `NewQwen4ExpEngine`,
+`NewQwen4ExpEngineWithKVFormat`) and the `engine.Runtime` compile-time interface
+assertions live in `engine/cpu` (`engine/cpu -> engine` is the legal
+implementation direction, never `engine -> engine/cpu`).
+
 CPU reference execution state ownership is separated from model definitions.
 Root packages `model/qwen35` and `model/qwen4exp` hold only `Config`, loader and
 weight structs/types, logical weight bindings, `KVFormat`, and (for qwen4exp)
