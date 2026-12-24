@@ -252,7 +252,7 @@ func SelectMoEPrefillPathForced(route MoEPrefillRoute, dtype tensor.DType,
 	switch route {
 	case MoEPrefillRouteMMQ:
 		if !MoEMMQDType(dtype) {
-			return 0, 0, fmt.Errorf("route mmq does not decode dtype %v", dtype)
+			return 0, 0, fmt.Errorf("%w: route mmq does not decode dtype %v", ErrUnsupported, dtype)
 		}
 		if nIn%MoEMMQMinK(dtype) != 0 || nOut%traitOf(dtype).MoEMMQNAlign != 0 {
 			return 0, 0, fmt.Errorf("route mmq needs K%%%d and N%%%d == 0, got %d->%d",
@@ -262,7 +262,7 @@ func SelectMoEPrefillPathForced(route MoEPrefillRoute, dtype tensor.DType,
 	case MoEPrefillRouteQ8:
 		trait := traitOf(dtype)
 		if !trait.MoEDP4A {
-			return 0, 0, fmt.Errorf("route q8 does not decode dtype %v", dtype)
+			return 0, 0, fmt.Errorf("%w: route q8 does not decode dtype %v", ErrUnsupported, dtype)
 		}
 		if nIn%trait.MoEDP4AKAlign != 0 || nOut%trait.MoEDP4ANAlign != 0 {
 			return 0, 0, fmt.Errorf("route q8 needs K%%%d and N%%%d == 0, got %d->%d",
@@ -271,7 +271,7 @@ func SelectMoEPrefillPathForced(route MoEPrefillRoute, dtype tensor.DType,
 		return MoEPrefillQ8, 0, nil
 	case MoEPrefillRouteF16:
 		if !MoEF16DType(dtype) {
-			return 0, 0, fmt.Errorf("route f16 does not decode dtype %v", dtype)
+			return 0, 0, fmt.Errorf("%w: route f16 does not decode dtype %v", ErrUnsupported, dtype)
 		}
 		if rows < MoEF16MinRows {
 			return 0, 0, fmt.Errorf("route f16 needs at least %d rows, got %d",

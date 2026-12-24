@@ -22,9 +22,49 @@ import (
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
-// ErrUnsupported reports a capability limit in a plan operation. Callers can
-// distinguish it from malformed dimensions or buffer ranges with errors.Is.
-var ErrUnsupported = errors.New("hip: unsupported")
+// Error classification sentinels for C ABI statuses and Go capability
+// rejections. Callers use errors.Is to distinguish failure classes.
+var (
+	// ErrInvalidArgument reports malformed dimensions, offsets, ranges, or ABI arguments.
+	ErrInvalidArgument = errors.New("hip: invalid argument")
+	// ErrUnsupported reports a capability limit in a plan operation or dtype.
+	ErrUnsupported = errors.New("hip: unsupported")
+	// ErrDevice reports a HIP device, launch, stream, event, or graph failure.
+	ErrDevice = errors.New("hip: device error")
+	// ErrAllocation reports device memory allocation failure.
+	ErrAllocation = errors.New("hip: allocation failed")
+	// ErrInternal reports an internal bridge error or an unrecognized status code.
+	ErrInternal = errors.New("hip: internal error")
+)
+
+const (
+	statusCodeOK              = uint32(C.YUUKA_OK)
+	statusCodeInvalidArgument = uint32(C.YUUKA_ERR_INVALID_ARGUMENT)
+	statusCodeUnsupported     = uint32(C.YUUKA_ERR_UNSUPPORTED)
+	statusCodeDevice          = uint32(C.YUUKA_ERR_DEVICE)
+	statusCodeAllocation      = uint32(C.YUUKA_ERR_ALLOCATION)
+	statusCodeInternal        = uint32(C.YUUKA_ERR_INTERNAL)
+)
+
+// statusErrorCode maps a numeric yuuka_status to its Go sentinel and keeps
+// both the status number and native message for diagnostics. Pure Go so unit
+// tests can cover every mapping without cgo or fault injection.
+func statusErrorCode(code uint32, what, message string) error {
+	var sentinel error
+	switch code {
+	case statusCodeInvalidArgument:
+		sentinel = ErrInvalidArgument
+	case statusCodeUnsupported:
+		sentinel = ErrUnsupported
+	case statusCodeDevice:
+		sentinel = ErrDevice
+	case statusCodeAllocation:
+		sentinel = ErrAllocation
+	default: // statusCodeInternal and unknown status values
+		sentinel = ErrInternal
+	}
+	return fmt.Errorf("%w: hip: %s (status %d): %s", sentinel, what, code, message)
+}
 
 // DeviceInfo describes the opened HIP device.
 type DeviceInfo struct {
@@ -465,14 +505,10 @@ func status(st C.yuuka_status, what string) error {
 }
 
 func statusError(st C.yuuka_status, what string) error {
-	if st == C.YUUKA_OK {
+	if uint32(st) == statusCodeOK {
 		return nil
 	}
-	message := C.GoString(C.yuuka_last_error())
-	if st == C.YUUKA_ERR_UNSUPPORTED {
-		return fmt.Errorf("%w: hip: %s: %s", ErrUnsupported, what, message)
-	}
-	return fmt.Errorf("hip: %s: %s", what, message)
+	return statusErrorCode(uint32(st), what, C.GoString(C.yuuka_last_error()))
 }
 
 const (
@@ -533,28 +569,15 @@ func (p *Plan) AddPrefillNarrowPairVariantAt(a *Buffer, aOff uint64, b *Buffer, 
 	x *Buffer, xOff uint64, outA *Buffer, outAOff uint64, outB *Buffer, outBOff uint64,
 	nIn, nOut, rows int64, dtype tensor.DType, variant PrefillPairVariant) error {
 	if nIn <= 0 || nOut <= 0 || rows <= 0 {
-		return errors.New("hip: prefill narrow pair dimensions must be positive")
-	}
-	switch dtype {
-	case tensor.Q8_0, tensor.BF16, tensor.F16, tensor.F32,
-		tensor.Q4_K, tensor.Q5_K, tensor.Q6_K, tensor.IQ4XS:
-	default:
-		return fmt.Errorf("hip: prefill narrow pair does not decode dtype %s", dtype)
+		return fmt.Errorf("%w: hip: prefill narrow pair dimensions must be positive", ErrInvalidArgument)
 	}
 	switch variant {
 	case PrefillPairDefault, PrefillPairWide:
 	default:
-		return fmt.Errorf("hip: unknown prefill narrow pair variant %d", variant)
+		return fmt.Errorf("%w: hip: unknown prefill narrow pair variant %d", ErrInvalidArgument, variant)
 	}
-	trait := DTypeTraits(dtype)
-	if nIn%32 != 0 || nIn%trait.DenseKAlign != 0 || nOut%16 != 0 {
-		return fmt.Errorf("hip: prefill narrow pair needs K%%32 and K%%%d and N%%16 == 0, got %d->%d",
-			trait.DenseKAlign, nIn, nOut)
-	}
-	if variant == PrefillPairWide && nOut%32 != 0 {
-		return fmt.Errorf("hip: wide prefill narrow pair needs N%%32 == 0, got %s %d->%d",
-			dtype, nIn, nOut)
-	}
+	// Dtype capability and K/N alignment validation belong to C++ yuuka_plan_add;
+	// Go keeps only shape and handle prechecks so tables cannot drift.
 	if err := p.check(a, b, x, outA, outB); err != nil {
 		return err
 	}
@@ -588,9 +611,7 @@ func (p *Plan) addGemmBlasTypedAt(w *Buffer, wOff uint64, x16, out16, out *Buffe
 	if nIn <= 0 || nOut <= 0 || batch <= 0 {
 		return errors.New("hip: GEMM dimensions must be positive")
 	}
-	if dtype != tensor.F16 && dtype != tensor.BF16 {
-		return fmt.Errorf("hip: unsupported rocBLAS GEMM dtype %s", dtype)
-	}
+	// Dtype validation (F16/BF16 only) is authoritative in C++ yuuka_plan_add.
 	if err := p.check(w, x16, out16, out); err != nil {
 		return err
 	}

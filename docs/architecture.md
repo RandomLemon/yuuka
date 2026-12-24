@@ -220,7 +220,21 @@ These contracts must be explicit in every implementation:
   completed. `Wait` is idempotent after completion and may be called more than
   once.
 - **Error propagation.** Device errors are returned as Go errors with enough
-  context to identify the stage, kernel, and shape. Errors must not cross the C
+  context to identify the stage, kernel, and shape. `backend/hip` classifies
+  native `yuuka_status` codes into `errors.Is`-compatible sentinels via
+  `statusError`/`statusErrorCode`: `YUUKA_ERR_INVALID_ARGUMENT` →
+  `hip.ErrInvalidArgument`, `YUUKA_ERR_UNSUPPORTED` → `hip.ErrUnsupported`,
+  `YUUKA_ERR_DEVICE` → `hip.ErrDevice`, `YUUKA_ERR_ALLOCATION` →
+  `hip.ErrAllocation`, and `YUUKA_ERR_INTERNAL` (or an unknown status) →
+  `hip.ErrInternal`, while retaining the operation name, numeric status code,
+  and native `yuuka_last_error` text. Go capability prechecks wrap
+  `ErrUnsupported` (and malformed shape prechecks wrap `ErrInvalidArgument`)
+  instead of returning untyped strings, and dtype capability sets derive from
+  shared quant traits or C++ `yuuka_plan_add` rather than hand-written Go
+  dtype switches (for example Q8_1 expert prefill checks `MoEDP4A` traits, so
+  `IQ2_XS` is accepted alongside `IQ2_XXS`/`IQ2_S`/`IQ3_S`). Allocation failure
+  classification (`ErrAllocation`) lets callers distinguish memory pressure
+  from device faults when handling eviction or retry. Errors must not cross the C
   ABI as panics or C++ exceptions. HIP `Session` and `Qwen4Session` record a
   sticky `failed` error on submission/completion/transfer failures and join a
   model-stream `Synchronize` so in-flight device work has finished before any

@@ -3,10 +3,90 @@
 package hip
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/tensor"
 )
+
+// TestPlanMoEQ8CodebooksFromTraits covers every MoEDP4A codebook (including
+// IQ2_XS, which previously drifted from the hand-written checkMoEQ8DType list)
+// through SelectMoEPrefillPath(forceQ8=true) and native-validated plan_add on
+// both AddMoEGateUpQ8 and AddMoEDownQ8.
+func TestPlanMoEQ8CodebooksFromTraits(t *testing.T) {
+	dev := openTestDevice(t)
+	const hidden, ffn, rows, experts, used = 512, 512, 32, 4, 2
+	b := allocQ8MoEBuffers(t, dev, hidden, ffn, rows, experts, used)
+
+	supported := []tensor.DType{tensor.IQ2XXS, tensor.IQ2XS, tensor.IQ2S, tensor.IQ3S}
+	for _, dt := range supported {
+		t.Run(dt.String(), func(t *testing.T) {
+			if tr := traitOf(dt); !tr.MoEDP4A {
+				t.Fatalf("dtype %s expected MoEDP4A trait", dt)
+			}
+			path, tile := SelectMoEPrefillPath(dt, rows, used, experts, hidden, ffn, true)
+			if path != MoEPrefillQ8 {
+				t.Fatalf("SelectMoEPrefillPath(forceQ8=true) for %s = %v, want MoEPrefillQ8", dt, path)
+			}
+			fpath, _, err := SelectMoEPrefillPathForced(MoEPrefillRouteQ8, dt, rows, used, experts, hidden, ffn)
+			if err != nil || fpath != MoEPrefillQ8 {
+				t.Fatalf("SelectMoEPrefillPathForced Q8 for %s = (%v, %v), want MoEPrefillQ8", dt, fpath, err)
+			}
+			_ = tile
+			plan, err := dev.NewPlan()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer plan.Close()
+			if err := plan.AddMoEGateUpQ8(b.normQ8, b.normDS, b.gateW, b.upW, b.counts,
+				b.assignRows, b.assignSlots, b.gate, b.up, hidden, ffn, rows, experts, used, dt); err != nil {
+				t.Fatalf("AddMoEGateUpQ8 for %s: %v", dt, err)
+			}
+			if err := plan.AddMoEDownQ8(b.actQ8, b.actDS, b.downW, b.counts,
+				b.assignRows, b.assignSlots, b.down, ffn, hidden, rows, experts, used, dt); err != nil {
+				t.Fatalf("AddMoEDownQ8 for %s: %v", dt, err)
+			}
+			if plan.OpCount() != 2 {
+				t.Fatalf("OpCount = %d, want 2", plan.OpCount())
+			}
+		})
+	}
+
+	unsupported := []tensor.DType{tensor.Q4_K, tensor.Q8_0, tensor.IQ1M, tensor.IQ3XXS}
+	for _, dt := range unsupported {
+		if traitOf(dt).MoEDP4A {
+			t.Fatalf("test fixture dtype %s unexpectedly has MoEDP4A", dt)
+		}
+		path, _ := SelectMoEPrefillPath(dt, rows, used, experts, hidden, ffn, true)
+		if path == MoEPrefillQ8 {
+			t.Fatalf("SelectMoEPrefillPath(forceQ8) chose Q8 for non-dp4a %s", dt)
+		}
+		plan, err := dev.NewPlan()
+		if err != nil {
+			t.Fatal(err)
+		}
+		errGU := plan.AddMoEGateUpQ8(b.normQ8, b.normDS, b.gateW, b.upW, b.counts,
+			b.assignRows, b.assignSlots, b.gate, b.up, hidden, ffn, rows, experts, used, dt)
+		errDN := plan.AddMoEDownQ8(b.actQ8, b.actDS, b.downW, b.counts,
+			b.assignRows, b.assignSlots, b.down, ffn, hidden, rows, experts, used, dt)
+		plan.Close()
+		if !errors.Is(errGU, ErrUnsupported) || !errors.Is(errDN, ErrUnsupported) {
+			t.Fatalf("dtype %s Q8 rejections = (%v, %v), want ErrUnsupported", dt, errGU, errDN)
+		}
+	}
+
+	// Alignment violation on a dp4a codebook is an invalid-argument shape error.
+	plan, err := dev.NewPlan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plan.Close()
+	err = plan.AddMoEGateUpQ8(b.normQ8, b.normDS, b.gateW, b.upW, b.counts,
+		b.assignRows, b.assignSlots, b.gate, b.up, hidden+128, ffn, rows, experts, used, tensor.IQ2XS)
+	if !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("unaligned Q8 width error = %v, want ErrInvalidArgument", err)
+	}
+}
 
 // q8MoEBuffers is the buffer set one Q8_1 expert route needs, sized for the
 // given shapes. The buffers are real device allocations so p.check sees the

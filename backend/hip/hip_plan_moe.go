@@ -24,26 +24,26 @@ import (
 // those dtypes.
 func checkMoEDType(dtype tensor.DType, nIn int64) error {
 	if !dtype.HIPMoESupported() {
-		return fmt.Errorf("hip: MoE dtype %s is not supported", dtype)
+		return fmt.Errorf("%w: hip: MoE dtype %s is not supported", ErrUnsupported, dtype)
 	}
 	if _, err := dtype.RowBytes(nIn); err != nil {
-		return fmt.Errorf("hip: MoE shape: %w", err)
+		return fmt.Errorf("%w: hip: MoE shape: %w", ErrInvalidArgument, err)
 	}
 	return nil
 }
 
-// checkMoEQ8DType is the narrower rule of the Q8_1 expert route. The int8 dots
-// decode only the IQ codebooks, and the kernels require both the K width and the
-// output width of the op to be multiples of 256 so a 256-value K step and a
-// whole int8 tile always fit.
+// checkMoEQ8DType is the narrower rule of the Q8_1 expert route. It derives
+// the codebook set and alignment from MoEDP4A traits (matching SelectMoEPrefillPath
+// and C++ check_moe_iq_dtype) rather than a hand-written dtype list that can
+// drift when a new dp4a codebook such as IQ2_XS is enabled.
 func checkMoEQ8DType(dtype tensor.DType, width int64) error {
-	switch dtype {
-	case tensor.IQ2XXS, tensor.IQ2S, tensor.IQ3S:
-	default:
-		return fmt.Errorf("hip: Q8_1 expert route serves IQ codebooks only, got %s", dtype)
+	traits := traitOf(dtype)
+	if !traits.MoEDP4A || traits.MoEDP4AKAlign <= 0 || traits.MoEDP4ANAlign <= 0 {
+		return fmt.Errorf("%w: hip: Q8_1 expert route does not decode dtype %s", ErrUnsupported, dtype)
 	}
-	if width%256 != 0 {
-		return fmt.Errorf("hip: Q8_1 expert width %d is not a multiple of 256", width)
+	if width%traits.MoEDP4AKAlign != 0 || width%traits.MoEDP4ANAlign != 0 {
+		return fmt.Errorf("%w: hip: Q8_1 expert width %d violates alignment K%%%d, N%%%d",
+			ErrInvalidArgument, width, traits.MoEDP4AKAlign, traits.MoEDP4ANAlign)
 	}
 	return nil
 }
@@ -382,7 +382,7 @@ func (p *Plan) addMoEDownQ8(actQ8, actDS, downExps, counts, assignRows, assignSl
 // checkMoEMMQWeight verifies the expert dtype and its K alignment.
 func checkMoEMMQWeight(dtype tensor.DType, nIn int64) error {
 	if !MoEMMQDType(dtype) {
-		return fmt.Errorf("hip: unsupported MMQ expert dtype %s", dtype)
+		return fmt.Errorf("%w: hip: unsupported MMQ expert dtype %s", ErrUnsupported, dtype)
 	}
 	if align := MoEMMQMinK(dtype); nIn%align != 0 {
 		return fmt.Errorf("hip: MMQ expert K width %d is not a multiple of %d", nIn, align)

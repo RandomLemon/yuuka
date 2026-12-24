@@ -180,7 +180,7 @@ func KVRowBytes(dtype tensor.DType, kvDim int64) (uint64, error) {
 	case tensor.Q8_0:
 		return uint64((kvDim+31)/32) * 34, nil
 	default:
-		return 0, fmt.Errorf("hip: unsupported KV dtype %s", dtype)
+		return 0, fmt.Errorf("%w: hip: unsupported KV dtype %s", ErrUnsupported, dtype)
 	}
 }
 

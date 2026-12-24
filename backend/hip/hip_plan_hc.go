@@ -363,7 +363,7 @@ func (p *Plan) AddHCUpReadMixQ8ModeAt(out, x, weight, residual, scales, normWeig
 	switch dtype {
 	case tensor.Q8_0, tensor.Q6_K, tensor.Q4_K, tensor.Q5_K:
 	default:
-		return fmt.Errorf("hip: hyper-connection Q8 up/mix does not support %s", dtype)
+		return fmt.Errorf("%w: hip: hyper-connection Q8 up/mix does not support %s", ErrUnsupported, dtype)
 	}
 	if align := DTypeTraits(dtype).DenseKAlign; rank%align != 0 {
 		return fmt.Errorf("hip: hyper-connection Q8 up/mix rank %d is not a multiple of %d", rank, align)

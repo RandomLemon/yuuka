@@ -23,7 +23,7 @@ import (
 // Go planner fails before submission.
 func checkGemvDType(dtype tensor.DType, nIn int64) error {
 	if !dtype.HIPSupported() {
-		return fmt.Errorf("hip: GEMV dtype %s is not supported", dtype)
+		return fmt.Errorf("%w: hip: GEMV dtype %s is not supported", ErrUnsupported, dtype)
 	}
 	if _, err := dtype.RowBytes(nIn); err != nil {
 		return fmt.Errorf("hip: GEMV shape: %w", err)
@@ -282,7 +282,7 @@ func (p *Plan) AddGemmPathFlagsAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64
 		switch dtype {
 		case tensor.Q8_0, tensor.BF16, tensor.F16:
 		default:
-			return fmt.Errorf("hip: wide F16 GEMM does not decode dtype %s", dtype)
+			return fmt.Errorf("%w: hip: wide F16 GEMM does not decode dtype %s", ErrUnsupported, dtype)
 		}
 		if nIn%64 != 0 || nOut%128 != 0 || batch < 128 {
 			return fmt.Errorf("hip: wide F16 GEMM needs K%%64 and N%%128 == 0 and 128 rows, got %d->%d at %d rows",
@@ -326,7 +326,7 @@ func (p *Plan) AddGemmF16ActAt(w *Buffer, wOff uint64, x16 *Buffer, x16Off uint6
 	switch dtype {
 	case tensor.Q8_0, tensor.BF16, tensor.F16, tensor.Q4_K, tensor.Q5_K, tensor.Q6_K, tensor.IQ4XS:
 	default:
-		return fmt.Errorf("hip: wide F16 GEMM does not decode dtype %s", dtype)
+		return fmt.Errorf("%w: hip: wide F16 GEMM does not decode dtype %s", ErrUnsupported, dtype)
 	}
 	if nIn%64 != 0 || nOut%128 != 0 || batch < 128 {
 		return fmt.Errorf("hip: wide F16 GEMM needs K%%64 and N%%128 == 0 and 128 rows, got %d->%d at %d rows",
@@ -396,7 +396,7 @@ func (p *Plan) AddGemmF16ActSSMConvAt(w *Buffer, wOff uint64, x16 *Buffer, x16Of
 	switch dtype {
 	case tensor.Q8_0, tensor.BF16, tensor.F16, tensor.Q4_K, tensor.Q5_K, tensor.Q6_K, tensor.IQ4XS:
 	default:
-		return fmt.Errorf("hip: wide F16 GEMM does not decode dtype %s", dtype)
+		return fmt.Errorf("%w: hip: wide F16 GEMM does not decode dtype %s", ErrUnsupported, dtype)
 	}
 	if nIn%64 != 0 || nOut%256 != 0 || batch < 128 {
 		return fmt.Errorf("hip: fused SSM convolution needs K%%64 and N%%256 == 0 and 128 rows, got %d->%d at %d rows",
@@ -851,7 +851,7 @@ func (p *Plan) AddGemmMmqOffAt(w *Buffer, wOff uint64, qs *Buffer, qsOff uint64,
 	case tensor.Q8_0, tensor.IQ4NL:
 		widthMultiple = 128
 	default:
-		return fmt.Errorf("hip: int8 GEMM supports K-quants, Q8_0, IQ4_NL, and IQ4_XS, got %s", dtype)
+		return fmt.Errorf("%w: hip: int8 GEMM supports K-quants, Q8_0, IQ4_NL, and IQ4_XS, got %s", ErrUnsupported, dtype)
 	}
 	if nIn%widthMultiple != 0 {
 		return fmt.Errorf("hip: int8 GEMM input width %d is not a multiple of %d", nIn, widthMultiple)
