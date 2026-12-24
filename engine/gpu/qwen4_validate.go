@@ -4,6 +4,7 @@ package gpu
 
 import (
 	"fmt"
+	"github.com/yuuka-ai/yuuka/backend/hip"
 	"math"
 
 	"github.com/yuuka-ai/yuuka/model/binding"
@@ -40,8 +41,8 @@ func qwen4ReencodeEligible(w qwen4WeightSpec) bool {
 	if !w.matrix || len(w.packed) == 0 {
 		return false
 	}
-	traits, ok := tensor.DTypeTraits(w.dtype)
-	if !ok || traits.Decode == tensor.DecodeDense || w.dtype == tensor.Q8_0 {
+	traits := hip.DTypeTraits(w.dtype)
+	if traits.Block.Bytes == 0 || traits.Decode == hip.DecodeDense || w.dtype == tensor.Q8_0 {
 		return false
 	}
 	if w.expert {

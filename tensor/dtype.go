@@ -109,10 +109,40 @@ type Block struct {
 // BlockLayout returns the known GGML storage block for a dtype. A known layout
 // does not imply a decoding kernel; execution support is backend-specific.
 func (d DType) BlockLayout() (Block, error) {
-	if traits, ok := DTypeTraits(d); ok {
-		return traits.Block, nil
+	if block, ok := blockLayoutTable[d]; ok {
+		return block, nil
 	}
 	return Block{}, fmt.Errorf("%w: %s", ErrUnsupportedDType, d)
+}
+
+// blockLayoutTable is the GGML packed storage layout of every dtype yuuka
+// recognizes. It is pure format information independent of backend kernels.
+var blockLayoutTable = map[DType]Block{
+	F32:    {Elements: 1, Bytes: 4},
+	F16:    {Elements: 1, Bytes: 2},
+	Q4_0:   {Elements: 32, Bytes: 18},
+	Q4_1:   {Elements: 32, Bytes: 20},
+	Q5_0:   {Elements: 32, Bytes: 22},
+	Q5_1:   {Elements: 32, Bytes: 24},
+	Q8_0:   {Elements: 32, Bytes: 34},
+	Q8_1:   {Elements: 32, Bytes: 40},
+	Q2_K:   {Elements: 256, Bytes: 84},
+	Q3_K:   {Elements: 256, Bytes: 110},
+	Q4_K:   {Elements: 256, Bytes: 144},
+	Q5_K:   {Elements: 256, Bytes: 176},
+	Q6_K:   {Elements: 256, Bytes: 210},
+	Q8_K:   {Elements: 256, Bytes: 292},
+	IQ2XXS: {Elements: 256, Bytes: 66},
+	IQ2XS:  {Elements: 256, Bytes: 74},
+	IQ3XXS: {Elements: 256, Bytes: 98},
+	IQ1S:   {Elements: 256, Bytes: 50},
+	IQ4NL:  {Elements: 32, Bytes: 18},
+	IQ3S:   {Elements: 256, Bytes: 110},
+	IQ2S:   {Elements: 256, Bytes: 82},
+	IQ4XS:  {Elements: 256, Bytes: 136},
+	IQ1M:   {Elements: 256, Bytes: 56},
+	BF16:   {Elements: 1, Bytes: 2},
+	Q2_0:   {Elements: 64, Bytes: 18},
 }
 
 // RowBytes returns the packed byte size of a row with columns elements.
@@ -133,17 +163,4 @@ func (d DType) RowBytes(columns int64) (uint64, error) {
 		return 0, fmt.Errorf("%s row byte size overflows", d)
 	}
 	return uint64(blocks) * uint64(block.Bytes), nil
-}
-
-// HIPSupported reports whether the HIP backend has kernels for the dtype.
-func (d DType) HIPSupported() bool {
-	traits, ok := DTypeTraits(d)
-	return ok && traits.HIPDense
-}
-
-// HIPMoESupported reports whether the HIP grouped and selected expert kernels
-// decode this dtype. The additional expert formats stay outside dense HIP ops.
-func (d DType) HIPMoESupported() bool {
-	traits, ok := DTypeTraits(d)
-	return ok && traits.HIPMoE
 }

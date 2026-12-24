@@ -1169,6 +1169,23 @@ measurements or a scope change recorded in the same change.
 
 ## 11. Extensibility rules
 
+Package responsibilities for tensor formats and backend kernels are strictly
+layered: `tensor` holds backend-independent GGUF dtype and block-layout
+descriptors (`BlockLayout`/`RowBytes`), `Matrix` byte views (`Validate()` checks
+block layout and byte length only), half/BF16 bit conversions, and I-quant
+codebook tables. CPU decoding, Q8_0 encoding, reference matrix multiplication,
+and `Supported(dtype)` live in `backend/cpu` (`cpu.DequantizeRow`,
+`cpu.QuantizeQ8_0Row`, `cpu.MatVec(m, dst, x)`, `cpu.MatMul(m, dst, x, batch)`);
+model CPU forward and loader code call `backend/cpu` directly with no
+deprecated forwarders on `tensor` (Go forbids the import cycle
+`tensor -> backend/cpu -> tensor`). HIP quantization traits (`QuantTraits`,
+`DecodeKind`, `DTypeTraits`, `AllQuantTraits`) live in `backend/hip` and are
+generated into `backend/hip/quant_traits_gen.go` by
+`python3 scripts/gen_quant_traits.py` from the single native
+`quant_traits.def` table (CPU column excluded from HIP traits). Static gates in
+`tests/kernelpolicy` pin `tensor` importing no backend/model packages and
+`backend/cpu` importing neither HIP nor model/GGUF packages.
+
 - **New architecture:** add a metadata adapter and a model builder. Do not add
   architecture-specific branches to the GGUF reader or to the HIP runtime.
 - **New quantization type:** add reader support, a dtype descriptor, dequant,
@@ -1184,16 +1201,3 @@ measurements or a scope change recorded in the same change.
   requests. Do not bypass admission or KV budgeting.
 
 
-### Tensor versus backend package responsibilities
-
-`tensor` holds backend-independent GGUF dtype and block-layout descriptors,
-`Matrix` byte views, half/BF16 bit conversions, and I-quant codebook tables.
-`Matrix.Validate()` checks block layout and byte length only; it does not test
-whether an execution kernel exists. CPU decoding, Q8_0 encoding, and reference
-matrix multiplication live in `backend/cpu` (`cpu.DequantizeRow`,
-`cpu.QuantizeQ8_0Row`, `cpu.MatVec(m, dst, x)`, `cpu.MatMul(m, dst, x, batch)`)
-with `cpu.Supported(dtype)` as the CPU capability query. No deprecated
-forwarder methods remain on `tensor.Matrix` or `tensor.DType` because Go forbids
-the import cycle `tensor -> backend/cpu -> tensor`; model CPU forward and loader
-code call `backend/cpu` directly. HIP route traits live in `backend/hip` (see
-below).

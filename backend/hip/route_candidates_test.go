@@ -79,7 +79,7 @@ type RouteCandidate struct {
 // and shape. The first entry is the selected route; the portable route follows
 // a fast table match so a rejected fast arm never drops the fallback.
 func densePrefillCandidates(device string, dtype tensor.DType, shape RouteShape, fast bool) []RouteCandidate {
-	traits := traitOf(dtype)
+	traits := DTypeTraits(dtype)
 	if !traits.HIPDense {
 		return nil
 	}
@@ -118,7 +118,7 @@ func numericalClassOfPrefill(path PrefillPath) NumericalClass {
 
 // decodeCandidates returns the decode matvec routes a dtype supports.
 func decodeCandidates(device string, dtype tensor.DType, shape RouteShape) []RouteCandidate {
-	traits := traitOf(dtype)
+	traits := DTypeTraits(dtype)
 	if !traits.HIPDense {
 		return nil
 	}
@@ -142,7 +142,7 @@ func decodeCandidates(device string, dtype tensor.DType, shape RouteShape) []Rou
 
 // lmHeadCandidates returns the streaming LM head route and its batched fallback.
 func lmHeadCandidates(device string, dtype tensor.DType, shape RouteShape) []RouteCandidate {
-	traits := traitOf(dtype)
+	traits := DTypeTraits(dtype)
 	if !traits.HIPDense {
 		return nil
 	}
@@ -160,7 +160,7 @@ func lmHeadCandidates(device string, dtype tensor.DType, shape RouteShape) []Rou
 
 // moeCandidates returns the routed-expert routes a dtype supports for a shape.
 func moeCandidates(device string, dtype tensor.DType, shape RouteShape, experts, used int64) []RouteCandidate {
-	traits := traitOf(dtype)
+	traits := DTypeTraits(dtype)
 	if !traits.HIPMoE {
 		return nil
 	}

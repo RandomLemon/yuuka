@@ -74,15 +74,21 @@ and `Q2_0`.
 The int8 WMMA expert path accepts input widths divisible by 128 for
 `IQ4_NL` and `Q2_0`, and by 256 for the other supported types.
 
-Quantization capabilities, block layouts, route alignments, and minimum K/N
-constraints are described once by the shared descriptor in
-`tensor/traits.go`; the HIP bridge mirrors the same rows in
-`backend/hip/bridge/quant_traits.def` and `quant_traits.cpp`. Go and native
-validators, the expert-route policy, and the prefill/decode selectors read that
-descriptor instead of repeating dtype switches. `tests/opbindings` compares the
-two tables field for field, and the route-policy tests assert that every
-supported `(dtype, operator class)` has at least one candidate route with an
-explicit portable fallback. The measured wide F16 dense cells and the int8 MMQ
+Quantization route capabilities and alignment/floor constraints for HIP are
+described by `hip.QuantTraits` in `backend/hip` (`DTypeTraits` single query
+entry, `AllQuantTraits`). Their single source of truth is the native
+`backend/hip/bridge/quant_traits.def` table consumed by `quant_traits.cpp`;
+`python3 scripts/gen_quant_traits.py` generates
+`backend/hip/quant_traits_gen.go` from it (and `--check` verifies freshness).
+Pure GGML block layouts remain in `tensor` (`BlockLayout`/`RowBytes`) and CPU
+decoder support in `backend/cpu` (`cpu.Supported`). The Go and native
+validators, the expert-route policy, and the prefill/decode selectors read
+those descriptors instead of repeating dtype switches. Pure-Go
+`tests/opbindings.TestQuantTraitsMatchNativeAndGenerated` checks the `.def`
+rows field for field against the generated Go literals, `tensor.BlockLayout`,
+and `cpu.Supported` without requiring cgo, and the route-policy tests assert
+that every supported `(dtype, operator class)` has at least one candidate route
+with an explicit portable fallback. The measured wide F16 dense cells and the int8 MMQ
 direct-shape cells are route tables keyed by device, dtype, shape, and row
 bucket; unmeasured cells report the portable fallback.
 

@@ -203,7 +203,7 @@ func (p *Plan) AddEmbedding(weights, out *Buffer, cols, rowBytes int64, dtype te
 	if cols <= 0 || rowBytes <= 0 {
 		return fmt.Errorf("hip: invalid embedding dimensions cols=%d row_bytes=%d", cols, rowBytes)
 	}
-	if !dtype.HIPSupported() {
+	if !DTypeTraits(dtype).HIPDense {
 		return fmt.Errorf("hip: embedding dtype %s is not supported", dtype)
 	}
 	want, err := dtype.RowBytes(cols)
@@ -304,7 +304,7 @@ func (p *Plan) AddEmbeddingBatchAt(weights, out, tokens *Buffer, outOff uint64, 
 	if rows <= 0 || cols <= 0 || rowBytes <= 0 || vocab <= 0 {
 		return errors.New("hip: invalid batch embedding dimensions")
 	}
-	if !dtype.HIPSupported() {
+	if !DTypeTraits(dtype).HIPDense {
 		return fmt.Errorf("hip: batch embedding dtype %s is not supported", dtype)
 	}
 	if want, err := dtype.RowBytes(cols); err != nil || int64(want) != rowBytes {

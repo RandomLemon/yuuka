@@ -1,6 +1,8 @@
 package kernelpolicy
 
 import (
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"strings"
@@ -86,4 +88,41 @@ func itoa(n int) string {
 		n /= 10
 	}
 	return string(b[i:])
+}
+
+func TestTensorAndCPUBackendImportBoundaries(t *testing.T) {
+	root := filepath.Join("..", "..")
+	parseImports := func(rel string, wantFn func(path string) bool) {
+		t.Helper()
+		files, err := filepath.Glob(filepath.Join(root, rel, "*.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range files {
+			if strings.HasSuffix(f, "_test.go") {
+				continue
+			}
+			src, err := os.ReadFile(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fset := token.NewFileSet()
+			astf, err := parser.ParseFile(fset, f, src, parser.ImportsOnly)
+			if err != nil {
+				t.Fatalf("%s: %v", f, err)
+			}
+			for _, imp := range astf.Imports {
+				p := strings.Trim(imp.Path.Value, `"`)
+				if wantFn(p) {
+					t.Errorf("%s imports forbidden dependency %q", f, p)
+				}
+			}
+		}
+	}
+	parseImports("tensor", func(p string) bool {
+		return strings.Contains(p, "/backend/") || strings.Contains(p, "/model/")
+	})
+	parseImports(filepath.Join("backend", "cpu"), func(p string) bool {
+		return strings.Contains(p, "/backend/hip") || strings.Contains(p, "/model/") || strings.Contains(p, "yuuka/gguf")
+	})
 }

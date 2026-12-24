@@ -92,11 +92,11 @@ func SelectPrefillPath(dtype tensor.DType, rows, nIn, nOut int64) PrefillPath {
 		return PrefillWMMA
 	}
 	switch {
-	case traitOf(dtype).Int8Digits && traitOf(dtype).Decode == tensor.DecodeKQuant:
+	case DTypeTraits(dtype).Int8Digits && DTypeTraits(dtype).Decode == DecodeKQuant:
 		if SelectLMHeadPath(dtype, rows, nIn, nOut) {
 			return PrefillStreaming
 		}
-		if nIn%traitOf(dtype).MMQKAlign == 0 && nOut >= 64 && rows >= 64 {
+		if nIn%DTypeTraits(dtype).MMQKAlign == 0 && nOut >= 64 && rows >= 64 {
 			return PrefillMMQ
 		}
 	}
@@ -183,13 +183,13 @@ func SelectMoEPrefillPathTile(dtype tensor.DType, rows, used, experts, nIn, nOut
 		return MoEPrefillF32Grouped, 0
 	}
 	if !forceQ8 && MoEMMQDType(dtype) && nIn%MoEMMQMinK(dtype) == 0 &&
-		nOut%traitOf(dtype).MoEMMQNAlign == 0 {
+		nOut%DTypeTraits(dtype).MoEMMQNAlign == 0 {
 		if tileJ != 0 {
 			return MoEPrefillMMQ, tileJ
 		}
 		return MoEPrefillMMQ, moeAssignmentTile(rows, experts, used)
 	}
-	if trait := traitOf(dtype); trait.MoEDP4A &&
+	if trait := DTypeTraits(dtype); trait.MoEDP4A &&
 		nIn%trait.MoEDP4AKAlign == 0 && nOut%trait.MoEDP4ANAlign == 0 {
 		return MoEPrefillQ8, 0
 	}
@@ -271,16 +271,16 @@ func SelectMoEPrefillPathForcedTile(route MoEPrefillRoute, dtype tensor.DType,
 		if !MoEMMQDType(dtype) {
 			return 0, 0, fmt.Errorf("%w: route mmq does not decode dtype %v", ErrUnsupported, dtype)
 		}
-		if nIn%MoEMMQMinK(dtype) != 0 || nOut%traitOf(dtype).MoEMMQNAlign != 0 {
+		if nIn%MoEMMQMinK(dtype) != 0 || nOut%DTypeTraits(dtype).MoEMMQNAlign != 0 {
 			return 0, 0, fmt.Errorf("route mmq needs K%%%d and N%%%d == 0, got %d->%d",
-				MoEMMQMinK(dtype), traitOf(dtype).MoEMMQNAlign, nIn, nOut)
+				MoEMMQMinK(dtype), DTypeTraits(dtype).MoEMMQNAlign, nIn, nOut)
 		}
 		if tileJ != 0 {
 			return MoEPrefillMMQ, tileJ, nil
 		}
 		return MoEPrefillMMQ, moeAssignmentTile(rows, experts, used), nil
 	case MoEPrefillRouteQ8:
-		trait := traitOf(dtype)
+		trait := DTypeTraits(dtype)
 		if !trait.MoEDP4A {
 			return 0, 0, fmt.Errorf("%w: route q8 does not decode dtype %v", ErrUnsupported, dtype)
 		}
@@ -297,7 +297,7 @@ func SelectMoEPrefillPathForcedTile(route MoEPrefillRoute, dtype tensor.DType,
 			return 0, 0, fmt.Errorf("route f16 needs at least %d rows, got %d",
 				MoEF16MinRows, rows)
 		}
-		trait := traitOf(dtype)
+		trait := DTypeTraits(dtype)
 		if nIn%trait.MoEF16KAlign != 0 || nOut%trait.MoEF16NAlign != 0 {
 			return 0, 0, fmt.Errorf("route f16 needs K%%%d and N%%%d == 0, got %d->%d",
 				trait.MoEF16KAlign, trait.MoEF16NAlign, nIn, nOut)
@@ -324,12 +324,12 @@ func MoEF16MinK() int64 { return 256 }
 
 // MoEF16DType reports whether the F16 expert route decodes a weight dtype.
 func MoEF16DType(dtype tensor.DType) bool {
-	return traitOf(dtype).F16Expert
+	return DTypeTraits(dtype).F16Expert
 }
 
 // MoEMMQMinK returns the input alignment for a supported int8 WMMA expert dtype.
 func MoEMMQMinK(dtype tensor.DType) int64 {
-	if trait := traitOf(dtype); trait.MoEMMQKAlign > 0 {
+	if trait := DTypeTraits(dtype); trait.MoEMMQKAlign > 0 {
 		return trait.MoEMMQKAlign
 	}
 	return 256
@@ -340,7 +340,7 @@ func MoEMMQMinK(dtype tensor.DType) int64 {
 // through its IQ span decoder. The shape rules are separate; see
 // SelectMoEPrefillPath.
 func MoEMMQDType(dtype tensor.DType) bool {
-	return traitOf(dtype).MoEInt8Digits
+	return DTypeTraits(dtype).MoEInt8Digits
 }
 
 // MoEPrefillMinRows is the smallest chunk either quantized expert route serves.
@@ -400,7 +400,7 @@ func moeAssignmentTile(rows, experts, used int64) int64 {
 // rather than a silent substitution.
 func SelectLMHeadPath(dtype tensor.DType, rows, nIn, nOut int64) bool {
 	return rows > 0 && rows <= MaxLMHeadRows && nIn > 0 &&
-		nOut >= lmHeadMinOutputsFor(dtype) && nIn%streamWidthAlignment(dtype) == 0 && dtype.HIPSupported()
+		nOut >= lmHeadMinOutputsFor(dtype) && nIn%streamWidthAlignment(dtype) == 0 && DTypeTraits(dtype).HIPDense
 }
 
 // lmHeadWSMinOutputs is the measured output-width floor of the weight-staged
@@ -422,7 +422,7 @@ const (
 func SelectLMHeadWSPath(dtype tensor.DType, rows, nIn, nOut int64) bool {
 	return rows > MaxLMHeadRows && rows <= MaxLMHeadWSRows && nIn > 0 &&
 		nOut >= lmHeadWSMinOutputs && nOut <= lmHeadWSMaxOutputs &&
-		nIn%streamWidthAlignment(dtype) == 0 && dtype.HIPSupported() &&
+		nIn%streamWidthAlignment(dtype) == 0 && DTypeTraits(dtype).HIPDense &&
 		SelectLMHeadPath(dtype, MaxLMHeadRows, nIn, nOut)
 }
 
@@ -434,11 +434,11 @@ func SelectLMHeadWSPath(dtype tensor.DType, rows, nIn, nOut int64) bool {
 // otherwise take the scalar batched GEMV use the shared packed-span mapping.
 func SelectVerifyStreamingPath(dtype tensor.DType, rows, nIn, nOut int64) bool {
 	return rows >= 2 && rows <= MaxLMHeadRows && nIn > 0 && nOut > 0 &&
-		nIn%streamWidthAlignment(dtype) == 0 && dtype.HIPSupported()
+		nIn%streamWidthAlignment(dtype) == 0 && DTypeTraits(dtype).HIPDense
 }
 
 func streamWidthAlignment(dtype tensor.DType) int64 {
-	if align := traitOf(dtype).StreamKAlign; align > 0 {
+	if align := DTypeTraits(dtype).StreamKAlign; align > 0 {
 		return align
 	}
 	return 256
@@ -454,7 +454,7 @@ func streamWidthAlignment(dtype tensor.DType) int64 {
 // decodeMinOutputs and SelectDecodeGemvPath. Sweeps: build/yuuka_prefill_sweep
 // (LMHEAD cells) and build/yuuka_gemv_decode_sweep --threshold.
 func lmHeadMinOutputsFor(dtype tensor.DType) int64 {
-	if outputs := traitOf(dtype).LMHeadMinOutputs; outputs > 0 {
+	if outputs := DTypeTraits(dtype).LMHeadMinOutputs; outputs > 0 {
 		return outputs
 	}
 	return 1024
@@ -490,7 +490,7 @@ const (
 // scale: the K-quants and Q8_0. F32, F16, Q4_0, and Q5_0 keep the FP32
 // streaming kernel.
 func IsInt8DecodeDType(dtype tensor.DType) bool {
-	return traitOf(dtype).Int8Matvec
+	return DTypeTraits(dtype).Int8Matvec
 }
 
 // String returns the diagnostic name of a decode matvec path.
@@ -539,7 +539,7 @@ func selectStreamingDecode(dtype tensor.DType, nIn, nOut, minOutputs int64) bool
 		}
 	}
 	return nIn > 0 && nOut >= minOutputs &&
-		nIn%streamWidthAlignment(dtype) == 0 && dtype.HIPSupported()
+		nIn%streamWidthAlignment(dtype) == 0 && DTypeTraits(dtype).HIPDense
 }
 
 // SelectDecodeGemvPathWithFloor returns the decode matvec choice with an

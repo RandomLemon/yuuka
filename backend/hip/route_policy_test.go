@@ -15,15 +15,15 @@ func TestRouteCandidateCoverage(t *testing.T) {
 	shape := RouteShape{Rows: 128, K: 2048, N: 512}
 	classes := []struct {
 		class RouteOpClass
-		ok    func(tensor.QuantTraits) bool
+		ok    func(QuantTraits) bool
 	}{
-		{OpClassDensePrefill, func(t tensor.QuantTraits) bool { return t.HIPDense }},
-		{OpClassDecodeMatvec, func(t tensor.QuantTraits) bool { return t.HIPDense }},
-		{OpClassLMHead, func(t tensor.QuantTraits) bool { return t.HIPDense }},
-		{OpClassMoEExperts, func(t tensor.QuantTraits) bool { return t.HIPMoE }},
-		{OpClassMoEShared, func(t tensor.QuantTraits) bool { return t.HIPDense }},
+		{OpClassDensePrefill, func(t QuantTraits) bool { return t.HIPDense }},
+		{OpClassDecodeMatvec, func(t QuantTraits) bool { return t.HIPDense }},
+		{OpClassLMHead, func(t QuantTraits) bool { return t.HIPDense }},
+		{OpClassMoEExperts, func(t QuantTraits) bool { return t.HIPMoE }},
+		{OpClassMoEShared, func(t QuantTraits) bool { return t.HIPDense }},
 	}
-	for _, traits := range tensor.AllQuantTraits() {
+	for _, traits := range AllQuantTraits() {
 		for _, tc := range classes {
 			candidates := RouteCandidates(tc.class, "gfx1151", traits.DType, shape, 256, 8)
 			if tc.ok(traits) {
@@ -77,7 +77,7 @@ func TestRouteCandidateCoverage(t *testing.T) {
 // 4096->2048 projection shape, and that the narrow beta/alpha shape stays on
 // the per-row route unless the paired fast-route fusion is selected.
 func TestDecodeStreamingCoversMixedDenseDtypes(t *testing.T) {
-	for _, traits := range tensor.AllQuantTraits() {
+	for _, traits := range AllQuantTraits() {
 		if !traits.HIPDense {
 			continue
 		}

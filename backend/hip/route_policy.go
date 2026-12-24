@@ -4,17 +4,6 @@ package hip
 
 import "github.com/yuuka-ai/yuuka/tensor"
 
-// traitOf returns the shared quantization descriptor of dtype. An unknown
-// dtype yields the zero descriptor, so every capability predicate is false.
-func traitOf(dtype tensor.DType) tensor.QuantTraits {
-	traits, _ := tensor.DTypeTraits(dtype)
-	return traits
-}
-
-// DTypeTraits returns the exported quantization descriptor used by the model
-// planners. An unknown dtype yields the zero descriptor.
-func DTypeTraits(dtype tensor.DType) tensor.QuantTraits { return traitOf(dtype) }
-
 // denseF16Rule is one measured cell of the wide F16 dense route table, keyed
 // by device, dtype, shape, and row bucket.
 type denseF16Rule struct {
@@ -87,7 +76,7 @@ func MoEF16AutoEligible(gate, down tensor.DType, rows int64) bool {
 		return true
 	}
 	quantized := func(dtype tensor.DType) bool {
-		traits := traitOf(dtype)
+		traits := DTypeTraits(dtype)
 		return traits.MoEInt8Digits || traits.MoEDP4A
 	}
 	if !quantized(gate) || !quantized(down) {
@@ -100,7 +89,7 @@ func MoEF16AutoEligible(gate, down tensor.DType, rows int64) bool {
 // selects the route for a device, dtype, row bucket, and shape bucket. The
 // portable selector remains the fallback for every cell outside the table.
 func DenseF16ShapeEligible(device string, dtype tensor.DType, rows, nIn, nOut int64) bool {
-	traits := traitOf(dtype)
+	traits := DTypeTraits(dtype)
 	if !traits.F16Dense || rows < traits.F16DenseMinRows ||
 		nIn%traits.F16DenseKAlign != 0 || nOut%traits.F16DenseNAlign != 0 || nOut <= 256 {
 		return false

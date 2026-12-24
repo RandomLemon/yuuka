@@ -194,11 +194,11 @@ func (m *Qwen4Model) selectQwen4PrefillPath(bc *qwen4PlanBuildContext, dtype ten
 		if rows >= 32 {
 			return hip.PrefillBLAS
 		}
-	case trait.Int8Digits && trait.Decode == tensor.DecodeIQ4:
+	case trait.Int8Digits && trait.Decode == hip.DecodeIQ4:
 		if nIn%trait.MMQKAlign == 0 && nOut >= 64 && rows >= 64 {
 			return hip.PrefillMMQ
 		}
-	case trait.Int8Digits && trait.Decode == tensor.DecodeQ8:
+	case trait.Int8Digits && trait.Decode == hip.DecodeQ8:
 		// The Q8_0 int8 tile fills a 128-channel block and the direct layout
 		// serves every 128-aligned shape from 64 rows. Narrower outputs keep the
 		// FP16 WMMA route, which is the only other Q8_0 form.

@@ -1,6 +1,13 @@
-package tensor
+//go:build hip && linux
 
-import "testing"
+package hip
+
+import (
+	"testing"
+
+	"github.com/yuuka-ai/yuuka/backend/cpu"
+	"github.com/yuuka-ai/yuuka/tensor"
+)
 
 func TestQuantTraitsMatchBlockLayouts(t *testing.T) {
 	for _, traits := range AllQuantTraits() {
@@ -16,14 +23,14 @@ func TestQuantTraitsMatchBlockLayouts(t *testing.T) {
 		}
 	}
 	// A dtype that is not described has no block layout.
-	if _, err := DType(250).BlockLayout(); err == nil {
+	if _, err := tensor.DType(250).BlockLayout(); err == nil {
 		t.Fatal("unknown dtype accepted by BlockLayout")
 	}
 }
 
 func TestQuantTraitsCapabilityContracts(t *testing.T) {
 	for _, traits := range AllQuantTraits() {
-		if traits.CPUSupported && traits.Decode == DecodeUnsupported {
+		if cpu.Supported(traits.DType) && traits.Decode == DecodeUnsupported {
 			t.Errorf("%s: CPU decoder without a decode kind", traits.DType)
 		}
 		if traits.HIPDense {
@@ -50,11 +57,11 @@ func TestQuantTraitsCapabilityContracts(t *testing.T) {
 		}
 		if traits.F16Dense && (traits.F16DenseKAlign <= 0 || traits.F16DenseNAlign <= 0 ||
 			traits.F16DenseMinRows <= 0) {
-			t.Errorf("%s: wide F16 dense capability without shape constraints", traits.DType)
+			t.Errorf("%s: wide tensor.F16 dense capability without shape constraints", traits.DType)
 		}
 		if traits.F16Expert && (traits.MoEF16KAlign <= 0 || traits.MoEF16NAlign <= 0 ||
 			traits.MoEF16MinRows <= 0) {
-			t.Errorf("%s: F16 expert capability without shape constraints", traits.DType)
+			t.Errorf("%s: tensor.F16 expert capability without shape constraints", traits.DType)
 		}
 		if traits.Decode == DecodeIQ4 || traits.Decode == DecodeIQCodebook {
 			if traits.Codebook == "" {
@@ -65,8 +72,8 @@ func TestQuantTraitsCapabilityContracts(t *testing.T) {
 }
 
 func TestQuantTraitsExecutionSets(t *testing.T) {
-	dense := map[DType]bool{}
-	moeOnly := map[DType]bool{}
+	dense := map[tensor.DType]bool{}
+	moeOnly := map[tensor.DType]bool{}
 	for _, traits := range AllQuantTraits() {
 		if traits.HIPDense {
 			dense[traits.DType] = true
@@ -75,9 +82,9 @@ func TestQuantTraitsExecutionSets(t *testing.T) {
 			moeOnly[traits.DType] = true
 		}
 	}
-	wantDense := map[DType]bool{
-		F32: true, F16: true, BF16: true, Q4_0: true, Q5_0: true, Q8_0: true,
-		Q4_K: true, Q5_K: true, Q6_K: true, IQ4NL: true, IQ4XS: true,
+	wantDense := map[tensor.DType]bool{
+		tensor.F32: true, tensor.F16: true, tensor.BF16: true, tensor.Q4_0: true, tensor.Q5_0: true, tensor.Q8_0: true,
+		tensor.Q4_K: true, tensor.Q5_K: true, tensor.Q6_K: true, tensor.IQ4NL: true, tensor.IQ4XS: true,
 	}
 	for dtype := range wantDense {
 		if !dense[dtype] {
@@ -89,9 +96,9 @@ func TestQuantTraitsExecutionSets(t *testing.T) {
 			t.Errorf("%s: unexpected dense HIP capability", dtype)
 		}
 	}
-	wantMoEOnly := map[DType]bool{
-		IQ2XXS: true, IQ2XS: true, IQ2S: true, IQ3S: true, IQ3XXS: true,
-		IQ1M: true, Q2_0: true,
+	wantMoEOnly := map[tensor.DType]bool{
+		tensor.IQ2XXS: true, tensor.IQ2XS: true, tensor.IQ2S: true, tensor.IQ3S: true, tensor.IQ3XXS: true,
+		tensor.IQ1M: true, tensor.Q2_0: true,
 	}
 	for dtype := range wantMoEOnly {
 		if !moeOnly[dtype] {

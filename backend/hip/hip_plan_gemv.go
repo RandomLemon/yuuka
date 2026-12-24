@@ -22,7 +22,7 @@ import (
 // satisfy the quantization block layout. It mirrors the C ABI validation so the
 // Go planner fails before submission.
 func checkGemvDType(dtype tensor.DType, nIn int64) error {
-	if !dtype.HIPSupported() {
+	if !DTypeTraits(dtype).HIPDense {
 		return fmt.Errorf("%w: hip: GEMV dtype %s is not supported", ErrUnsupported, dtype)
 	}
 	if _, err := dtype.RowBytes(nIn); err != nil {

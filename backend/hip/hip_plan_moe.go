@@ -23,7 +23,7 @@ import (
 // keeping the same row-width check; every other kernel family keeps rejecting
 // those dtypes.
 func checkMoEDType(dtype tensor.DType, nIn int64) error {
-	if !dtype.HIPMoESupported() {
+	if !DTypeTraits(dtype).HIPMoE {
 		return fmt.Errorf("%w: hip: MoE dtype %s is not supported", ErrUnsupported, dtype)
 	}
 	if _, err := dtype.RowBytes(nIn); err != nil {
@@ -37,7 +37,7 @@ func checkMoEDType(dtype tensor.DType, nIn int64) error {
 // and C++ check_moe_iq_dtype) rather than a hand-written dtype list that can
 // drift when a new dp4a codebook such as IQ2_XS is enabled.
 func checkMoEQ8DType(dtype tensor.DType, width int64) error {
-	traits := traitOf(dtype)
+	traits := DTypeTraits(dtype)
 	if !traits.MoEDP4A || traits.MoEDP4AKAlign <= 0 || traits.MoEDP4ANAlign <= 0 {
 		return fmt.Errorf("%w: hip: Q8_1 expert route does not decode dtype %s", ErrUnsupported, dtype)
 	}

@@ -21,7 +21,7 @@ func TestPlanMoEQ8CodebooksFromTraits(t *testing.T) {
 	supported := []tensor.DType{tensor.IQ2XXS, tensor.IQ2XS, tensor.IQ2S, tensor.IQ3S}
 	for _, dt := range supported {
 		t.Run(dt.String(), func(t *testing.T) {
-			if tr := traitOf(dt); !tr.MoEDP4A {
+			if tr := DTypeTraits(dt); !tr.MoEDP4A {
 				t.Fatalf("dtype %s expected MoEDP4A trait", dt)
 			}
 			path, tile := SelectMoEPrefillPath(dt, rows, used, experts, hidden, ffn, true)
@@ -54,7 +54,7 @@ func TestPlanMoEQ8CodebooksFromTraits(t *testing.T) {
 
 	unsupported := []tensor.DType{tensor.Q4_K, tensor.Q8_0, tensor.IQ1M, tensor.IQ3XXS}
 	for _, dt := range unsupported {
-		if traitOf(dt).MoEDP4A {
+		if DTypeTraits(dt).MoEDP4A {
 			t.Fatalf("test fixture dtype %s unexpectedly has MoEDP4A", dt)
 		}
 		path, _ := SelectMoEPrefillPath(dt, rows, used, experts, hidden, ffn, true)
