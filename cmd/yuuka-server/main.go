@@ -20,7 +20,6 @@ import (
 	"os/signal"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -60,6 +59,9 @@ type server struct {
 	mtpDraft    int
 	started     time.Time
 	requestSeq  atomic.Int64
+
+	streamWriteTimeout time.Duration
+	newStreamWriter    func(http.ResponseWriter, time.Duration) streamWriter
 }
 
 func main() {
@@ -79,6 +81,11 @@ func main() {
 	reencodePrefill := flag.Bool("prefill-reencode-q8", false, "re-encode quantized qwen4exp prefill weights to Q8_0 at load")
 	requestTimeout := flag.Duration("request-timeout", 5*time.Minute, "per-request deadline")
 	queueTimeout := flag.Duration("queue-timeout", 30*time.Second, "maximum queue wait")
+	readHeaderTimeout := flag.Duration("read-header-timeout", 10*time.Second, "HTTP header read timeout")
+	readTimeout := flag.Duration("read-timeout", 30*time.Second, "HTTP request header and body read timeout")
+	idleTimeout := flag.Duration("idle-timeout", 60*time.Second, "HTTP keep-alive idle timeout")
+	streamWriteTimeout := flag.Duration("stream-write-timeout", 10*time.Second, "per-write SSE write/flush deadline (0 disables)")
+	pprofAddr := flag.String("pprof-addr", "", "separate listen address for unauthenticated /debug/pprof (e.g. 127.0.0.1:6060; empty disables, never served on --addr)")
 	prefixCache := flag.Bool("prefix-cache", true, "enable prompt prefix caching")
 	prefixEntries := flag.Int("prefix-entries", 64, "maximum cached prefixes")
 	prefixBlocks := flag.Int("prefix-blocks", 0, "maximum blocks held by the prefix cache (0 = pool)")
@@ -118,6 +125,9 @@ func main() {
 	}
 	if *mtpCheckpointMB < 0 {
 		log.Fatal("--mtp-checkpoint-mb must not be negative")
+	}
+	if *readHeaderTimeout < 0 || *readTimeout < 0 || *idleTimeout < 0 || *streamWriteTimeout < 0 {
+		log.Fatal("HTTP timeouts must not be negative")
 	}
 	if *mtpDraft > 0 && *mtpCheckpointMB <= 0 {
 		log.Fatal("--mtp-checkpoint-mb must be positive when --mtp-draft is enabled")
@@ -221,32 +231,34 @@ func main() {
 	defer manager.Close()
 
 	srv := &server{
-		manager:     manager,
-		tokenizer:   tok,
-		model:       model,
-		contextSize: *contextSize,
-		modelName:   *modelName,
-		backend:     *backendName,
-		graph:       *graph,
-		mtpDraft:    *mtpDraft,
-		started:     time.Now(),
+		manager:            manager,
+		tokenizer:          tok,
+		model:              model,
+		contextSize:        *contextSize,
+		modelName:          *modelName,
+		backend:            *backendName,
+		graph:              *graph,
+		mtpDraft:           *mtpDraft,
+		started:            time.Now(),
+		streamWriteTimeout: *streamWriteTimeout,
 	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("/healthz", srv.handleHealth)
-	mux.HandleFunc("/metrics", srv.handleMetrics)
-	mux.HandleFunc("/v1/models", srv.handleModels)
-	mux.HandleFunc("/v1/chat/completions", srv.handleChat)
-	mux.HandleFunc("/debug/pprof/", pprof.Index)
-	mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
-	mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
-	mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
-	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
-
-	httpServer := &http.Server{
-		Addr:              *addr,
-		Handler:           mux,
-		ReadHeaderTimeout: 10 * time.Second,
+	httpOpts := httpServerOptions{
+		ReadHeaderTimeout: *readHeaderTimeout,
+		ReadTimeout:       *readTimeout,
+		IdleTimeout:       *idleTimeout,
 	}
+	var pprofServer *http.Server
+	if *pprofAddr != "" {
+		pprofServer = newHTTPServer(*pprofAddr, newPprofMux(), httpOpts)
+		defer pprofServer.Close()
+		go func() {
+			if err := pprofServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Printf("pprof server stopped: %v", err)
+			}
+		}()
+		log.Printf("pprof listening separately on %s", *pprofAddr)
+	}
+	httpServer := newHTTPServer(*addr, srv.routes(), httpOpts)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	log.Printf("yuuka-server listening on %s model=%s backend=%s context=%d blocks=%d block_size=%d concurrency=%d prefix_cache=%v graph=%v mtp_draft=%d mtp_checkpoint_mb=%d",
@@ -268,6 +280,9 @@ func main() {
 		shutdownCancel()
 		<-httpDone
 		_ = httpServer.Close()
+		if pprofServer != nil {
+			_ = pprofServer.Close()
+		}
 		if err := <-serveErr; err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Printf("server stopped: %v", err)
 		}
@@ -275,6 +290,53 @@ func main() {
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatal(err)
 		}
+	}
+}
+
+// routes builds the business API mux. pprof endpoints are deliberately not
+// mounted here so binding --addr to a non-loopback interface never exposes
+// unauthenticated profiling handlers.
+func (s *server) routes() *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", s.handleHealth)
+	mux.HandleFunc("/metrics", s.handleMetrics)
+	mux.HandleFunc("/v1/models", s.handleModels)
+	mux.HandleFunc("/v1/chat/completions", s.handleChat)
+	return mux
+}
+
+// newPprofMux builds the isolated mux served only by the separate --pprof-addr
+// listener when explicitly enabled.
+func newPprofMux() *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/debug/pprof/", pprof.Index)
+	mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
+	mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
+	mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
+	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+	return mux
+}
+
+type httpServerOptions struct {
+	ReadHeaderTimeout time.Duration
+	ReadTimeout       time.Duration
+	IdleTimeout       time.Duration
+}
+
+// newHTTPServer constructs the HTTP server with read/idle timeouts and an
+// intentionally zero WriteTimeout: long SSE streams are bounded per write by
+// httpStreamWriter's SetWriteDeadline instead of a connection-wide write cap.
+func newHTTPServer(addr string, handler http.Handler, opts httpServerOptions) *http.Server {
+	if opts.ReadHeaderTimeout <= 0 {
+		opts.ReadHeaderTimeout = 10 * time.Second
+	}
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: opts.ReadHeaderTimeout,
+		ReadTimeout:       opts.ReadTimeout,
+		IdleTimeout:       opts.IdleTimeout,
+		WriteTimeout:      0,
 	}
 }
 
@@ -614,76 +676,27 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stream := req.Stream
-	var flusher http.Flusher
-	if stream {
-		flusher, _ = w.(http.Flusher)
-	}
-	var streamMu sync.Mutex
-	streamStarted := false
-	startStream := func() {
-		if !stream {
-			return
-		}
-		streamMu.Lock()
-		defer streamMu.Unlock()
-		if streamStarted {
-			return
-		}
-		streamStarted = true
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.Header().Set("Cache-Control", "no-cache")
-		w.Header().Set("Connection", "keep-alive")
-		writeChunk(w, id, time.Now().Unix(), s.modelName, map[string]string{"role": "assistant"}, "")
-		if flusher != nil {
-			flusher.Flush()
-		}
-	}
-	streamIsStarted := func() bool {
-		streamMu.Lock()
-		defer streamMu.Unlock()
-		return streamStarted
-	}
-	sink := func(token int32, delta string) error {
-		if !stream || delta == "" {
-			return nil
-		}
-		startStream()
-		writeChunk(w, id, time.Now().Unix(), s.modelName, map[string]string{"content": delta}, "")
-		if flusher != nil {
-			flusher.Flush()
-		}
-		return nil
-	}
-
 	var mtp *serving.MTPOptions
 	if s.mtpDraft > 0 && sampler.Greedy() {
 		mtp = &serving.MTPOptions{MaxDraft: s.mtpDraft}
 	}
-	result, genErr := s.manager.Generate(r.Context(), serving.Request{
+	baseReq := serving.Request{
 		ID:          id,
 		Prompt:      ids,
 		MaxTokens:   maxTokens,
 		Sampler:     sampler,
 		StopTokens:  append(slices.Clone(s.model.defaultStopTokens), req.StopTokenIDs...),
 		StopStrings: req.Stop,
-		Sink:        sink,
-		Submitted:   startStream,
 		MTP:         mtp,
-	})
+	}
+
+	if req.Stream {
+		s.handleChatStream(w, r, id, baseReq)
+		return
+	}
+
+	result, genErr := s.manager.Generate(r.Context(), baseReq)
 	if genErr != nil {
-		if stream && streamIsStarted() {
-			code, message, status := classifyError(genErr)
-			if r.Context().Err() == nil {
-				writeSSEError(w, id, code, message, status)
-				fmt.Fprint(w, "data: [DONE]\n\n")
-				if flusher != nil {
-					flusher.Flush()
-				}
-			}
-			logRequest(id, 0, 0, genErr, result)
-			return
-		}
 		writeAPIError(w, genErr, id)
 		logRequest(id, 0, 0, genErr, result)
 		return
@@ -693,15 +706,6 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 		finishReason = "stop"
 	}
 	logRequest(id, result.PromptTokens, result.OutputTokens, nil, result)
-	if stream {
-		startStream()
-		writeChunk(w, id, time.Now().Unix(), s.modelName, nil, finishReason)
-		fmt.Fprint(w, "data: [DONE]\n\n")
-		if flusher != nil {
-			flusher.Flush()
-		}
-		return
-	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id":      id,
 		"object":  "chat.completion",
@@ -728,6 +732,92 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 			"backend":       s.backend,
 		},
 	})
+}
+
+// handleChatStream serves one streaming chat request using a bounded outbound
+// queue and a dedicated writer goroutine. generationTask never touches the
+// http.ResponseWriter: its sink only pushes deltas into the queue (respecting
+// request context cancellation), and the task closes the queue on release.
+// The handler joins the writer goroutine before writing terminal frames and
+// before returning, so no goroutine outlives handleChat.
+func (s *server) handleChatStream(w http.ResponseWriter, r *http.Request, id string, baseReq serving.Request) {
+	reqCtx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+
+	queue := serving.NewStreamQueue(defaultStreamQueueCapacity)
+	writeTimeout := s.streamWriteTimeout
+	if s.streamWriteTimeout == 0 {
+		writeTimeout = 10 * time.Second
+	}
+	var sw streamWriter = newHTTPStreamWriter(w, writeTimeout)
+	if s.newStreamWriter != nil {
+		sw = s.newStreamWriter(w, writeTimeout)
+	}
+	if h, ok := sw.(*httpStreamWriter); ok {
+		h.id = id
+		h.model = s.modelName
+	}
+
+	var roleSent atomic.Bool
+	writerDone := make(chan error, 1)
+	go func() {
+		writerDone <- pumpStreamDeltas(reqCtx, cancel, queue.Events(), queue.StartCh(), sw,
+			roleSent.Load, func() { roleSent.Store(true) })
+	}()
+
+	baseReq.Sink = queue.Sink(reqCtx)
+	baseReq.StreamQueue = queue
+	baseReq.CollectText = false
+	baseReq.Submitted = queue.Start
+	result, genErr := s.manager.Generate(reqCtx, baseReq)
+	// Backstop close in case Generate failed before task construction; task.Close
+	// already closed it otherwise (both are idempotent).
+	queue.Close(genErr)
+	writeErr := <-writerDone
+
+	if writeErr != nil {
+		log.Printf("request=%s stream write error: %v", id, writeErr)
+		if genErr != nil {
+			logRequest(id, 0, 0, genErr, result)
+		}
+		return
+	}
+	if genErr != nil {
+		logRequest(id, 0, 0, genErr, result)
+		if reqCtx.Err() != nil || r.Context().Err() != nil {
+			// Client disconnected or request context cancelled; nothing more to send.
+			return
+		}
+		if roleSent.Load() {
+			code, message, status := classifyError(genErr)
+			if err := sw.fail(code, message, status); err != nil {
+				cancel()
+				sw.closeAbort()
+			}
+			return
+		}
+		writeAPIError(w, genErr, id)
+		return
+	}
+	finishReason := result.FinishReason
+	if finishReason == "" {
+		finishReason = "stop"
+	}
+	logRequest(id, result.PromptTokens, result.OutputTokens, nil, result)
+	if reqCtx.Err() == nil {
+		if !roleSent.Load() {
+			if err := sw.role(); err != nil {
+				cancel()
+				sw.closeAbort()
+				return
+			}
+			roleSent.Store(true)
+		}
+		if err := sw.finish(finishReason); err != nil {
+			cancel()
+			sw.closeAbort()
+		}
+	}
 }
 
 func logRequest(id string, promptTokens, outputTokens int, err error, result *serving.Result) {
@@ -815,7 +905,7 @@ func writeAPIError(w http.ResponseWriter, err error, id string) {
 	writeError(w, status, code, message, id)
 }
 
-func writeChunk(w io.Writer, id string, created int64, model string, delta map[string]string, finish string) {
+func writeChunk(w io.Writer, id string, created int64, model string, delta map[string]string, finish string) error {
 	if delta == nil {
 		delta = map[string]string{}
 	}
@@ -833,7 +923,8 @@ func writeChunk(w io.Writer, id string, created int64, model string, delta map[s
 		"choices": []any{choice},
 	}
 	data, _ := json.Marshal(payload)
-	fmt.Fprintf(w, "data: %s\n\n", data)
+	_, err := fmt.Fprintf(w, "data: %s\n\n", data)
+	return err
 }
 
 func errorPayload(code, message, id string, status int) map[string]any {
@@ -846,10 +937,11 @@ func errorPayload(code, message, id string, status int) map[string]any {
 	}
 }
 
-func writeSSEError(w io.Writer, id, code, message string, status int) {
+func writeSSEError(w io.Writer, id, code, message string, status int) error {
 	payload := map[string]any{"error": errorPayload(code, message, id, status)}
 	data, _ := json.Marshal(payload)
-	fmt.Fprintf(w, "data: %s\n\n", data)
+	_, err := fmt.Fprintf(w, "data: %s\n\n", data)
+	return err
 }
 
 func writeError(w http.ResponseWriter, status int, code, message, id string) {

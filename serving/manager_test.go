@@ -169,6 +169,7 @@ func TestConcurrentRequestsMatchIsolatedRuns(t *testing.T) {
 			sampler := samplerFor(t, h.tok.VocabSize())
 			result, err := concurrent.Generate(context.Background(), Request{
 				ID: prompt, Prompt: ids, MaxTokens: 4, Sampler: sampler, IgnoreEOS: true,
+				CollectText: true,
 				Sink: func(_ int32, delta string) error {
 					deltas.WriteString(delta)
 					return nil

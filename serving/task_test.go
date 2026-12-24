@@ -44,7 +44,7 @@ func newSnapshotTestTask(t *testing.T, capturePrefix bool) (*generationTask, *re
 		return nil
 	}
 	task := newGenerationTask("snapshot", []int32{token}, 2, seq, samplerFor(t, h.tok.VocabSize()),
-		h.tok, nil, nil, true, capturePrefix, nil, nil, 0, sink, time.Now(), nil, 0)
+		h.tok, nil, nil, true, capturePrefix, nil, nil, 0, sink, time.Now(), nil, 0, true, nil)
 	return task, seq
 }
 

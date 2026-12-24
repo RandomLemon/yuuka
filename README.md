@@ -83,8 +83,9 @@ curl -s http://127.0.0.1:8080/v1/chat/completions \
 ```
 
 Endpoints: `POST /v1/chat/completions` (JSON or SSE), `GET /v1/models`,
-`GET /healthz`, `GET /metrics`, `GET /debug/pprof/*`. Add `"stream": true` for
-SSE. Serving limits and request parameters are documented in
+`GET /healthz`, `GET /metrics`. `/debug/pprof/*` is disabled by default and
+served only on a separate listener when `--pprof-addr` (e.g. `127.0.0.1:6060`)
+is set explicitly. Add `"stream": true` for SSE. Serving limits and request parameters are documented in
 [`docs/serving.md`](docs/serving.md).
 
 ## Build

@@ -463,7 +463,7 @@ The server targets an OpenAI-compatible subset and rejects unknown JSON fields:
 | `GET /v1/models` | Loaded model metadata and capabilities |
 | `GET /healthz` | Liveness, model metadata, queue/active counts, KV occupancy |
 | `GET /metrics` | Prometheus text metrics |
-| `GET /debug/pprof/*` | Go runtime profiling endpoints |
+| `GET /debug/pprof/*` (separate listener only) | Go runtime profiling endpoints; disabled by default, never mounted on `--addr` |
 
 Supported chat parameters: `model`, string or text-part `messages`,
 `max_tokens`, `max_completion_tokens`, `temperature`, `top_p`, `top_k`, `seed`,
@@ -482,6 +482,47 @@ Streaming uses server-sent events with an initial assistant role chunk,
 incremental content deltas, a terminal chunk with `finish_reason`, and
 `data: [DONE]`. A cancelled client context stops generation, releases the
 request, and is reported in cancellation metrics.
+
+Streaming transport is decoupled from the scheduler goroutine: each streaming
+request has a bounded outbound queue (`serving.StreamQueue`, 64 events for the
+HTTP server) and a dedicated writer goroutine. The generation task's sink only
+pushes deltas into that queue (`select` on queue space or request context
+cancellation); it never touches `http.ResponseWriter`. Only the producer side
+closes the queue (task `Close` on terminal release, with an idempotent caller
+backstop after `Generate` returns for rejections before task creation). The
+writer goroutine writes role and delta frames, and the handler joins it before
+writing the terminal `finish_reason`/`[DONE]` or SSE error frame, so no
+goroutine outlives `handleChat` and no two goroutines write the response
+concurrently.
+
+HTTP timeouts and profiling isolation:
+
+- `http.Server` uses `ReadHeaderTimeout` (`--read-header-timeout`, default 10s),
+  `ReadTimeout` (`--read-timeout`, default 30s, header+body only), and
+  `IdleTimeout` (`--idle-timeout`, default 60s). Global `WriteTimeout` stays
+  `0` so long healthy SSE streams are never cut off mid-response.
+- SSE writes use a per-write deadline (`--stream-write-timeout`, default 10s,
+  `0` disables) set via `http.NewResponseController(w).SetWriteDeadline` before
+  every `Write` and `Flush`. A write error or write timeout cancels the request
+  context (which calls `handle.Cancel()` on the scheduler request), closes the
+  TCP connection (`Hijack` + close, best effort), and lets the handler join the
+  writer goroutine and return.
+- HTTP streaming disables full `Result.Text`/`Result.Tokens` accumulation by
+  default (`serving.Request.CollectText` is `false` for streaming HTTP and
+  `true`/always-on for non-streaming `Sink == nil` calls). Output token counts,
+  TTFT, TPOT, and finish reasons are still tracked and reported. Go callers
+  supplying `Sink` that also want `Result` text can set `CollectText: true`.
+- `Manager.Generate` cancellation waits for scheduler cleanup (which releases
+  KV blocks, sequence state, and the stream queue before `Handle.Done` closes)
+  up to `Options.CancelGrace` (default 5s). If an in-flight model step exceeds
+  that grace, `Generate` returns a `context.Canceled`/`DeadlineExceeded`-wrapped
+  error immediately without touching task state; the scheduler still completes
+  and releases the task, and any MTP checkpoint budget reservation is held until
+  that release happens.
+- `/debug/pprof/*` is served only on a separate listener when `--pprof-addr`
+  (e.g. `127.0.0.1:6060`) is explicitly set. It is disabled by default and
+  never mounted on `--addr`, so binding the API to `0.0.0.0` does not expose
+  unauthenticated profiles.
 
 ### 9.3 Error model
 

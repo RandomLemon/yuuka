@@ -60,8 +60,14 @@ type generationTask struct {
 	mtpMaxDraft  int
 	mtpAnchor    int32
 	mtpHasAnchor bool
+
+	countGenerated int
+	collectText    bool
+	queue          *StreamQueue
+	queueClosed    bool
 }
 
+/*FIELDS*/
 func newGenerationTask(
 	id string,
 	prompt []int32,
@@ -80,6 +86,8 @@ func newGenerationTask(
 	started time.Time,
 	mtp MTPSequence,
 	mtpMaxDraft int,
+	collectText bool,
+	queue *StreamQueue,
 ) *generationTask {
 	if started.IsZero() {
 		started = time.Now()
@@ -104,6 +112,8 @@ func newGenerationTask(
 		prefixTokens:  initialPosition,
 		mtp:           mtp,
 		mtpMaxDraft:   mtpMaxDraft,
+		collectText:   collectText,
+		queue:         queue,
 	}
 	if initialPosition == len(prompt) {
 		task.promptDone = true
@@ -311,7 +321,7 @@ func (t *generationTask) decodeMTPOnce(ctx context.Context) (scheduler.StepStats
 		t.failure = fmt.Errorf("MTP decode step has no anchor token")
 		return stats, false, t.failure
 	}
-	remaining := t.maxToken - len(t.generated)
+	remaining := t.maxToken - t.countGenerated
 	if remaining <= 0 {
 		t.finish("length")
 		return stats, true, nil
@@ -330,7 +340,7 @@ func (t *generationTask) decodeMTPOnce(ctx context.Context) (scheduler.StepStats
 		t.failure = fmt.Errorf("MTP decode cycle emitted no tokens")
 		return stats, false, t.failure
 	}
-	before := len(t.generated)
+	before := t.countGenerated
 	sampleStart := time.Now()
 	for _, token := range emitted {
 		if err := ctx.Err(); err != nil {
@@ -348,7 +358,7 @@ func (t *generationTask) decodeMTPOnce(ctx context.Context) (scheduler.StepStats
 			t.firstAt = time.Now()
 		}
 		t.lastAt = time.Now()
-		if t.finished || len(t.generated) >= t.maxToken {
+		if t.finished || t.countGenerated >= t.maxToken {
 			if !t.finished {
 				t.finish("length")
 			}
@@ -358,7 +368,7 @@ func (t *generationTask) decodeMTPOnce(ctx context.Context) (scheduler.StepStats
 	sampleElapsed := time.Since(sampleStart)
 	t.sampling += sampleElapsed
 	stats.SamplingTime = sampleElapsed
-	stats.OutputTokens = len(t.generated) - before
+	stats.OutputTokens = t.countGenerated - before
 	if t.failure != nil {
 		return stats, false, t.failure
 	}
@@ -392,7 +402,7 @@ func (t *generationTask) sampleAndEmit(logits []float32) (time.Duration, error) 
 		t.firstAt = time.Now()
 	}
 	t.lastAt = time.Now()
-	if len(t.generated) >= t.maxToken {
+	if t.countGenerated >= t.maxToken {
 		t.finish("length")
 		return elapsed, t.failure
 	}
@@ -407,11 +417,16 @@ func (t *generationTask) emit(token int32) error {
 	if err != nil {
 		return fmt.Errorf("decode token %d: %w", token, err)
 	}
-	t.generated = append(t.generated, token)
+	t.countGenerated++
+	if t.collectText {
+		t.generated = append(t.generated, token)
+	}
 	delta := t.stream.Feed(piece)
 	safe, stopped := t.filter.Feed(delta)
 	if safe != "" {
-		t.text.WriteString(safe)
+		if t.collectText {
+			t.text.WriteString(safe)
+		}
 		if t.sink != nil {
 			if err := t.sink(token, safe); err != nil {
 				return err
@@ -432,7 +447,9 @@ func (t *generationTask) finish(reason string) {
 	t.finished = true
 	t.reason = reason
 	if tail := t.filter.Flush(); tail != "" {
-		t.text.WriteString(tail)
+		if t.collectText {
+			t.text.WriteString(tail)
+		}
 		if t.sink != nil {
 			if err := t.sink(-1, tail); err != nil && t.failure == nil {
 				t.failure = err
@@ -440,7 +457,9 @@ func (t *generationTask) finish(reason string) {
 		}
 	}
 	if tail := t.stream.Flush(); tail != "" {
-		t.text.WriteString(tail)
+		if t.collectText {
+			t.text.WriteString(tail)
+		}
 		if t.sink != nil {
 			if err := t.sink(-1, tail); err != nil && t.failure == nil {
 				t.failure = err
@@ -464,8 +483,8 @@ func (t *generationTask) Outcome() scheduler.Outcome {
 		ttft = t.firstAt.Sub(t.started)
 	}
 	tpot := time.Duration(0)
-	if len(t.generated) > 1 && !t.firstAt.IsZero() && !t.lastAt.IsZero() {
-		tpot = t.lastAt.Sub(t.firstAt) / time.Duration(len(t.generated)-1)
+	if t.countGenerated > 1 && !t.firstAt.IsZero() && !t.lastAt.IsZero() {
+		tpot = t.lastAt.Sub(t.firstAt) / time.Duration(t.countGenerated-1)
 	}
 	promptTokens := t.promptOffset
 	if t.promptDone {
@@ -474,14 +493,22 @@ func (t *generationTask) Outcome() scheduler.Outcome {
 	return scheduler.Outcome{
 		FinishReason:    reason,
 		PromptTokens:    promptTokens,
-		GeneratedTokens: len(t.generated),
+		GeneratedTokens: t.countGenerated,
 		TimeToFirst:     ttft,
 		TPOT:            tpot,
 	}
 }
 
-// Close releases the sequence. It is idempotent.
+// Close releases the sequence and closes the outbound stream queue (producer
+// side). It is idempotent and called by the scheduler before handle.Done
+// closes, so stream consumers can drain buffered deltas and exit promptly.
 func (t *generationTask) Close() error {
+	if !t.queueClosed {
+		t.queueClosed = true
+		if t.queue != nil {
+			t.queue.Close(t.failure)
+		}
+	}
 	if t.seq == nil {
 		return nil
 	}

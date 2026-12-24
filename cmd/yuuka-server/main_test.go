@@ -116,13 +116,7 @@ func newTestServer(t *testing.T) *server {
 }
 
 func testMux(s *server) *http.ServeMux {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/v1/chat/completions", s.handleChat)
-	mux.HandleFunc("/healthz", s.handleHealth)
-	mux.HandleFunc("/metrics", s.handleMetrics)
-	mux.HandleFunc("/v1/models", s.handleModels)
-	mux.HandleFunc("/debug/pprof/", http.DefaultServeMux.ServeHTTP)
-	return mux
+	return s.routes()
 }
 
 func TestChatCompletions(t *testing.T) {
@@ -435,8 +429,8 @@ func TestHealthMetricsAndPprof(t *testing.T) {
 		t.Fatal(err)
 	}
 	profile.Body.Close()
-	if profile.StatusCode != http.StatusOK {
-		t.Fatalf("pprof status %d", profile.StatusCode)
+	if profile.StatusCode != http.StatusNotFound {
+		t.Fatalf("business mux pprof status = %d, want 404 (pprof is served only on --pprof-addr)", profile.StatusCode)
 	}
 }
 

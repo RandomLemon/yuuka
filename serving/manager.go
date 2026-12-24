@@ -37,6 +37,7 @@ type Manager struct {
 	mtpSessionBytes  uint64
 	mtpMu            sync.Mutex
 	mtpReservedBytes uint64
+	cancelGrace      time.Duration
 
 	mu        sync.Mutex
 	started   bool
@@ -68,12 +69,17 @@ func NewManager(backend Backend, tok *tokenizer.Tokenizer, opts Options) (*Manag
 	if opts.ContextSize <= 0 || opts.ContextSize > capacity {
 		opts.ContextSize = capacity
 	}
+	grace := opts.CancelGrace
+	if grace <= 0 {
+		grace = 5 * time.Second
+	}
 	m := &Manager{
-		backend: backend,
-		tok:     tok,
-		alloc:   backend.Allocator(),
-		opts:    opts,
-		model:   backend.ModelKey(),
+		backend:     backend,
+		tok:         tok,
+		alloc:       backend.Allocator(),
+		opts:        opts,
+		model:       backend.ModelKey(),
+		cancelGrace: grace,
 	}
 	if mb, ok := backend.(MTPBackend); ok && mb.MTPAvailable() {
 		if bytes := mb.MTPSessionBytes(); bytes > 0 {
@@ -242,6 +248,11 @@ func (m *Manager) Generate(ctx context.Context, req Request) (*Result, error) {
 	req.MaxTokens = maxTokens
 	req.Sampler = sampler
 
+	mtpReserved := false
+	var mtpReleaseOnce sync.Once
+	releaseMTPReservation := func() {
+		mtpReleaseOnce.Do(m.releaseMTP)
+	}
 	if req.MTP != nil {
 		if !sampler.Greedy() {
 			return nil, fmt.Errorf("serving: MTP speculative decode requires greedy sampling")
@@ -254,7 +265,8 @@ func (m *Manager) Generate(ctx context.Context, req Request) (*Result, error) {
 		if err := m.reserveMTP(); err != nil {
 			return nil, err
 		}
-		defer m.releaseMTP()
+		mtpReserved = true
+		defer releaseMTPReservation()
 	}
 
 	var built *managedTask
@@ -282,7 +294,25 @@ func (m *Manager) Generate(ctx context.Context, req Request) (*Result, error) {
 	case <-handle.Done():
 	case <-ctx.Done():
 		handle.Cancel()
-		<-handle.Done()
+		timer := time.NewTimer(m.cancelGrace)
+		defer timer.Stop()
+		select {
+		case <-handle.Done():
+		case <-timer.C:
+			// The scheduler is still inside an in-flight model step. It owns
+			// task.Close (sequence + table release + queue close) and will run
+			// it in finishRun as soon as the step returns; never touch task
+			// fields concurrently from this goroutine. Keep the MTP budget
+			// reservation until the task actually finishes.
+			if mtpReserved {
+				go func() {
+					<-handle.Done()
+					releaseMTPReservation()
+				}()
+			}
+			return nil, fmt.Errorf("serving: cancellation cleanup grace %s exceeded: %w",
+				m.cancelGrace, ctx.Err())
+		}
 	}
 	if built == nil {
 		if err := handle.Err(); err != nil {
@@ -369,7 +399,7 @@ func (m *Manager) build(req Request, maxTokens int, started time.Time) (*managed
 	}
 	task := newGenerationTask(req.ID, req.Prompt, maxTokens, seq, req.Sampler, m.tok,
 		req.StopTokens, req.StopStrings, req.IgnoreEOS, m.cache != nil, logits, state, cached, req.Sink,
-		started, mtp, mtpMaxDraft)
+		started, mtp, mtpMaxDraft, req.CollectText || req.Sink == nil, req.StreamQueue)
 	return &managedTask{generationTask: task, manager: m, table: table}, nil
 }
 
@@ -528,9 +558,15 @@ func (m *Manager) finalize(t *managedTask) {
 
 func (t *managedTask) result() *Result {
 	outcome := t.Outcome()
+	var tokens []int32
+	var text string
+	if t.collectText {
+		tokens = append([]int32(nil), t.generated...)
+		text = t.text.String()
+	}
 	return &Result{
-		Tokens:         append([]int32(nil), t.generated...),
-		Text:           t.text.String(),
+		Tokens:         tokens,
+		Text:           text,
 		PromptTokens:   outcome.PromptTokens,
 		OutputTokens:   outcome.GeneratedTokens,
 		FinishReason:   outcome.FinishReason,

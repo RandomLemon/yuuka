@@ -109,8 +109,20 @@ type Request struct {
 	IgnoreEOS   bool
 	// Sink receives emitted text deltas. Returning an error terminates the
 	// request with an error. The sink runs on the scheduler goroutine and must
-	// not block indefinitely.
+	// not block indefinitely; StreamQueue.Sink(ctx) only blocks on a full
+	// bounded queue until ctx is cancelled.
 	Sink func(token int32, delta string) error
+	// CollectText retains full generated tokens and text in Result even when
+	// Sink is non-nil. When CollectText is false and Sink is non-nil (streaming
+	// requests), Result.Text and Result.Tokens are omitted and output token
+	// counts are tracked separately. Non-streaming requests (Sink == nil)
+	// always accumulate full text and tokens.
+	CollectText bool
+	// StreamQueue, when non-nil, is closed (idempotently) by the task with its
+	// terminal error when the task is released. Callers that supply a queue
+	// should pass Sink: queue.Sink(ctx) and may also close it as a backstop
+	// after Generate returns (for rejections before task construction).
+	StreamQueue *StreamQueue
 	// Submitted is called after the scheduler accepts the request into its
 	// queue and before waiting for admission or completion. It may be nil. It
 	// runs on the Generate caller's goroutine and must not block indefinitely.
@@ -149,7 +161,14 @@ type Options struct {
 	// checkpoint and draft-state bytes of concurrently admitted MTP requests.
 	// MTP requests require a positive budget and an MTPBackend.
 	MTPCheckpointBudgetBytes uint64
-	Scheduler                scheduler.Config
+	// CancelGrace bounds how long Generate waits after caller context
+	// cancellation for the scheduler to finish its in-flight step and release
+	// KV/task state. When the grace expires, Generate returns promptly with a
+	// context.Canceled/DeadlineExceeded-wrapping error while the scheduler
+	// remains responsible for finishing and releasing the task (cleanup is
+	// never abandoned). Zero or negative selects the default of 5s.
+	CancelGrace time.Duration
+	Scheduler   scheduler.Config
 }
 
 // Metrics combines scheduler, KV allocator, and prefix-cache views.
