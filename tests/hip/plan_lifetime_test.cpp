@@ -5,9 +5,33 @@
 
 #include <hip/hip_runtime.h>
 
+#include <cstddef>
 #include <cstring>
 
 namespace {
+
+static_assert(sizeof(yuuka_op) == 352 && offsetof(yuuka_op, route) == 8 &&
+              offsetof(yuuka_op, buf) == 16 && offsetof(yuuka_op, off) == 144 &&
+              offsetof(yuuka_op, n) == 272 && offsetof(yuuka_op, u) == 320 &&
+              offsetof(yuuka_op, f) == 336,
+              "native test sees pinned yuuka_op layout");
+
+int test_struct_layout_smoke() {
+    // Public struct layout smoke check matching bridge.cpp compile-time asserts.
+    CHECK(sizeof(yuuka_op) == 352);
+    CHECK(offsetof(yuuka_op, code) == 0);
+    CHECK(offsetof(yuuka_op, flags) == 4);
+    CHECK(offsetof(yuuka_op, route) == 8);
+    CHECK(offsetof(yuuka_op, reserved) == 12);
+    CHECK(offsetof(yuuka_op, buf) == 16);
+    CHECK(offsetof(yuuka_op, off) == 144);
+    CHECK(offsetof(yuuka_op, n) == 272);
+    CHECK(offsetof(yuuka_op, u) == 320);
+    CHECK(offsetof(yuuka_op, f) == 336);
+    CHECK(sizeof(yuuka_device_info) == 416);
+    CHECK(offsetof(yuuka_device_info, total_memory) == 384);
+    return 0;
+}
 
 int test_error_paths(context & ctx) {
     // Populate a non-empty thread-local error string, then exercise null and
@@ -413,7 +437,8 @@ int main() {
     if (const int status = setup(ctx); status != 0) {
         return status;
     }
-    int rc = test_error_paths(ctx);
+    int rc = test_struct_layout_smoke();
+    if (rc == 0) rc = test_error_paths(ctx);
     if (rc == 0) rc = test_buffer_retain(ctx);
     if (rc == 0) rc = test_graph_released_buffers(ctx);
     if (rc == 0) rc = test_abi52_destructors(ctx);

@@ -428,8 +428,10 @@ func (p *Plan) addHC(code C.uint32_t, hidden, streams, rows int64, value float32
 		return err
 	}
 	op := C.yuuka_op{code: code}
-	setOpFields(&op, []uint64{uint64(hidden), uint64(streams), uint64(rows)},
-		nil, []float32{value}, offsets, buffers...)
+	if err := setOpFields(&op, []uint64{uint64(hidden), uint64(streams), uint64(rows)},
+		nil, []float32{value}, offsets, buffers...); err != nil {
+		return err
+	}
 	return p.add(op)
 }
 
@@ -448,7 +450,9 @@ func (p *Plan) addHCOptional(code C.uint32_t, hidden, streams, rows int64, value
 		}
 	}
 	op := C.yuuka_op{code: code, flags: C.uint32_t(flags)}
-	setOpFields(&op, []uint64{uint64(hidden), uint64(streams), uint64(rows)},
-		nil, []float32{value}, offsets, buffers...)
+	if err := setOpFields(&op, []uint64{uint64(hidden), uint64(streams), uint64(rows)},
+		nil, []float32{value}, offsets, buffers...); err != nil {
+		return err
+	}
 	return p.add(op)
 }

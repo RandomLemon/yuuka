@@ -2,6 +2,8 @@
 
 #include "yuuka_kernels.h"
 
+#include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -210,90 +212,57 @@ yuuka_status check_plan_buffers(const yuuka_plan * plan) {
 
 } // namespace
 
-static const OpDesc kOpDesc[YUUKA_OP_GEMM_SWIGLU_Q8_TILED + 1] = {
-    {nullptr, nullptr, CapturePolicy::Replay},
-    {validate_gemv_route, dispatch_gemv_route, CapturePolicy::Replay}, // 1 GEMV
-    {validate_rmsnorm_route, dispatch_rmsnorm_route, CapturePolicy::Replay}, // 2 RMSNORM
-    {validate_l2norm, dispatch_l2norm, CapturePolicy::Replay}, // 3 L2NORM
-    {validate_gated_rmsnorm, dispatch_gated_rmsnorm, CapturePolicy::Replay}, // 4 GATED_RMSNORM
-    {validate_rope_route, dispatch_rope_route, CapturePolicy::Route}, // 5 ROPE
-    {validate_attention_route, dispatch_attention_route, CapturePolicy::Route}, // 6 ATTENTION
-    {validate_conv1d, dispatch_conv1d, CapturePolicy::Replay}, // 7 CONV1D
-    {validate_gdn, dispatch_gdn, CapturePolicy::Replay}, // 8 GDN
-    {validate_silu_mul, dispatch_silu_mul, CapturePolicy::Replay}, // 9 SILU_MUL
-    {validate_add, dispatch_add, CapturePolicy::Replay}, // 10 ADD
-    {validate_add, dispatch_copy, CapturePolicy::Replay}, // 11 COPY
-    {validate_scale, dispatch_scale, CapturePolicy::Replay}, // 12 SCALE
-    {validate_embedding_route, dispatch_embedding_route, CapturePolicy::Replay}, // 13 EMBEDDING
-    {validate_kv_write_route, dispatch_kv_write_route, CapturePolicy::Route}, // 14 KV_WRITE
-    {validate_rmsnorm_heads_route, dispatch_rmsnorm_heads_route, CapturePolicy::Replay}, // 15 RMSNORM_HEADS
-    {validate_gemm, dispatch_gemm, CapturePolicy::Replay}, // 16 GEMM
-    {nullptr, nullptr, CapturePolicy::Replay}, // 17 retired in ABI 51
-    {nullptr, nullptr, CapturePolicy::Replay}, // 18 retired in ABI 51
-    {nullptr, nullptr, CapturePolicy::Replay}, // 19 retired in ABI 51
-    {nullptr, nullptr, CapturePolicy::Replay}, // 20 retired in ABI 51
-    {nullptr, nullptr, CapturePolicy::Replay}, // 21 retired in ABI 51
-    {validate_attention_prefill_route, dispatch_attention_prefill_route, CapturePolicy::Never}, // 22 ATTENTION_PREFILL
-    {validate_recurrent_chunk, dispatch_recurrent_chunk, CapturePolicy::Replay}, // 23 RECURRENT_CHUNK
-    {nullptr, nullptr, CapturePolicy::Replay}, // 24 retired in ABI 51
-    {validate_cast_f16, dispatch_cast_f16, CapturePolicy::Replay}, // 25 CAST_F16
-    {nullptr, nullptr, CapturePolicy::Replay}, // 26 retired in ABI 51
-    {nullptr, nullptr, CapturePolicy::Replay}, // 27 retired in ABI 51
-    {nullptr, nullptr, CapturePolicy::Replay}, // 28 retired in ABI 51
-    {nullptr, nullptr, CapturePolicy::Replay}, // 29 retired in ABI 51
-    {validate_moe_route_route, dispatch_moe_route_route, CapturePolicy::Replay}, // 30 MOE_ROUTE
-    {validate_moe_gate_up_route, dispatch_moe_gate_up_route, CapturePolicy::Replay}, // 31 MOE_GATE_UP
-    {validate_moe_down_route, dispatch_moe_down_route, CapturePolicy::Replay}, // 32 MOE_DOWN
-    {validate_moe_reduce_add, dispatch_moe_reduce_add, CapturePolicy::Replay}, // 33 MOE_REDUCE_ADD
-    {validate_gemm_swiglu, dispatch_gemm_swiglu, CapturePolicy::Replay}, // 34 GEMM_SWIGLU
-    {validate_dequant_f16, dispatch_dequant_f16, CapturePolicy::Replay}, // 35 DEQUANT_F16
-    {validate_quant_q8_1, dispatch_quant_q8_1, CapturePolicy::Replay}, // 36 QUANT_Q8_1
-    {validate_lm_head_route, dispatch_lm_head_route, CapturePolicy::Replay}, // 37 LM_HEAD
-    {validate_gemv_q8_1, dispatch_gemv_q8_1, CapturePolicy::Replay}, // 38 GEMV_Q8_1
-    {validate_recurrent_token, dispatch_recurrent_token, CapturePolicy::Replay}, // 39 RECURRENT_TOKEN
-    {validate_conv_l2norm, dispatch_conv_l2norm, CapturePolicy::Replay}, // 40 CONV_L2NORM
-    {validate_gemv_residual, dispatch_gemv_residual, CapturePolicy::Replay}, // 41 GEMV_RESIDUAL
-    {validate_gemv_pair, dispatch_gemv_pair, CapturePolicy::Replay}, // 42 GEMV_PAIR
-    {validate_silu_mul_quant_q8_1, dispatch_silu_mul_quant_q8_1, CapturePolicy::Replay}, // 43 SILU_MUL_QUANT_Q8_1
-    {nullptr, nullptr, CapturePolicy::Replay}, // 44 retired in ABI 51
-    {nullptr, nullptr, CapturePolicy::Replay}, // 45 retired in ABI 51
-    {validate_moe_shared_add, dispatch_moe_shared_add, CapturePolicy::Replay}, // 46 MOE_SHARED_ADD
-    {nullptr, nullptr, CapturePolicy::Replay}, // 47 retired in ABI 51
-    {nullptr, nullptr, CapturePolicy::Replay}, // 48 retired in ABI 51
-    {nullptr, nullptr, CapturePolicy::Replay}, // 49 retired in ABI 51
-    {nullptr, nullptr, CapturePolicy::Replay}, // 50 retired in ABI 51
-    {nullptr, nullptr, CapturePolicy::Replay}, // 51 retired in ABI 51
-    {validate_prefill_q8_0_pair, dispatch_prefill_q8_0_pair, CapturePolicy::Replay}, // 52 PREFILL_Q8_0_PAIR
-    {validate_hc_replicate, dispatch_hc_replicate, CapturePolicy::Replay}, // 53 HC_REPLICATE
-    {validate_hc_replicate, dispatch_hc_norm, CapturePolicy::Replay}, // 54 HC_NORM
-    {validate_hc_replicate, dispatch_hc_scale_silu, CapturePolicy::Replay}, // 55 HC_SCALE_SILU
-    {validate_hc_replicate, dispatch_hc_read_mix, CapturePolicy::Replay}, // 56 HC_READ_MIX
-    {validate_hc_replicate, dispatch_hc_write_combine, CapturePolicy::Replay}, // 57 HC_WRITE_COMBINE
-    {validate_ple_dequant, dispatch_ple_dequant, CapturePolicy::Replay}, // 58 PLE_DEQUANT
-    {validate_ple_dequant, dispatch_ple_gate_mul, CapturePolicy::Replay}, // 59 PLE_GATE_MUL
-    {validate_ple_dequant, dispatch_ple_conv_add, CapturePolicy::Replay}, // 60 PLE_CONV_ADD
-    {validate_qsa_indexer_write, dispatch_qsa_indexer_write, CapturePolicy::QSARow1}, // 61 QSA_INDEXER_WRITE
-    {validate_qsa_indexer_write, dispatch_qsa_indexer_write, CapturePolicy::QSARow1}, // 62 QSA_SELECT
-    {validate_qsa_indexer_write, dispatch_qsa_indexer_write, CapturePolicy::QSARow1}, // 63 QSA_ATTENTION
-    {validate_cast_bf16, dispatch_cast_bf16, CapturePolicy::Replay}, // 64 CAST_BF16
-    {validate_hc_replicate, dispatch_hc_write_norm, CapturePolicy::Replay}, // 65 HC_WRITE_NORM
-    {validate_hc_replicate, dispatch_hc_up_read_mix, CapturePolicy::Replay}, // 66 HC_UP_READ_MIX
-    {nullptr, nullptr, CapturePolicy::Replay}, // 67 retired in ABI 51
-    {nullptr, nullptr, CapturePolicy::Replay}, // 68 retired in ABI 51
-    {nullptr, nullptr, CapturePolicy::Replay}, // 69 retired in ABI 51
-    {validate_argmax, dispatch_argmax, CapturePolicy::Replay}, // 70 ARGMAX
-    {nullptr, nullptr, CapturePolicy::Replay}, // 71 retired in ABI 51
-    {nullptr, nullptr, CapturePolicy::Replay}, // 72 retired in ABI 51
-    {validate_hc_replicate, dispatch_hc_up_read_mix_q8, CapturePolicy::Replay}, // 73 HC_UP_READ_MIX_Q8
-    {validate_hc_replicate, dispatch_hc_norm_quant_q8, CapturePolicy::Replay}, // 74 HC_NORM_QUANT_Q8
-    {validate_moe_reduce_hc_combine_q8, dispatch_moe_reduce_hc_combine_q8, CapturePolicy::Replay}, // 75 MOE_REDUCE_HC_COMBINE_Q8
-    {validate_hc_concat, dispatch_hc_concat, CapturePolicy::Replay}, // 76 HC_CONCAT
-    {validate_dynamic_advance, dispatch_dynamic_advance, CapturePolicy::Replay}, // 77 DYNAMIC_ADVANCE
-    {validate_hc_replicate, dispatch_hc_write_norm_quant_q8, CapturePolicy::Replay}, // 78 HC_WRITE_NORM_QUANT_Q8
-    {validate_gemm_swiglu_q8_tiled, dispatch_gemm_swiglu_q8_tiled, CapturePolicy::Replay}, // 79 GEMM_SWIGLU_Q8_TILED
+// 64-bit public ABI layout assertions (lp64 Linux x86_64 / AArch64).
+static_assert(sizeof(void *) == 8, "yuuka ABI layout assertions require 64-bit pointers");
+static_assert(sizeof(yuuka_op) == 352 &&
+                  offsetof(yuuka_op, code) == 0 && offsetof(yuuka_op, flags) == 4 &&
+                  offsetof(yuuka_op, route) == 8 && offsetof(yuuka_op, reserved) == 12 &&
+                  offsetof(yuuka_op, buf) == 16 && offsetof(yuuka_op, off) == 144 &&
+                  offsetof(yuuka_op, n) == 272 && offsetof(yuuka_op, u) == 320 &&
+                  offsetof(yuuka_op, f) == 336,
+              "yuuka_op 64-bit layout mismatch");
+static_assert(sizeof(yuuka_device_info) == 416 &&
+                  offsetof(yuuka_device_info, name) == 0 &&
+                  offsetof(yuuka_device_info, gcn_arch) == 256 &&
+                  offsetof(yuuka_device_info, hip_version) == 320 &&
+                  offsetof(yuuka_device_info, total_memory) == 384 &&
+                  offsetof(yuuka_device_info, compute_units) == 392 &&
+                  offsetof(yuuka_device_info, packed_hc_down_bf16) == 412,
+              "yuuka_device_info 64-bit layout mismatch");
+
+// kOpDesc is generated from ops.def (the single source shared with Go
+// opinfo_gen.go via scripts/gen_opinfo.py). Retired holes expand to
+// YUUKA_OP_HOLE rows with null validate/dispatch and are never renumbered.
+constexpr OpDesc kOpDesc[YUUKA_OP_GEMM_SWIGLU_Q8_TILED + 1] = {
+#define YUUKA_OP_HOLE(NUM) {uint32_t(NUM), nullptr, nullptr, CapturePolicy::Replay},
+#define YUUKA_OP_DESC(NUM, C_ENUM, GO_NAME, BASE_NAME, VALIDATE, DISPATCH, CAPTURE, ...) \
+    {uint32_t(NUM), VALIDATE, DISPATCH, CapturePolicy::CAPTURE},
+#define YUUKA_ROUTE_CONST(C_ENUM, GO_NAME)
+#define YUUKA_ROUTE_OP(...)
+#include "ops.def"
+#undef YUUKA_OP_HOLE
+#undef YUUKA_OP_DESC
+#undef YUUKA_ROUTE_CONST
+#undef YUUKA_ROUTE_OP
 };
-static_assert(sizeof(kOpDesc) / sizeof(kOpDesc[0]) == YUUKA_OP_GEMM_SWIGLU_Q8_TILED + 1,
-              "descriptor table must cover every opcode");
+
+constexpr bool op_desc_index_and_pointer_checks() {
+    constexpr size_t count = sizeof(kOpDesc) / sizeof(kOpDesc[0]);
+    if (count != YUUKA_OP_GEMM_SWIGLU_Q8_TILED + 1) {
+        return false;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (kOpDesc[i].code != uint32_t(i)) {
+            return false;
+        }
+        if ((kOpDesc[i].validate == nullptr) != (kOpDesc[i].dispatch == nullptr)) {
+            return false;
+        }
+    }
+    return kOpDesc[0].validate == nullptr;
+}
+static_assert(op_desc_index_and_pointer_checks(),
+              "kOpDesc entries must match ops.def slot indices and carry paired validate/dispatch");
 
 // op_is_graph_capturable consults the per-opcode capture policy. Ops whose
 // kernel reads the position from device parameters can be replayed; the rest

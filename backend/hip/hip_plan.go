@@ -12,6 +12,7 @@ import "C"
 
 import (
 	"errors"
+	"fmt"
 	"runtime"
 	"sync"
 	"unsafe"
@@ -121,6 +122,12 @@ func (p *Plan) add(op C.yuuka_op) error {
 		}
 	}
 	p.ops = append(p.ops, info)
+	if op.flags&C.YUUKA_OP_FLAG_HC_PACKED_INPUT != 0 && len(p.ops) >= 2 {
+		// yuuka_plan_add backfilled HC_PACKED_INPUT onto the preceding norm
+		// at native index (ops.size() - 2); mirror it in the Go shadow flags
+		// so Plan.Ops() matches the flags the native plan executes.
+		p.ops[len(p.ops)-2].Flags |= C.YUUKA_OP_FLAG_HC_PACKED_INPUT
+	}
 	return nil
 }
 
@@ -603,7 +610,10 @@ func (p *Plan) OpCount() int {
 // before a required one passes a nil placeholder. A nil offsets slice leaves
 // every slot at offset zero; otherwise offsets[i] is stored for every set
 // buffer. Validation stays with the caller, matching the add helpers below.
-func setOpFields(op *C.yuuka_op, n []uint64, u []uint32, f []float32, offsets []uint64, buffers ...*Buffer) {
+func setOpFields(op *C.yuuka_op, n []uint64, u []uint32, f []float32, offsets []uint64, buffers ...*Buffer) error {
+	if err := checkOpFieldSliceLens(len(n), len(u), len(f), len(offsets), len(buffers), offsets != nil); err != nil {
+		return err
+	}
 	for i, value := range n {
 		op.n[i] = C.uint64_t(value)
 	}
@@ -622,12 +632,29 @@ func setOpFields(op *C.yuuka_op, n []uint64, u []uint32, f []float32, offsets []
 			op.off[i] = C.uint64_t(offsets[i])
 		}
 	}
+	return nil
+}
+
+// checkOpFieldSliceLens validates yuuka_op fixed-array slice lengths and offset
+// coverage without panicking (yuuka_op layout: n[6], u[4], f[4], buf[16], off[16]).
+func checkOpFieldSliceLens(nLen, uLen, fLen, offLen, bufCount int, offsetsNonNil bool) error {
+	if nLen > 6 || uLen > 4 || fLen > 4 || bufCount > 16 {
+		return fmt.Errorf("%w: hip: op field lengths n=%d u=%d f=%d buffers=%d exceed fixed slots (6, 4, 4, 16)",
+			ErrInvalidArgument, nLen, uLen, fLen, bufCount)
+	}
+	if offsetsNonNil && offLen < bufCount {
+		return fmt.Errorf("%w: hip: offsets slice has %d entries for %d buffer slots",
+			ErrInvalidArgument, offLen, bufCount)
+	}
+	return nil
 }
 
 func (p *Plan) addWithBuffers(op C.yuuka_op, offsets []uint64, buffers ...*Buffer) error {
 	if err := p.check(buffers...); err != nil {
 		return err
 	}
-	setOpFields(&op, nil, nil, nil, offsets, buffers...)
+	if err := setOpFields(&op, nil, nil, nil, offsets, buffers...); err != nil {
+		return err
+	}
 	return p.add(op)
 }

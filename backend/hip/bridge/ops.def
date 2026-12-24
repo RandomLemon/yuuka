@@ -1,0 +1,167 @@
+// Single source of plan opcode, route, role, and capture metadata.
+// Consumed by C++ bridge.cpp (kOpDesc via X-macro) and scripts/gen_opinfo.py
+// (backend/hip/opinfo_gen.go). Numeric slots are ABI-frozen: retired ABI 51
+// holes stay as YUUKA_OP_HOLE rows and must never be renumbered or reused.
+//
+// Role tokens: none, weight, activation, accumulator, output, state, pool,
+// table, scratch, control.
+//
+// Format:
+//   YUUKA_OP_HOLE(NUM)
+//   YUUKA_OP_DESC(NUM, C_ENUM, GO_NAME, "base_name", validate_fn, dispatch_fn, CapturePolicyToken, R0, R1, R2)
+//   YUUKA_ROUTE_CONST(C_ROUTE_ENUM, GO_ROUTE_NAME)
+//   YUUKA_ROUTE_OP(CODE_NUM, ROUTE_NUM, C_CODE_ENUM, C_ROUTE_ENUM, "route_short_name_or_empty", R0, R1, R2)
+
+// unassigned slot 0
+YUUKA_OP_HOLE(0)
+YUUKA_OP_DESC(1, YUUKA_OP_GEMV, OpGemv, "gemv", validate_gemv_route, dispatch_gemv_route, Replay, weight, activation, output)
+YUUKA_OP_DESC(2, YUUKA_OP_RMSNORM, OpRMSNorm, "rmsnorm", validate_rmsnorm_route, dispatch_rmsnorm_route, Replay, activation, weight, output)
+YUUKA_OP_DESC(3, YUUKA_OP_L2NORM, OpL2Norm, "l2norm", validate_l2norm, dispatch_l2norm, Replay, activation, none, output)
+YUUKA_OP_DESC(4, YUUKA_OP_GATED_RMSNORM, OpGatedRMSNorm, "gated_rmsnorm", validate_gated_rmsnorm, dispatch_gated_rmsnorm, Replay, activation, weight, activation)
+YUUKA_OP_DESC(5, YUUKA_OP_ROPE, OpRoPE, "rope", validate_rope_route, dispatch_rope_route, Route, accumulator, none, none)
+YUUKA_OP_DESC(6, YUUKA_OP_ATTENTION, OpAttention, "attention", validate_attention_route, dispatch_attention_route, Route, activation, activation, activation)
+YUUKA_OP_DESC(7, YUUKA_OP_CONV1D, OpConv1D, "conv1d", validate_conv1d, dispatch_conv1d, Replay, state, weight, activation)
+YUUKA_OP_DESC(8, YUUKA_OP_GDN, OpGDN, "gdn", validate_gdn, dispatch_gdn, Replay, state, activation, activation)
+YUUKA_OP_DESC(9, YUUKA_OP_SILU_MUL, OpSiluMul, "silu_mul", validate_silu_mul, dispatch_silu_mul, Replay, activation, activation, output)
+YUUKA_OP_DESC(10, YUUKA_OP_ADD, OpAdd, "add", validate_add, dispatch_add, Replay, accumulator, activation, none)
+YUUKA_OP_DESC(11, YUUKA_OP_COPY, OpCopy, "copy", validate_add, dispatch_copy, Replay, output, activation, none)
+YUUKA_OP_DESC(12, YUUKA_OP_SCALE, OpScale, "scale", validate_scale, dispatch_scale, Replay, accumulator, none, none)
+YUUKA_OP_DESC(13, YUUKA_OP_EMBEDDING, OpEmbedding, "embedding", validate_embedding_route, dispatch_embedding_route, Replay, weight, output, none)
+YUUKA_OP_DESC(14, YUUKA_OP_KV_WRITE, OpKVWrite, "kv_write", validate_kv_write_route, dispatch_kv_write_route, Route, activation, activation, pool)
+YUUKA_OP_DESC(15, YUUKA_OP_RMSNORM_HEADS, OpRMSNormHeads, "rmsnorm_heads", validate_rmsnorm_heads_route, dispatch_rmsnorm_heads_route, Replay, activation, weight, output)
+YUUKA_OP_DESC(16, YUUKA_OP_GEMM, OpGemm, "gemm", validate_gemm, dispatch_gemm, Replay, weight, activation, output)
+// 17 retired in ABI 51
+YUUKA_OP_HOLE(17)
+// 18 retired in ABI 51
+YUUKA_OP_HOLE(18)
+// 19 retired in ABI 51
+YUUKA_OP_HOLE(19)
+// 20 retired in ABI 51
+YUUKA_OP_HOLE(20)
+// 21 retired in ABI 51
+YUUKA_OP_HOLE(21)
+YUUKA_OP_DESC(22, YUUKA_OP_ATTENTION_PREFILL, OpAttentionPrefill, "attention_prefill", validate_attention_prefill_route, dispatch_attention_prefill_route, Never, activation, pool, pool)
+YUUKA_OP_DESC(23, YUUKA_OP_RECURRENT_CHUNK, OpRecurrentChunk, "recurrent_chunk", validate_recurrent_chunk, dispatch_recurrent_chunk, Replay, state, state, activation)
+// 24 retired in ABI 51
+YUUKA_OP_HOLE(24)
+YUUKA_OP_DESC(25, YUUKA_OP_CAST_F16, OpCastF16, "cast_f16", validate_cast_f16, dispatch_cast_f16, Replay, activation, output, none)
+// 26 retired in ABI 51
+YUUKA_OP_HOLE(26)
+// 27 retired in ABI 51
+YUUKA_OP_HOLE(27)
+// 28 retired in ABI 51
+YUUKA_OP_HOLE(28)
+// 29 retired in ABI 51
+YUUKA_OP_HOLE(29)
+YUUKA_OP_DESC(30, YUUKA_OP_MOE_ROUTE, OpMoERoute, "moe_route", validate_moe_route_route, dispatch_moe_route_route, Replay, activation, control, output)
+YUUKA_OP_DESC(31, YUUKA_OP_MOE_GATE_UP, OpMoEGateUp, "moe_gate_up", validate_moe_gate_up_route, dispatch_moe_gate_up_route, Replay, activation, weight, weight)
+YUUKA_OP_DESC(32, YUUKA_OP_MOE_DOWN, OpMoEDown, "moe_down", validate_moe_down_route, dispatch_moe_down_route, Replay, activation, weight, control)
+YUUKA_OP_DESC(33, YUUKA_OP_MOE_REDUCE_ADD, OpMoEReduceAdd, "moe_reduce_add", validate_moe_reduce_add, dispatch_moe_reduce_add, Replay, accumulator, output, weight)
+YUUKA_OP_DESC(34, YUUKA_OP_GEMM_SWIGLU, OpGemmSwiglu, "gemm_swiglu", validate_gemm_swiglu, dispatch_gemm_swiglu, Replay, weight, weight, activation)
+YUUKA_OP_DESC(35, YUUKA_OP_DEQUANT_F16, OpDequantF16, "dequant_f16", validate_dequant_f16, dispatch_dequant_f16, Replay, activation, output, none)
+YUUKA_OP_DESC(36, YUUKA_OP_QUANT_Q8_1, OpQuantQ8_1, "quant_q8_1", validate_quant_q8_1, dispatch_quant_q8_1, Replay, activation, output, output)
+YUUKA_OP_DESC(37, YUUKA_OP_LM_HEAD, OpLMHead, "lm_head", validate_lm_head_route, dispatch_lm_head_route, Replay, weight, activation, output)
+YUUKA_OP_DESC(38, YUUKA_OP_GEMV_Q8_1, OpGemvQ8_1, "gemv_q8_1", validate_gemv_q8_1, dispatch_gemv_q8_1, Replay, weight, activation, scratch)
+YUUKA_OP_DESC(39, YUUKA_OP_RECURRENT_TOKEN, OpRecurrentToken, "recurrent_token", validate_recurrent_token, dispatch_recurrent_token, Replay, state, activation, activation)
+YUUKA_OP_DESC(40, YUUKA_OP_CONV_L2NORM, OpConvL2Norm, "conv_l2norm", validate_conv_l2norm, dispatch_conv_l2norm, Replay, state, weight, activation)
+YUUKA_OP_DESC(41, YUUKA_OP_GEMV_RESIDUAL, OpGemvResidual, "gemv_residual", validate_gemv_residual, dispatch_gemv_residual, Replay, weight, activation, output)
+YUUKA_OP_DESC(42, YUUKA_OP_GEMV_PAIR, OpGemvPair, "gemv_pair", validate_gemv_pair, dispatch_gemv_pair, Replay, weight, weight, activation)
+YUUKA_OP_DESC(43, YUUKA_OP_SILU_MUL_QUANT_Q8_1, OpSiluMulQuantQ8_1, "silu_mul_quant_q8_1", validate_silu_mul_quant_q8_1, dispatch_silu_mul_quant_q8_1, Replay, activation, activation, output)
+// 44 retired in ABI 51
+YUUKA_OP_HOLE(44)
+// 45 retired in ABI 51
+YUUKA_OP_HOLE(45)
+YUUKA_OP_DESC(46, YUUKA_OP_MOE_SHARED_ADD, OpMoESharedAdd, "moe_shared_add", validate_moe_shared_add, dispatch_moe_shared_add, Replay, accumulator, activation, weight)
+// 47 retired in ABI 51
+YUUKA_OP_HOLE(47)
+// 48 retired in ABI 51
+YUUKA_OP_HOLE(48)
+// 49 retired in ABI 51
+YUUKA_OP_HOLE(49)
+// 50 retired in ABI 51
+YUUKA_OP_HOLE(50)
+// 51 retired in ABI 51
+YUUKA_OP_HOLE(51)
+YUUKA_OP_DESC(52, YUUKA_OP_PREFILL_Q8_0_PAIR, OpPrefillQ8Pair, "prefill_q8_0_pair", validate_prefill_q8_0_pair, dispatch_prefill_q8_0_pair, Replay, weight, weight, activation)
+YUUKA_OP_DESC(53, YUUKA_OP_HC_REPLICATE, OpHCReplicate, "hc_replicate", validate_hc_replicate, dispatch_hc_replicate, Replay, activation, output, none)
+YUUKA_OP_DESC(54, YUUKA_OP_HC_NORM, OpHCNorm, "hc_norm", validate_hc_replicate, dispatch_hc_norm, Replay, activation, weight, output)
+YUUKA_OP_DESC(55, YUUKA_OP_HC_SCALE_SILU, OpHCScaleSiLU, "hc_scale_silu", validate_hc_replicate, dispatch_hc_scale_silu, Replay, accumulator, none, none)
+YUUKA_OP_DESC(56, YUUKA_OP_HC_READ_MIX, OpHCReadMix, "hc_read_mix", validate_hc_replicate, dispatch_hc_read_mix, Replay, activation, activation, output)
+YUUKA_OP_DESC(57, YUUKA_OP_HC_WRITE_COMBINE, OpHCWriteCombine, "hc_write_combine", validate_hc_replicate, dispatch_hc_write_combine, Replay, accumulator, activation, activation)
+YUUKA_OP_DESC(58, YUUKA_OP_PLE_DEQUANT, OpPLEDequant, "ple_dequant", validate_ple_dequant, dispatch_ple_dequant, Replay, weight, output, none)
+YUUKA_OP_DESC(59, YUUKA_OP_PLE_GATE_MUL, OpPLEGateMul, "ple_gate_mul", validate_ple_dequant, dispatch_ple_gate_mul, Replay, activation, activation, activation)
+YUUKA_OP_DESC(60, YUUKA_OP_PLE_CONV_ADD, OpPLEConvAdd, "ple_conv_add", validate_ple_dequant, dispatch_ple_conv_add, Replay, accumulator, activation, activation)
+YUUKA_OP_DESC(61, YUUKA_OP_QSA_INDEXER_WRITE, OpQSAIndexerWrite, "qsa_indexer_write", validate_qsa_indexer_write, dispatch_qsa_indexer_write, QSARow1, activation, weight, state)
+YUUKA_OP_DESC(62, YUUKA_OP_QSA_SELECT, OpQSASelect, "qsa_select", validate_qsa_indexer_write, dispatch_qsa_indexer_write, QSARow1, activation, pool, table)
+YUUKA_OP_DESC(63, YUUKA_OP_QSA_ATTENTION, OpQSAAttention, "qsa_attention", validate_qsa_indexer_write, dispatch_qsa_indexer_write, QSARow1, activation, pool, pool)
+YUUKA_OP_DESC(64, YUUKA_OP_CAST_BF16, OpCastBF16, "cast_bf16", validate_cast_bf16, dispatch_cast_bf16, Replay, activation, output, none)
+YUUKA_OP_DESC(65, YUUKA_OP_HC_WRITE_NORM, OpHCWriteNorm, "hc_write_norm", validate_hc_replicate, dispatch_hc_write_norm, Replay, accumulator, activation, activation)
+YUUKA_OP_DESC(66, YUUKA_OP_HC_UP_READ_MIX, OpHCUpReadMix, "hc_up_read_mix", validate_hc_replicate, dispatch_hc_up_read_mix, Replay, weight, activation, activation)
+// 67 retired in ABI 51
+YUUKA_OP_HOLE(67)
+// 68 retired in ABI 51
+YUUKA_OP_HOLE(68)
+// 69 retired in ABI 51
+YUUKA_OP_HOLE(69)
+YUUKA_OP_DESC(70, YUUKA_OP_ARGMAX, OpArgmax, "argmax", validate_argmax, dispatch_argmax, Replay, activation, output, output)
+// 71 retired in ABI 51
+YUUKA_OP_HOLE(71)
+// 72 retired in ABI 51
+YUUKA_OP_HOLE(72)
+YUUKA_OP_DESC(73, YUUKA_OP_HC_UP_READ_MIX_Q8, OpHCUpReadMixQ8, "hc_up_read_mix_q8", validate_hc_replicate, dispatch_hc_up_read_mix_q8, Replay, output, activation, weight)
+YUUKA_OP_DESC(74, YUUKA_OP_HC_NORM_QUANT_Q8, OpHCNormQuantQ8, "hc_norm_quant_q8", validate_hc_replicate, dispatch_hc_norm_quant_q8, Replay, activation, weight, weight)
+YUUKA_OP_DESC(75, YUUKA_OP_MOE_REDUCE_HC_COMBINE_Q8, OpMoEReduceHCCombineQ8, "moe_reduce_hc_combine_q8", validate_moe_reduce_hc_combine_q8, dispatch_moe_reduce_hc_combine_q8, Replay, accumulator, activation, control)
+YUUKA_OP_DESC(76, YUUKA_OP_HC_CONCAT, OpHCConcat, "hc_concat", validate_hc_concat, dispatch_hc_concat, Replay, activation, activation, output)
+YUUKA_OP_DESC(77, YUUKA_OP_DYNAMIC_ADVANCE, OpDynamicAdvance, "dynamic_advance", validate_dynamic_advance, dispatch_dynamic_advance, Replay, none, none, none)
+YUUKA_OP_DESC(78, YUUKA_OP_HC_WRITE_NORM_QUANT_Q8, OpHCWriteNormQuantQ8, "hc_write_norm_quant_q8", validate_hc_replicate, dispatch_hc_write_norm_quant_q8, Replay, accumulator, activation, activation)
+YUUKA_OP_DESC(79, YUUKA_OP_GEMM_SWIGLU_Q8_TILED, OpGemmSwigluQ8Tiled, "gemm_swiglu_q8_tiled", validate_gemm_swiglu_q8_tiled, dispatch_gemm_swiglu_q8_tiled, Replay, weight, weight, activation)
+
+// Route selector constants bound directly to C enum values.
+YUUKA_ROUTE_CONST(YUUKA_ROUTE_MOE_GROUPED, RouteMoEGrouped)
+YUUKA_ROUTE_CONST(YUUKA_ROUTE_MOE_GROUPED_WS, RouteMoEGroupedWS)
+YUUKA_ROUTE_CONST(YUUKA_ROUTE_MOE_Q8, RouteMoEQ8)
+YUUKA_ROUTE_CONST(YUUKA_ROUTE_MOE_MMQ, RouteMoEMMQ)
+YUUKA_ROUTE_CONST(YUUKA_ROUTE_MOE_F16, RouteMoEF16)
+YUUKA_ROUTE_CONST(YUUKA_ROUTE_MOE_SELECTED, RouteMoESelected)
+YUUKA_ROUTE_CONST(YUUKA_ROUTE_LM_HEAD_WIDE, RouteLMHeadWide)
+YUUKA_ROUTE_CONST(YUUKA_ROUTE_GEMV_BATCH, RouteGemvBatch)
+YUUKA_ROUTE_CONST(YUUKA_ROUTE_RMSNORM_BATCH, RouteRMSNormBatch)
+YUUKA_ROUTE_CONST(YUUKA_ROUTE_RMSNORM_HEADS_BATCH, RouteRMSNormHeadsBatch)
+YUUKA_ROUTE_CONST(YUUKA_ROUTE_ROPE_BATCH, RouteRoPEBatch)
+YUUKA_ROUTE_CONST(YUUKA_ROUTE_EMBEDDING_BATCH, RouteEmbeddingBatch)
+YUUKA_ROUTE_CONST(YUUKA_ROUTE_KV_WRITE_BATCH, RouteKVWriteBatch)
+YUUKA_ROUTE_CONST(YUUKA_ROUTE_KV_WRITE_PAGED, RouteKVWritePaged)
+YUUKA_ROUTE_CONST(YUUKA_ROUTE_KV_WRITE_PAGED_BATCH, RouteKVWritePagedBatch)
+YUUKA_ROUTE_CONST(YUUKA_ROUTE_ATTENTION_PAGED, RouteAttentionPaged)
+YUUKA_ROUTE_CONST(YUUKA_ROUTE_ATTENTION_PREFILL_PAGED, RouteAttentionPrefillPaged)
+YUUKA_ROUTE_CONST(YUUKA_ROUTE_MOE_ROUTE_SELECTED, RouteMoERouteSelected)
+YUUKA_ROUTE_CONST(YUUKA_ROUTE_GEMM_F16_LEGACY, RouteGemmF16Legacy)
+YUUKA_ROUTE_CONST(YUUKA_ROUTE_HC_MIX_LEGACY, RouteHCMixLegacy)
+YUUKA_ROUTE_CONST(YUUKA_ROUTE_QSA_LEGACY, RouteQSALegacy)
+YUUKA_ROUTE_CONST(YUUKA_ROUTE_QSA_PIPE_UNSPLIT, RouteQSAPipeUnsplit)
+YUUKA_ROUTE_CONST(YUUKA_ROUTE_GDN_ROWSPLIT, RouteGDNRowSplit)
+YUUKA_ROUTE_CONST(YUUKA_ROUTE_PREFILL_PAIR_WIDE, RoutePrefillPairWide)
+
+// Per-(opcode, route) short-name or buffer-role overrides relative to the base row.
+YUUKA_ROUTE_OP(1, 1, YUUKA_OP_GEMV, YUUKA_ROUTE_GEMV_BATCH, "gemv_batch", weight, activation, output)
+YUUKA_ROUTE_OP(2, 1, YUUKA_OP_RMSNORM, YUUKA_ROUTE_RMSNORM_BATCH, "rmsnorm_batch", activation, weight, output)
+YUUKA_ROUTE_OP(5, 1, YUUKA_OP_ROPE, YUUKA_ROUTE_ROPE_BATCH, "rope_batch", accumulator, none, none)
+YUUKA_ROUTE_OP(6, 1, YUUKA_OP_ATTENTION, YUUKA_ROUTE_ATTENTION_PAGED, "attention_paged", activation, pool, pool)
+YUUKA_ROUTE_OP(13, 1, YUUKA_OP_EMBEDDING, YUUKA_ROUTE_EMBEDDING_BATCH, "embedding_batch", weight, output, table)
+YUUKA_ROUTE_OP(14, 1, YUUKA_OP_KV_WRITE, YUUKA_ROUTE_KV_WRITE_BATCH, "kv_write_batch", activation, activation, pool)
+YUUKA_ROUTE_OP(14, 2, YUUKA_OP_KV_WRITE, YUUKA_ROUTE_KV_WRITE_PAGED, "kv_write_paged", activation, activation, pool)
+YUUKA_ROUTE_OP(14, 3, YUUKA_OP_KV_WRITE, YUUKA_ROUTE_KV_WRITE_PAGED_BATCH, "kv_write_batch_paged", activation, activation, pool)
+YUUKA_ROUTE_OP(15, 1, YUUKA_OP_RMSNORM_HEADS, YUUKA_ROUTE_RMSNORM_HEADS_BATCH, "rmsnorm_heads_batch", activation, weight, output)
+YUUKA_ROUTE_OP(22, 1, YUUKA_OP_ATTENTION_PREFILL, YUUKA_ROUTE_ATTENTION_PREFILL_PAGED, "attention_prefill_paged", activation, pool, pool)
+YUUKA_ROUTE_OP(30, 1, YUUKA_OP_MOE_ROUTE, YUUKA_ROUTE_MOE_ROUTE_SELECTED, "moe_route_selected", activation, control, output)
+YUUKA_ROUTE_OP(31, 1, YUUKA_OP_MOE_GATE_UP, YUUKA_ROUTE_MOE_GROUPED_WS, "moe_gate_up_grouped_ws", activation, weight, weight)
+YUUKA_ROUTE_OP(31, 2, YUUKA_OP_MOE_GATE_UP, YUUKA_ROUTE_MOE_Q8, "moe_gate_up_q8", activation, weight, weight)
+YUUKA_ROUTE_OP(31, 3, YUUKA_OP_MOE_GATE_UP, YUUKA_ROUTE_MOE_MMQ, "moe_gate_up_mmq", activation, weight, weight)
+YUUKA_ROUTE_OP(31, 4, YUUKA_OP_MOE_GATE_UP, YUUKA_ROUTE_MOE_F16, "moe_gate_up_f16", activation, weight, weight)
+YUUKA_ROUTE_OP(31, 5, YUUKA_OP_MOE_GATE_UP, YUUKA_ROUTE_MOE_SELECTED, "moe_gate_up_selected", activation, control, weight)
+YUUKA_ROUTE_OP(32, 1, YUUKA_OP_MOE_DOWN, YUUKA_ROUTE_MOE_GROUPED_WS, "moe_down_grouped_ws", activation, weight, control)
+YUUKA_ROUTE_OP(32, 2, YUUKA_OP_MOE_DOWN, YUUKA_ROUTE_MOE_Q8, "moe_down_q8", activation, weight, control)
+YUUKA_ROUTE_OP(32, 3, YUUKA_OP_MOE_DOWN, YUUKA_ROUTE_MOE_MMQ, "moe_down_mmq", activation, weight, control)
+YUUKA_ROUTE_OP(32, 4, YUUKA_OP_MOE_DOWN, YUUKA_ROUTE_MOE_F16, "moe_down_f16", activation, weight, control)
+YUUKA_ROUTE_OP(32, 5, YUUKA_OP_MOE_DOWN, YUUKA_ROUTE_MOE_SELECTED, "moe_down_selected", activation, control, weight)
+YUUKA_ROUTE_OP(37, 1, YUUKA_OP_LM_HEAD, YUUKA_ROUTE_LM_HEAD_WIDE, "lm_head_ws", weight, activation, output)

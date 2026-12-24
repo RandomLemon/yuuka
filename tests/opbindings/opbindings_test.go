@@ -31,7 +31,7 @@ func TestEveryOpcodeHasGoBinding(t *testing.T) {
 	}
 	opcodes := opcodeRE.FindAllStringSubmatch(string(header), -1)
 	if len(opcodes) < 55 {
-		t.Fatalf("parsed %d opcodes from %s, want at least 55 active ABI 51 opcodes", len(opcodes), headerPath)
+		t.Fatalf("parsed %d opcodes from %s, want at least 55 active opcodes", len(opcodes), headerPath)
 	}
 	declared := make(map[string]bool, len(opcodes))
 	for _, match := range opcodes {
@@ -39,8 +39,10 @@ func TestEveryOpcodeHasGoBinding(t *testing.T) {
 	}
 
 	// The bridge is split across several files by operator family, so scan the
-	// whole package. opinfo.go is a name table that mentions every constant
-	// without binding it, so it is excluded.
+	// whole package. opinfo.go and generated opinfo_gen.go are metadata tables
+	// that name every opcode constant (including nativeOnly decoders) without
+	// adding them as plan operations, so they are excluded from the Add*
+	// construction scan.
 	bindingPaths, err := filepath.Glob(filepath.Join(root, "backend", "hip", "*.go"))
 	if err != nil {
 		t.Fatal(err)
@@ -51,7 +53,7 @@ func TestEveryOpcodeHasGoBinding(t *testing.T) {
 	bound := make(map[string]bool)
 	for _, bindingPath := range bindingPaths {
 		base := filepath.Base(bindingPath)
-		if strings.HasSuffix(base, "_test.go") || base == "opinfo.go" {
+		if strings.HasSuffix(base, "_test.go") || base == "opinfo.go" || base == "opinfo_gen.go" {
 			continue
 		}
 		file, err := parser.ParseFile(token.NewFileSet(), bindingPath, nil, 0)

@@ -437,7 +437,35 @@ Event -> Go completion -> sampling/streaming
   points: hidden visibility on all target sources plus the linker version
   script `backend/hip/bridge/yuuka_hip.map` hides C++ launchers and HIP-emitted
   kernel-handle and registration data objects.
-- Version the ABI and reject incompatible libraries at startup.
+- Version the ABI and reject incompatible libraries at startup. Go
+  `RequiredABI` is `uint32(C.YUUKA_HIP_ABI_VERSION)` (never a hand-written
+  literal).
+- Opcode, route, short-name, base buffer-role, and capture metadata live in one
+  source file, `backend/hip/bridge/ops.def`. C++ expands it with X-macros into
+  `constexpr OpDesc kOpDesc[]` (`bridge.cpp`), which carries `code` and is
+  checked at compile time by `static_assert` (slot index == `code` for every
+  row, null `validate`/`dispatch` pairs for unassigned slots 0 and retired ABI
+  51 holes, paired non-null pointers for active rows, and fixed `sizeof`/
+  `offsetof` layout for `yuuka_op` (352 bytes on 64-bit with `route` at 8) and
+  `yuuka_device_info` (416 bytes)). Go constants, route constants,
+  `opFlagTail`, name tables, and role tables are generated into
+  `backend/hip/opinfo_gen.go` by `scripts/gen_opinfo.py` (run via
+  `go generate` from `backend/hip` or directly; `--check` verifies freshness)
+  with `Op*`/`Route*`/`opFlagTail` bound directly to `C.YUUKA_*` constants and
+  retired holes left as `unknown` with zero roles. `MOE_ROUTE` buffer roles
+  reflect its actual first three slots (`logits`, selected expert `ids` as
+  `RoleControl`, routing `weights` output) on both default and selected routes.
+  The pure-Go `tests/opbindings` parity test cross-checks `ops.def`, header
+  enums, generated Go constants/tables, C++ static assertions, and
+  `gen_opinfo.py --check`.
+- Plan shadow consistency and field bounds: when `yuuka_plan_add` backfills
+  `YUUKA_OP_FLAG_HC_PACKED_INPUT` onto the preceding producer op, Go `Plan.add`
+  mirrors that flag into `p.ops[n-2].Flags` after a successful append so
+  `Plan.Ops()` matches the flags the native plan executes; `Plan.Close` clears
+  `p.ops` and parallel-range shadow state. `setOpFields` returns an
+  `ErrInvalidArgument` error instead of panicking on over-length `n`/`u`/`f`/
+  buffer slices (limits 6/4/4/16) or an `offsets` slice shorter than the buffer
+  list.
 - Keep kernel launch parameters and device pointers inside the backend; Go sees
   handles, sizes, and status values.
 - ABI 21 reports packed BF16 HC down support for the opened device and native

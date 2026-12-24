@@ -147,8 +147,10 @@ func (p *Plan) addMoERoute(logits, ids, weights, counts, assignRows, assignSlots
 		return err
 	}
 	op := C.yuuka_op{code: C.YUUKA_OP_MOE_ROUTE, flags: C.uint32_t(flags)}
-	setOpFields(&op, []uint64{uint64(rows), uint64(experts), uint64(used)}, nil, nil, nil,
-		logits, ids, weights, counts, assignRows, assignSlots, assignWeights, offsets, tiles, f16Tiles)
+	if err := setOpFields(&op, []uint64{uint64(rows), uint64(experts), uint64(used)}, nil, nil, nil,
+		logits, ids, weights, counts, assignRows, assignSlots, assignWeights, offsets, tiles, f16Tiles); err != nil {
+		return err
+	}
 	return p.add(op)
 }
 
@@ -172,8 +174,10 @@ func (p *Plan) AddMoERouteSelectedRows(logits, ids, weights *Buffer, rows, exper
 		return err
 	}
 	op := C.yuuka_op{code: C.YUUKA_OP_MOE_ROUTE, route: C.uint32_t(RouteMoERouteSelected)}
-	setOpFields(&op, []uint64{uint64(rows), uint64(experts), uint64(used)}, nil, nil, nil,
-		logits, ids, weights)
+	if err := setOpFields(&op, []uint64{uint64(rows), uint64(experts), uint64(used)}, nil, nil, nil,
+		logits, ids, weights); err != nil {
+		return err
+	}
 	return p.add(op)
 }
 
@@ -210,10 +214,12 @@ func (p *Plan) AddMoEGateUpGroupedWSCompact(norm, gateExps, upExps, counts, assi
 		return err
 	}
 	op := C.yuuka_op{code: C.YUUKA_OP_MOE_GATE_UP, route: C.uint32_t(RouteMoEGroupedWS)}
-	setOpFields(&op,
+	if err := setOpFields(&op,
 		[]uint64{uint64(hidden), uint64(ffn), uint64(rows), uint64(experts), uint64(used)},
 		[]uint32{uint32(dtype)}, nil, nil,
-		norm, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut, offsets)
+		norm, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut, offsets); err != nil {
+		return err
+	}
 	return p.add(op)
 }
 
@@ -228,10 +234,12 @@ func (p *Plan) addMoEGateUpGrouped(norm, gateExps, upExps, counts, assignRows, a
 		return err
 	}
 	op := C.yuuka_op{code: C.YUUKA_OP_MOE_GATE_UP}
-	setOpFields(&op,
+	if err := setOpFields(&op,
 		[]uint64{uint64(hidden), uint64(ffn), uint64(rows), uint64(experts), uint64(used)},
 		[]uint32{uint32(dtype)}, nil, nil,
-		norm, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut, offsets)
+		norm, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut, offsets); err != nil {
+		return err
+	}
 	return p.add(op)
 }
 
@@ -266,10 +274,12 @@ func (p *Plan) AddMoEDownGroupedWSCompact(act, downExps, counts, assignRows, ass
 		return err
 	}
 	op := C.yuuka_op{code: C.YUUKA_OP_MOE_DOWN, route: C.uint32_t(RouteMoEGroupedWS)}
-	setOpFields(&op,
+	if err := setOpFields(&op,
 		[]uint64{uint64(ffn), uint64(hidden), uint64(rows), uint64(experts), uint64(used)},
 		[]uint32{uint32(dtype)}, nil, nil,
-		act, downExps, counts, assignRows, assignSlots, out, offsets)
+		act, downExps, counts, assignRows, assignSlots, out, offsets); err != nil {
+		return err
+	}
 	return p.add(op)
 }
 
@@ -284,10 +294,12 @@ func (p *Plan) addMoEDownGrouped(act, downExps, counts, assignRows, assignSlots,
 		return err
 	}
 	op := C.yuuka_op{code: C.YUUKA_OP_MOE_DOWN}
-	setOpFields(&op,
+	if err := setOpFields(&op,
 		[]uint64{uint64(ffn), uint64(hidden), uint64(rows), uint64(experts), uint64(used)},
 		[]uint32{uint32(dtype)}, nil, nil,
-		act, downExps, counts, assignRows, assignSlots, out, offsets)
+		act, downExps, counts, assignRows, assignSlots, out, offsets); err != nil {
+		return err
+	}
 	return p.add(op)
 }
 
@@ -329,10 +341,12 @@ func (p *Plan) addMoEGateUpQ8(normQ8, normDS, gateExps, upExps, counts, assignRo
 		return fmt.Errorf("hip: Q8 norm scales hold %d bytes, want %d", normDS.bytes, want)
 	}
 	op := C.yuuka_op{code: C.YUUKA_OP_MOE_GATE_UP, route: C.uint32_t(RouteMoEQ8)}
-	setOpFields(&op,
+	if err := setOpFields(&op,
 		[]uint64{uint64(hidden), uint64(ffn), uint64(rows), uint64(experts), uint64(used)},
 		[]uint32{uint32(dtype)}, nil, nil,
-		normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut, offsets)
+		normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut, offsets); err != nil {
+		return err
+	}
 	return p.add(op)
 }
 
@@ -372,10 +386,12 @@ func (p *Plan) addMoEDownQ8(actQ8, actDS, downExps, counts, assignRows, assignSl
 		return fmt.Errorf("hip: Q8 down activation scales hold %d bytes, want %d", actDS.bytes, want)
 	}
 	op := C.yuuka_op{code: C.YUUKA_OP_MOE_DOWN, route: C.uint32_t(RouteMoEQ8)}
-	setOpFields(&op,
+	if err := setOpFields(&op,
 		[]uint64{uint64(ffn), uint64(hidden), uint64(rows), uint64(experts), uint64(used)},
 		[]uint32{uint32(dtype)}, nil, nil,
-		actQ8, actDS, downExps, counts, assignRows, assignSlots, out, offsets)
+		actQ8, actDS, downExps, counts, assignRows, assignSlots, out, offsets); err != nil {
+		return err
+	}
 	return p.add(op)
 }
 
@@ -476,10 +492,12 @@ func (p *Plan) addMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignR
 		return errors.New("hip: fused MMQ activation digits or scales buffer is too small")
 	}
 	op := C.yuuka_op{code: C.YUUKA_OP_MOE_GATE_UP, route: C.uint32_t(RouteMoEMMQ), flags: flags}
-	setOpFields(&op,
+	if err := setOpFields(&op,
 		[]uint64{uint64(hidden), uint64(ffn), uint64(rows), uint64(experts), uint64(used), uint64(tileJ)},
 		[]uint32{uint32(dtype), uint32(mode)}, nil, nil,
-		normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, out, outAux, offsets, tiles)
+		normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, out, outAux, offsets, tiles); err != nil {
+		return err
+	}
 	return p.add(op)
 }
 
@@ -558,10 +576,12 @@ func (p *Plan) addMoEGateUpF16(normF16, gateExps, upExps, counts, assignRows, ou
 		return fmt.Errorf("hip: F16 SwiGLU tile holds %d bytes, want %d", out.bytes, want)
 	}
 	op := C.yuuka_op{code: C.YUUKA_OP_MOE_GATE_UP, route: C.uint32_t(RouteMoEF16), flags: C.uint32_t(flags)}
-	setOpFields(&op,
+	if err := setOpFields(&op,
 		[]uint64{uint64(hidden), uint64(ffn), uint64(rows), uint64(experts), uint64(used)},
 		[]uint32{uint32(dtype)}, nil, nil,
-		normF16, gateExps, upExps, counts, assignRows, out, offsets, tiles)
+		normF16, gateExps, upExps, counts, assignRows, out, offsets, tiles); err != nil {
+		return err
+	}
 	return p.add(op)
 }
 
@@ -644,10 +664,12 @@ func (p *Plan) addMoEDownF16(act, downExps, counts, assignRows, assignSlots, out
 		return fmt.Errorf("hip: F16 expert output holds %d bytes, want %d", out.bytes, want)
 	}
 	op := C.yuuka_op{code: C.YUUKA_OP_MOE_DOWN, route: C.uint32_t(RouteMoEF16), flags: C.uint32_t(flags)}
-	setOpFields(&op,
+	if err := setOpFields(&op,
 		[]uint64{uint64(ffn), uint64(hidden), uint64(rows), uint64(experts), uint64(used)},
 		[]uint32{uint32(dtype)}, nil, nil,
-		act, downExps, counts, assignRows, assignSlots, out, offsets, tiles)
+		act, downExps, counts, assignRows, assignSlots, out, offsets, tiles); err != nil {
+		return err
+	}
 	return p.add(op)
 }
 
@@ -700,10 +722,12 @@ func (p *Plan) addMoEDownMMQ(actQ8, actDS, downExps, counts, assignRows, assignS
 		return fmt.Errorf("hip: MMQ down activation scales hold %d bytes, want %d", actDS.bytes, want)
 	}
 	op := C.yuuka_op{code: C.YUUKA_OP_MOE_DOWN, route: C.uint32_t(RouteMoEMMQ), flags: flags}
-	setOpFields(&op,
+	if err := setOpFields(&op,
 		[]uint64{uint64(ffn), uint64(hidden), uint64(rows), uint64(experts), uint64(used), uint64(tileJ)},
 		[]uint32{uint32(dtype)}, nil, nil,
-		actQ8, actDS, downExps, counts, assignRows, assignSlots, out, offsets, tiles)
+		actQ8, actDS, downExps, counts, assignRows, assignSlots, out, offsets, tiles); err != nil {
+		return err
+	}
 	return p.add(op)
 }
 
@@ -740,8 +764,10 @@ func (p *Plan) AddMoEReduceSharedAddMode(x, expertOut, weights, sharedOut, share
 		}
 		op.u[1] = C.uint32_t(sharedGateDType)
 	}
-	setOpFields(&op, []uint64{uint64(hidden), uint64(rows), uint64(used)}, nil, nil, nil,
-		x, expertOut, weights, sharedOut, sharedGate, sharedNorm)
+	if err := setOpFields(&op, []uint64{uint64(hidden), uint64(rows), uint64(used)}, nil, nil, nil,
+		x, expertOut, weights, sharedOut, sharedGate, sharedNorm); err != nil {
+		return err
+	}
 	if overwrite {
 		op.u[0] = 1
 	}
@@ -764,8 +790,10 @@ func (p *Plan) AddMoESharedAddTyped(x, src, gate, norm *Buffer, hidden, rows int
 		return err
 	}
 	op := C.yuuka_op{code: C.YUUKA_OP_MOE_SHARED_ADD}
-	setOpFields(&op, []uint64{uint64(hidden), uint64(rows)}, []uint32{uint32(dtype)}, nil, nil,
-		x, src, gate, norm)
+	if err := setOpFields(&op, []uint64{uint64(hidden), uint64(rows)}, []uint32{uint32(dtype)}, nil, nil,
+		x, src, gate, norm); err != nil {
+		return err
+	}
 	return p.add(op)
 }
 
@@ -784,10 +812,12 @@ func (p *Plan) AddMoEGateUpSelected(norm, ids, gateExps, upExps, act *Buffer, hi
 		return err
 	}
 	op := C.yuuka_op{code: C.YUUKA_OP_MOE_GATE_UP, route: C.uint32_t(RouteMoESelected)}
-	setOpFields(&op,
+	if err := setOpFields(&op,
 		[]uint64{uint64(hidden), uint64(ffn), uint64(rows), uint64(used), uint64(experts)},
 		[]uint32{uint32(dtype)}, nil, nil,
-		norm, ids, gateExps, upExps, act)
+		norm, ids, gateExps, upExps, act); err != nil {
+		return err
+	}
 	return p.add(op)
 }
 
@@ -804,10 +834,12 @@ func (p *Plan) AddMoEDownSelected(act, ids, downExps, out *Buffer, ffn, hidden, 
 		return err
 	}
 	op := C.yuuka_op{code: C.YUUKA_OP_MOE_DOWN, route: C.uint32_t(RouteMoESelected)}
-	setOpFields(&op,
+	if err := setOpFields(&op,
 		[]uint64{uint64(ffn), uint64(hidden), uint64(rows), uint64(used), uint64(experts)},
 		[]uint32{uint32(dtype)}, nil, nil,
-		act, ids, downExps, out)
+		act, ids, downExps, out); err != nil {
+		return err
+	}
 	return p.add(op)
 }
 
@@ -878,9 +910,11 @@ func (p *Plan) addMoEReduceHCCombineQ8Mode(residual, expertOut, weights, sharedO
 	if !stageRow {
 		stage = 1
 	}
-	setOpFields(&op, []uint64{uint64(hidden), uint64(streams), uint64(rows), uint64(used)},
+	if err := setOpFields(&op, []uint64{uint64(hidden), uint64(streams), uint64(rows), uint64(used)},
 		[]uint32{uint32(sharedGateDType), stage, uint32(injectDType)}, []float32{eps}, offsets[:],
 		residual, expertOut, weights, sharedOut, sharedGate, sharedNorm, inject,
-		normWeight, injectW, injectOut, scales, qs, ds)
+		normWeight, injectW, injectOut, scales, qs, ds); err != nil {
+		return err
+	}
 	return p.add(op)
 }
