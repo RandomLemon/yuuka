@@ -2,6 +2,7 @@
 
 #include "yuuka_kernels.h"
 
+#include <memory>
 #include <vector>
 
 // A packed HC input is local to a pair of adjacent ops. Both must be
@@ -32,7 +33,7 @@ yuuka_status validate_hc_packed_input_producer(const yuuka_op & norm, const yuuk
 }
 
 template <typename Fn>
-yuuka_status guard(Fn && fn) {
+yuuka_status guard(Fn && fn) noexcept {
     try {
         return fn();
     } catch (const std::bad_alloc &) {
@@ -43,6 +44,91 @@ yuuka_status guard(Fn && fn) {
         return fail(YUUKA_ERR_INTERNAL, "unexpected non-standard exception");
     }
 }
+
+namespace {
+
+// Scope guards for HIP handles acquired before host ownership is committed.
+// Each releases only while handle != nullptr; release() relinquishes ownership
+// after the owning object has been constructed and published.
+struct DevicePtrGuard {
+    void * ptr = nullptr;
+    ~DevicePtrGuard() {
+        if (ptr != nullptr) {
+            (void)hipFree(ptr);
+        }
+    }
+    void release() noexcept { ptr = nullptr; }
+    DevicePtrGuard() = default;
+    DevicePtrGuard(const DevicePtrGuard &) = delete;
+    DevicePtrGuard & operator=(const DevicePtrGuard &) = delete;
+};
+
+struct StreamGuard {
+    hipStream_t stream = nullptr;
+    ~StreamGuard() {
+        if (stream != nullptr) {
+            (void)hipStreamDestroy(stream);
+        }
+    }
+    void release() noexcept { stream = nullptr; }
+    StreamGuard() = default;
+    StreamGuard(const StreamGuard &) = delete;
+    StreamGuard & operator=(const StreamGuard &) = delete;
+};
+
+struct HostPtrGuard {
+    void * ptr = nullptr;
+    ~HostPtrGuard() {
+        if (ptr != nullptr) {
+            (void)hipHostFree(ptr);
+        }
+    }
+    void release() noexcept { ptr = nullptr; }
+    HostPtrGuard() = default;
+    HostPtrGuard(const HostPtrGuard &) = delete;
+    HostPtrGuard & operator=(const HostPtrGuard &) = delete;
+};
+
+struct EventGuard {
+    hipEvent_t event = nullptr;
+    ~EventGuard() {
+        if (event != nullptr) {
+            (void)hipEventDestroy(event);
+        }
+    }
+    void release() noexcept { event = nullptr; }
+    EventGuard() = default;
+    EventGuard(const EventGuard &) = delete;
+    EventGuard & operator=(const EventGuard &) = delete;
+};
+
+struct GraphGuard {
+    hipGraph_t graph = nullptr;
+    ~GraphGuard() {
+        if (graph != nullptr) {
+            (void)hipGraphDestroy(graph);
+        }
+    }
+    void release() noexcept { graph = nullptr; }
+    GraphGuard() = default;
+    GraphGuard(const GraphGuard &) = delete;
+    GraphGuard & operator=(const GraphGuard &) = delete;
+};
+
+struct GraphExecGuard {
+    hipGraphExec_t exec = nullptr;
+    ~GraphExecGuard() {
+        if (exec != nullptr) {
+            (void)hipGraphExecDestroy(exec);
+        }
+    }
+    void release() noexcept { exec = nullptr; }
+    GraphExecGuard() = default;
+    GraphExecGuard(const GraphExecGuard &) = delete;
+    GraphExecGuard & operator=(const GraphExecGuard &) = delete;
+};
+
+} // namespace
 
 static const OpDesc kOpDesc[YUUKA_OP_GEMM_SWIGLU_Q8_TILED + 1] = {
     {nullptr, nullptr, CapturePolicy::Replay},
@@ -581,16 +667,19 @@ yuuka_status graph_create_impl(yuuka_plan * plan, yuuka_stream * stream,
         }
         return fail(YUUKA_ERR_UNSUPPORTED, "graph capture end: %s", hip_error(err));
     }
+    GraphGuard captured_guard{captured};
     hipGraphExec_t executable = nullptr;
     err = hipGraphInstantiate(&executable, captured, nullptr, nullptr, 0);
     if (err != hipSuccess) {
-        (void)hipGraphDestroy(captured);
         return fail(YUUKA_ERR_UNSUPPORTED, "graph instantiate: %s", hip_error(err));
     }
-    yuuka_graph * graph = new yuuka_graph();
+    GraphExecGuard exec_guard{executable};
+    auto graph = std::make_unique<yuuka_graph>();
     graph->graph = captured;
     graph->exec = executable;
-    *out = graph;
+    *out = graph.release();
+    captured_guard.release();
+    exec_guard.release();
     return YUUKA_OK;
 }
 
@@ -619,15 +708,14 @@ YUUKA_API yuuka_status yuuka_device_open(int32_t index, yuuka_device ** out) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT,
                         "device index %d out of range (count=%d)", index, count);
         }
-        auto * dev = new yuuka_device{};
+        auto dev = std::make_unique<yuuka_device>();
         err = hipGetDeviceProperties(&dev->prop, index);
         if (err != hipSuccess) {
-            delete dev;
             return fail(YUUKA_ERR_DEVICE, "hipGetDeviceProperties(%d): %s",
                         index, hip_error(err));
         }
         dev->index = index;
-        *out = dev;
+        *out = dev.release();
         return YUUKA_OK;
     });
 }
@@ -672,17 +760,19 @@ YUUKA_API yuuka_status yuuka_buffer_alloc(yuuka_device * dev, uint64_t bytes,
         if (bytes == 0) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT, "cannot allocate a zero-byte buffer");
         }
-        hipError_t err = hipSetDevice(dev->index);
-        if (err != hipSuccess) {
-            return fail(YUUKA_ERR_DEVICE, "hipSetDevice(%d): %s", dev->index, hip_error(err));
-        }
+        DeviceGuard device_guard(dev->index);
         void * ptr = nullptr;
-        err = hipMalloc(&ptr, bytes);
+        const hipError_t err = hipMalloc(&ptr, bytes);
         if (err != hipSuccess) {
             return fail(YUUKA_ERR_ALLOCATION, "hipMalloc(%llu): %s",
                         static_cast<unsigned long long>(bytes), hip_error(err));
         }
-        *out = new yuuka_buffer{ptr, bytes};
+        DevicePtrGuard ptr_guard{ptr};
+        auto created = std::make_unique<yuuka_buffer>();
+        created->ptr = ptr;
+        created->bytes = bytes;
+        *out = created.release();
+        ptr_guard.release();
         return YUUKA_OK;
     });
 }
@@ -714,28 +804,28 @@ YUUKA_API yuuka_status yuuka_stream_create(yuuka_device * dev, yuuka_stream ** o
             return fail(YUUKA_ERR_INVALID_ARGUMENT, "device or stream handle is null");
         }
         *out = nullptr;
-        hipError_t err = hipSetDevice(dev->index);
-        if (err != hipSuccess) {
-            return fail(YUUKA_ERR_DEVICE, "hipSetDevice(%d): %s", dev->index, hip_error(err));
-        }
+        DeviceGuard device_guard(dev->index);
         hipStream_t stream = nullptr;
-        err = hipStreamCreateWithFlags(&stream, hipStreamNonBlocking);
+        hipError_t err = hipStreamCreateWithFlags(&stream, hipStreamNonBlocking);
         if (err != hipSuccess) {
             return fail(YUUKA_ERR_DEVICE, "hipStreamCreateWithFlags: %s", hip_error(err));
         }
+        StreamGuard stream_guard{stream};
         int32_t * dynamic_staging = nullptr;
         err = hipHostMalloc(reinterpret_cast<void **>(&dynamic_staging),
                             2 * sizeof(int32_t), hipHostMallocPortable);
         if (err != hipSuccess) {
-            (void)hipStreamDestroy(stream);
             return fail(YUUKA_ERR_ALLOCATION, "hipHostMalloc dynamic staging: %s",
                         hip_error(err));
         }
-        yuuka_stream * created = new yuuka_stream{};
+        HostPtrGuard staging_guard{dynamic_staging};
+        auto created = std::make_unique<yuuka_stream>();
         created->stream = stream;
         created->device_index = dev->index;
         created->dynamic_staging = dynamic_staging;
-        *out = created;
+        *out = created.release();
+        stream_guard.release();
+        staging_guard.release();
         return YUUKA_OK;
     });
 }
@@ -787,16 +877,17 @@ YUUKA_API yuuka_status yuuka_event_create(yuuka_device * dev, yuuka_event ** out
             return fail(YUUKA_ERR_INVALID_ARGUMENT, "device or event handle is null");
         }
         *out = nullptr;
-        hipError_t err = hipSetDevice(dev->index);
-        if (err != hipSuccess) {
-            return fail(YUUKA_ERR_DEVICE, "hipSetDevice(%d): %s", dev->index, hip_error(err));
-        }
+        DeviceGuard device_guard(dev->index);
         hipEvent_t event = nullptr;
-        err = hipEventCreateWithFlags(&event, hipEventDisableTiming);
+        const hipError_t err = hipEventCreateWithFlags(&event, hipEventDisableTiming);
         if (err != hipSuccess) {
             return fail(YUUKA_ERR_DEVICE, "hipEventCreateWithFlags: %s", hip_error(err));
         }
-        *out = new yuuka_event{event};
+        EventGuard event_guard{event};
+        auto created = std::make_unique<yuuka_event>();
+        created->event = event;
+        *out = created.release();
+        event_guard.release();
         return YUUKA_OK;
     });
 }
@@ -1343,13 +1434,17 @@ YUUKA_API void yuuka_graph_destroy(yuuka_graph * graph) {
 
 YUUKA_API yuuka_status yuuka_plan_create(yuuka_device * dev, yuuka_plan ** out) {
     return guard([&]() -> yuuka_status {
-        if (dev == nullptr || out == nullptr) {
-            return fail(YUUKA_ERR_INVALID_ARGUMENT, "device or plan handle is null");
+        if (out == nullptr) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "plan output handle is null");
         }
-        yuuka_plan * plan = new yuuka_plan{};
+        *out = nullptr;
+        if (dev == nullptr) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "device handle is null");
+        }
+        auto plan = std::make_unique<yuuka_plan>();
         plan->gfx1151 = is_gfx1151(dev->prop.gcnArchName);
         plan->device_index = dev->index;
-        *out = plan;
+        *out = plan.release();
         return YUUKA_OK;
     });
 }
@@ -1406,13 +1501,7 @@ YUUKA_API yuuka_status yuuka_plan_add_parallel(yuuka_plan * plan, uint64_t begin
         if ((plan->ops[join].flags & YUUKA_OP_FLAG_TAIL) != 0) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT, "parallel join operation cannot be tail");
         }
-        if (plan->device_index >= 0) {
-            const hipError_t err = hipSetDevice(plan->device_index);
-            if (err != hipSuccess) {
-                return fail(YUUKA_ERR_DEVICE, "hipSetDevice(%d): %s",
-                            plan->device_index, hip_error(err));
-            }
-        }
+        DeviceGuard device_guard(plan->device_index);
         parallel_range range{};
         range.begin = size_t(begin);
         range.end = size_t(end);
@@ -1421,12 +1510,15 @@ YUUKA_API yuuka_status yuuka_plan_add_parallel(yuuka_plan * plan, uint64_t begin
         if (err != hipSuccess) {
             return fail(YUUKA_ERR_DEVICE, "parallel fork event create: %s", hip_error(err));
         }
+        EventGuard fork_guard{range.fork_event};
         err = hipEventCreateWithFlags(&range.join_event, hipEventDisableTiming);
         if (err != hipSuccess) {
-            (void)hipEventDestroy(range.fork_event);
             return fail(YUUKA_ERR_DEVICE, "parallel join event create: %s", hip_error(err));
         }
+        EventGuard join_guard{range.join_event};
         plan->parallel.push_back(range);
+        fork_guard.release();
+        join_guard.release();
         return YUUKA_OK;
     });
 }

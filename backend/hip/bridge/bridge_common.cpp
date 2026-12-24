@@ -9,30 +9,38 @@
 
 thread_local std::string g_last_error;
 
-yuuka_status fail(yuuka_status status, const char * format, ...) {
+namespace {
+
+// store_last_error never lets a failed std::string allocation escape across
+// the C boundary; on allocation failure the previous message stays in place.
+void store_last_error(const char * message) noexcept {
+    try {
+        g_last_error = message != nullptr ? message : "";
+    } catch (...) {
+    }
+}
+
+} // namespace
+
+yuuka_status fail(yuuka_status status, const char * format, ...) noexcept {
     char buffer[512];
     va_list args;
     va_start(args, format);
-    std::vsnprintf(buffer, sizeof(buffer), format, args);
+    std::vsnprintf(buffer, sizeof(buffer), format != nullptr ? format : "", args);
     va_end(args);
-    g_last_error = buffer;
+    store_last_error(buffer);
     return status;
 }
 
-// set_error stores the message of a void entry point that cannot return a
-// status. Those entry points are destructors, so the store must not throw: a
-// failed allocation drops the message instead of letting a C++ exception cross
-// the C boundary.
+// set_error is the printf-style error helper for paths that do not return a
+// status directly; it shares the non-throwing message store of fail.
 void set_error(const char * format, ...) noexcept {
     char buffer[512];
     va_list args;
     va_start(args, format);
-    std::vsnprintf(buffer, sizeof(buffer), format, args);
+    std::vsnprintf(buffer, sizeof(buffer), format != nullptr ? format : "", args);
     va_end(args);
-    try {
-        g_last_error = buffer;
-    } catch (...) {
-    }
+    store_last_error(buffer);
 }
 
 const char * hip_error(hipError_t err) {

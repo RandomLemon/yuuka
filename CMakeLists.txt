@@ -286,6 +286,8 @@ if(YUUKA_ENABLE_HIP)
         yuuka_add_hip_test(yuuka_hip_plan_validation_test hip_plan_validation tests/hip/plan_validation_test.cpp)
 
         yuuka_add_hip_test(yuuka_hip_plan_parallel_test hip_plan_parallel tests/hip/plan_parallel_test.cpp)
+        yuuka_add_hip_test(yuuka_hip_plan_lifetime_test hip_plan_lifetime tests/hip/plan_lifetime_test.cpp)
+        target_link_libraries(yuuka_hip_plan_lifetime_test PRIVATE hip::host)
 
         yuuka_add_hip_test(yuuka_hip_route_test hip_route_correctness tests/hip/route_test.cpp)
     endif()

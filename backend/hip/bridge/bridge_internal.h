@@ -72,8 +72,37 @@ struct yuuka_graph {
 
 extern thread_local std::string g_last_error;
 
-yuuka_status fail(yuuka_status status, const char * format, ...);
+yuuka_status fail(yuuka_status status, const char * format, ...) noexcept;
 void set_error(const char * format, ...) noexcept;
+
+// DeviceGuard switches to device_index for its lifetime and restores the
+// caller's previous current device on scope exit, including error returns.
+class DeviceGuard {
+public:
+    explicit DeviceGuard(int device_index) noexcept {
+        if (device_index < 0) {
+            return;
+        }
+        if (hipGetDevice(&prev_) != hipSuccess) {
+            return;
+        }
+        if (prev_ != device_index &&
+            hipSetDevice(device_index) == hipSuccess) {
+            restore_ = true;
+        }
+    }
+    ~DeviceGuard() noexcept {
+        if (restore_) {
+            (void)hipSetDevice(prev_);
+        }
+    }
+    DeviceGuard(const DeviceGuard &) = delete;
+    DeviceGuard & operator=(const DeviceGuard &) = delete;
+
+private:
+    int prev_ = -1;
+    bool restore_ = false;
+};
 const char * hip_error(hipError_t err);
 bool is_gfx1151(const char * arch);
 
