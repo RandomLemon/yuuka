@@ -94,9 +94,12 @@ int main() {
         std::fprintf(stderr, "last error: %s\n", yuuka_last_error());
     }
 
-    // Invalid input must be rejected rather than silently ignored.
-    if (yuuka_buffer_alloc(device, 0, &a) != YUUKA_ERR_INVALID_ARGUMENT) {
-        std::fprintf(stderr, "zero-byte allocation was not rejected\n");
+    // Invalid input must be rejected rather than silently ignored, and a
+    // failed allocation must not clobber a caller's existing handle.
+    yuuka_buffer * sentinel = a;
+    if (yuuka_buffer_alloc(device, 0, &sentinel) != YUUKA_ERR_INVALID_ARGUMENT ||
+        sentinel != a) {
+        std::fprintf(stderr, "zero-byte allocation was not rejected cleanly\n");
         ok = false;
     }
 

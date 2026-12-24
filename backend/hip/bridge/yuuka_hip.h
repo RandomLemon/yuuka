@@ -53,7 +53,12 @@ YUUKA_API yuuka_status yuuka_device_open(int32_t index, yuuka_device ** out);
 YUUKA_API void yuuka_device_close(yuuka_device * dev);
 YUUKA_API yuuka_status yuuka_device_info_get(const yuuka_device * dev, yuuka_device_info * info);
 
-/* Device allocations are owned by the caller and freed exactly once. */
+/* Device allocations are owned by the caller, who calls yuuka_buffer_free
+ * once. Plans retain every bound buffer slot on yuuka_plan_add and graphs
+ * retain captured slots plus the dynamic buffer, so device memory stays
+ * allocated until the last plan/graph reference is destroyed. Once the caller
+ * frees a buffer, plan_execute, graph_create, and graph_replay referencing it
+ * fail with YUUKA_ERR_INVALID_ARGUMENT without touching freed memory. */
 YUUKA_API yuuka_status yuuka_buffer_alloc(yuuka_device * dev, uint64_t bytes, yuuka_buffer ** out);
 YUUKA_API void yuuka_buffer_free(yuuka_buffer * buf);
 YUUKA_API uint64_t yuuka_buffer_size(const yuuka_buffer * buf);

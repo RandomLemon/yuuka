@@ -128,6 +128,70 @@ struct GraphExecGuard {
     GraphExecGuard & operator=(const GraphExecGuard &) = delete;
 };
 
+void retain_buffer(yuuka_buffer * buf) {
+    buf->refs.fetch_add(1, std::memory_order_relaxed);
+}
+
+void release_buffer(yuuka_buffer * buf) {
+    if (buf == nullptr) {
+        return;
+    }
+    if (buf->refs.fetch_sub(1, std::memory_order_acq_rel) != 1) {
+        return;
+    }
+    DeviceGuard device_guard(buf->device_index);
+    if (buf->ptr != nullptr) {
+        const hipError_t err = hipFree(buf->ptr);
+        if (err != hipSuccess) {
+            set_error("hipFree: %s", hip_error(err));
+        }
+        buf->ptr = nullptr;
+    }
+    delete buf;
+}
+
+// BufferRefList accumulates buffer references with strong exception safety:
+// each entry is pushed before its ref is retained, so an allocation failure
+// releases only the refs already committed. release_all() is also used at
+// graph destruction.
+struct BufferRefList {
+    std::vector<yuuka_buffer *> refs;
+
+    void add(yuuka_buffer * buf) {
+        if (buf == nullptr || buf->ptr == nullptr) {
+            return;
+        }
+        refs.push_back(buf);
+        retain_buffer(buf);
+    }
+    void release_all() noexcept {
+        for (yuuka_buffer * buf : refs) {
+            release_buffer(buf);
+        }
+        refs.clear();
+    }
+    ~BufferRefList() { release_all(); }
+    BufferRefList() = default;
+    BufferRefList(const BufferRefList &) = delete;
+    BufferRefList & operator=(const BufferRefList &) = delete;
+};
+
+yuuka_status check_plan_buffers(const yuuka_plan * plan) {
+    for (const yuuka_op & op : plan->ops) {
+        for (int i = 0; i < YUUKA_OP_BUF_SLOTS; ++i) {
+            if (op.buf[i] != nullptr && op.buf[i]->ptr == nullptr) {
+                return fail(YUUKA_ERR_INVALID_ARGUMENT, "plan op %u has a null buffer", op.code);
+            }
+            if (op.buf[i] != nullptr &&
+                op.buf[i]->released.load(std::memory_order_acquire)) {
+                return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                            "plan op %u references a released buffer", op.code);
+            }
+        }
+    }
+    return YUUKA_OK;
+}
+
 } // namespace
 
 static const OpDesc kOpDesc[YUUKA_OP_GEMM_SWIGLU_Q8_TILED + 1] = {
@@ -361,11 +425,6 @@ yuuka_status run_plan_ops_impl(yuuka_plan * plan, yuuka_stream * stream,
         if ((op.flags & YUUKA_OP_FLAG_TAIL) != 0 && run_tail == 0) {
             continue;
         }
-        for (int i = 0; i < YUUKA_OP_BUF_SLOTS; ++i) {
-            if (op.buf[i] != nullptr && op.buf[i]->ptr == nullptr) {
-                return fail(YUUKA_ERR_INVALID_ARGUMENT, "plan op %u has a null buffer", op.code);
-            }
-        }
         yuuka_stream * owner = stream;
         if (range != nullptr && index >= range->begin && index < range->end) {
             owner = side_stream;
@@ -445,6 +504,14 @@ yuuka_status execute_profiled_impl(
         return fail(YUUKA_ERR_INVALID_ARGUMENT, "profile output capacity %llu is too small for %llu ops",
                     static_cast<unsigned long long>(capacity),
                     static_cast<unsigned long long>(executed));
+    }
+    if (yuuka_status bstatus = check_plan_buffers(plan); bstatus != YUUKA_OK) {
+        return bstatus;
+    }
+    if (yuuka_status sstatus = check_plan_streams(plan, stream,
+                                                  parallel ? side_stream : nullptr);
+        sstatus != YUUKA_OK) {
+        return sstatus;
     }
     std::vector<hipEvent_t> starts;
     std::vector<hipEvent_t> stops;
@@ -545,12 +612,18 @@ yuuka_status graph_create_impl(yuuka_plan * plan, yuuka_stream * stream,
     if (parallel && (side_stream == nullptr || side_stream == stream)) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT, "parallel graph capture needs a distinct side stream");
     }
+    if (dynamic->released.load(std::memory_order_acquire)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "dynamic buffer is released");
+    }
     if (dynamic->bytes < 2 * sizeof(int32_t)) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT, "dynamic buffer must hold two int32 values");
     }
     yuuka_status stream_status = check_plan_streams(plan, stream, parallel ? side_stream : nullptr);
     if (stream_status != YUUKA_OK) {
         return stream_status;
+    }
+    if (yuuka_status bstatus = check_plan_buffers(plan); bstatus != YUUKA_OK) {
+        return bstatus;
     }
     *out = nullptr;
     for (const yuuka_op & op : plan->ops) {
@@ -565,12 +638,6 @@ yuuka_status graph_create_impl(yuuka_plan * plan, yuuka_stream * stream,
             return fail(YUUKA_ERR_UNSUPPORTED,
                         "plan op %u is position-dependent and has no "
                         "dynamic-parameter kernel", op.code);
-        }
-        for (int i = 0; i < YUUKA_OP_BUF_SLOTS; ++i) {
-            if (op.buf[i] != nullptr && op.buf[i]->ptr == nullptr) {
-                return fail(YUUKA_ERR_INVALID_ARGUMENT,
-                            "graph op %u has a null buffer", op.code);
-            }
         }
     }
     hipError_t err = hipStreamSynchronize(stream->stream);
@@ -674,9 +741,21 @@ yuuka_status graph_create_impl(yuuka_plan * plan, yuuka_stream * stream,
         return fail(YUUKA_ERR_UNSUPPORTED, "graph instantiate: %s", hip_error(err));
     }
     GraphExecGuard exec_guard{executable};
+    BufferRefList bound;
+    for (const yuuka_op & op : plan->ops) {
+        if ((op.flags & YUUKA_OP_FLAG_TAIL) != 0 && run_tail == 0) {
+            continue;
+        }
+        for (int i = 0; i < YUUKA_OP_BUF_SLOTS; ++i) {
+            bound.add(op.buf[i]);
+        }
+    }
+    bound.add(dynamic);
     auto graph = std::make_unique<yuuka_graph>();
     graph->graph = captured;
     graph->exec = executable;
+    graph->bound_buffers = std::move(bound.refs);
+    bound.refs.clear();
     *out = graph.release();
     captured_guard.release();
     exec_guard.release();
@@ -756,10 +835,10 @@ YUUKA_API yuuka_status yuuka_buffer_alloc(yuuka_device * dev, uint64_t bytes,
         if (dev == nullptr || out == nullptr) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT, "device or buffer handle is null");
         }
-        *out = nullptr;
         if (bytes == 0) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT, "cannot allocate a zero-byte buffer");
         }
+        *out = nullptr;
         DeviceGuard device_guard(dev->index);
         void * ptr = nullptr;
         const hipError_t err = hipMalloc(&ptr, bytes);
@@ -771,6 +850,7 @@ YUUKA_API yuuka_status yuuka_buffer_alloc(yuuka_device * dev, uint64_t bytes,
         auto created = std::make_unique<yuuka_buffer>();
         created->ptr = ptr;
         created->bytes = bytes;
+        created->device_index = dev->index;
         *out = created.release();
         ptr_guard.release();
         return YUUKA_OK;
@@ -781,21 +861,25 @@ YUUKA_API void yuuka_buffer_free(yuuka_buffer * buf) {
     if (buf == nullptr) {
         return;
     }
-    if (buf->ptr != nullptr) {
-        hipError_t err = hipFree(buf->ptr);
-        if (err != hipSuccess) {
-            set_error("hipFree: %s", hip_error(err));
-        }
+    if (buf->released.exchange(true, std::memory_order_acq_rel)) {
+        set_error("buffer is already released");
+        return;
     }
-    delete buf;
+    release_buffer(buf);
 }
 
 YUUKA_API uint64_t yuuka_buffer_size(const yuuka_buffer * buf) {
-    return buf == nullptr ? 0 : buf->bytes;
+    if (buf == nullptr || buf->released.load(std::memory_order_acquire)) {
+        return 0;
+    }
+    return buf->bytes;
 }
 
 YUUKA_API void * yuuka_buffer_ptr(const yuuka_buffer * buf) {
-    return buf == nullptr ? nullptr : buf->ptr;
+    if (buf == nullptr || buf->released.load(std::memory_order_acquire)) {
+        return nullptr;
+    }
+    return buf->ptr;
 }
 
 YUUKA_API yuuka_status yuuka_stream_create(yuuka_device * dev, yuuka_stream ** out) {
@@ -924,6 +1008,9 @@ YUUKA_API yuuka_status yuuka_memcpy_h2d(yuuka_buffer * dst, const void * src,
         if (dst == nullptr || src == nullptr) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT, "destination or source is null");
         }
+        if (dst->released.load(std::memory_order_acquire)) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "destination buffer is released");
+        }
         if (bytes > dst->bytes) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT,
                         "host-to-device copy of %llu bytes exceeds buffer of %llu bytes",
@@ -943,6 +1030,9 @@ YUUKA_API yuuka_status yuuka_memcpy_d2h(void * dst, const yuuka_buffer * src,
     return guard([&]() -> yuuka_status {
         if (dst == nullptr || src == nullptr) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT, "destination or source is null");
+        }
+        if (src->released.load(std::memory_order_acquire)) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "source buffer is released");
         }
         if (bytes > src->bytes) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT,
@@ -985,6 +1075,9 @@ YUUKA_API yuuka_status yuuka_memset(yuuka_stream * stream, yuuka_buffer * dst,
     return guard([&]() -> yuuka_status {
         if (stream == nullptr || dst == nullptr) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT, "stream or destination is null");
+        }
+        if (dst->released.load(std::memory_order_acquire)) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "destination buffer is released");
         }
         if (bytes > dst->bytes) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT,
@@ -1038,6 +1131,9 @@ YUUKA_API yuuka_status yuuka_dynamic_set(yuuka_stream * stream, yuuka_buffer * d
     return guard([&]() -> yuuka_status {
         if (stream == nullptr || dynamic == nullptr) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT, "stream or dynamic buffer is null");
+        }
+        if (dynamic->released.load(std::memory_order_acquire)) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "dynamic buffer is released");
         }
         if (dynamic->bytes < 2 * sizeof(int32_t)) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT, "dynamic buffer must hold two int32 values");
@@ -1405,6 +1501,12 @@ YUUKA_API yuuka_status yuuka_graph_replay(yuuka_graph * graph, yuuka_stream * st
         if (graph == nullptr || graph->exec == nullptr || stream == nullptr) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT, "graph or stream is null");
         }
+        for (yuuka_buffer * buf : graph->bound_buffers) {
+            if (buf->released.load(std::memory_order_acquire)) {
+                return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                            "graph references a released buffer");
+            }
+        }
         hipError_t err = hipGraphLaunch(graph->exec, stream->stream);
         if (err != hipSuccess) {
             return fail(YUUKA_ERR_DEVICE, "graph launch: %s", hip_error(err));
@@ -1429,6 +1531,10 @@ YUUKA_API void yuuka_graph_destroy(yuuka_graph * graph) {
     if (graph->graph != nullptr) {
         (void)hipGraphDestroy(graph->graph);
     }
+    for (yuuka_buffer * buf : graph->bound_buffers) {
+        release_buffer(buf);
+    }
+    graph->bound_buffers.clear();
     delete graph;
 }
 
@@ -1453,9 +1559,7 @@ YUUKA_API void yuuka_plan_destroy(yuuka_plan * plan) {
     if (plan == nullptr) {
         return;
     }
-    if (plan->device_index >= 0) {
-        (void)hipSetDevice(plan->device_index);
-    }
+    DeviceGuard device_guard(plan->device_index);
     for (const parallel_range & range : plan->parallel) {
         if (range.fork_event != nullptr) {
             const hipError_t err = hipEventDestroy(range.fork_event);
@@ -1470,6 +1574,14 @@ YUUKA_API void yuuka_plan_destroy(yuuka_plan * plan) {
             }
         }
     }
+    for (const yuuka_op & op : plan->ops) {
+        for (int i = 0; i < YUUKA_OP_BUF_SLOTS; ++i) {
+            if (op.buf[i] != nullptr && op.buf[i]->ptr != nullptr) {
+                release_buffer(op.buf[i]);
+            }
+        }
+    }
+    plan->ops.clear();
     delete plan;
 }
 
@@ -1542,6 +1654,20 @@ YUUKA_API yuuka_status yuuka_plan_add(yuuka_plan * plan, const yuuka_op * op) {
         if (desc.validate == nullptr) {
             return fail(YUUKA_ERR_UNSUPPORTED, "unknown op code %u", op->code);
         }
+        for (int i = 0; i < YUUKA_OP_BUF_SLOTS; ++i) {
+            if (op->buf[i] == nullptr || op->buf[i]->ptr == nullptr) {
+                continue;
+            }
+            if (op->buf[i]->released.load(std::memory_order_acquire)) {
+                return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                            "op %u buffer %d is released", op->code, i);
+            }
+            if (plan->device_index >= 0 && op->buf[i]->device_index >= 0 &&
+                op->buf[i]->device_index != plan->device_index) {
+                return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                            "op %u buffer %d belongs to a different device", op->code, i);
+            }
+        }
         yuuka_status status = desc.validate(op, plan->gfx1151);
         if (status != YUUKA_OK) {
             return status;
@@ -1554,6 +1680,11 @@ YUUKA_API yuuka_status yuuka_plan_add(yuuka_plan * plan, const yuuka_op * op) {
             if (status != YUUKA_OK) return status;
         }
         plan->ops.push_back(*op);
+        for (int i = 0; i < YUUKA_OP_BUF_SLOTS; ++i) {
+            if (op->buf[i] != nullptr && op->buf[i]->ptr != nullptr) {
+                retain_buffer(op->buf[i]);
+            }
+        }
         if (packed_input) {
             // A rejected append never changes the producer's output layout.
             plan->ops[plan->ops.size() - 2].flags |= YUUKA_OP_FLAG_HC_PACKED_INPUT;
@@ -1604,6 +1735,14 @@ YUUKA_API yuuka_status yuuka_plan_execute(yuuka_plan * plan, yuuka_stream * stre
         if (plan == nullptr || stream == nullptr) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT, "plan or stream is null");
         }
+        if (const yuuka_status sstatus = check_plan_streams(plan, stream, nullptr);
+            sstatus != YUUKA_OK) {
+            return sstatus;
+        }
+        if (const yuuka_status bstatus = check_plan_buffers(plan);
+            bstatus != YUUKA_OK) {
+            return bstatus;
+        }
         const auto noop = [](const yuuka_op &) { return YUUKA_OK; };
         const yuuka_status loop_status =
             run_plan_ops(plan, stream, token, position, run_tail, noop, noop);
@@ -1639,6 +1778,10 @@ YUUKA_API yuuka_status yuuka_plan_execute_parallel(
         const yuuka_status stream_status = check_plan_streams(plan, stream, side_stream);
         if (stream_status != YUUKA_OK) {
             return stream_status;
+        }
+        if (const yuuka_status bstatus = check_plan_buffers(plan);
+            bstatus != YUUKA_OK) {
+            return bstatus;
         }
         const auto noop = [](const yuuka_op &, yuuka_stream *) { return YUUKA_OK; };
         const yuuka_status loop_status =

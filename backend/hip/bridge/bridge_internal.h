@@ -12,6 +12,7 @@
 
 #include <hip/hip_runtime.h>
 
+#include <atomic>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -27,9 +28,16 @@ struct yuuka_device {
     int index;
 };
 
+// A buffer handle is retained once per plan/graph slot that references it.
+// yuuka_buffer_free marks released and drops the caller's reference; device
+// memory is freed only when the last reference is released. While refs > 0,
+// ptr and the struct stay alive even after the caller freed its handle.
 struct yuuka_buffer {
     void * ptr;
     uint64_t bytes;
+    int device_index = -1;
+    std::atomic<int> refs{1};
+    std::atomic<bool> released{false};
 };
 
 struct yuuka_stream {
@@ -68,6 +76,9 @@ struct yuuka_plan {
 struct yuuka_graph {
     hipGraph_t graph;
     hipGraphExec_t exec;
+    // One reference per captured slot buffer plus the dynamic buffer, so
+    // device addresses baked into exec stay allocated until graph destroy.
+    std::vector<yuuka_buffer *> bound_buffers;
 };
 
 extern thread_local std::string g_last_error;

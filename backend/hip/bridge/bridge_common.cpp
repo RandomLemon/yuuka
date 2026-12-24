@@ -138,7 +138,15 @@ bool checked_float_bytes(uint64_t elements, uint64_t * out) {
 }
 
 bool buffer_range_ok(const yuuka_buffer * buf, uint64_t offset, uint64_t bytes) {
-    return buf != nullptr && offset <= buf->bytes && bytes <= buf->bytes - offset;
+    // ptr == nullptr handles (including test null-handle stand-ins) have no
+    // live allocation to release; never read released on them.
+    if (buf == nullptr) {
+        return false;
+    }
+    if (buf->ptr != nullptr && buf->released.load(std::memory_order_acquire)) {
+        return false;
+    }
+    return offset <= buf->bytes && bytes <= buf->bytes - offset;
 }
 
 bool aligned_op_range(const yuuka_op & op, int slot, uint64_t bytes, uint64_t alignment) {

@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"sync"
 	"unsafe"
 
 	"github.com/yuuka-ai/yuuka/tensor"
@@ -41,9 +42,19 @@ type DeviceInfo struct {
 
 // Device is an opened HIP device.
 type Device struct {
+	mu     sync.Mutex
 	ptr    *C.yuuka_device
 	info   DeviceInfo
 	closed bool
+}
+
+func (d *Device) isClosed() bool {
+	if d == nil {
+		return true
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.closed
 }
 
 // RequiredABI is the shared-library ABI this package was compiled against.
@@ -84,13 +95,18 @@ func Open(index int) (*Device, error) {
 // Info returns the cached device properties.
 func (d *Device) Info() DeviceInfo { return d.info }
 
-// Close releases the device handle. It is idempotent.
+// Close releases the device handle. It is idempotent. Plans, graphs, buffers,
+// streams, and events hold their own native references and are unaffected.
 func (d *Device) Close() error {
-	if d == nil || d.closed {
+	if d == nil {
+		return nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
 		return nil
 	}
 	C.yuuka_device_close(d.ptr)
-	d.ptr = nil
 	d.closed = true
 	return nil
 }
@@ -98,17 +114,35 @@ func (d *Device) Close() error {
 // ABIVersion returns the shared library ABI version.
 func ABIVersion() uint32 { return uint32(C.yuuka_abi_version()) }
 
-// Buffer is a device allocation owned by the caller.
+// Buffer is a device allocation owned by the caller. Closing a buffer marks
+// the caller's handle closed; native plans and graphs that already bound the
+// buffer retain it so they never touch freed memory, but executing, capturing,
+// or replaying against a closed buffer fails explicitly.
 type Buffer struct {
+	mu     sync.Mutex
 	ptr    *C.yuuka_buffer
 	bytes  uint64
 	device *Device
 	closed bool
 }
 
+func (b *Buffer) isClosed() bool {
+	if b == nil {
+		return true
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.closed || b.ptr == nil
+}
+
 // Alloc allocates device memory.
 func (d *Device) Alloc(bytes uint64) (*Buffer, error) {
-	if d == nil || d.closed {
+	if d == nil {
+		return nil, errors.New("hip: device is closed")
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
 		return nil, errors.New("hip: device is closed")
 	}
 	var ptr *C.yuuka_buffer
@@ -132,13 +166,18 @@ func (b *Buffer) ID() uintptr {
 	return uintptr(unsafe.Pointer(b.ptr))
 }
 
-// Close releases the allocation exactly once.
+// Close releases the caller's buffer handle exactly once. It is idempotent
+// and safe to call concurrently with other operations on the same handle.
 func (b *Buffer) Close() error {
-	if b == nil || b.closed {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
 		return nil
 	}
 	C.yuuka_buffer_free(b.ptr)
-	b.ptr = nil
 	b.closed = true
 	return nil
 }
@@ -171,10 +210,10 @@ func (d *Device) Download(dst []byte, src *Buffer) error {
 
 // Memset fills a device buffer on a stream.
 func (d *Device) Memset(stream *Stream, dst *Buffer, value int, bytes uint64) error {
-	if d == nil || d.closed {
+	if d.isClosed() {
 		return errors.New("hip: device is closed")
 	}
-	if stream == nil || stream.closed {
+	if stream == nil || stream.isClosed() {
 		return errors.New("hip: stream is closed")
 	}
 	if err := d.validate(dst, bytes); err != nil {
@@ -185,10 +224,10 @@ func (d *Device) Memset(stream *Stream, dst *Buffer, value int, bytes uint64) er
 
 // CopyBuffer submits an asynchronous device-to-device copy.
 func (d *Device) CopyBuffer(stream *Stream, dst *Buffer, dstOff uint64, src *Buffer, srcOff uint64, bytes uint64, event *Event) error {
-	if d == nil || d.closed {
+	if d.isClosed() {
 		return errors.New("hip: device is closed")
 	}
-	if stream == nil || stream.closed {
+	if stream == nil || stream.isClosed() {
 		return errors.New("hip: stream is closed")
 	}
 	if err := d.validate(dst, dstOff+bytes); err != nil {
@@ -199,6 +238,9 @@ func (d *Device) CopyBuffer(stream *Stream, dst *Buffer, dstOff uint64, src *Buf
 	}
 	var ev *C.yuuka_event
 	if event != nil {
+		if event.isClosed() {
+			return errors.New("hip: event is closed")
+		}
 		ev = event.ptr
 	}
 	return status(C.yuuka_buffer_copy(stream.ptr, dst.ptr, C.uint64_t(dstOff),
@@ -207,13 +249,13 @@ func (d *Device) CopyBuffer(stream *Stream, dst *Buffer, dstOff uint64, src *Buf
 
 // SetDynamic uploads the token and position consumed by a captured graph.
 func (d *Device) SetDynamic(stream *Stream, dynamic *Buffer, token int32, position uint32) error {
-	if d == nil || d.closed {
+	if d.isClosed() {
 		return errors.New("hip: device is closed")
 	}
-	if stream == nil || stream.closed {
+	if stream == nil || stream.isClosed() {
 		return errors.New("hip: stream is closed")
 	}
-	if dynamic == nil || dynamic.closed {
+	if dynamic == nil || dynamic.isClosed() {
 		return errors.New("hip: dynamic buffer is closed")
 	}
 	if dynamic.bytes < 8 {
@@ -237,7 +279,7 @@ func (d *Device) DownloadFloatsAt(dst []float32, src *Buffer, offset uint64) err
 	if len(dst) == 0 {
 		return errors.New("hip: download is empty")
 	}
-	if src == nil || src.closed {
+	if src == nil || src.isClosed() {
 		return errors.New("hip: download source is closed")
 	}
 	bytes := unsafe.Slice((*byte)(unsafe.Pointer(&dst[0])), len(dst)*4)
@@ -250,7 +292,7 @@ func (d *Device) DownloadInt32At(dst []int32, src *Buffer, offset uint64) error 
 	if len(dst) == 0 {
 		return errors.New("hip: download is empty")
 	}
-	if src == nil || src.closed {
+	if src == nil || src.isClosed() {
 		return errors.New("hip: download source is closed")
 	}
 	bytes := unsafe.Slice((*byte)(unsafe.Pointer(&dst[0])), len(dst)*4)
@@ -277,10 +319,10 @@ func (d *Device) UploadFloats(dst *Buffer, src []float32) error {
 }
 
 func (d *Device) validate(buf *Buffer, bytes uint64) error {
-	if d == nil || d.closed {
+	if d.isClosed() {
 		return errors.New("hip: device is closed")
 	}
-	if buf == nil || buf.closed {
+	if buf == nil || buf.isClosed() {
 		return errors.New("hip: buffer is closed")
 	}
 	if buf.device != d {
@@ -294,12 +336,27 @@ func (d *Device) validate(buf *Buffer, bytes uint64) error {
 
 // Stream is an explicit HIP stream.
 type Stream struct {
+	mu     sync.Mutex
 	ptr    *C.yuuka_stream
 	closed bool
 }
 
+func (s *Stream) isClosed() bool {
+	if s == nil {
+		return true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
+}
+
 func (d *Device) NewStream() (*Stream, error) {
-	if d == nil || d.closed {
+	if d == nil {
+		return nil, errors.New("hip: device is closed")
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
 		return nil, errors.New("hip: device is closed")
 	}
 	var ptr *C.yuuka_stream
@@ -310,30 +367,54 @@ func (d *Device) NewStream() (*Stream, error) {
 }
 
 func (s *Stream) Synchronize() error {
-	if s == nil || s.closed {
+	if s == nil {
+		return errors.New("hip: stream is closed")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
 		return errors.New("hip: stream is closed")
 	}
 	return status(C.yuuka_stream_synchronize(s.ptr), "stream_synchronize")
 }
 
 func (s *Stream) Close() error {
-	if s == nil || s.closed {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
 		return nil
 	}
 	C.yuuka_stream_destroy(s.ptr)
-	s.ptr = nil
 	s.closed = true
 	return nil
 }
 
 // Event signals completion of submitted work.
 type Event struct {
+	mu     sync.Mutex
 	ptr    *C.yuuka_event
 	closed bool
 }
 
+func (e *Event) isClosed() bool {
+	if e == nil {
+		return true
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.closed
+}
+
 func (d *Device) NewEvent() (*Event, error) {
-	if d == nil || d.closed {
+	if d == nil {
+		return nil, errors.New("hip: device is closed")
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
 		return nil, errors.New("hip: device is closed")
 	}
 	var ptr *C.yuuka_event
@@ -344,18 +425,27 @@ func (d *Device) NewEvent() (*Event, error) {
 }
 
 func (e *Event) Wait() error {
-	if e == nil || e.closed {
+	if e == nil {
+		return errors.New("hip: event is closed")
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
 		return errors.New("hip: event is closed")
 	}
 	return status(C.yuuka_event_wait(e.ptr), "event_wait")
 }
 
 func (e *Event) Close() error {
-	if e == nil || e.closed {
+	if e == nil {
+		return nil
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
 		return nil
 	}
 	C.yuuka_event_destroy(e.ptr)
-	e.ptr = nil
 	e.closed = true
 	return nil
 }

@@ -1,5 +1,5 @@
 // Native lifetime and error-path checks for the C ABI: error message
-// robustness, handle acquisition/destroy safety, and stream device guards.
+// robustness, buffer retain/release semantics, and graph lifetime checks.
 #include "yuuka_hip.h"
 #include "test_harness.h"
 
@@ -21,7 +21,7 @@ int test_error_paths(context & ctx) {
 
     yuuka_buffer * buf = reinterpret_cast<yuuka_buffer *>(0x1);
     CHECK(yuuka_buffer_alloc(ctx.device, 0, &buf) == YUUKA_ERR_INVALID_ARGUMENT);
-    CHECK(buf == nullptr);
+    CHECK(buf == reinterpret_cast<yuuka_buffer *>(0x1));
     CHECK(std::strlen(yuuka_last_error()) > 0);
 
     yuuka_plan * plan = nullptr;
@@ -31,8 +31,8 @@ int test_error_paths(context & ctx) {
     CHECK(yuuka_plan_add(plan, nullptr) == YUUKA_ERR_INVALID_ARGUMENT);
     CHECK(std::strlen(yuuka_last_error()) > 0);
 
-    // Creation/destruction and allocation must not leave the thread's current
-    // device switched away from what the caller selected.
+    // Creation and allocation must not leave the thread's current device
+    // switched away from what the caller selected.
     int before = -1;
     CHECK(hipGetDevice(&before) == hipSuccess);
     yuuka_stream * s = nullptr;
@@ -54,6 +54,92 @@ int test_error_paths(context & ctx) {
     return 0;
 }
 
+int test_buffer_retain(context & ctx) {
+    // Two plans share buffers; after the caller frees its handle both plans
+    // reject execution, and destroying plans in either order releases the
+    // underlying allocations; leak-freedom is checked under ASan/LSan.
+    constexpr uint64_t kBytes = 4ull * 1024 * 1024;
+    for (int iter = 0; iter < 10; ++iter) {
+        const int order = iter % 2;
+        yuuka_buffer * a = upload(ctx, nullptr, kBytes);
+        yuuka_buffer * b = upload(ctx, nullptr, kBytes);
+        CHECK(a != nullptr && b != nullptr);
+
+        yuuka_plan * p1 = nullptr;
+        yuuka_plan * p2 = nullptr;
+        CHECK(yuuka_plan_create(ctx.device, &p1) == YUUKA_OK);
+        CHECK(yuuka_plan_create(ctx.device, &p2) == YUUKA_OK);
+        yuuka_op op{};
+        op.code = YUUKA_OP_COPY;
+        op.buf[0] = a;
+        op.buf[1] = b;
+        op.n[0] = 4;
+        CHECK(yuuka_plan_add(p1, &op) == YUUKA_OK);
+        CHECK(yuuka_plan_add(p2, &op) == YUUKA_OK);
+
+        yuuka_buffer_free(a);
+        a = nullptr;
+        // While plans retain the handle, size/ptr queries report no live span.
+        CHECK(yuuka_buffer_size(op.buf[0]) == 0);
+        CHECK(yuuka_buffer_ptr(op.buf[0]) == nullptr);
+        CHECK(yuuka_plan_execute(p1, ctx.stream, 0, 0, 1, ctx.event) ==
+              YUUKA_ERR_INVALID_ARGUMENT);
+        CHECK(yuuka_plan_execute(p2, ctx.stream, 0, 0, 1, ctx.event) ==
+              YUUKA_ERR_INVALID_ARGUMENT);
+
+        if (order == 0) {
+            yuuka_plan_destroy(p1);
+            yuuka_plan_destroy(p2);
+        } else {
+            yuuka_plan_destroy(p2);
+            yuuka_plan_destroy(p1);
+        }
+        yuuka_buffer_free(b);
+        b = nullptr;
+    }
+    return 0;
+}
+
+int test_graph_released_buffers(context & ctx) {
+    constexpr uint64_t kBytes = 4ull * 1024 * 1024;
+    for (int iter = 0; iter < 10; ++iter) {
+        yuuka_buffer * src = upload(ctx, nullptr, kBytes);
+        yuuka_buffer * dst = upload(ctx, nullptr, kBytes);
+        yuuka_buffer * dyn = upload(ctx, nullptr, 8);
+        CHECK(src != nullptr && dst != nullptr && dyn != nullptr);
+        yuuka_plan * plan = nullptr;
+        CHECK(yuuka_plan_create(ctx.device, &plan) == YUUKA_OK);
+        yuuka_op op{};
+        op.code = YUUKA_OP_COPY;
+        op.buf[0] = dst;
+        op.buf[1] = src;
+        op.n[0] = 4;
+        CHECK(yuuka_plan_add(plan, &op) == YUUKA_OK);
+
+        // Releasing the dynamic buffer must make graph_replay fail cleanly.
+        yuuka_graph * g_dyn = nullptr;
+        CHECK(yuuka_graph_create(plan, ctx.stream, dyn, 1, &g_dyn) == YUUKA_OK);
+        yuuka_buffer_free(dyn);
+        dyn = nullptr;
+        CHECK(yuuka_graph_replay(g_dyn, ctx.stream, ctx.event) ==
+              YUUKA_ERR_INVALID_ARGUMENT);
+        yuuka_graph_destroy(g_dyn);
+
+        // Releasing a captured slot buffer must make graph_replay fail cleanly.
+        yuuka_graph * g_slot = nullptr;
+        CHECK(yuuka_graph_create(plan, ctx.stream, dst, 1, &g_slot) == YUUKA_OK);
+        yuuka_buffer_free(src);
+        src = nullptr;
+        CHECK(yuuka_graph_replay(g_slot, ctx.stream, ctx.event) ==
+              YUUKA_ERR_INVALID_ARGUMENT);
+        yuuka_graph_destroy(g_slot);
+
+        yuuka_plan_destroy(plan);
+        yuuka_buffer_free(dst);
+    }
+    return 0;
+}
+
 } // namespace
 
 int main() {
@@ -61,7 +147,9 @@ int main() {
     if (const int status = setup(ctx); status != 0) {
         return status;
     }
-    const int rc = test_error_paths(ctx);
+    int rc = test_error_paths(ctx);
+    if (rc == 0) rc = test_buffer_retain(ctx);
+    if (rc == 0) rc = test_graph_released_buffers(ctx);
     teardown(ctx);
     if (rc == 0) {
         std::printf("plan lifetime and error paths: pass\n");

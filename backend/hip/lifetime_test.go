@@ -1,0 +1,153 @@
+//go:build hip && linux
+
+package hip
+
+import (
+	"testing"
+)
+
+func TestPlanAndGraphClosedBufferLifetime(t *testing.T) {
+	dev, err := Open(0)
+	if err != nil {
+		t.Skipf("no HIP device: %v", err)
+	}
+	defer dev.Close()
+	stream, err := dev.NewStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	dyn, err := dev.Alloc(8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dyn.Close()
+
+	newPlan := func() (*Plan, *Buffer, *Buffer) {
+		src, err := dev.Alloc(64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dst, err := dev.Alloc(64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := dev.NewPlan()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := p.AddCopy(dst, src, 4); err != nil {
+			t.Fatal(err)
+		}
+		return p, src, dst
+	}
+
+	// Closing a bound buffer after plan creation rejects Execute and
+	// CaptureGraph, and Plan.Close is idempotent and clears shadow state.
+	p, src, dst := newPlan()
+	defer src.Close()
+	defer dst.Close()
+	g, err := p.CaptureGraph(stream, dyn, false)
+	if err != nil {
+		t.Fatalf("capture graph: %v", err)
+	}
+	if err := src.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := src.Close(); err != nil {
+		t.Fatalf("second Buffer.Close must be idempotent: %v", err)
+	}
+	if err := p.Execute(stream, 0, 0, false, nil); err == nil {
+		t.Fatal("Execute with closed bound buffer succeeded")
+	}
+	if _, err := p.CaptureGraph(stream, dyn, false); err == nil {
+		t.Fatal("CaptureGraph with closed bound buffer succeeded")
+	}
+	if err := g.Replay(stream, nil); err == nil {
+		t.Fatal("Graph.Replay with closed bound buffer succeeded")
+	}
+	// Native plan and graph refs keep memory alive until their own Close.
+	if err := p.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if p.OpCount() != 0 || len(p.Ops()) != 0 || len(p.ParallelRanges()) != 0 {
+		t.Fatal("Plan.Close did not clear shadow state")
+	}
+	if err := p.Execute(stream, 0, 0, false, nil); err == nil {
+		t.Fatal("Execute on closed plan succeeded")
+	}
+	// Graph still rejects replay until closed, then closes cleanly.
+	if err := g.Replay(stream, nil); err == nil {
+		t.Fatal("Graph.Replay after bound buffer close succeeded")
+	}
+	if err := g.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := dst.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Closing the dynamic buffer rejects Graph.Replay.
+	p2, src2, dst2 := newPlan()
+	defer src2.Close()
+	defer dst2.Close()
+	defer p2.Close()
+	g2, err := p2.CaptureGraph(stream, dyn, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g2.Close()
+	if err := dyn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := g2.Replay(stream, nil); err == nil {
+		t.Fatal("Graph.Replay with closed dynamic buffer succeeded")
+	}
+
+	// Two plans sharing a buffer reject after Close and release cleanly in
+	// either order.
+	shared, err := dev.Alloc(64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := dev.Alloc(64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	pa, err := dev.NewPlan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pb, err := dev.NewPlan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pa.AddCopy(out, shared, 4); err != nil {
+		t.Fatal(err)
+	}
+	if err := pb.AddCopy(out, shared, 4); err != nil {
+		t.Fatal(err)
+	}
+	if err := shared.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := pa.Execute(stream, 0, 0, false, nil); err == nil {
+		t.Fatal("shared plan pa Execute succeeded after Close")
+	}
+	if err := pb.Execute(stream, 0, 0, false, nil); err == nil {
+		t.Fatal("shared plan pb Execute succeeded after Close")
+	}
+	if err := pb.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := pa.Close(); err != nil {
+		t.Fatal(err)
+	}
+}

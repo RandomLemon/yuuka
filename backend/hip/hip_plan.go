@@ -13,17 +13,23 @@ import "C"
 import (
 	"errors"
 	"runtime"
+	"sync"
 	"unsafe"
 )
 
 // Plan batches generic device operations into one submission. It keeps a
 // Go-side shadow of the operations it added so diagnostics can name them.
+// Bound buffers are tracked so Execute and CaptureGraph reject a plan whose
+// buffer the caller closed, even though native references keep memory alive.
 type Plan struct {
+	mu       sync.Mutex
 	ptr      *C.yuuka_plan
 	device   *Device
 	tail     bool
+	closed   bool
 	ops      []OpInfo
 	parallel []ParallelRange
+	buffers  map[*Buffer]struct{}
 }
 
 // ParallelRange is one side-stream schedule range registered on a Plan. Ops
@@ -37,7 +43,12 @@ type ParallelRange struct {
 }
 
 func (d *Device) NewPlan() (*Plan, error) {
-	if d == nil || d.closed {
+	if d == nil {
+		return nil, errors.New("hip: device is closed")
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
 		return nil, errors.New("hip: device is closed")
 	}
 	var ptr *C.yuuka_plan
@@ -49,7 +60,14 @@ func (d *Device) NewPlan() (*Plan, error) {
 
 // MarkTail marks subsequent operations as output-tail operations. Execute with
 // runTail=false skips them.
-func (p *Plan) MarkTail() { p.tail = true }
+func (p *Plan) MarkTail() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.tail = true
+}
 
 // AddDynamicAdvance appends a graph-only increment of the dynamic position
 // slot. It has no buffers; direct Execute without a graph parameter buffer is
@@ -64,7 +82,12 @@ func (p *Plan) AddDynamicAdvance(delta uint32) error {
 }
 
 func (p *Plan) add(op C.yuuka_op) error {
-	if p == nil || p.ptr == nil {
+	if p == nil {
+		return errors.New("hip: plan is closed")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed || p.ptr == nil {
 		return errors.New("hip: plan is closed")
 	}
 	if p.tail {
@@ -102,15 +125,47 @@ func (p *Plan) add(op C.yuuka_op) error {
 }
 
 func (p *Plan) check(buffers ...*Buffer) error {
+	if p == nil {
+		return errors.New("hip: plan is closed")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed || p.ptr == nil {
+		return errors.New("hip: plan is closed")
+	}
 	for _, buf := range buffers {
-		if buf == nil || buf.closed || buf.ptr == nil {
+		if buf == nil || buf.isClosed() {
 			return errors.New("hip: plan references a closed buffer")
 		}
 		if buf.device != p.device {
 			return errors.New("hip: plan buffer belongs to a different device")
 		}
 	}
+	if p.buffers == nil && len(buffers) > 0 {
+		p.buffers = make(map[*Buffer]struct{})
+	}
+	for _, buf := range buffers {
+		p.buffers[buf] = struct{}{}
+	}
 	return nil
+}
+
+// boundBuffersOpenLocked requires p.mu held by the caller.
+func (p *Plan) boundBuffersOpenLocked() error {
+	for buf := range p.buffers {
+		if buf.isClosed() {
+			return errors.New("hip: plan bound buffer is closed")
+		}
+	}
+	return nil
+}
+
+func (p *Plan) boundBufferSliceLocked() []*Buffer {
+	out := make([]*Buffer, 0, len(p.buffers))
+	for buf := range p.buffers {
+		out = append(out, buf)
+	}
+	return out
 }
 
 // GemmPath selects the prefill GEMM implementation recorded in the plan.
@@ -172,7 +227,12 @@ const (
 // captures serially in plan order through Execute, ExecuteProfiled, and
 // CaptureGraph; the parallel forms use a caller-supplied side stream.
 func (p *Plan) AddParallel(begin, end, join int) error {
-	if p == nil || p.ptr == nil {
+	if p == nil {
+		return errors.New("hip: plan is closed")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed || p.ptr == nil {
 		return errors.New("hip: plan is closed")
 	}
 	if begin < 0 || end < 0 || join < 0 {
@@ -187,13 +247,22 @@ func (p *Plan) AddParallel(begin, end, join int) error {
 }
 
 // HasParallel reports whether the plan has registered side-stream ranges.
-func (p *Plan) HasParallel() bool { return p != nil && len(p.parallel) > 0 }
+func (p *Plan) HasParallel() bool {
+	if p == nil {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.parallel) > 0
+}
 
 // ParallelRanges returns a copy of the registered side-stream ranges.
 func (p *Plan) ParallelRanges() []ParallelRange {
 	if p == nil {
 		return nil
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	out := make([]ParallelRange, len(p.parallel))
 	copy(out, p.parallel)
 	return out
@@ -204,19 +273,30 @@ func (p *Plan) ParallelRanges() []ParallelRange {
 // Plans with side-stream ranges run serially on stream in plan order; use
 // ExecuteParallel to schedule the ranges on a second stream.
 func (p *Plan) Execute(stream *Stream, token int32, position uint32, runTail bool, event *Event) error {
-	if p == nil || p.ptr == nil {
+	if p == nil {
 		return errors.New("hip: plan is closed")
 	}
-	if stream == nil || stream.closed {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed || p.ptr == nil {
+		return errors.New("hip: plan is closed")
+	}
+	if stream == nil || stream.isClosed() {
 		return errors.New("hip: stream is closed")
+	}
+	var ev *C.yuuka_event
+	if event != nil {
+		if event.isClosed() {
+			return errors.New("hip: event is closed")
+		}
+		ev = event.ptr
+	}
+	if err := p.boundBuffersOpenLocked(); err != nil {
+		return err
 	}
 	tail := C.int(0)
 	if runTail {
 		tail = 1
-	}
-	var ev *C.yuuka_event
-	if event != nil {
-		ev = event.ptr
 	}
 	return status(C.yuuka_plan_execute(p.ptr, stream.ptr, C.int32_t(token), C.uint32_t(position), tail, ev), "plan_execute")
 }
@@ -225,22 +305,33 @@ func (p *Plan) Execute(stream *Stream, token int32, position uint32, runTail boo
 // on side. The main stream waits for each range before its join operation.
 // side must be open, distinct from stream, and on the same device.
 func (p *Plan) ExecuteParallel(stream, side *Stream, token int32, position uint32, runTail bool, event *Event) error {
-	if p == nil || p.ptr == nil {
+	if p == nil {
 		return errors.New("hip: plan is closed")
 	}
-	if stream == nil || stream.closed {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed || p.ptr == nil {
+		return errors.New("hip: plan is closed")
+	}
+	if stream == nil || stream.isClosed() {
 		return errors.New("hip: main stream is closed")
 	}
-	if side == nil || side.closed {
+	if side == nil || side.isClosed() {
 		return errors.New("hip: side stream is closed")
+	}
+	var ev *C.yuuka_event
+	if event != nil {
+		if event.isClosed() {
+			return errors.New("hip: event is closed")
+		}
+		ev = event.ptr
+	}
+	if err := p.boundBuffersOpenLocked(); err != nil {
+		return err
 	}
 	tail := C.int(0)
 	if runTail {
 		tail = 1
-	}
-	var ev *C.yuuka_event
-	if event != nil {
-		ev = event.ptr
 	}
 	return status(C.yuuka_plan_execute_parallel(p.ptr, stream.ptr, side.ptr,
 		C.int32_t(token), C.uint32_t(position), tail, ev), "plan_execute_parallel")
@@ -265,26 +356,37 @@ func (p *Plan) ExecuteProfiled(stream *Stream, token int32, position uint32, run
 // timing is measured on the stream that executes it; both streams are
 // synchronized before returning. It is a diagnostic path.
 func (p *Plan) ExecuteProfiledParallel(stream, side *Stream, token int32, position uint32, runTail bool, event *Event) ([]OpTime, error) {
-	if side == nil || side.closed {
+	if side == nil || side.isClosed() {
 		return nil, errors.New("hip: side stream is closed")
 	}
 	return p.executeProfiled(stream, side, token, position, runTail, event)
 }
 
 func (p *Plan) executeProfiled(stream, side *Stream, token int32, position uint32, runTail bool, event *Event) ([]OpTime, error) {
-	if p == nil || p.ptr == nil {
+	if p == nil {
 		return nil, errors.New("hip: plan is closed")
 	}
-	if stream == nil || stream.closed {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed || p.ptr == nil {
+		return nil, errors.New("hip: plan is closed")
+	}
+	if stream == nil || stream.isClosed() {
 		return nil, errors.New("hip: stream is closed")
+	}
+	var ev *C.yuuka_event
+	if event != nil {
+		if event.isClosed() {
+			return nil, errors.New("hip: event is closed")
+		}
+		ev = event.ptr
+	}
+	if err := p.boundBuffersOpenLocked(); err != nil {
+		return nil, err
 	}
 	tail := C.int(0)
 	if runTail {
 		tail = 1
-	}
-	var ev *C.yuuka_event
-	if event != nil {
-		ev = event.ptr
 	}
 	codes := make([]C.uint32_t, len(p.ops))
 	times := make([]C.uint64_t, len(p.ops))
@@ -318,23 +420,35 @@ func (p *Plan) executeProfiled(stream, side *Stream, token int32, position uint3
 	return out, nil
 }
 
-// Close releases the plan. It is idempotent.
+// Close releases the plan and its native references to bound buffers. It is
+// idempotent and clears the operation and parallel-range shadow state.
 func (p *Plan) Close() error {
-	if p == nil || p.ptr == nil {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed || p.ptr == nil {
 		return nil
 	}
 	C.yuuka_plan_destroy(p.ptr)
-	p.ptr = nil
+	p.closed = true
+	p.ops = nil
 	p.parallel = nil
+	p.buffers = nil
 	return nil
 }
 
 // Graph is a captured plan execution with device-resident dynamic parameters.
-// It is owned by the caller and must be closed before the plan. Replay is valid
-// only while every buffer address captured into the graph is alive.
+// The native graph retains the buffers bound at capture, so it does not
+// depend on the plan staying open. Replay fails explicitly once any captured
+// buffer or the dynamic buffer has been closed by the caller.
 type Graph struct {
-	ptr    *C.yuuka_graph
-	closed bool
+	mu       sync.Mutex
+	ptr      *C.yuuka_graph
+	closed   bool
+	buffers  []*Buffer
+	dynamic  *Buffer
 }
 
 // CaptureGraph captures and instantiates the plan's non-tail or tail ops. Ops
@@ -342,14 +456,22 @@ type Graph struct {
 // Plans with side-stream ranges capture serially on stream; use
 // CaptureGraphParallel to capture the fork/join schedule on a side stream.
 func (p *Plan) CaptureGraph(stream *Stream, dynamic *Buffer, runTail bool) (*Graph, error) {
-	if p == nil || p.ptr == nil {
+	if p == nil {
 		return nil, errors.New("hip: plan is closed")
 	}
-	if stream == nil || stream.closed {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed || p.ptr == nil {
+		return nil, errors.New("hip: plan is closed")
+	}
+	if stream == nil || stream.isClosed() {
 		return nil, errors.New("hip: stream is closed")
 	}
-	if dynamic == nil || dynamic.closed {
+	if dynamic == nil || dynamic.isClosed() {
 		return nil, errors.New("hip: dynamic buffer is closed")
+	}
+	if err := p.boundBuffersOpenLocked(); err != nil {
+		return nil, err
 	}
 	tail := C.int(0)
 	if runTail {
@@ -360,24 +482,32 @@ func (p *Plan) CaptureGraph(stream *Stream, dynamic *Buffer, runTail bool) (*Gra
 		"graph_create"); err != nil {
 		return nil, err
 	}
-	return &Graph{ptr: ptr}, nil
+	return &Graph{ptr: ptr, buffers: p.boundBufferSliceLocked(), dynamic: dynamic}, nil
 }
 
 // CaptureGraphParallel captures the side-stream fork/join schedule. side must
 // be open, distinct from stream, and on the same device. The returned graph
 // replays all ops and the cross-stream dependencies through Graph.Replay.
 func (p *Plan) CaptureGraphParallel(stream, side *Stream, dynamic *Buffer, runTail bool) (*Graph, error) {
-	if p == nil || p.ptr == nil {
+	if p == nil {
 		return nil, errors.New("hip: plan is closed")
 	}
-	if stream == nil || stream.closed {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed || p.ptr == nil {
+		return nil, errors.New("hip: plan is closed")
+	}
+	if stream == nil || stream.isClosed() {
 		return nil, errors.New("hip: main stream is closed")
 	}
-	if side == nil || side.closed {
+	if side == nil || side.isClosed() {
 		return nil, errors.New("hip: side stream is closed")
 	}
-	if dynamic == nil || dynamic.closed {
+	if dynamic == nil || dynamic.isClosed() {
 		return nil, errors.New("hip: dynamic buffer is closed")
+	}
+	if err := p.boundBuffersOpenLocked(); err != nil {
+		return nil, err
 	}
 	tail := C.int(0)
 	if runTail {
@@ -388,32 +518,55 @@ func (p *Plan) CaptureGraphParallel(stream, side *Stream, dynamic *Buffer, runTa
 		dynamic.ptr, tail, &ptr), "graph_create_parallel"); err != nil {
 		return nil, err
 	}
-	return &Graph{ptr: ptr}, nil
+	return &Graph{ptr: ptr, buffers: p.boundBufferSliceLocked(), dynamic: dynamic}, nil
 }
 
 // Replay submits a captured graph and optionally records a completion event.
 func (g *Graph) Replay(stream *Stream, event *Event) error {
-	if g == nil || g.ptr == nil || g.closed {
+	if g == nil {
 		return errors.New("hip: graph is closed")
 	}
-	if stream == nil || stream.closed {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed || g.ptr == nil {
+		return errors.New("hip: graph is closed")
+	}
+	if stream == nil || stream.isClosed() {
 		return errors.New("hip: stream is closed")
 	}
 	var ev *C.yuuka_event
 	if event != nil {
+		if event.isClosed() {
+			return errors.New("hip: event is closed")
+		}
 		ev = event.ptr
+	}
+	if g.dynamic != nil && g.dynamic.isClosed() {
+		return errors.New("hip: graph dynamic buffer is closed")
+	}
+	for _, buf := range g.buffers {
+		if buf.isClosed() {
+			return errors.New("hip: graph bound buffer is closed")
+		}
 	}
 	return status(C.yuuka_graph_replay(g.ptr, stream.ptr, ev), "graph_replay")
 }
 
-// Close destroys the captured graph. It is idempotent.
+// Close destroys the captured graph and releases its retained buffer
+// references. It is idempotent.
 func (g *Graph) Close() error {
-	if g == nil || g.closed {
+	if g == nil {
+		return nil
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed || g.ptr == nil {
 		return nil
 	}
 	C.yuuka_graph_destroy(g.ptr)
-	g.ptr = nil
 	g.closed = true
+	g.buffers = nil
+	g.dynamic = nil
 	return nil
 }
 
@@ -427,13 +580,22 @@ func (p *Plan) Ops() []OpInfo {
 	if p == nil {
 		return nil
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	out := make([]OpInfo, len(p.ops))
 	copy(out, p.ops)
 	return out
 }
 
 // OpCount returns the number of operations in the plan.
-func (p *Plan) OpCount() int { return len(p.ops) }
+func (p *Plan) OpCount() int {
+	if p == nil {
+		return 0
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.ops)
+}
 
 // setOpFields writes the fixed fields of one plan operation: n, u, and f fill
 // their arrays from index zero, and buffers fill the buf slots in order. A nil
