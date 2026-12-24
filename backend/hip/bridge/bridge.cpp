@@ -292,7 +292,8 @@ bool op_is_graph_capturable(const yuuka_op & op) {
     // the paged KV row); the GEMM kernel does not have a dynamic-parameter
     // variant, so keep them out of captured graphs.
     if (op.code == YUUKA_OP_GEMM &&
-        (op.flags & (YUUKA_OP_FLAG_ATTN_NORM_ROPE | YUUKA_OP_FLAG_ATTN_KV_STORE)) != 0) {
+        (((op.flags & (YUUKA_OP_FLAG_ATTN_NORM_ROPE | YUUKA_OP_FLAG_ATTN_KV_STORE)) != 0) ||
+         op.u[1] == YUUKA_GEMM_PATH_BLAS)) {
         return false;
     }
     switch (kOpDesc[op.code].capture) {
@@ -352,6 +353,10 @@ yuuka_status submit_direct(const yuuka_op & op, yuuka_stream * stream,
     const yuuka_status status = validate_direct_op(op);
     if (status != YUUKA_OK) {
         return status;
+    }
+    if (const yuuka_status estatus = check_event_stream(completion, stream);
+        estatus != YUUKA_OK) {
+        return estatus;
     }
     const yuuka_status executed = execute_op(op, 0, 0, stream, nullptr);
     if (executed != YUUKA_OK) {
@@ -586,6 +591,9 @@ yuuka_status execute_profiled_impl(
     if (yuuka_status bstatus = check_plan_buffers(plan); bstatus != YUUKA_OK) {
         return bstatus;
     }
+    if (yuuka_status estatus = check_event_stream(completion, stream); estatus != YUUKA_OK) {
+        return estatus;
+    }
     if (yuuka_status sstatus = check_plan_streams(plan, stream,
                                                   parallel ? side_stream : nullptr);
         sstatus != YUUKA_OK) {
@@ -699,6 +707,11 @@ yuuka_status graph_create_impl(yuuka_plan * plan, yuuka_stream * stream,
     if (dynamic->released.load(std::memory_order_acquire)) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT, "dynamic buffer is released");
     }
+    if (stream->device_index >= 0 && dynamic->device_index >= 0 &&
+        dynamic->device_index != stream->device_index) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "dynamic buffer and stream belong to different devices");
+    }
     if (dynamic->bytes < 2 * sizeof(int32_t)) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT, "dynamic buffer must hold two int32 values");
     }
@@ -714,9 +727,9 @@ yuuka_status graph_create_impl(yuuka_plan * plan, yuuka_stream * stream,
         if ((op.flags & YUUKA_OP_FLAG_TAIL) != 0 && run_tail == 0) {
             continue;
         }
-        if (op.code == YUUKA_OP_GEMM && op.u[0] == YUUKA_DTYPE_BF16 &&
-            op.u[1] == YUUKA_GEMM_PATH_BLAS) {
-            return fail(YUUKA_ERR_UNSUPPORTED, "BF16 rocBLAS workspace is stream-owned");
+        if (op.code == YUUKA_OP_GEMM && op.u[1] == YUUKA_GEMM_PATH_BLAS) {
+            return fail(YUUKA_ERR_UNSUPPORTED,
+                        "rocBLAS GEMM uses stream-owned handles and is not graph-capturable");
         }
         if (!op_is_graph_capturable(op)) {
             return fail(YUUKA_ERR_UNSUPPORTED,
@@ -920,6 +933,7 @@ yuuka_status graph_create_impl(yuuka_plan * plan, yuuka_stream * stream,
     auto graph = std::make_unique<yuuka_graph>();
     graph->graph = captured;
     graph->exec = executable;
+    graph->device_index = stream->device_index;
     graph->bound_buffers = std::move(bound.refs);
     bound.refs.clear();
     *out = graph.release();
@@ -1081,13 +1095,36 @@ YUUKA_API yuuka_status yuuka_stream_destroy(yuuka_stream * stream) {
         }
         DeviceGuard device_guard(stream->device_index);
         CleanupErrors cleanup;
+        if (stream->bf16_blas != nullptr || stream->blas_f16 != nullptr ||
+            stream->attn_blas != nullptr) {
+            cleanup.hip(hipStreamSynchronize(stream->stream), "rocBLAS stream synchronize");
+        }
         if (stream->bf16_blas != nullptr) {
-            cleanup.hip(hipStreamSynchronize(stream->stream), "BF16 rocBLAS stream synchronize");
+            const std::lock_guard<std::mutex> lock(stream->bf16_blas_mutex);
             const int status = yuuka::destroy_gemm_blas_handle(stream->bf16_blas);
             if (status != 0) {
                 cleanup.record(fail(YUUKA_ERR_DEVICE,
                                     "BF16 rocBLAS handle destruction failed with status %d", status));
             }
+            stream->bf16_blas = nullptr;
+        }
+        if (stream->blas_f16 != nullptr) {
+            const std::lock_guard<std::mutex> lock(stream->blas_f16_mutex);
+            const int status = yuuka::destroy_gemm_blas_handle(stream->blas_f16);
+            if (status != 0) {
+                cleanup.record(fail(YUUKA_ERR_DEVICE,
+                                    "F16 rocBLAS handle destruction failed with status %d", status));
+            }
+            stream->blas_f16 = nullptr;
+        }
+        if (stream->attn_blas != nullptr) {
+            const std::lock_guard<std::mutex> lock(stream->attn_blas_mutex);
+            const int status = yuuka::destroy_gemm_blas_handle(stream->attn_blas);
+            if (status != 0) {
+                cleanup.record(fail(YUUKA_ERR_DEVICE,
+                                    "attention rocBLAS handle destruction failed with status %d", status));
+            }
+            stream->attn_blas = nullptr;
         }
         if (stream->stream != nullptr) {
             cleanup.hip(hipStreamDestroy(stream->stream), "hipStreamDestroy");
@@ -1125,6 +1162,7 @@ YUUKA_API yuuka_status yuuka_event_create(yuuka_device * dev, yuuka_event ** out
         EventGuard event_guard{event};
         auto created = std::make_unique<yuuka_event>();
         created->event = event;
+        created->device_index = dev->index;
         *out = created.release();
         event_guard.release();
         return YUUKA_OK;
@@ -1136,6 +1174,7 @@ YUUKA_API yuuka_status yuuka_event_destroy(yuuka_event * event) {
         if (event == nullptr) {
             return YUUKA_OK;
         }
+        DeviceGuard device_guard(event->device_index);
         CleanupErrors cleanup;
         if (event->event != nullptr) {
             cleanup.hip(hipEventDestroy(event->event), "hipEventDestroy");
@@ -1150,6 +1189,7 @@ YUUKA_API yuuka_status yuuka_event_wait(yuuka_event * event) {
         if (event == nullptr) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT, "event is null");
         }
+        DeviceGuard device_guard(event->device_index);
         hipError_t err = hipEventSynchronize(event->event);
         if (err != hipSuccess) {
             return fail(YUUKA_ERR_DEVICE, "hipEventSynchronize: %s", hip_error(err));
@@ -1262,6 +1302,10 @@ YUUKA_API yuuka_status yuuka_buffer_copy(yuuka_stream * stream,
             !buffer_range_ok(src, src_offset, bytes)) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT, "buffer copy range is out of bounds");
         }
+        if (const yuuka_status estatus = check_event_stream(completion, stream);
+            estatus != YUUKA_OK) {
+            return estatus;
+        }
         if (bytes == 0) {
             return YUUKA_OK;
         }
@@ -1329,6 +1373,10 @@ YUUKA_API yuuka_status yuuka_add_f32(yuuka_stream * stream, yuuka_buffer * dst,
             return fail(YUUKA_ERR_INVALID_ARGUMENT,
                         "add_f32 requires %llu bytes per buffer",
                         static_cast<unsigned long long>(bytes));
+        }
+        if (const yuuka_status estatus = check_event_stream(completion, stream);
+            estatus != YUUKA_OK) {
+            return estatus;
         }
         yuuka::launch_add_f32(static_cast<float *>(dst->ptr),
                               static_cast<const float *>(a->ptr),
@@ -1659,12 +1707,22 @@ YUUKA_API yuuka_status yuuka_graph_replay(yuuka_graph * graph, yuuka_stream * st
         if (graph == nullptr || graph->exec == nullptr || stream == nullptr) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT, "graph or stream is null");
         }
+        if (graph->device_index >= 0 && stream->device_index >= 0 &&
+            graph->device_index != stream->device_index) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                        "graph and stream belong to different devices");
+        }
+        if (const yuuka_status estatus = check_event_stream(completion, stream);
+            estatus != YUUKA_OK) {
+            return estatus;
+        }
         for (yuuka_buffer * buf : graph->bound_buffers) {
             if (buf->released.load(std::memory_order_acquire)) {
                 return fail(YUUKA_ERR_INVALID_ARGUMENT,
                             "graph references a released buffer");
             }
         }
+        DeviceGuard device_guard(stream->device_index);
         hipError_t err = hipGraphLaunch(graph->exec, stream->stream);
         if (err != hipSuccess) {
             return fail(YUUKA_ERR_DEVICE, "graph launch: %s", hip_error(err));
@@ -1684,6 +1742,7 @@ YUUKA_API yuuka_status yuuka_graph_destroy(yuuka_graph * graph) {
         if (graph == nullptr) {
             return YUUKA_OK;
         }
+        DeviceGuard device_guard(graph->device_index);
         CleanupErrors cleanup;
         if (graph->exec != nullptr) {
             cleanup.hip(hipGraphExecDestroy(graph->exec), "hipGraphExecDestroy");
@@ -1911,6 +1970,10 @@ YUUKA_API yuuka_status yuuka_plan_execute(yuuka_plan * plan, yuuka_stream * stre
             bstatus != YUUKA_OK) {
             return bstatus;
         }
+        if (const yuuka_status estatus = check_event_stream(completion, stream);
+            estatus != YUUKA_OK) {
+            return estatus;
+        }
         const auto noop = [](const yuuka_op &) { return YUUKA_OK; };
         bool may_have_submitted = false;
         const yuuka_status loop_status =
@@ -1955,6 +2018,10 @@ YUUKA_API yuuka_status yuuka_plan_execute_parallel(
         if (const yuuka_status bstatus = check_plan_buffers(plan);
             bstatus != YUUKA_OK) {
             return bstatus;
+        }
+        if (const yuuka_status estatus = check_event_stream(completion, stream);
+            estatus != YUUKA_OK) {
+            return estatus;
         }
         const auto noop = [](const yuuka_op &, yuuka_stream *) { return YUUKA_OK; };
         bool may_have_submitted = false;

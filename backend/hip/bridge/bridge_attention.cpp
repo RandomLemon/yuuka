@@ -664,7 +664,17 @@ yuuka_status dispatch_attention_prefill_paged(const yuuka_op & op, const OpConte
                     static_cast<unsigned long long>(capacity));
     }
     if ((op.flags & YUUKA_OP_FLAG_PREFILL_BLAS) != 0 && first + rows >= 2048) {
+        yuuka_stream * owner = ctx.owner;
+        const std::lock_guard<std::mutex> lock(owner->attn_blas_mutex);
+        if (owner->attn_blas == nullptr) {
+            const int hstatus = yuuka::create_gemm_blas_handle(stream, &owner->attn_blas);
+            if (hstatus != 0) {
+                return fail(YUUKA_ERR_DEVICE,
+                            "attention rocBLAS handle creation failed with status %d", hstatus);
+            }
+        }
         const int rc = yuuka::launch_attention_prefill_paged_blas_f16(
+            owner->attn_blas,
             op_ptr<float>(op, 3), op_ptr<const float>(op, 0),
             op_ptr<const void>(op, 1), op_ptr<const void>(op, 2),
             op_ptr<const int32_t>(op, 4), int(op.u[0]), int(op.n[0]),

@@ -128,8 +128,24 @@ include the format so blocks are never reused across formats.
 | MoE combine | Both | Weighted reduce-add into the residual stream, and the sigmoid-gated shared expert |
 | Dequantize, cast | Both | Block dequantization for K-quants and IQ codebooks; F32↔F16 and F32↔BF16 casts for rocBLAS |
 
-BF16 rocBLAS prefill caches its handle on the submitting stream. A BF16 BLAS
-operation has stream-owned workspace and is excluded from graph capture.
+rocBLAS handles are stream-owned for all three BLAS routes: F16 GEMM
+(`blas_f16`), BF16 GEMM (`bf16_blas`), and prefill BLAS attention (`attn_blas`)
+each live on `yuuka_stream`, are created once per stream with that stream bound
+at creation (`rocblas_set_stream` is never called unlocked on a shared handle
+per launch), and are accessed under their own per-stream mutex. Destroying a
+stream synchronizes the stream once if any BLAS handle exists and destroys each
+handle under its mutex, reporting cleanup errors through `yuuka_status`.
+rocBLAS GEMM (`GEMM` path `YUUKA_GEMM_PATH_BLAS`, F16 or BF16) has stream-owned
+workspace/handle state and is explicitly excluded from graph capture
+(`yuuka_graph_create` returns `YUUKA_ERR_UNSUPPORTED` with context); prefill
+BLAS attention is likewise non-capturable (`ATTENTION_PREFILL` capture policy
+`Never`). `yuuka_event` and `yuuka_graph` record `device_index` and reject
+cross-device use with a stream (`yuuka_graph_replay` checks graph vs stream,
+and plan/direct/copy/graph entry points check a non-null completion event's
+device against the stream before submission). Go `Stream`, `Event`, and
+`Graph` track their owning `*Device` and fail with `ErrInvalidArgument` on
+cross-device wrappers or on a non-nil closed `*Event` (never treating a closed
+event as a nil event).
 
 ### 4.1 Kernel file ownership
 

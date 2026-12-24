@@ -291,10 +291,16 @@ func (p *Plan) Execute(stream *Stream, token int32, position uint32, runTail boo
 	if stream == nil || stream.isClosed() {
 		return errors.New("hip: stream is closed")
 	}
+	if stream.device != p.device {
+		return fmt.Errorf("%w: hip: stream belongs to a different device", ErrInvalidArgument)
+	}
 	var ev *C.yuuka_event
 	if event != nil {
 		if event.isClosed() {
-			return errors.New("hip: event is closed")
+			return fmt.Errorf("%w: hip: event is closed", ErrInvalidArgument)
+		}
+		if event.device != p.device {
+			return fmt.Errorf("%w: hip: event belongs to a different device", ErrInvalidArgument)
 		}
 		ev = event.ptr
 	}
@@ -323,13 +329,22 @@ func (p *Plan) ExecuteParallel(stream, side *Stream, token int32, position uint3
 	if stream == nil || stream.isClosed() {
 		return errors.New("hip: main stream is closed")
 	}
+	if stream.device != p.device {
+		return fmt.Errorf("%w: hip: main stream belongs to a different device", ErrInvalidArgument)
+	}
 	if side == nil || side.isClosed() {
 		return errors.New("hip: side stream is closed")
+	}
+	if side.device != p.device {
+		return fmt.Errorf("%w: hip: side stream belongs to a different device", ErrInvalidArgument)
 	}
 	var ev *C.yuuka_event
 	if event != nil {
 		if event.isClosed() {
-			return errors.New("hip: event is closed")
+			return fmt.Errorf("%w: hip: event is closed", ErrInvalidArgument)
+		}
+		if event.device != p.device {
+			return fmt.Errorf("%w: hip: event belongs to a different device", ErrInvalidArgument)
 		}
 		ev = event.ptr
 	}
@@ -366,6 +381,9 @@ func (p *Plan) ExecuteProfiledParallel(stream, side *Stream, token int32, positi
 	if side == nil || side.isClosed() {
 		return nil, errors.New("hip: side stream is closed")
 	}
+	if p != nil && side.device != p.device {
+		return nil, fmt.Errorf("%w: hip: side stream belongs to a different device", ErrInvalidArgument)
+	}
 	return p.executeProfiled(stream, side, token, position, runTail, event)
 }
 
@@ -381,10 +399,16 @@ func (p *Plan) executeProfiled(stream, side *Stream, token int32, position uint3
 	if stream == nil || stream.isClosed() {
 		return nil, errors.New("hip: stream is closed")
 	}
+	if stream.device != p.device {
+		return nil, fmt.Errorf("%w: hip: stream belongs to a different device", ErrInvalidArgument)
+	}
 	var ev *C.yuuka_event
 	if event != nil {
 		if event.isClosed() {
-			return nil, errors.New("hip: event is closed")
+			return nil, fmt.Errorf("%w: hip: event is closed", ErrInvalidArgument)
+		}
+		if event.device != p.device {
+			return nil, fmt.Errorf("%w: hip: event belongs to a different device", ErrInvalidArgument)
 		}
 		ev = event.ptr
 	}
@@ -453,6 +477,7 @@ func (p *Plan) Close() error {
 type Graph struct {
 	mu      sync.Mutex
 	ptr     *C.yuuka_graph
+	device  *Device
 	closed  bool
 	buffers []*Buffer
 	dynamic *Buffer
@@ -474,8 +499,14 @@ func (p *Plan) CaptureGraph(stream *Stream, dynamic *Buffer, runTail bool) (*Gra
 	if stream == nil || stream.isClosed() {
 		return nil, errors.New("hip: stream is closed")
 	}
+	if stream.device != p.device {
+		return nil, fmt.Errorf("%w: hip: stream belongs to a different device", ErrInvalidArgument)
+	}
 	if dynamic == nil || dynamic.isClosed() {
 		return nil, errors.New("hip: dynamic buffer is closed")
+	}
+	if dynamic.device != p.device {
+		return nil, fmt.Errorf("%w: hip: dynamic buffer belongs to a different device", ErrInvalidArgument)
 	}
 	if err := p.boundBuffersOpenLocked(); err != nil {
 		return nil, err
@@ -489,7 +520,7 @@ func (p *Plan) CaptureGraph(stream *Stream, dynamic *Buffer, runTail bool) (*Gra
 		"graph_create"); err != nil {
 		return nil, err
 	}
-	return &Graph{ptr: ptr, buffers: p.boundBufferSliceLocked(), dynamic: dynamic}, nil
+	return &Graph{ptr: ptr, device: p.device, buffers: p.boundBufferSliceLocked(), dynamic: dynamic}, nil
 }
 
 // CaptureGraphParallel captures the side-stream fork/join schedule. side must
@@ -507,11 +538,20 @@ func (p *Plan) CaptureGraphParallel(stream, side *Stream, dynamic *Buffer, runTa
 	if stream == nil || stream.isClosed() {
 		return nil, errors.New("hip: main stream is closed")
 	}
+	if stream.device != p.device {
+		return nil, fmt.Errorf("%w: hip: main stream belongs to a different device", ErrInvalidArgument)
+	}
 	if side == nil || side.isClosed() {
 		return nil, errors.New("hip: side stream is closed")
 	}
+	if side.device != p.device {
+		return nil, fmt.Errorf("%w: hip: side stream belongs to a different device", ErrInvalidArgument)
+	}
 	if dynamic == nil || dynamic.isClosed() {
 		return nil, errors.New("hip: dynamic buffer is closed")
+	}
+	if dynamic.device != p.device {
+		return nil, fmt.Errorf("%w: hip: dynamic buffer belongs to a different device", ErrInvalidArgument)
 	}
 	if err := p.boundBuffersOpenLocked(); err != nil {
 		return nil, err
@@ -525,7 +565,7 @@ func (p *Plan) CaptureGraphParallel(stream, side *Stream, dynamic *Buffer, runTa
 		dynamic.ptr, tail, &ptr), "graph_create_parallel"); err != nil {
 		return nil, err
 	}
-	return &Graph{ptr: ptr, buffers: p.boundBufferSliceLocked(), dynamic: dynamic}, nil
+	return &Graph{ptr: ptr, device: p.device, buffers: p.boundBufferSliceLocked(), dynamic: dynamic}, nil
 }
 
 // Replay submits a captured graph and optionally records a completion event.
@@ -541,10 +581,16 @@ func (g *Graph) Replay(stream *Stream, event *Event) error {
 	if stream == nil || stream.isClosed() {
 		return errors.New("hip: stream is closed")
 	}
+	if stream.device != g.device {
+		return fmt.Errorf("%w: hip: stream belongs to a different device", ErrInvalidArgument)
+	}
 	var ev *C.yuuka_event
 	if event != nil {
 		if event.isClosed() {
-			return errors.New("hip: event is closed")
+			return fmt.Errorf("%w: hip: event is closed", ErrInvalidArgument)
+		}
+		if event.device != stream.device {
+			return fmt.Errorf("%w: hip: event belongs to a different device", ErrInvalidArgument)
 		}
 		ev = event.ptr
 	}

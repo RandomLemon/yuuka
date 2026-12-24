@@ -2,20 +2,10 @@
 #include "../yuuka_kernels.h"
 
 #include <rocblas/rocblas.h>
-#include <mutex>
 
 namespace {
 
 constexpr int kThreads = 256;
-
-rocblas_handle attention_blas_handle() {
-    static rocblas_handle handle = nullptr;
-    static std::once_flag once;
-    std::call_once(once, []() {
-        if (rocblas_create_handle(&handle) != rocblas_status_success) handle = nullptr;
-    });
-    return handle;
-}
 
 __global__ void pack_query_f16(__half * dst, const float * q,
                                int rows, int heads, int head_dim) {
@@ -107,9 +97,11 @@ __global__ void unpack_attn_f16(float * out, const float * src, const float * q,
 namespace yuuka {
 
 int launch_attention_prefill_paged_blas_f16(
-    float * out, const float * q, const void * k_pool, const void * v_pool,
-    const int32_t * table, int block_size, int kvheads, int heads, int head_dim,
-    int rows, int position, float scale, void * workspace, hipStream_t stream) {
+    void * handle_opaque, float * out, const float * q, const void * k_pool,
+    const void * v_pool, const int32_t * table, int block_size, int kvheads,
+    int heads, int head_dim, int rows, int position, float scale,
+    void * workspace, hipStream_t stream) {
+    if (handle_opaque == nullptr) return -2;
     if (heads <= 0 || kvheads <= 0 || rows <= 0 || head_dim <= 0 ||
         heads % kvheads != 0 || workspace == nullptr) return -1;
     const int ctx = position + rows;
@@ -129,9 +121,8 @@ int launch_attention_prefill_paged_blas_f16(
                    kThreads, 0, stream>>>(
         k16, v16, static_cast<const __half *>(k_pool),
         static_cast<const __half *>(v_pool), table, block_size, ctx, kvheads, head_dim);
-    rocblas_handle handle = attention_blas_handle();
-    if (handle == nullptr) return -2;
-    if (rocblas_set_stream(handle, stream) != rocblas_status_success) return -3;
+    // Stream-bound rocBLAS handle owned by yuuka_stream; caller holds its mutex.
+    rocblas_handle handle = static_cast<rocblas_handle>(handle_opaque);
     const float alpha = 1.0f;
     const float beta = 0.0f;
     for (int h = 0; h < heads; ++h) {

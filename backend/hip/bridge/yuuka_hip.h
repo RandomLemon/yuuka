@@ -1192,7 +1192,13 @@ YUUKA_API yuuka_status yuuka_gemv_batch(yuuka_stream * stream, yuuka_buffer * ou
  * Position-dependent ops must have a dynamic-parameter kernel; plans containing
  * any other position-dependent op are rejected with YUUKA_ERR_UNSUPPORTED and
  * the caller falls back to normal submission. Ops whose arguments do not depend
- * on the token or position are capturable as-is. */
+ * on the token or position are capturable as-is, EXCEPT rocBLAS GEMM (GEMM path
+ * YUUKA_GEMM_PATH_BLAS, F16 or BF16) and BLAS prefill attention: their rocBLAS
+ * handles are stream-owned (one handle per stream for F16 BLAS, BF16 BLAS, and
+ * BLAS attention, each guarded by its own mutex and destroyed on stream
+ * destroy) and rejected with YUUKA_ERR_UNSUPPORTED at graph creation.
+ * yuuka_graph_replay requires graph and stream to belong to the same device
+ * and a non-NULL completion event to belong to the stream's device. */
 YUUKA_API yuuka_status yuuka_graph_create(yuuka_plan * plan, yuuka_stream * stream,
                                           yuuka_buffer * dynamic, int run_tail,
                                           yuuka_graph ** out);

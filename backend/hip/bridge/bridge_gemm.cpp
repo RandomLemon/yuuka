@@ -580,7 +580,16 @@ yuuka_status launch_gemm_dispatch(yuuka_op const & op, yuuka_stream * owner,
             status = yuuka::launch_gemm_blas_bf16(owner->bf16_blas, out, out16, x16, w,
                                                   n_in, n_out, batch, stream);
         } else {
-            status = yuuka::launch_gemm_blas_f16(out, out16, x16, w, n_in, n_out, batch, stream);
+            const std::lock_guard<std::mutex> lock(owner->blas_f16_mutex);
+            if (owner->blas_f16 == nullptr) {
+                status = yuuka::create_gemm_blas_handle(stream, &owner->blas_f16);
+                if (status != 0) {
+                    return fail(YUUKA_ERR_DEVICE,
+                                "F16 rocBLAS handle creation failed with status %d", status);
+                }
+            }
+            status = yuuka::launch_gemm_blas_f16(owner->blas_f16, out, out16, x16, w,
+                                                 n_in, n_out, batch, stream);
         }
         if (status != 0) {
             return fail(YUUKA_ERR_DEVICE, "rocBLAS gemm failed with status %d", status);

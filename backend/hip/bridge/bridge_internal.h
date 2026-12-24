@@ -45,10 +45,18 @@ struct yuuka_stream {
     int device_index = -1;
     void * bf16_blas = nullptr;
     std::mutex bf16_blas_mutex{};
+    // Per-stream F16 GEMM and prefill BLAS attention rocBLAS handles. Each is
+    // created with its stream set and accessed under its own mutex, then
+    // destroyed in yuuka_stream_destroy.
+    void * blas_f16 = nullptr;
+    std::mutex blas_f16_mutex{};
+    void * attn_blas = nullptr;
+    std::mutex attn_blas_mutex{};
 };
 
 struct yuuka_event {
     hipEvent_t event;
+    int device_index = -1;
 };
 
 // One side-stream schedule range. [begin, end) executes on the side stream
@@ -76,6 +84,7 @@ struct yuuka_plan {
 struct yuuka_graph {
     hipGraph_t graph;
     hipGraphExec_t exec;
+    int device_index = -1;
     // One reference per captured slot buffer plus the dynamic buffer, so
     // device addresses baked into exec stay allocated until graph destroy.
     std::vector<yuuka_buffer *> bound_buffers;
@@ -191,6 +200,7 @@ bool kv_pool_bytes(uint32_t dtype, uint64_t blocks, uint64_t block_size,
                    uint64_t kv_dim, uint64_t * out);
 bool checked_float_bytes(uint64_t elements, uint64_t * out);
 bool buffer_range_ok(const yuuka_buffer * buf, uint64_t offset, uint64_t bytes);
+yuuka_status check_event_stream(const yuuka_event * ev, const yuuka_stream * stream);
 bool aligned_op_range(const yuuka_op & op, int slot, uint64_t bytes, uint64_t alignment);
 yuuka_status check_q8_1_layout(uint64_t n, uint64_t batch, const yuuka_buffer * qs,
                                uint64_t qs_offset, const yuuka_buffer * ds,

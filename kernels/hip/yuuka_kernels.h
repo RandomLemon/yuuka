@@ -147,9 +147,9 @@ void launch_gemm_wmma_swiglu_f16out(void * out, const float * x,
                                     const void * w_gate, const void * w_up,
                                     uint64_t n_in, uint64_t n_out, uint64_t batch,
                                     uint32_t dtype, hipStream_t stream);
-int launch_gemm_blas_f16(float * out, void * out16, const void * x16, const void * w,
-                         uint64_t n_in, uint64_t n_out, uint64_t batch,
-                         hipStream_t stream);
+int launch_gemm_blas_f16(void * handle, float * out, void * out16,
+                         const void * x16, const void * w, uint64_t n_in,
+                         uint64_t n_out, uint64_t batch, hipStream_t stream);
 void launch_cast_f32_to_f16(void * dst, const float * src, uint64_t n,
                             hipStream_t stream);
 void launch_cast_f16_to_f32(void * dst, const void * src, uint64_t n,
@@ -638,9 +638,10 @@ hipError_t launch_attention_prefill_paged_split(float * out, const float * q,
 // Experimental GEMM-based attention with gathered FP16 KV, batched QK/PV
 // matrix multiplication, causal softmax, and gated final FP32 output.
 int launch_attention_prefill_paged_blas_f16(
-    float * out, const float * q, const void * k_pool, const void * v_pool,
-    const int32_t * table, int block_size, int kvheads, int heads, int head_dim,
-    int rows, int position, float scale, void * workspace, hipStream_t stream);
+    void * handle, float * out, const float * q, const void * k_pool,
+    const void * v_pool, const int32_t * table, int block_size, int kvheads,
+    int heads, int head_dim, int rows, int position, float scale,
+    void * workspace, hipStream_t stream);
 
 /* MoE routing and grouped expert kernels. ids/weights are [rows, used], counts
  * and assignment buckets are [experts], and each bucket holds up to rows*used

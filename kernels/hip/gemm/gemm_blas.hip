@@ -4,24 +4,8 @@
 
 #include <rocblas/rocblas.h>
 
-#include <mutex>
-
-namespace {
-
-// Process-lifetime handle for the existing F16 route.
-rocblas_handle cached_handle() {
-    static rocblas_handle handle = nullptr;
-    static std::once_flag once;
-    std::call_once(once, []() {
-        if (rocblas_create_handle(&handle) != rocblas_status_success) {
-            handle = nullptr;
-        }
-    });
-    return handle;
-}
-
-} // namespace
-
+// Handles are stream-owned (one rocBLAS handle per stream in yuuka_stream) so
+// concurrent streams never race on rocblas_set_stream or share handle state.
 
 // Activation casts shared by the rocBLAS paths and the dense routes.
 namespace {
@@ -85,17 +69,15 @@ __global__ void cast_bf16_to_f32_kernel(float * dst, const uint16_t * src, uint6
 
 namespace yuuka {
 
-int launch_gemm_blas_f16(float * out, void * out16, const void * x16,
-                         const void * w, uint64_t n_in, uint64_t n_out,
-                         uint64_t batch, hipStream_t stream) {
-    rocblas_handle handle = cached_handle();
+int launch_gemm_blas_f16(void * handle_opaque, float * out, void * out16,
+                         const void * x16, const void * w, uint64_t n_in,
+                         uint64_t n_out, uint64_t batch, hipStream_t stream) {
+    const auto handle = static_cast<rocblas_handle>(handle_opaque);
     if (handle == nullptr) {
         return -1;
     }
-    rocblas_status stream_status = rocblas_set_stream(handle, stream);
-    if (stream_status != rocblas_status_success) {
-        return static_cast<int>(stream_status);
-    }
+    // The caller owns handle for the lifetime of one stream and holds its
+    // mutex; stream binding was set at handle creation.
     // The alpha and beta scalars match the compute type.
     const float alpha = 1.0f;
     const float beta = 0.0f;

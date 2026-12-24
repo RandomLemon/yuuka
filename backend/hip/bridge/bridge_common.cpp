@@ -149,6 +149,18 @@ bool buffer_range_ok(const yuuka_buffer * buf, uint64_t offset, uint64_t bytes) 
     return offset <= buf->bytes && bytes <= buf->bytes - offset;
 }
 
+yuuka_status check_event_stream(const yuuka_event * ev, const yuuka_stream * stream) {
+    if (ev == nullptr || stream == nullptr) {
+        return YUUKA_OK;
+    }
+    if (ev->device_index >= 0 && stream->device_index >= 0 &&
+        ev->device_index != stream->device_index) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "completion event and stream belong to different devices");
+    }
+    return YUUKA_OK;
+}
+
 bool aligned_op_range(const yuuka_op & op, int slot, uint64_t bytes, uint64_t alignment) {
     return op.off[slot] % alignment == 0 &&
            buffer_range_ok(op.buf[slot], op.off[slot], bytes);

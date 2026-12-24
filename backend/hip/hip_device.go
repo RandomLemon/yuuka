@@ -262,6 +262,9 @@ func (d *Device) Memset(stream *Stream, dst *Buffer, value int, bytes uint64) er
 	if stream == nil || stream.isClosed() {
 		return errors.New("hip: stream is closed")
 	}
+	if stream.device != d {
+		return fmt.Errorf("%w: hip: stream belongs to a different device", ErrInvalidArgument)
+	}
 	if err := d.validate(dst, bytes); err != nil {
 		return err
 	}
@@ -276,6 +279,9 @@ func (d *Device) CopyBuffer(stream *Stream, dst *Buffer, dstOff uint64, src *Buf
 	if stream == nil || stream.isClosed() {
 		return errors.New("hip: stream is closed")
 	}
+	if stream.device != d {
+		return fmt.Errorf("%w: hip: stream belongs to a different device", ErrInvalidArgument)
+	}
 	if err := d.validate(dst, dstOff+bytes); err != nil {
 		return err
 	}
@@ -285,7 +291,10 @@ func (d *Device) CopyBuffer(stream *Stream, dst *Buffer, dstOff uint64, src *Buf
 	var ev *C.yuuka_event
 	if event != nil {
 		if event.isClosed() {
-			return errors.New("hip: event is closed")
+			return fmt.Errorf("%w: hip: event is closed", ErrInvalidArgument)
+		}
+		if event.device != d {
+			return fmt.Errorf("%w: hip: event belongs to a different device", ErrInvalidArgument)
 		}
 		ev = event.ptr
 	}
@@ -305,6 +314,9 @@ func (d *Device) SetDynamic(stream *Stream, dynamic *Buffer, token int32, positi
 	}
 	if dynamic == nil || dynamic.isClosed() {
 		return errors.New("hip: dynamic buffer is closed")
+	}
+	if stream.device != d || dynamic.device != d {
+		return fmt.Errorf("%w: hip: stream or dynamic buffer belongs to a different device", ErrInvalidArgument)
 	}
 	if dynamic.bytes < 8 {
 		return errors.New("hip: dynamic buffer must hold two int32 values")
@@ -382,10 +394,11 @@ func (d *Device) validate(buf *Buffer, bytes uint64) error {
 	return nil
 }
 
-// Stream is an explicit HIP stream.
+// Stream is an explicit HIP stream owned by one Device.
 type Stream struct {
 	mu     sync.Mutex
 	ptr    *C.yuuka_stream
+	device *Device
 	closed bool
 }
 
@@ -411,7 +424,7 @@ func (d *Device) NewStream() (*Stream, error) {
 	if err := status(C.yuuka_stream_create(d.ptr, &ptr), "stream_create"); err != nil {
 		return nil, err
 	}
-	return &Stream{ptr: ptr}, nil
+	return &Stream{ptr: ptr, device: d}, nil
 }
 
 func (s *Stream) Synchronize() error {
@@ -440,10 +453,11 @@ func (s *Stream) Close() error {
 	return status(st, "stream_destroy")
 }
 
-// Event signals completion of submitted work.
+// Event signals completion of submitted work and belongs to one Device.
 type Event struct {
 	mu     sync.Mutex
 	ptr    *C.yuuka_event
+	device *Device
 	closed bool
 }
 
@@ -469,7 +483,7 @@ func (d *Device) NewEvent() (*Event, error) {
 	if err := status(C.yuuka_event_create(d.ptr, &ptr), "event_create"); err != nil {
 		return nil, err
 	}
-	return &Event{ptr: ptr}, nil
+	return &Event{ptr: ptr, device: d}, nil
 }
 
 func (e *Event) Wait() error {

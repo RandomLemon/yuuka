@@ -430,6 +430,93 @@ int test_dynamic_set_stream_order(context & ctx) {
     return 0;
 }
 
+int test_device_index_and_blas_capture(context & ctx) {
+    yuuka_buffer * src = upload(ctx, nullptr, 1024);
+    yuuka_buffer * dst = upload(ctx, nullptr, 1024);
+    yuuka_buffer * dyn = upload(ctx, nullptr, 8);
+    CHECK(src && dst && dyn);
+    yuuka_plan * plan = nullptr;
+    CHECK(yuuka_plan_create(ctx.device, &plan) == YUUKA_OK);
+    yuuka_op op{};
+    op.code = YUUKA_OP_COPY;
+    op.buf[0] = dst;
+    op.buf[1] = src;
+    op.n[0] = 4;
+    CHECK(yuuka_plan_add(plan, &op) == YUUKA_OK);
+
+    yuuka_event * ev = nullptr;
+    CHECK(yuuka_event_create(ctx.device, &ev) == YUUKA_OK);
+    CHECK(ev->device_index == ctx.stream->device_index);
+    CHECK(yuuka_plan_execute(plan, ctx.stream, 0, 0, 1, ev) == YUUKA_OK);
+    CHECK(yuuka_event_wait(ev) == YUUKA_OK);
+
+    // White-box mismatched event device index rejected before submission.
+    ev->device_index = 99;
+    CHECK(yuuka_plan_execute(plan, ctx.stream, 0, 0, 1, ev) ==
+          YUUKA_ERR_INVALID_ARGUMENT);
+    CHECK(yuuka_buffer_copy(ctx.stream, dst, 0, src, 0, 16, ev) ==
+          YUUKA_ERR_INVALID_ARGUMENT);
+    ev->device_index = ctx.stream->device_index;
+    CHECK(yuuka_plan_execute(plan, ctx.stream, 0, 0, 1, ev) == YUUKA_OK);
+    CHECK(yuuka_event_wait(ev) == YUUKA_OK);
+
+    yuuka_graph * g = nullptr;
+    CHECK(yuuka_graph_create(plan, ctx.stream, dyn, 1, &g) == YUUKA_OK);
+    g->device_index = 99;
+    CHECK(yuuka_graph_replay(g, ctx.stream, ctx.event) == YUUKA_ERR_INVALID_ARGUMENT);
+    g->device_index = ctx.stream->device_index;
+    ctx.event->device_index = 99;
+    CHECK(yuuka_graph_replay(g, ctx.stream, ctx.event) == YUUKA_ERR_INVALID_ARGUMENT);
+    ctx.event->device_index = 0;
+    CHECK(yuuka_graph_replay(g, ctx.stream, ctx.event) == YUUKA_OK);
+    CHECK(yuuka_event_wait(ctx.event) == YUUKA_OK);
+    CHECK(yuuka_graph_destroy(g) == YUUKA_OK);
+    CHECK(yuuka_plan_destroy(plan) == YUUKA_OK);
+    CHECK(yuuka_event_destroy(ev) == YUUKA_OK);
+
+    // F16 BLAS GEMM executes on its per-stream handle and is explicitly
+    // excluded from graph capture with YUUKA_ERR_UNSUPPORTED.
+    yuuka_buffer * w = upload(ctx, nullptr, 64 * 64 * 2);
+    yuuka_buffer * x16 = upload(ctx, nullptr, 32 * 64 * 2);
+    yuuka_buffer * out = upload(ctx, nullptr, 32 * 64 * 4);
+    yuuka_buffer * out16 = upload(ctx, nullptr, 32 * 64 * 2);
+    CHECK(w && x16 && out && out16);
+    yuuka_plan * bp = nullptr;
+    CHECK(yuuka_plan_create(ctx.device, &bp) == YUUKA_OK);
+    yuuka_op gemm{};
+    gemm.code = YUUKA_OP_GEMM;
+    gemm.buf[0] = w;
+    gemm.buf[1] = x16;
+    gemm.buf[2] = out;
+    gemm.buf[3] = out16;
+    gemm.n[0] = 64;
+    gemm.n[1] = 64;
+    gemm.n[2] = 32;
+    gemm.u[0] = YUUKA_DTYPE_F16;
+    gemm.u[1] = YUUKA_GEMM_PATH_BLAS;
+    CHECK(yuuka_plan_add(bp, &gemm) == YUUKA_OK);
+    CHECK(yuuka_plan_execute(bp, ctx.stream, 0, 0, 1, ctx.event) == YUUKA_OK);
+    CHECK(yuuka_event_wait(ctx.event) == YUUKA_OK);
+    yuuka_graph * bg = nullptr;
+    const yuuka_status cst = yuuka_graph_create(bp, ctx.stream, dyn, 1, &bg);
+    if (cst != YUUKA_ERR_UNSUPPORTED) {
+        std::fprintf(stderr, "F16 BLAS graph capture status = %d, want UNSUPPORTED (%s)\n",
+                     int(cst), yuuka_last_error());
+    }
+    CHECK(cst == YUUKA_ERR_UNSUPPORTED);
+    CHECK(bg == nullptr);
+    CHECK(yuuka_plan_destroy(bp) == YUUKA_OK);
+    yuuka_buffer_free(out16);
+    yuuka_buffer_free(out);
+    yuuka_buffer_free(x16);
+    yuuka_buffer_free(w);
+
+    yuuka_buffer_free(dyn);
+    yuuka_buffer_free(dst);
+    yuuka_buffer_free(src);
+    return 0;
+}
+
 } // namespace
 
 int main() {
@@ -445,6 +532,7 @@ int main() {
     if (rc == 0) rc = test_parallel_runtime_error_closure(ctx);
     if (rc == 0) rc = test_graph_capture_error_cleanup(ctx);
     if (rc == 0) rc = test_dynamic_set_stream_order(ctx);
+    if (rc == 0) rc = test_device_index_and_blas_capture(ctx);
     teardown(ctx);
     if (rc == 0) {
         std::printf("plan lifetime and error paths: pass\n");
