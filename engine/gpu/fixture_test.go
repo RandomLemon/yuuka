@@ -70,7 +70,9 @@ func TestTinyGPUMatchesCPU(t *testing.T) {
 			argmax(cpuLogits), argmax(gpuLogits))
 	}
 
-	rt.Reset()
+	if err := rt.Reset(); err != nil {
+		t.Fatal(err)
+	}
 	again, err := rt.Forward(ids)
 	if err != nil {
 		t.Fatal(err)

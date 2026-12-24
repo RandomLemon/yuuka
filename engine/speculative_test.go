@@ -25,7 +25,7 @@ type scriptedSpecRuntime struct {
 	logits [16]float32
 }
 
-func (r *scriptedSpecRuntime) Reset() { r.tokens = nil }
+func (r *scriptedSpecRuntime) Reset() error { r.tokens = nil; return nil }
 
 func (r *scriptedSpecRuntime) nextLogits() []float32 {
 	logits := r.logits[:]
@@ -119,7 +119,7 @@ type scriptedMTPRuntime struct {
 	emitErr  error
 }
 
-func (r *scriptedMTPRuntime) Reset() {}
+func (r *scriptedMTPRuntime) Reset() error { return nil }
 func (r *scriptedMTPRuntime) Forward([]int32) ([]float32, error) {
 	return nil, fmt.Errorf("scripted MTP runtime has no plain prefill")
 }

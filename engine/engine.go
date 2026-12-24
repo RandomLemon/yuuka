@@ -100,9 +100,12 @@ type SpeculativeRuntime interface {
 }
 
 // Runtime is the execution surface used by the generation loop. The CPU
-// reference backend and the HIP backend both implement it.
+// reference backend and the HIP backend both implement it. Reset rewinds the
+// request to position zero and returns an error on a closed runtime or when
+// device state could not be reset; callers must handle its error before
+// submitting more work.
 type Runtime interface {
-	Reset()
+	Reset() error
 	Forward(tokens []int32) ([]float32, error)
 	Step(token int32) ([]float32, error)
 	Capacity() int
@@ -208,7 +211,9 @@ func (e *Engine) Generate(ctx context.Context, prompt []int32, opts GenerateOpti
 		return nil, err
 	}
 
-	e.Runtime.Reset()
+	if err := e.Runtime.Reset(); err != nil {
+		return nil, fmt.Errorf("reset runtime: %w", err)
+	}
 	result := &GenerateResult{PromptTokens: len(prompt)}
 	started := time.Now()
 	logits, err := e.Runtime.Forward(prompt)

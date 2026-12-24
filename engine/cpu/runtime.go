@@ -14,8 +14,9 @@ import (
 
 // Runtime executes one Qwen3.5 request against the CPU reference model.
 type Runtime struct {
-	model *qwen35.Model
-	state *qwen35.State
+	model  *qwen35.Model
+	state  *qwen35.State
+	closed bool
 }
 
 // NewRuntime binds a loaded model to a fresh request state with the requested
@@ -31,8 +32,15 @@ func NewRuntime(model *qwen35.Model, capacity int, format qwen35.KVFormat) (*Run
 	return &Runtime{model: model, state: state}, nil
 }
 
-// Reset restarts the request at position zero.
-func (r *Runtime) Reset() { r.state.Reset() }
+// Reset restarts the request at position zero. It returns an error on a closed
+// runtime.
+func (r *Runtime) Reset() error {
+	if r == nil || r.closed {
+		return fmt.Errorf("cpu: runtime is closed")
+	}
+	r.state.Reset()
+	return nil
+}
 
 // Forward processes prompt tokens and returns the final token's logits.
 func (r *Runtime) Forward(tokens []int32) ([]float32, error) {
@@ -50,8 +58,14 @@ func (r *Runtime) Capacity() int { return r.state.Capacity }
 // VocabSize returns the model vocabulary size.
 func (r *Runtime) VocabSize() int { return r.model.Config.VocabSize }
 
-// Close releases runtime-owned resources. The shared model stays open.
-func (r *Runtime) Close() error { return nil }
+// Close releases runtime-owned resources. The shared model stays open. It is
+// idempotent.
+func (r *Runtime) Close() error {
+	if r != nil {
+		r.closed = true
+	}
+	return nil
+}
 
 // PrefillLogits returns independent logits for every token.
 func (r *Runtime) PrefillLogits(tokens []int32) ([][]float32, error) {
@@ -74,8 +88,9 @@ func (r *Runtime) RestoreState(data []byte, position int) error {
 // Qwen4Runtime executes one Qwen3.8-Flash-Next request against the CPU
 // reference model.
 type Qwen4Runtime struct {
-	model *qwen4exp.Model
-	state *qwen4exp.State
+	model  *qwen4exp.Model
+	state  *qwen4exp.State
+	closed bool
 }
 
 // NewQwen4Runtime binds a loaded model to a fresh request state with the
@@ -91,8 +106,15 @@ func NewQwen4Runtime(model *qwen4exp.Model, capacity int, format memory.KVFormat
 	return &Qwen4Runtime{model: model, state: state}, nil
 }
 
-// Reset restarts the request at position zero.
-func (r *Qwen4Runtime) Reset() { r.state.Reset() }
+// Reset restarts the request at position zero. It returns an error on a closed
+// runtime.
+func (r *Qwen4Runtime) Reset() error {
+	if r == nil || r.closed {
+		return fmt.Errorf("cpu: runtime is closed")
+	}
+	r.state.Reset()
+	return nil
+}
 
 // Forward processes prompt tokens and returns the final token's logits.
 func (r *Qwen4Runtime) Forward(tokens []int32) ([]float32, error) {
@@ -110,8 +132,14 @@ func (r *Qwen4Runtime) Capacity() int { return r.state.Capacity }
 // VocabSize returns the model vocabulary size.
 func (r *Qwen4Runtime) VocabSize() int { return int(r.model.Config.VocabSize) }
 
-// Close releases runtime-owned resources. The shared model stays open.
-func (r *Qwen4Runtime) Close() error { return nil }
+// Close releases runtime-owned resources. The shared model stays open. It is
+// idempotent.
+func (r *Qwen4Runtime) Close() error {
+	if r != nil {
+		r.closed = true
+	}
+	return nil
+}
 
 // PrefillLogits returns independent logits for every token.
 func (r *Qwen4Runtime) PrefillLogits(tokens []int32) ([][]float32, error) {

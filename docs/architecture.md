@@ -100,7 +100,7 @@ loaded model through this interface:
 
 ```go
 type Runtime interface {
-    Reset()
+    Reset() error
     Forward(tokens []int32) ([]float32, error)
     Step(token int32) ([]float32, error)
     Capacity() int
@@ -109,6 +109,9 @@ type Runtime interface {
 }
 ```
 
+`Reset` returns an error on a closed runtime or a failed device state reset;
+`engine.Generate` and `generateSpeculative` wrap and return a non-nil `Reset`
+error before calling `Forward`, never continuing with unreset state.
 `engine` owns this interface; `engine/cpu` (the CPU reference runtime) and the
 HIP runtime implement it, and `engine.SpeculativeRuntime` extends it with
 per-position logits plus snapshot/restore for exact greedy speculative
@@ -218,7 +221,18 @@ These contracts must be explicit in every implementation:
   once.
 - **Error propagation.** Device errors are returned as Go errors with enough
   context to identify the stage, kernel, and shape. Errors must not cross the C
-  ABI as panics or C++ exceptions.
+  ABI as panics or C++ exceptions. HIP `Session` and `Qwen4Session` record a
+  sticky `failed` error on submission/completion/transfer failures and join a
+  model-stream `Synchronize` so in-flight device work has finished before any
+  reuse or close; subsequent public operations return that failure until
+  `Reset` (or a successful `Restore` on `Session`) clears it. `Reset` is
+  allowed on a failed session, returns an error on a closed session, and
+  returns its error through `engine.Runtime.Reset() error` to
+  `engine.Generate`/`generateSpeculative`. `Session.Close` holds the model
+  lock (`stepMu`), synchronizes the model stream before closing graphs, plans,
+  and state buffers, and returns joined close errors; it does not release KV
+  block table references (those belong to the serving manager). Position,
+  `GraphActive`, and `QSASelection` reads also run under the model lock.
 - **Device selection.** The target device is chosen when the backend is
   constructed, not implicitly per operator.
 - **Replay validity.** Graph replay must validate buffer addresses, shapes, and

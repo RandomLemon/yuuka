@@ -108,6 +108,14 @@ func TestParallelRuntimeErrorRecordsCompletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer table.Close()
+	// Block table entries index KV pool blocks; initialize them explicitly so
+	// recycled device memory cannot hold out-of-range block IDs.
+	if err := dev.Memset(stream, table, 0, table.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Synchronize(); err != nil {
+		t.Fatal(err)
+	}
 
 	p, err := dev.NewPlan()
 	if err != nil {

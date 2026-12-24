@@ -17,7 +17,7 @@ type eosRuntime struct {
 	eos   int32
 }
 
-func (r *eosRuntime) Reset() {}
+func (r *eosRuntime) Reset() error { return nil }
 
 func (r *eosRuntime) logits() []float32 {
 	out := make([]float32, r.vocab)

@@ -180,7 +180,9 @@ func TestGPUMoEChunkedPrefill(t *testing.T) {
 		if err := rt.SetPrefillChunk(chunk); err != nil {
 			t.Fatalf("chunk %d: %v", chunk, err)
 		}
-		rt.Reset()
+		if err := rt.Reset(); err != nil {
+			t.Fatal(err)
+		}
 		gpuLogits, err = rt.Forward(ids)
 		if err != nil {
 			t.Fatalf("chunk %d: %v", chunk, err)

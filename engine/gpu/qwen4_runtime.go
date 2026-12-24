@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sync"
 	"time"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
@@ -20,10 +21,20 @@ import (
 // Qwen4Runtime runs a single request through the qwen4exp HIP decode plan.
 // The caller keeps the GGUF reader open for the runtime's lifetime.
 type Qwen4Runtime struct {
+	mu      sync.Mutex
 	model   *Qwen4Model
 	session *Qwen4Session
 	table   *memory.Table
 	closed  bool
+}
+
+func (r *Qwen4Runtime) isClosed() bool {
+	if r == nil {
+		return true
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.closed
 }
 
 var _ engine.Runtime = (*Qwen4Runtime)(nil)
@@ -94,9 +105,13 @@ func NewQwen4RuntimeWithOptions(reader *gguf.Reader, model *qwen4exp.Model, capa
 	return &Qwen4Runtime{model: m, session: s, table: table}, nil
 }
 
-// Reset rewinds the request. Device reset failures are retained by the session
-// and reported on the next operation.
-func (r *Qwen4Runtime) Reset() { _ = r.session.Reset() }
+// Reset rewinds the request and returns any device reset failure directly.
+func (r *Qwen4Runtime) Reset() error {
+	if r == nil || r.isClosed() {
+		return fmt.Errorf("gpu: qwen4 runtime is closed")
+	}
+	return r.session.Reset()
+}
 
 // Forward processes a prompt in chunks and returns logits for the last token.
 func (r *Qwen4Runtime) Forward(tokens []int32) ([]float32, error) {
@@ -195,10 +210,16 @@ func (r *Qwen4Runtime) MemoryUsage() Qwen4MemoryUsage { return r.model.MemoryUsa
 
 // Close releases session, pages, and model resources.
 func (r *Qwen4Runtime) Close() error {
-	if r == nil || r.closed {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
 		return nil
 	}
 	r.closed = true
+	r.mu.Unlock()
 	err := r.session.Close()
 	r.table.Release()
 	return errors.Join(err, r.model.Close())

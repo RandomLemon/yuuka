@@ -66,7 +66,9 @@ func TestTinyGPUMoEMatchesCPU(t *testing.T) {
 
 	for pass := range 2 {
 		if pass > 0 {
-			rt.Reset()
+			if err := rt.Reset(); err != nil {
+				t.Fatal(err)
+			}
 		}
 		got, err := rt.Forward(ids)
 		if err != nil {
@@ -85,7 +87,9 @@ func TestTinyGPUMoEMatchesCPU(t *testing.T) {
 	// The selected-expert fallback must also match the CPU reference when the
 	// comparison advances through the session Step path after a reset and a
 	// fresh prefill, not only through the batched Forward entry point.
-	rt.Reset()
+	if err := rt.Reset(); err != nil {
+		t.Fatal(err)
+	}
 	cpuState, err = qwen35.NewState(model.Config, capacity)
 	if err != nil {
 		t.Fatal(err)
@@ -155,7 +159,9 @@ func TestTinyGPUChunkedPrefillMoEMatchesCPU(t *testing.T) {
 		if err := rt.SetPrefillChunk(chunk); err != nil {
 			t.Fatalf("chunk %d: %v", chunk, err)
 		}
-		rt.Reset()
+		if err := rt.Reset(); err != nil {
+			t.Fatal(err)
+		}
 		got, err := rt.Forward(ids)
 		if err != nil {
 			t.Fatalf("chunk %d: %v", chunk, err)

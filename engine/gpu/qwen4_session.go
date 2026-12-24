@@ -669,6 +669,18 @@ func (s *Qwen4Session) ForwardTrace(tokens []int32) ([]float32, [][]float32, err
 // prefill chunk: rows rows of budget selections, in plan row order. NewSession
 // must enable TraceQSASelection.
 func (s *Qwen4Session) QSASelection(layer, rows int, budget int64) ([]float32, error) {
+	if s == nil || s.model == nil {
+		return nil, fmt.Errorf("gpu: session is closed")
+	}
+	m := s.model
+	m.stepMu.Lock()
+	defer m.stepMu.Unlock()
+	if s.closed {
+		return nil, fmt.Errorf("gpu: qwen4exp session is closed")
+	}
+	if s.failed != nil {
+		return nil, fmt.Errorf("gpu: qwen4exp session needs reset or restore: %w", s.failed)
+	}
 	if layer < 0 || layer >= len(s.qsaSelTrace) {
 		return nil, fmt.Errorf("gpu: QSA trace layer %d out of range", layer)
 	}
@@ -676,9 +688,9 @@ func (s *Qwen4Session) QSASelection(layer, rows int, budget int64) ([]float32, e
 		return nil, fmt.Errorf("gpu: invalid QSA trace shape rows=%d budget=%d", rows, budget)
 	}
 	values := make([]float32, int64(rows)*budget)
-	if err := s.model.device.DownloadFloats(values, s.qsaSelTrace[layer]); err != nil {
-		s.failed = err
-		return nil, err
+	if err := m.device.DownloadFloats(values, s.qsaSelTrace[layer]); err != nil {
+		s.failed = errors.Join(err, m.stream.Synchronize())
+		return nil, s.failed
 	}
 	return values, nil
 }
@@ -854,6 +866,9 @@ func (s *Qwen4Session) restore(data []byte, position int) error {
 // Reset clears non-paged state and rewinds to token zero. Subsequent steps
 // rewrite paged rows before they become visible.
 func (s *Qwen4Session) Reset() error {
+	if s == nil || s.model == nil {
+		return fmt.Errorf("gpu: session is closed")
+	}
 	s.model.stepMu.Lock()
 	defer s.model.stepMu.Unlock()
 	return s.reset()

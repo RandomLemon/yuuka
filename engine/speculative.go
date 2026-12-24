@@ -108,7 +108,9 @@ func (e *Engine) generateSpeculative(ctx context.Context, prompt []int32, opts G
 		return e.generateMTP(ctx, prompt, opts, mtp, so)
 	}
 
-	rt.Reset()
+	if err := rt.Reset(); err != nil {
+		return nil, fmt.Errorf("reset runtime: %w", err)
+	}
 	result := &GenerateResult{PromptTokens: len(prompt)}
 	started := time.Now()
 	logits, err := rt.Forward(prompt)

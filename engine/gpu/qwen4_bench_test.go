@@ -449,7 +449,7 @@ func BenchmarkRealQwen4QSAUnion(b *testing.B) {
 
 	cfg := model.Config
 	for _, prefix := range prefixes {
-		r.Reset()
+		require(r.Reset())
 		if start := prefix - rows; start > 0 {
 			_, err = r.Forward(tokens[:start])
 			require(err)

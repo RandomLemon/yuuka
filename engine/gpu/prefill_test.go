@@ -93,7 +93,9 @@ func TestTinyGPUChunkedPrefillMatchesCPU(t *testing.T) {
 		if err := rt.SetPrefillChunk(chunk); err != nil {
 			t.Fatalf("chunk %d: %v", chunk, err)
 		}
-		rt.Reset()
+		if err := rt.Reset(); err != nil {
+			t.Fatal(err)
+		}
 		got, err := rt.Forward(ids)
 		if err != nil {
 			t.Fatalf("chunk %d: %v", chunk, err)
@@ -137,7 +139,9 @@ func TestTinyGPUChunkedDecodeMatchesCPU(t *testing.T) {
 		if err := rt.SetPrefillChunk(chunk); err != nil {
 			t.Fatal(err)
 		}
-		rt.Reset()
+		if err := rt.Reset(); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := rt.Forward(ids); err != nil {
 			t.Fatalf("chunk %d prefill: %v", chunk, err)
 		}

@@ -164,7 +164,9 @@ func TestQwen4StopsOnBothIDs(t *testing.T) {
 		firstWeight := data[int64(stop)*h*4:]
 		binary.LittleEndian.PutUint32(firstWeight, math.Float32bits(1))
 		l.qwen4.Output = tensor.Matrix{Rows: v, Cols: h, DType: tensor.F32, Data: data}
-		runner.Runtime.Reset()
+		if err := runner.Runtime.Reset(); err != nil {
+			t.Fatal(err)
+		}
 		logits, err := runner.Runtime.Forward(prompt)
 		if err != nil {
 			t.Fatal(err)

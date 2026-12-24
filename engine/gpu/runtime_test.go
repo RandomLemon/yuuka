@@ -123,7 +123,9 @@ func TestGPUDecodePathMatchesCPU(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rt.Reset()
+	if err := rt.Reset(); err != nil {
+		t.Fatal(err)
+	}
 	var cpuLogits, gpuLogits []float32
 	for _, token := range prompt {
 		cpuLogits, err = model.Step(token, cpuState)
@@ -160,7 +162,9 @@ func TestGPUReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	firstToken := argmax(first)
-	rt.Reset()
+	if err := rt.Reset(); err != nil {
+		t.Fatal(err)
+	}
 	second, err := rt.Forward(prompt)
 	if err != nil {
 		t.Fatal(err)
@@ -189,7 +193,9 @@ func TestGPUGoldenPrompts(t *testing.T) {
 		{"Once upon a time", []int32{11, 303, 264, 1814, 2400, 314}},
 	}
 	for _, tc := range cases {
-		rt.Reset()
+		if err := rt.Reset(); err != nil {
+			t.Fatal(err)
+		}
 		ids, err := tok.Encode(tc.prompt)
 		if err != nil {
 			t.Fatal(err)
