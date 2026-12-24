@@ -65,10 +65,7 @@ func (m *Model) buildDecodePlan(s *Session, trace bool) (*hip.Plan, error) {
 	if err := plan.AddRMSNorm(m.act.x, outputNorm.buf, m.act.norm, int64(cfg.HiddenSize), cfg.RMSNormEps); err != nil {
 		return nil, err
 	}
-	outputName := "output.weight"
-	if _, ok := m.weights[outputName]; !ok {
-		outputName = "token_embd.weight"
-	}
+	outputName := m.lmHeadWeightName()
 	output, err := m.weight(outputName)
 	if err != nil {
 		return nil, err

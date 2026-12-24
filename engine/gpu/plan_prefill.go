@@ -79,10 +79,7 @@ func (m *Model) buildPrefillPlan(s *Session, rows int, outputMode prefillOutput)
 	if err != nil {
 		return nil, err
 	}
-	outputName := "output.weight"
-	if _, ok := m.weights[outputName]; !ok {
-		outputName = "token_embd.weight"
-	}
+	outputName := m.lmHeadWeightName()
 	output, err := m.weight(outputName)
 	if err != nil {
 		return nil, err

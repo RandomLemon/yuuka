@@ -1064,7 +1064,14 @@ byte slices). Vector bindings retain both raw `Packed`/`DType` GGUF bytes and th
 CPU-decoded `Floats` values; GPU kernels that consume packed vectors use `Packed`
 while F32-vector kernels use `Floats`. `engine/gpu` production sources import
 neither `gguf` nor `reader`. Models without bindings or with tampered byte views
-fail explicitly.
+fail explicitly. `qwen35` GPU `Model.outputName` is set at `Open` from
+`model.OutputTied()` and used by decode and prefill plan builders
+(`lmHeadWeightName`) rather than probing `m.weights["output.weight"]`; `qwen4exp`
+likewise sets `outputName` from `model.OutputTied()`. For MoE prefill tile
+selection, `SelectMoEPrefillPathTile` / `SelectMoEPrefillPathForcedTile` accept an
+explicit planner `tileJ` (with `0` preserving the measured backend table for
+callers that pass none), so the qwen4exp planner passes `qwen4MoEPrefillTile(rows)`
+directly into route selection instead of overriding a backend-returned tile.
 
 The main KV and compressed indexer pools share the page table. Copying a page
 copies both tracks. A `YQ4S` v1 snapshot contains the non-paged PLE, recurrent,

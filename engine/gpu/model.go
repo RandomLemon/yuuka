@@ -488,11 +488,12 @@ const (
 // pool. Model execution is serialized by stepMu, so sessions must be stepped
 // one at a time; the serving scheduler guarantees that ordering.
 type Model struct {
-	device *hip.Device
-	stream *hip.Stream
-	event  *hip.Event
-	config *qwen35.Config
-	alloc  *memory.Allocator
+	outputName string
+	device     *hip.Device
+	stream     *hip.Stream
+	event      *hip.Event
+	config     *qwen35.Config
+	alloc      *memory.Allocator
 
 	weights map[string]weight
 	act     activations
@@ -581,6 +582,10 @@ func Open(model *qwen35.Model, opts Options, route Qwen35Options) (*Model, error
 		return nil, err
 	}
 	useBlasAttention := kvType == tensor.F16 && route.LegacyBlasAttention
+	outputName := "output.weight"
+	if model.OutputTied() {
+		outputName = "token_embd.weight"
+	}
 	m := &Model{
 		attentionBlasCapable: useBlasAttention,
 		attentionBlasEnabled: useBlasAttention,
@@ -598,6 +603,7 @@ func Open(model *qwen35.Model, opts Options, route Qwen35Options) (*Model, error
 		config:               model.Config,
 		alloc:                alloc,
 		weights:              make(map[string]weight, len(bindings)),
+		outputName:           outputName,
 		blockSize:            opts.BlockSize,
 		blocks:               opts.Blocks,
 		capacity:             opts.Blocks * opts.BlockSize,
@@ -1022,6 +1028,18 @@ func (m *Model) configurePrefill(rows int) error {
 		return fmt.Errorf("prefill resize committed but closing old prefill buffers failed: %w", closeErr)
 	}
 	return nil
+}
+
+// lmHeadWeightName returns the bound LM head key from model output metadata.
+// The map fallback only serves tests that construct Model literals directly.
+func (m *Model) lmHeadWeightName() string {
+	if m.outputName != "" {
+		return m.outputName
+	}
+	if _, ok := m.weights["output.weight"]; ok {
+		return "output.weight"
+	}
+	return "token_embd.weight"
 }
 
 func (m *Model) weight(name string) (weight, error) {

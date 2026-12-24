@@ -317,17 +317,19 @@ func (m *Qwen4Model) qwen4MoEF16Eligible(gate, down tensor.DType, rows, used, ex
 // chunk. The benchmark-only route override is explicit: an unsupported dtype
 // or shape is an error, not a fallback. When Auto is selected the measured
 // dispatch keeps ForceMoEQ8/ForceMoEF32Grouped available, and the qwen4
-// planner applies its measured assignment tile to the int8 WMMA route.
+// planner passes its measured qwen4 assignment tile explicitly into path
+// selection rather than overriding a backend-returned tile afterwards.
 func (m *Qwen4Model) selectQwen4MoEPaths(gate, down tensor.DType, rows, used, experts, hidden, ffn int64) (hip.MoEPrefillPath, int64, hip.MoEPrefillPath, int64, error) {
 	var gatePath, downPath hip.MoEPrefillPath
 	var gateTile, downTile int64
+	qwenTile := qwen4MoEPrefillTile(rows)
 	if route := m.opts.PrefillExpertRoute; route != hip.MoEPrefillRouteAuto {
 		var err error
-		gatePath, gateTile, err = hip.SelectMoEPrefillPathForced(route, gate, rows, used, experts, hidden, ffn)
+		gatePath, gateTile, err = hip.SelectMoEPrefillPathForcedTile(route, gate, rows, used, experts, hidden, ffn, qwenTile)
 		if err != nil {
 			return 0, 0, 0, 0, fmt.Errorf("gate expert route: %w", err)
 		}
-		downPath, downTile, err = hip.SelectMoEPrefillPathForced(route, down, rows, used, experts, ffn, hidden)
+		downPath, downTile, err = hip.SelectMoEPrefillPathForcedTile(route, down, rows, used, experts, ffn, hidden, qwenTile)
 		if err != nil {
 			return 0, 0, 0, 0, fmt.Errorf("down expert route: %w", err)
 		}
@@ -335,14 +337,8 @@ func (m *Qwen4Model) selectQwen4MoEPaths(gate, down tensor.DType, rows, used, ex
 		gatePath, gateTile = hip.MoEPrefillF16, hip.MoEF16Tile
 		downPath, downTile = hip.MoEPrefillF16, hip.MoEF16Tile
 	} else {
-		gatePath, gateTile = hip.SelectMoEPrefillPath(gate, rows, used, experts, hidden, ffn, m.opts.ForceMoEQ8)
-		downPath, downTile = hip.SelectMoEPrefillPath(down, rows, used, experts, ffn, hidden, m.opts.ForceMoEQ8)
-	}
-	if gatePath == hip.MoEPrefillMMQ {
-		gateTile = qwen4MoEPrefillTile(rows)
-	}
-	if downPath == hip.MoEPrefillMMQ {
-		downTile = qwen4MoEPrefillTile(rows)
+		gatePath, gateTile = hip.SelectMoEPrefillPathTile(gate, rows, used, experts, hidden, ffn, m.opts.ForceMoEQ8, qwenTile)
+		downPath, downTile = hip.SelectMoEPrefillPathTile(down, rows, used, experts, ffn, hidden, m.opts.ForceMoEQ8, qwenTile)
 	}
 	return gatePath, gateTile, downPath, downTile, nil
 }

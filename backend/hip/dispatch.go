@@ -168,6 +168,14 @@ func (p MoEPrefillPath) String() string {
 // It exists so the two routes can be compared on identical plan inputs and does
 // not change what a production session runs.
 func SelectMoEPrefillPath(dtype tensor.DType, rows, used, experts, nIn, nOut int64, forceQ8 bool) (MoEPrefillPath, int64) {
+	return SelectMoEPrefillPathTile(dtype, rows, used, experts, nIn, nOut, forceQ8, 0)
+}
+
+// SelectMoEPrefillPathTile is SelectMoEPrefillPath with an optional explicit
+// assignment tileJ for the MMQ route (0 uses the measured moeAssignmentTile
+// table; non-zero tileJ is passed by model planners instead of overriding a
+// backend-returned tile after selection).
+func SelectMoEPrefillPathTile(dtype tensor.DType, rows, used, experts, nIn, nOut int64, forceQ8 bool, tileJ int64) (MoEPrefillPath, int64) {
 	if rows <= 0 || used <= 0 || experts <= 0 || nIn <= 0 || nOut <= 0 {
 		return MoEPrefillF32Grouped, 0
 	}
@@ -176,6 +184,9 @@ func SelectMoEPrefillPath(dtype tensor.DType, rows, used, experts, nIn, nOut int
 	}
 	if !forceQ8 && MoEMMQDType(dtype) && nIn%MoEMMQMinK(dtype) == 0 &&
 		nOut%traitOf(dtype).MoEMMQNAlign == 0 {
+		if tileJ != 0 {
+			return MoEPrefillMMQ, tileJ
+		}
 		return MoEPrefillMMQ, moeAssignmentTile(rows, experts, used)
 	}
 	if trait := traitOf(dtype); trait.MoEDP4A &&
@@ -228,12 +239,18 @@ func (r MoEPrefillRoute) String() string {
 // tile for one explicit route. Auto delegates to SelectMoEPrefillPath with the
 // measured dispatch. A forced route validates the dtype, row floor, and K/N
 // alignment; unsupported combinations return an error so an A/B run cannot
-// silently profile a different route. The qwen4 planner overrides the returned
-// tile with its measured qwen4 table.
+// silently profile a different route.
 func SelectMoEPrefillPathForced(route MoEPrefillRoute, dtype tensor.DType,
 	rows, used, experts, nIn, nOut int64) (MoEPrefillPath, int64, error) {
+	return SelectMoEPrefillPathForcedTile(route, dtype, rows, used, experts, nIn, nOut, 0)
+}
+
+// SelectMoEPrefillPathForcedTile is SelectMoEPrefillPathForced with an explicit
+// assignment tileJ passed for the MMQ route (0 uses moeAssignmentTile).
+func SelectMoEPrefillPathForcedTile(route MoEPrefillRoute, dtype tensor.DType,
+	rows, used, experts, nIn, nOut, tileJ int64) (MoEPrefillPath, int64, error) {
 	if route == MoEPrefillRouteAuto {
-		path, tile := SelectMoEPrefillPath(dtype, rows, used, experts, nIn, nOut, false)
+		path, tile := SelectMoEPrefillPathTile(dtype, rows, used, experts, nIn, nOut, false, tileJ)
 		return path, tile, nil
 	}
 	if rows <= 0 || used <= 0 || experts <= 0 || nIn <= 0 || nOut <= 0 {
@@ -257,6 +274,9 @@ func SelectMoEPrefillPathForced(route MoEPrefillRoute, dtype tensor.DType,
 		if nIn%MoEMMQMinK(dtype) != 0 || nOut%traitOf(dtype).MoEMMQNAlign != 0 {
 			return 0, 0, fmt.Errorf("route mmq needs K%%%d and N%%%d == 0, got %d->%d",
 				MoEMMQMinK(dtype), traitOf(dtype).MoEMMQNAlign, nIn, nOut)
+		}
+		if tileJ != 0 {
+			return MoEPrefillMMQ, tileJ, nil
 		}
 		return MoEPrefillMMQ, moeAssignmentTile(rows, experts, used), nil
 	case MoEPrefillRouteQ8:

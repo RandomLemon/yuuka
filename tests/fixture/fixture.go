@@ -266,10 +266,14 @@ func repeatVector(name string, count int, value float32) tensorSpec {
 // tied to the embedding.
 func WriteTinyQwen35(path string) error { return writeTinyQwen35(path, false) }
 
+// WriteTinyQwen35Untied writes the tiny dense model with a separate untied
+// output.weight LM head.
+func WriteTinyQwen35Untied(path string) error { return writeTinyQwen35Opts(path, false, true, nil) }
+
 // WriteTinyQwen35WithExtra writes the tiny model plus an unreferenced extra
 // tensor (extra_unreferenced.weight) that Load must not bind for upload.
 func WriteTinyQwen35WithExtra(path string) error {
-	return writeTinyQwen35(path, false, "extra_unreferenced.weight")
+	return writeTinyQwen35Opts(path, false, false, []string{"extra_unreferenced.weight"})
 }
 
 // WriteTinyQwen35MoE writes the same two-layer hybrid model with routed and
@@ -277,6 +281,10 @@ func WriteTinyQwen35WithExtra(path string) error {
 func WriteTinyQwen35MoE(path string) error { return writeTinyQwen35(path, true) }
 
 func writeTinyQwen35(path string, moe bool, extraNames ...string) error {
+	return writeTinyQwen35Opts(path, moe, false, extraNames)
+}
+
+func writeTinyQwen35Opts(path string, moe bool, untied bool, extraNames []string) error {
 	const (
 		hidden      = 32
 		ffn         = 64
@@ -364,6 +372,9 @@ func writeTinyQwen35(path string, moe bool, extraNames ...string) error {
 
 	rng := rand.New(rand.NewPCG(1, 2))
 	b.addTensor(f32Matrix(rng, "token_embd.weight", len(tokens), hidden, 0.08))
+	if untied {
+		b.addTensor(f32Matrix(rng, "output.weight", len(tokens), hidden, 0.06))
+	}
 	b.addTensor(repeatVector("output_norm.weight", hidden, 1))
 
 	for layer := 0; layer < layerCount; layer++ {

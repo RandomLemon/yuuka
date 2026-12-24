@@ -94,3 +94,46 @@ func TestQwen4WeightsBindingCrossCheck(t *testing.T) {
 		t.Fatalf("qwen4 model without bindings accepted by OpenQwen4: %v", err)
 	}
 }
+
+func TestQwen35LMHeadNameFromBindingMetadata(t *testing.T) {
+	dev, err := hip.Open(0)
+	if err != nil {
+		t.Skipf("HIP device unavailable: %v", err)
+	}
+	dev.Close()
+
+	openModel := func(t *testing.T, path string) (*qwen35.Model, *Model) {
+		r, err := gguf.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = r.Close() })
+		mod, err := qwen35.Load(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gm, err := Open(mod, Options{Blocks: 16, BlockSize: 8, PrefillChunk: 16}, Qwen35Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = gm.Close() })
+		return mod, gm
+	}
+	tiedPath := filepath.Join(t.TempDir(), "tied.gguf")
+	if err := fixture.WriteTinyQwen35(tiedPath); err != nil {
+		t.Fatal(err)
+	}
+	tiedMod, tiedGPU := openModel(t, tiedPath)
+	if !tiedMod.OutputTied() || tiedGPU.outputName != "token_embd.weight" || tiedGPU.lmHeadWeightName() != "token_embd.weight" {
+		t.Fatalf("tied output metadata wrong: tied=%v name=%q", tiedMod.OutputTied(), tiedGPU.outputName)
+	}
+
+	untiedPath := filepath.Join(t.TempDir(), "untied.gguf")
+	if err := fixture.WriteTinyQwen35Untied(untiedPath); err != nil {
+		t.Fatal(err)
+	}
+	untiedMod, untiedGPU := openModel(t, untiedPath)
+	if untiedMod.OutputTied() || untiedGPU.outputName != "output.weight" || untiedGPU.lmHeadWeightName() != "output.weight" {
+		t.Fatalf("untied output metadata wrong: tied=%v name=%q", untiedMod.OutputTied(), untiedGPU.outputName)
+	}
+}
