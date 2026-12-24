@@ -424,9 +424,16 @@ func (c *Config) DeriveWidths() {
 	c.convWidth = 2*c.SSMGroupCount*c.SSMStateSize + c.SSMInnerSize
 }
 
-func (c *Config) HCWidth() int64      { return c.hcWidth }
-func (c *Config) QueryWidth() int64   { return c.queryWidth }
-func (c *Config) KVWidth() int64      { return c.kvWidth }
+// HCWidth returns the derived hyper-connection width (HCCount * HiddenSize).
+func (c *Config) HCWidth() int64 { return c.hcWidth }
+
+// QueryWidth returns the derived attention query width (HeadCount * HeadDim).
+func (c *Config) QueryWidth() int64 { return c.queryWidth }
+
+// KVWidth returns the derived attention KV width (KVHeadCount * HeadDim).
+func (c *Config) KVWidth() int64 { return c.kvWidth }
+
+// IndexerWidth returns the derived indexer width (IndexerHeadCount * IndexerHeadDim).
 func (c *Config) IndexerWidth() int64 { return c.indexerWidth }
 
 // DefaultStopTokens returns the model-specific stop tokens beyond the
