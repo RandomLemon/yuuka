@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
 project(yuuka LANGUAGES C CXX)
 
+include(GNUInstallDirs)
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -55,31 +57,42 @@ if(YUUKA_ENABLE_HIP)
     set_source_files_properties(${_yuuka_bridge_sources} PROPERTIES LANGUAGE HIP)
 
     # The five measured feature paths below are gfx1151-only. The architecture
-    # list may be a list, `native`, or unset, so test membership instead of
-    # equality and say which paths are compiled out.
+    # list may be a list, `native`, or unset; resolve native/unset host agents via
+    # rocm_agent_enumerator so membership testing works for all three forms.
+    set(_yuuka_arch_list "${CMAKE_HIP_ARCHITECTURES}")
+    if(NOT _yuuka_arch_list OR _yuuka_arch_list STREQUAL "native")
+        find_program(YUUKA_ROCM_AGENT_ENUMERATOR rocm_agent_enumerator
+                     HINTS "${CMAKE_HIP_COMPILER_ROCM_ROOT}/bin" "/opt/rocm/bin" "$ENV{ROCM_PATH}/bin")
+        if(YUUKA_ROCM_AGENT_ENUMERATOR)
+            execute_process(COMMAND "${YUUKA_ROCM_AGENT_ENUMERATOR}"
+                            OUTPUT_VARIABLE _yuuka_agents
+                            OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+            string(STRIP "${_yuuka_agents}" _yuuka_agents)
+            string(REGEX REPLACE "[\r\n]+" ";" _yuuka_arch_list "${_yuuka_agents}")
+        endif()
+    endif()
     set(_yuuka_gfx1151 OFF)
-    if(CMAKE_HIP_ARCHITECTURES MATCHES "(^|;)gfx1151(;|$)")
+    if("${_yuuka_arch_list}" MATCHES "(^|;)gfx1151(;|$)")
         set(_yuuka_gfx1151 ON)
     endif()
     if(NOT _yuuka_gfx1151)
-        message(WARNING "yuuka: gfx1151 is not in CMAKE_HIP_ARCHITECTURES='${CMAKE_HIP_ARCHITECTURES}'; "
+        message(WARNING "yuuka: gfx1151 is not in resolved HIP architectures '${_yuuka_arch_list}' "
+                        "(CMAKE_HIP_ARCHITECTURES='${CMAKE_HIP_ARCHITECTURES}'); "
                         "compiled out: packed HC down, direct FP16 WMMA, direct BF16 WMMA, "
                         "the QSA packed tile, the GDN K4 row tile, and the MoE J16 split waves")
     endif()
+    # Target-scoped interface definition set shared by the library and any
+    # target that compiles the same kernel sources directly, avoiding
+    # source-file COMPILE_DEFINITIONS property overwrites.
     if(_yuuka_gfx1151)
-        # These definitions are directory-scoped on the source files so the
-        # library, the tests, and the benchmarks that compile the same kernel
-        # sources always agree on the feature set.
-        set_source_files_properties(kernels/hip/moe/moe_mmq.hip PROPERTIES
-                                    COMPILE_DEFINITIONS YUUKA_MOE_J16_SPLIT_WAVES)
-        set_source_files_properties(kernels/hip/attention/qsa.hip PROPERTIES
-                                    COMPILE_DEFINITIONS "YUUKA_QSA_WAVE_SCORES;YUUKA_QSA_PACKED")
-        set_source_files_properties(kernels/hip/gemm/wmma_gemm.hip PROPERTIES
-                                    COMPILE_DEFINITIONS YUUKA_DIRECT_FP16_WMMA)
-        set_source_files_properties(kernels/hip/gemm/gemm_bf16_wmma.hip PROPERTIES
-                                    COMPILE_DEFINITIONS YUUKA_DIRECT_BF16_WMMA)
-        set_source_files_properties(kernels/hip/prefill/prefill.hip PROPERTIES
-                                    COMPILE_DEFINITIONS YUUKA_GDN_K4_ROW_TILE)
+        add_library(yuuka_gfx1151_features INTERFACE)
+        target_compile_definitions(yuuka_gfx1151_features INTERFACE
+            YUUKA_MOE_J16_SPLIT_WAVES
+            YUUKA_QSA_WAVE_SCORES
+            YUUKA_QSA_PACKED
+            YUUKA_DIRECT_FP16_WMMA
+            YUUKA_DIRECT_BF16_WMMA
+            YUUKA_GDN_K4_ROW_TILE)
     endif()
     add_library(yuuka_hip SHARED
         ${_yuuka_bridge_sources}
@@ -118,6 +131,9 @@ if(YUUKA_ENABLE_HIP)
         ${CMAKE_CURRENT_SOURCE_DIR}/kernels/hip
     )
     target_link_libraries(yuuka_hip PRIVATE hip::device roc::rocblas roc::rocwmma)
+    if(_yuuka_gfx1151)
+        target_link_libraries(yuuka_hip PRIVATE yuuka_gfx1151_features)
+    endif()
     # Hide internal C++ launchers across both bridge and HIP-compiled sources.
     # HIP still emits default-visibility kernel-handle and __hip_cuid data
     # objects, so the linker version script is the authoritative C ABI export
@@ -130,10 +146,40 @@ if(YUUKA_ENABLE_HIP)
         VISIBILITY_INLINES_HIDDEN ON
         LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/backend/hip/bridge/yuuka_hip.map"
     )
-    install(TARGETS yuuka_hip LIBRARY DESTINATION lib)
-    # yuuka_hip.h includes yuuka_types.h, so both are installed together.
+    install(TARGETS yuuka_hip LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
+    # yuuka_hip.h includes yuuka_types.h, so both are installed together under
+    # include/yuuka/. Installed library rpath never embeds source/build paths.
     install(FILES backend/hip/bridge/yuuka_hip.h backend/hip/bridge/yuuka_types.h
-            DESTINATION include)
+            DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/yuuka)
+    set_target_properties(yuuka_hip PROPERTIES INSTALL_RPATH_USE_LINK_PATH FALSE)
+
+    # Generate both an installable pkg-config file (relocatable via pcfiledir)
+    # and a build-tree pkg-config file for custom build directories.
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/backend/hip/bridge/yuuka_hip.h" _yuuka_hdr_text)
+    string(REGEX MATCH "#define YUUKA_HIP_ABI_VERSION ([0-9]+)" _yuuka_abi_match "${_yuuka_hdr_text}")
+    set(YUUKA_PC_VERSION "${CMAKE_MATCH_1}")
+    if(CMAKE_INSTALL_LIBDIR STREQUAL "lib64")
+        set(YUUKA_PC_REL_LIBDIR "lib64")
+    else()
+        set(YUUKA_PC_REL_LIBDIR "lib")
+    endif()
+    set(YUUKA_PC_LIBDIR "\${prefix}/${YUUKA_PC_REL_LIBDIR}")
+    set(YUUKA_PC_INCLUDEDIR "\${prefix}/${CMAKE_INSTALL_INCLUDEDIR}")
+    set(YUUKA_PC_LIBS "-L\${libdir} -lyuuka_hip")
+    set(YUUKA_PC_CFLAGS "-I\${includedir} -I\${includedir}/yuuka")
+    set(YUUKA_PC_PREFIX_REL "\${pcfiledir}/../..")
+    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/cmake/yuuka_hip.pc.in"
+                   "${CMAKE_BINARY_DIR}/pkgconfig-install/yuuka_hip.pc" @ONLY)
+    install(FILES "${CMAKE_BINARY_DIR}/pkgconfig-install/yuuka_hip.pc"
+            DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
+
+    set(YUUKA_PC_PREFIX_REL "${CMAKE_CURRENT_SOURCE_DIR}")
+    set(YUUKA_PC_LIBDIR "${CMAKE_BINARY_DIR}")
+    set(YUUKA_PC_INCLUDEDIR "${CMAKE_CURRENT_SOURCE_DIR}/backend/hip/bridge")
+    set(YUUKA_PC_LIBS "-L\${libdir} -lyuuka_hip -Wl,-rpath,\${libdir}")
+    set(YUUKA_PC_CFLAGS "-I\${includedir}")
+    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/cmake/yuuka_hip.pc.in"
+                   "${CMAKE_BINARY_DIR}/pkgconfig/yuuka_hip.pc" @ONLY)
 
     # The native benchmarks and tests share the host reference and harness
     # headers under tests/hip.
@@ -183,6 +229,7 @@ if(YUUKA_ENABLE_HIP)
             target_link_libraries(yuuka_hc_down_isolation PRIVATE hip::device)
             if(_yuuka_gfx1151)
                 target_compile_definitions(yuuka_hc_down_isolation PRIVATE YUUKA_BENCH_HC_DOWN_PACKED)
+                target_link_libraries(yuuka_hc_down_isolation PRIVATE yuuka_gfx1151_features)
             endif()
         endif()
     endif()
@@ -201,13 +248,13 @@ if(YUUKA_ENABLE_HIP)
             set_tests_properties(${test_name} PROPERTIES SKIP_RETURN_CODE 77)
         endfunction()
 
-# Host-only MMQ policy table test (links mmq_policy.cpp directly; no GPU needed).
-add_executable(yuuka_hip_mmq_policy_test
-    tests/hip/mmq_policy_test.cpp
-    backend/hip/bridge/mmq_policy.cpp)
-target_include_directories(yuuka_hip_mmq_policy_test PRIVATE backend/hip/bridge)
-target_compile_options(yuuka_hip_mmq_policy_test PRIVATE -Wall -Wextra -Werror)
-add_test(NAME hip_mmq_policy COMMAND yuuka_hip_mmq_policy_test)
+        # Host-only MMQ policy table test (links mmq_policy.cpp directly; no GPU needed).
+        add_executable(yuuka_hip_mmq_policy_test
+            tests/hip/mmq_policy_test.cpp
+            backend/hip/bridge/mmq_policy.cpp)
+        target_include_directories(yuuka_hip_mmq_policy_test PRIVATE backend/hip/bridge)
+        target_compile_options(yuuka_hip_mmq_policy_test PRIVATE -Wall -Wextra -Werror)
+        add_test(NAME hip_mmq_policy COMMAND yuuka_hip_mmq_policy_test)
 
         yuuka_add_hip_test(yuuka_hip_abi_test hip_abi_smoke tests/hip/abi_smoke.cpp)
         if(_yuuka_gfx1151)
@@ -282,8 +329,8 @@ add_test(NAME hip_mmq_policy COMMAND yuuka_hip_mmq_policy_test)
                 ${CMAKE_CURRENT_SOURCE_DIR}/kernels/hip
             )
             target_compile_definitions(yuuka_hip_qsa_sparse_f16_test PRIVATE
-                YUUKA_TEST_QSA_SPARSE_F16 YUUKA_QSA_WAVE_SCORES YUUKA_QSA_PACKED)
-            target_link_libraries(yuuka_hip_qsa_sparse_f16_test PRIVATE hip::device roc::rocwmma)
+                YUUKA_TEST_QSA_SPARSE_F16)
+            target_link_libraries(yuuka_hip_qsa_sparse_f16_test PRIVATE hip::device roc::rocwmma yuuka_gfx1151_features)
             add_test(NAME hip_qsa_sparse_f16_exact COMMAND yuuka_hip_qsa_sparse_f16_test)
             set_tests_properties(hip_qsa_sparse_f16_exact PROPERTIES SKIP_RETURN_CODE 77)
         endif()
@@ -302,5 +349,21 @@ add_test(NAME hip_mmq_policy COMMAND yuuka_hip_mmq_policy_test)
         target_link_libraries(yuuka_hip_plan_span_validation_test PRIVATE hip::host)
 
         yuuka_add_hip_test(yuuka_hip_route_test hip_route_correctness tests/hip/route_test.cpp)
+
+        # GPU tiering for PR CI: label the slowest prefill/QSA kernels suites so
+        # PR runs can execute the fast tier (-LE slow) while nightly/manual and
+        # release gates run the complete unfiltered set.
+        foreach(slow_test IN ITEMS
+            hip_prefill_mmq
+            hip_qsa_sparse_f16_exact
+            hip_prefill_blas_bf16
+            hip_moe_f16_correctness
+            hip_prefill_wmma
+            hip_qsa_correctness
+            hip_gemm_f16_correctness)
+            if(TEST ${slow_test})
+                set_tests_properties(${slow_test} PROPERTIES LABELS slow)
+            endif()
+        endforeach()
     endif()
 endif()

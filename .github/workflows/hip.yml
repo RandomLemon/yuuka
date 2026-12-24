@@ -1,31 +1,111 @@
 name: hip
 
-# The HIP tier requires the reference gfx1151 host with ROCm, rocBLAS, and
-# rocWMMA installed. It is manual and self-hosted so pull requests from forks
-# cannot execute on the shared GPU runner.
+# Self-hosted gfx1151 GPU gate safety rules:
+# - pull_request auto-triggers ONLY for branches in this repository
+#   (head.repo.full_name == github.repository). Fork PRs never queue on the
+#   self-hosted GPU runner from open/synchronize/reopen events.
+# - Fork PRs run only after a maintainer reviews the code and adds the
+#   "run-hip" label, or manually dispatches this workflow with pr_ref.
+#   Label-triggered fork runs receive NO repository secrets and skip the
+#   real-model run (check_clean_build.sh skips when YUUKA_TEST_QWEN4_MODEL unset).
+# - pull_request_target is intentionally NOT used: it could check out and
+#   execute untrusted fork code with a write-capable token context.
+# - Branch protection setup (repo settings, documented in docs/testing.md):
+#   Settings -> Branches -> Branch ruleset for main -> Require status checks
+#   -> add check name "gfx1151 native and HIP tests".
+
 on:
   workflow_dispatch:
+    inputs:
+      quick:
+        description: "Run only the fast non-slow CTest subset and skip real-model runs"
+        type: boolean
+        default: false
+      pr_ref:
+        description: "Optional ref/PR ref to check out after maintainer review (e.g. refs/pull/123/head)"
+        type: string
+        default: ""
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
   schedule:
     - cron: "17 3 * * *"
 
 permissions:
   contents: read
 
+concurrency:
+  group: hip-gfx1151-self-hosted-runner
+  cancel-in-progress: false
+
 jobs:
   gfx1151:
     name: gfx1151 native and HIP tests
     runs-on: [self-hosted, linux, x64, gfx1151]
-    env:
-      YUUKA_TEST_MODEL: ${{ secrets.YUUKA_TEST_MODEL }}
-      YUUKA_TEST_QWEN4_MODEL: ${{ secrets.YUUKA_TEST_QWEN4_MODEL }}
+    timeout-minutes: 90
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository ||
+      (github.event.action == 'labeled' && github.event.label.name == 'run-hip')
     steps:
+      - name: Compute tier mode
+        shell: bash
+        run: |
+          set -euo pipefail
+          quick=0
+          if [ "${{ github.event_name }}" = "pull_request" ] && [ "${{ github.event.action }}" != "labeled" ]; then
+            quick=1
+          fi
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.quick }}" = "true" ]; then
+            quick=1
+          fi
+          echo "HIP_QUICK=$quick" >> "$GITHUB_ENV"
+          echo "tier quick=$quick"
+
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.pr_ref != '' && inputs.pr_ref || github.ref }}
+
       - uses: actions/setup-go@v5
         with:
           go-version: "1.24.x"
           cache: true
-      # The --hip tier of the single-source gate: CMake build, parallel CTest,
-      # the HIP-tagged Go tests, and the real-model run when
-      # YUUKA_TEST_QWEN4_MODEL is set.
-      - name: Verification gate (HIP)
+
+      # Automatic same-repo PR subset and explicit quick dispatches: no
+      # secrets, fast non-slow CTest tier, and no long real-model benchmarks.
+      - name: Verification gate (quick PR subset)
+        if: env.HIP_QUICK == '1'
+        run: scripts/check_clean_build.sh --hip --quick
+
+      # Full tier on trusted refs (schedule, default-branch/manual dispatch,
+      # same-repo runs). Secrets are scoped only to this non-fork step.
+      - name: Verification gate (full HIP tier, trusted refs)
+        if: env.HIP_QUICK == '0' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        env:
+          YUUKA_TEST_MODEL: ${{ secrets.YUUKA_TEST_MODEL }}
+          YUUKA_TEST_QWEN4_MODEL: ${{ secrets.YUUKA_TEST_QWEN4_MODEL }}
         run: scripts/check_clean_build.sh --hip
+
+      # Full native + HIP Go tier for maintainer label-approved fork PRs, with
+      # zero repository secrets passed to untrusted code.
+      - name: Verification gate (label-approved fork PR, no secrets)
+        if: env.HIP_QUICK == '0' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+        env:
+          YUUKA_TEST_MODEL: ""
+          YUUKA_TEST_QWEN4_MODEL: ""
+        run: scripts/check_clean_build.sh --hip
+
+      - name: Upload native test logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hip-ctest-logs-${{ github.run_id }}
+          path: build/Testing/Temporary/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Print local reproduction commands
+        if: failure()
+        run: |
+          echo "Reproduce on the gfx1151 host from this commit:"
+          echo "  scripts/check_clean_build.sh --hip"
+          echo "  scripts/build_and_test_hip.sh -- -run <TestName> ./backend/hip/"

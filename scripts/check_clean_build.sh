@@ -6,6 +6,7 @@
 # Usage:
 #   scripts/check_clean_build.sh                   # workspace snapshot, Go/CPU tiers
 #   scripts/check_clean_build.sh --hip             # workspace snapshot, + HIP tiers
+#   scripts/check_clean_build.sh --hip --quick     # fast CTest subset (-LE slow), no real-model run
 #   scripts/check_clean_build.sh --head [--hip]    # HEAD archive snapshot instead
 #
 # By default the gate copies tracked files plus untracked, non-ignored files
@@ -18,17 +19,20 @@
 #      prefill-compare Python unit tests
 #   2. phase-end gate (--hip): CMake build, parallel CTest, HIP Go tests,
 #      and the opt-in real-model run when YUUKA_TEST_QWEN4_MODEL points at a
-#      model shard
+#      model shard. --quick runs only the non-"slow" CTest tier and skips the
+#      real-model run (used by same-repo pull_request PR GPU gates).
 set -euo pipefail
 
 hip=0
+quick=0
 mode="workspace"
 for arg in "$@"; do
     case "$arg" in
         --hip) hip=1 ;;
+        --quick) quick=1 ;;
         --head|--committed) mode="head" ;;
         -h|--help)
-            sed -n '2,20p' "$0"
+            sed -n '2,22p' "$0"
             exit 0
             ;;
         *)
@@ -65,14 +69,29 @@ go vet -tags 'hip profile' ./...
 go build ./...
 go test -race ./...
 python3 -B -m unittest discover -s bench/prefill-compare -p '*_test.py'
+python3 scripts/gen_opinfo.py --check
+python3 scripts/gen_quant_traits.py --check
+go test -run . ./tests/opbindings ./tests/kernelpolicy
 
+if [ "$quick" -eq 1 ] && [ "$hip" -eq 0 ]; then
+    echo "--quick requires --hip" >&2
+    exit 2
+fi
 if [ "$hip" -eq 1 ]; then
     cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
     cmake --build build -j"$(nproc)"
-    ctest --test-dir build -j4 --output-on-failure
+    if [ "$quick" -eq 1 ]; then
+        ctest --test-dir build -j4 --output-on-failure -LE slow
+    else
+        ctest --test-dir build -j4 --output-on-failure
+    fi
+    # shellcheck disable=SC1091
+    source "$tmp/scripts/hip_env.sh" "$tmp/build"
     go build -tags hip ./...
     go test -race -short -tags hip ./...
-    if [ -n "${YUUKA_TEST_QWEN4_MODEL:-}" ]; then
+    if [ "$quick" -eq 1 ]; then
+        echo "--quick set: skipping the real-model GPU run"
+    elif [ -n "${YUUKA_TEST_QWEN4_MODEL:-}" ]; then
         go test -race -tags hip -v ./engine/gpu -run 'TestRealQwen4ExpGPU'
     else
         echo "YUUKA_TEST_QWEN4_MODEL is unset: skipping the real-model GPU run"

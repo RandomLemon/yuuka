@@ -193,3 +193,46 @@ func TestEngineAndCoreServingLayerImports(t *testing.T) {
 		return strings.Contains(p, "yuuka/gguf") || strings.Contains(p, "yuuka/model/") || strings.Contains(p, "yuuka/tensor") || strings.Contains(p, "yuuka/engine/gpu") || strings.Contains(p, "yuuka/engine/cpu")
 	})
 }
+
+func TestSingleCgoLinkDirectiveFile(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join("..", "..", "backend", "hip", "*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, f := range files {
+		src, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := strings.Count(string(src), "#cgo LDFLAGS")
+		if n > 0 && filepath.Base(f) != "hip_link.go" {
+			t.Errorf("%s contains #cgo LDFLAGS; directives belong only in hip_link.go", f)
+		}
+		count += n
+	}
+	if count != 1 {
+		t.Fatalf("found %d #cgo LDFLAGS directives, want exactly 1 in hip_link.go", count)
+	}
+}
+
+func TestHIPWorkflowForkSafety(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "hip.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	if strings.Contains(text, "pull_request_target:") {
+		t.Error("hip.yml must not use pull_request_target")
+	}
+	for _, want := range []string{
+		"contents: read",
+		"github.event.pull_request.head.repo.full_name == github.repository",
+		"github.event.label.name == 'run-hip'",
+		"timeout-minutes:",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("hip.yml missing required safety element %q", want)
+		}
+	}
+}

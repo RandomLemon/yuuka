@@ -1,0 +1,9 @@
+prefix=@YUUKA_PC_PREFIX_REL@
+libdir=@YUUKA_PC_LIBDIR@
+includedir=@YUUKA_PC_INCLUDEDIR@
+
+Name: yuuka_hip
+Description: yuuka HIP inference runtime C ABI
+Version: @YUUKA_PC_VERSION@
+Libs: @YUUKA_PC_LIBS@
+Cflags: @YUUKA_PC_CFLAGS@

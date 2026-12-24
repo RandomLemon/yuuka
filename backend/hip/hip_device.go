@@ -6,7 +6,6 @@ package hip
 
 /*
 #cgo CFLAGS: -I${SRCDIR}/bridge
-#cgo LDFLAGS: -L${SRCDIR}/../../build -lyuuka_hip -Wl,-rpath,${SRCDIR}/../../build
 #include <stdlib.h>
 #include "yuuka_hip.h"
 */
