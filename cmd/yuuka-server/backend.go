@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	servicpu "github.com/yuuka-ai/yuuka/serving/cpu"
 
 	"github.com/yuuka-ai/yuuka/gguf"
 	"github.com/yuuka-ai/yuuka/model/qwen35"
@@ -53,9 +54,9 @@ func newBackend(reader *gguf.Reader, model *loadedServerModel, cfg backendConfig
 	switch cfg.Backend {
 	case "cpu":
 		if model.qwen4 != nil {
-			return serving.NewQwen4ExpBackendWithFormat(model.qwen4, cfg.ModelKey, cfg.Blocks, cfg.BlockSize, cfg.KVFormat)
+			return servicpu.NewQwen4ExpBackendWithFormat(model.qwen4, cfg.ModelKey, cfg.Blocks, cfg.BlockSize, cfg.KVFormat)
 		}
-		return serving.NewQwen35BackendWithFormat(model.qwen35, cfg.ModelKey, cfg.Blocks, cfg.BlockSize, cfg.KVFormat)
+		return servicpu.NewQwen35BackendWithFormat(model.qwen35, cfg.ModelKey, cfg.Blocks, cfg.BlockSize, cfg.KVFormat)
 	case "hip":
 		return newHIPBackend(reader, model, cfg)
 	default:

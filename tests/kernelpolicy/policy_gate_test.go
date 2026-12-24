@@ -156,3 +156,40 @@ func TestRootModelPackagesDoNotImportRuntimeOrRef(t *testing.T) {
 		}
 	}
 }
+
+func TestEngineAndCoreServingLayerImports(t *testing.T) {
+	root := filepath.Join("..", "..")
+	check := func(rel string, forbidden func(p string) bool) {
+		t.Helper()
+		files, err := filepath.Glob(filepath.Join(root, rel, "*.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range files {
+			if strings.HasSuffix(f, "_test.go") {
+				continue
+			}
+			src, err := os.ReadFile(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fset := token.NewFileSet()
+			af, err := parser.ParseFile(fset, f, src, parser.ImportsOnly)
+			if err != nil {
+				t.Fatalf("%s: %v", f, err)
+			}
+			for _, imp := range af.Imports {
+				p := strings.Trim(imp.Path.Value, `"`)
+				if forbidden(p) {
+					t.Errorf("%s imports forbidden layer dependency %q", f, p)
+				}
+			}
+		}
+	}
+	check("engine", func(p string) bool {
+		return strings.Contains(p, "yuuka/model/") || strings.Contains(p, "yuuka/engine/cpu") || strings.Contains(p, "yuuka/engine/gpu") || strings.Contains(p, "yuuka/backend/")
+	})
+	check("serving", func(p string) bool {
+		return strings.Contains(p, "yuuka/gguf") || strings.Contains(p, "yuuka/model/") || strings.Contains(p, "yuuka/tensor") || strings.Contains(p, "yuuka/engine/gpu") || strings.Contains(p, "yuuka/engine/cpu")
+	})
+}

@@ -52,6 +52,21 @@ scratch. No layer may bypass admission to allocate KV blocks directly.
 A queue-full rejection must be returnable as an HTTP error before the first SSE
 event, so streaming starts only after the request has been queued.
 
+Concrete adapters live in subpackages: `serving/cpu` provides the CPU reference
+`Qwen35Backend` and `Qwen4ExpBackend` (`NewQwen35Backend[WithFormat]`,
+`NewQwen4ExpBackend[WithFormat]`), and `serving/hipbackend` (built with
+`-tags hip`) provides `Qwen35GPUBackend` and `Qwen4ExpGPUBackend` (constructors
+take the loaded model and options, not a GGUF reader). The root `serving` package
+holds only manager, task, stream, text, and contract types plus the
+`BaseBackend`/`NewBaseBackend` adapter base and `stateSequence` stays in
+`serving/cpu`; core `serving` production code imports none of `gguf`, `model/*`,
+`tensor`, or `engine/*` backends and links zero cgo packages even under `-tags
+hip` (pinned by `tests/kernelpolicy`). GPU sessions are returned directly as
+`serving.Sequence` / `serving.MTPSequence` (`*gpu.Session` and
+`*gpu.Qwen4Session` satisfy the method sets natively; the former pure-forwarding
+wrappers and `GPUModel()` test escape hatch are removed). `Manager` also exposes
+`Done()` and `PurgePrefixCache()` for lifecycle/cache observation.
+
 ## 3. Request lifecycle
 
 | State | Meaning | Exit conditions |

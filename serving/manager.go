@@ -661,3 +661,24 @@ func (t *managedTask) result() *Result {
 		PrefixTokens:   t.prefixTokens,
 	}
 }
+
+// PurgePrefixCache invalidates all cached prefix entries and frees their
+// references on the underlying KV pool. It is safe to call when prefix caching
+// is disabled or the manager is closed.
+func (m *Manager) PurgePrefixCache() {
+	if m != nil && m.cache != nil {
+		m.cache.Purge()
+	}
+}
+
+// Done returns the scheduler loop's completion channel, or nil when the
+// manager is nil. The channel is closed once the loop goroutine has exited.
+func (m *Manager) Done() <-chan struct{} {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	d := m.done
+	m.mu.Unlock()
+	return d
+}

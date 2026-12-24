@@ -84,7 +84,7 @@ func (s *fakeMTPSequence) MTPDecodeCycle(ctx context.Context, anchor int32, limi
 
 func newFakeMTPBackend(t *testing.T, h *tinyHarness, available bool, bytes uint64) Backend {
 	t.Helper()
-	base, err := NewQwen35Backend(h.model, "tiny-qwen35-mtp-test", 48, 8)
+	base, err := newTestQwen35Backend(h.model, "tiny-qwen35-mtp-test", 48, 8)
 	if err != nil {
 		t.Fatal(err)
 	}

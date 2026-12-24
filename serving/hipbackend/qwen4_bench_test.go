@@ -1,12 +1,13 @@
 //go:build hip && linux
 
-package serving
+package hipbackend
 
 import (
 	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"github.com/yuuka-ai/yuuka/serving"
 	"os"
 	"slices"
 	"strconv"
@@ -50,9 +51,9 @@ func BenchmarkRealQwen4GPUPrefixTTFT(b *testing.B) {
 	tokens, err := tok.Encode(strings.Repeat("The quick brown fox jumps over the lazy dog. ", shared+suffix))
 	require(err)
 	prompt := tokens[:shared+suffix]
-	backend, err := NewQwen4ExpGPUBackend(reader, model, "qwen4-prefix-ttft", 128, 16, chunk, true)
+	backend, err := NewQwen4ExpGPUBackend(model, "qwen4-prefix-ttft", 128, 16, chunk, true)
 	require(err)
-	m, err := NewManager(backend, tok, Options{
+	m, err := serving.NewManager(backend, tok, serving.Options{
 		ContextSize: 640, PrefixEnabled: true, PrefixEntries: 8, PrefixCapacityBlocks: 64,
 		Scheduler: scheduler.Config{
 			MaxActive: 3, MaxQueue: 4, MaxBatch: 3, PrefillChunk: chunk, PrefillPerCycle: 1,
@@ -71,7 +72,7 @@ func BenchmarkRealQwen4GPUPrefixTTFT(b *testing.B) {
 	run := func(ctx context.Context, ids []int32, count int, cached bool) observation {
 		b.Helper()
 		peak := 0
-		result, err := m.Generate(ctx, Request{
+		result, err := m.Generate(ctx, serving.Request{
 			Prompt: ids, MaxTokens: count, IgnoreEOS: true,
 			Sink: func(_ int32, _ string) error {
 				peak = max(peak, m.Metrics().KV.Used)
@@ -92,9 +93,9 @@ func BenchmarkRealQwen4GPUPrefixTTFT(b *testing.B) {
 		var cold, cached [3]observation
 		for i := -1; i < len(cold); i++ {
 			// Both timed requests run with the same model and pool.
-			m.cache.Purge()
+			m.PurgePrefixCache()
 			a := run(b.Context(), prompt, output, false)
-			m.cache.Purge()
+			m.PurgePrefixCache()
 			run(b.Context(), prompt[:shared], 1, false)
 			c := run(b.Context(), prompt, output, true)
 			if i >= 0 {
@@ -111,7 +112,7 @@ func BenchmarkRealQwen4GPUPrefixTTFT(b *testing.B) {
 				trial.name, p50.ttft, p50.queue, p50.prefill, p50.decode, p50.peakPages, p50.retainedPages, trial.rows)
 		}
 		b.Logf("model_device_bytes=%d prefix_entries=%d prefix_hits=%d",
-			backend.GPUModel().MemoryUsage().TotalDeviceBytes, m.Metrics().Prefix.Entries, m.Metrics().Prefix.Hits)
+			backend.model.MemoryUsage().TotalDeviceBytes, m.Metrics().Prefix.Entries, m.Metrics().Prefix.Hits)
 	}
 }
 
@@ -183,7 +184,7 @@ func BenchmarkRealQwen4GPUServingConcurrency(b *testing.B) {
 	if mtpDraft < 0 || mtpDraft > 16 {
 		b.Fatal("YUUKA_QWEN4_SERVING_MTP must be between 0 and 16")
 	}
-	backend, err := NewQwen4ExpGPUBackendWithOptions(reader, model, "qwen4-serving-concurrency", gpu.Options{
+	backend, err := NewQwen4ExpGPUBackendWithOptions(model, "qwen4-serving-concurrency", gpu.Options{
 		Blocks: blocks, BlockSize: blockSize, PrefillChunk: chunk,
 		EnableGraph: graph, GraphMinSteps: 1,
 		KVType: tensor.F16, KVTypeSet: true,
@@ -196,7 +197,7 @@ func BenchmarkRealQwen4GPUServingConcurrency(b *testing.B) {
 		}
 		mtpBudget = backend.MTPSessionBytes() * uint64(concurrency+1)
 	}
-	manager, err := NewManager(backend, tok, Options{
+	manager, err := serving.NewManager(backend, tok, serving.Options{
 		ContextSize: contextSize, PrefixEnabled: prefix, PrefixEntries: 8,
 		MTPCheckpointBudgetBytes: mtpBudget,
 		Scheduler: scheduler.Config{
@@ -227,12 +228,12 @@ func BenchmarkRealQwen4GPUServingConcurrency(b *testing.B) {
 				sem <- struct{}{}
 				defer func() { <-sem }()
 				start := time.Now()
-				request := Request{
+				request := serving.Request{
 					ID: fmt.Sprintf("bench-%d", index), Prompt: prompt,
 					MaxTokens: decodeTokens, IgnoreEOS: true,
 				}
 				if mtpDraft > 0 {
-					request.MTP = &MTPOptions{MaxDraft: mtpDraft}
+					request.MTP = &serving.MTPOptions{MaxDraft: mtpDraft}
 				}
 				out, err := manager.Generate(context.Background(), request)
 				if err != nil {
@@ -269,5 +270,5 @@ func BenchmarkRealQwen4GPUServingConcurrency(b *testing.B) {
 		float64(wall.Microseconds())/1000, float64(totalTokens)/wall.Seconds(),
 		float64(ttfts[len(ttfts)/2].Microseconds())/1000,
 		float64(latencies[len(latencies)/2].Microseconds())/1000,
-		backend.GPUModel().MemoryUsage().TotalDeviceBytes)
+		backend.model.MemoryUsage().TotalDeviceBytes)
 }

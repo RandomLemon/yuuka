@@ -1,17 +1,19 @@
-package serving
+package cpu
 
 import (
 	"fmt"
+
 	qwen35ref "github.com/yuuka-ai/yuuka/model/qwen35/ref"
 
 	"github.com/yuuka-ai/yuuka/memory"
 	"github.com/yuuka-ai/yuuka/model/qwen35"
+	"github.com/yuuka-ai/yuuka/serving"
 )
 
 // Qwen35Backend executes Qwen3.5 requests on the CPU reference path over a
 // shared host KV pool. The scheduler serializes sequence execution.
 type Qwen35Backend struct {
-	backendBase
+	serving.BaseBackend
 	model *qwen35.Model
 	pool  *qwen35ref.KVPool
 }
@@ -38,14 +40,9 @@ func NewQwen35BackendWithFormat(model *qwen35.Model, key string, blocks, blockSi
 		return nil, err
 	}
 	return &Qwen35Backend{
-		backendBase: backendBase{
-			key:       key,
-			vocabSize: model.Config.VocabSize,
-			blockSize: alloc.BlockSize(),
-			alloc:     alloc,
-		},
-		model: model,
-		pool:  pool,
+		BaseBackend: serving.NewBaseBackend(key, model.Config.VocabSize, alloc.BlockSize(), alloc),
+		model:       model,
+		pool:        pool,
 	}, nil
 }
 
@@ -62,7 +59,7 @@ func (b *Qwen35Backend) EffectiveConfig() map[string]any {
 func (b *Qwen35Backend) KVFormat() qwen35.KVFormat { return b.pool.Format() }
 
 // NewSession binds a block table at position and restores state.
-func (b *Qwen35Backend) NewSession(table *memory.Table, capacity, position int, state []byte) (Sequence, error) {
+func (b *Qwen35Backend) NewSession(table *memory.Table, capacity, position int, state []byte) (serving.Sequence, error) {
 	st, err := qwen35ref.NewPagedState(b.model.Config, b.pool, table, capacity)
 	if err != nil {
 		return nil, err
@@ -94,6 +91,6 @@ func (b *Qwen35Backend) CopyBlock(dst, src int) error { return b.pool.CopyBlock(
 func (b *Qwen35Backend) Close() error { return nil }
 
 var (
-	_ Backend  = (*Qwen35Backend)(nil)
-	_ Sequence = (*stateSequence[*qwen35ref.State])(nil)
+	_ serving.Backend  = (*Qwen35Backend)(nil)
+	_ serving.Sequence = (*stateSequence[*qwen35ref.State])(nil)
 )

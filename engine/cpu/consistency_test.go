@@ -10,7 +10,7 @@ import (
 	"github.com/yuuka-ai/yuuka/memory"
 	"github.com/yuuka-ai/yuuka/model/qwen35"
 	"github.com/yuuka-ai/yuuka/model/qwen4exp"
-	"github.com/yuuka-ai/yuuka/serving"
+	servicpu "github.com/yuuka-ai/yuuka/serving/cpu"
 	"github.com/yuuka-ai/yuuka/tests/fixture"
 )
 
@@ -45,7 +45,7 @@ func TestEngineAndServingCPUStateConsistencyQwen35(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer rt.Close()
-	b, err := serving.NewQwen35BackendWithFormat(m, "tiny", 32, 8, memory.KVF32)
+	b, err := servicpu.NewQwen35BackendWithFormat(m, "tiny", 32, 8, memory.KVF32)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestEngineAndServingCPUStateConsistencyQwen4(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := serving.NewQwen4ExpBackendWithFormat(m, "tiny4", blks, bs, memory.KVF32)
+	b, err := servicpu.NewQwen4ExpBackendWithFormat(m, "tiny4", blks, bs, memory.KVF32)
 	if err != nil {
 		t.Fatal(err)
 	}

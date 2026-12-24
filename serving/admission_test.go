@@ -42,7 +42,7 @@ func (s *admissionSlowSeq) Decode(token int32) ([]float32, error) {
 
 func TestReserveAdmissionConcurrentNoOversell(t *testing.T) {
 	h := newTinyHarness(t)
-	backend, err := NewQwen35Backend(h.model, "reserve-ledger-test", 16, 16) // 16 blocks of 16 tokens
+	backend, err := newTestQwen35Backend(h.model, "reserve-ledger-test", 16, 16) // 16 blocks of 16 tokens
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestReserveAdmissionConcurrentNoOversell(t *testing.T) {
 
 func TestManagerBurstReservationsPreventOversellAndAllowRetry(t *testing.T) {
 	h := newTinyHarness(t)
-	base, err := NewQwen35Backend(h.model, "burst-reserve-test", 16, 16)
+	base, err := newTestQwen35Backend(h.model, "burst-reserve-test", 16, 16)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +211,7 @@ func TestManagerBurstReservationsPreventOversellAndAllowRetry(t *testing.T) {
 
 func TestSubmittedHookRunsAfterBuildAndSkipsPreAdmissionFailures(t *testing.T) {
 	h := newTinyHarness(t)
-	backend, err := NewQwen35Backend(h.model, "submitted-order-test", 4, 16) // 4 blocks total
+	backend, err := newTestQwen35Backend(h.model, "submitted-order-test", 4, 16) // 4 blocks total
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +300,7 @@ func TestSubmittedHookRunsAfterBuildAndSkipsPreAdmissionFailures(t *testing.T) {
 
 	// Queue timeout before Build/admission: Submitted never fires and error
 	// matches ErrQueueTimeout (as well as context.DeadlineExceeded).
-	base2, err := NewQwen35Backend(h.model, "queue-timeout-sub-test", 64, 16)
+	base2, err := newTestQwen35Backend(h.model, "queue-timeout-sub-test", 64, 16)
 	if err != nil {
 		t.Fatal(err)
 	}

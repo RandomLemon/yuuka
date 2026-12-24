@@ -1,19 +1,21 @@
-package serving
+package hipbackend
 
 import (
+	"github.com/yuuka-ai/yuuka/serving"
+	"path/filepath"
+
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
+	"github.com/yuuka-ai/yuuka/engine"
+	"github.com/yuuka-ai/yuuka/scheduler"
 	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/yuuka-ai/yuuka/gguf"
-	"github.com/yuuka-ai/yuuka/memory"
 	"github.com/yuuka-ai/yuuka/model/qwen4exp"
-	"github.com/yuuka-ai/yuuka/scheduler"
 	"github.com/yuuka-ai/yuuka/tests/fixture"
 	"github.com/yuuka-ai/yuuka/tokenizer"
 )
@@ -47,47 +49,7 @@ func qwen4ServeOK(t *testing.T, err error) {
 	}
 }
 
-type qwen4ServingBackend func(t *testing.T) (Backend, func() int)
-
-func TestQwen4CPUServing(t *testing.T) {
-	_, model, tok := qwen4ServingFixture(t)
-	testQwen4Serving(t, tok, func(t *testing.T) (Backend, func() int) {
-		b, err := NewQwen4ExpBackend(model, "qwen4-cpu-fixture", qwen4ServingBlocks, qwen4ServingPage)
-		qwen4ServeOK(t, err)
-		return b, nil
-	})
-}
-
-func TestQwen4CPUServingValidatesPrefixState(t *testing.T) {
-	_, model, _ := qwen4ServingFixture(t)
-	if _, err := NewQwen4ExpBackend(model, "qwen4", qwen4ServingBlocks, 15); err == nil {
-		t.Fatal("unaligned QSA pages were accepted")
-	}
-	b, err := NewQwen4ExpBackendWithFormat(model, "qwen4-f32", qwen4ServingBlocks, qwen4ServingPage, memory.KVF32)
-	qwen4ServeOK(t, err)
-	if b.KVFormat() != memory.KVF32 {
-		t.Fatalf("backend KV format = %s, want F32", b.KVFormat())
-	}
-	table := memory.NewTable(b.Allocator())
-	defer table.Release()
-	qwen4ServeOK(t, table.Cover(32))
-	if _, err := b.NewSession(table, 32, 21, nil); err == nil {
-		t.Fatal("nonzero prefix position was accepted without a snapshot")
-	}
-	seq, err := b.NewSession(table, 32, 0, nil)
-	qwen4ServeOK(t, err)
-	defer func() { qwen4ServeOK(t, seq.Close()) }()
-	_, err = seq.Prefill(qwen4ServingPrompt(21, 1), false)
-	qwen4ServeOK(t, err)
-	state, err := seq.Snapshot()
-	qwen4ServeOK(t, err)
-	if _, err := b.NewSession(table, 32, 22, state); err == nil {
-		t.Fatal("snapshot with a mismatched indexer tail was accepted")
-	}
-	valid, err := b.NewSession(table, 32, 21, state)
-	qwen4ServeOK(t, err)
-	qwen4ServeOK(t, valid.Close())
-}
+type qwen4ServingBackend func(t *testing.T) (serving.Backend, func() int)
 
 func qwen4ServingPrompt(n, seed int) []int32 {
 	prompt := make([]int32, n)
@@ -98,9 +60,9 @@ func qwen4ServingPrompt(n, seed int) []int32 {
 	return prompt
 }
 
-func qwen4ServingManager(t *testing.T, tok *tokenizer.Tokenizer, backend Backend, active int, prefix bool) *Manager {
+func qwen4ServingManager(t *testing.T, tok *tokenizer.Tokenizer, backend serving.Backend, active int, prefix bool) *serving.Manager {
 	t.Helper()
-	m, err := NewManager(backend, tok, Options{
+	m, err := serving.NewManager(backend, tok, serving.Options{
 		ContextSize: 96, PrefixEnabled: prefix, PrefixEntries: 8,
 		Scheduler: scheduler.Config{
 			MaxActive: active, MaxQueue: 4, MaxBatch: active,
@@ -115,9 +77,9 @@ func qwen4ServingManager(t *testing.T, tok *tokenizer.Tokenizer, backend Backend
 	return m
 }
 
-func qwen4ServingRun(t *testing.T, m *Manager, prompt []int32) *Result {
+func qwen4ServingRun(t *testing.T, m *serving.Manager, prompt []int32) *serving.Result {
 	t.Helper()
-	res, err := m.Generate(t.Context(), Request{Prompt: prompt, MaxTokens: 5, IgnoreEOS: true})
+	res, err := m.Generate(t.Context(), serving.Request{Prompt: prompt, MaxTokens: 5, IgnoreEOS: true})
 	qwen4ServeOK(t, err)
 	if len(res.Tokens) != 5 || res.FinishReason != "length" {
 		t.Fatalf("unexpected generation result %+v", res)
@@ -125,14 +87,14 @@ func qwen4ServingRun(t *testing.T, m *Manager, prompt []int32) *Result {
 	return res
 }
 
-func qwen4ServingEqual(t *testing.T, got, want *Result) {
+func qwen4ServingEqual(t *testing.T, got, want *serving.Result) {
 	t.Helper()
 	if !slices.Equal(got.Tokens, want.Tokens) || got.Text != want.Text {
 		t.Fatalf("continuation %v %q, want %v %q", got.Tokens, got.Text, want.Tokens, want.Text)
 	}
 }
 
-func qwen4ServingReleased(t *testing.T, m *Manager) {
+func qwen4ServingReleased(t *testing.T, m *serving.Manager) {
 	t.Helper()
 	stats := m.Metrics()
 	if stats.KV.Used != 0 || stats.KV.Allocated != stats.KV.Released || stats.Scheduler.Active != 0 {
@@ -141,7 +103,7 @@ func qwen4ServingReleased(t *testing.T, m *Manager) {
 }
 
 type qwen4CopyCounter struct {
-	Backend
+	serving.Backend
 	copies atomic.Int64
 }
 
@@ -159,7 +121,7 @@ func testQwen4Serving(t *testing.T, tok *tokenizer.Tokenizer, open qwen4ServingB
 		isolated := qwen4ServingManager(t, tok, b, 1, false)
 		qwen4ServeOK(t, isolated.Start(t.Context()))
 		prompts := [][]int32{qwen4ServingPrompt(22, 0), qwen4ServingPrompt(24, 1), qwen4ServingPrompt(26, 2)}
-		want := make([]*Result, len(prompts))
+		want := make([]*serving.Result, len(prompts))
 		for i, prompt := range prompts {
 			want[i] = qwen4ServingRun(t, isolated, prompt)
 		}
@@ -170,13 +132,13 @@ func testQwen4Serving(t *testing.T, tok *tokenizer.Tokenizer, open qwen4ServingB
 		submitted := make(chan struct{}, len(prompts))
 		type completed struct {
 			index int
-			res   *Result
+			res   *serving.Result
 			err   error
 		}
 		results := make(chan completed, len(prompts))
 		for i, prompt := range prompts {
 			go func() {
-				res, err := interleaved.Generate(ctx, Request{
+				res, err := interleaved.Generate(ctx, serving.Request{
 					ID: fmt.Sprintf("interleaved-%d", i), Prompt: prompt, MaxTokens: 5, IgnoreEOS: true,
 					Submitted: func() { submitted <- struct{}{} },
 				})
@@ -254,7 +216,7 @@ func testQwen4Serving(t *testing.T, tok *tokenizer.Tokenizer, open qwen4ServingB
 		}
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		_, err := m.Generate(ctx, Request{
+		_, err := m.Generate(ctx, serving.Request{
 			Prompt: prompt, MaxTokens: 30, IgnoreEOS: true,
 			Sink: func(int32, string) error { cancel(); return nil },
 		})
@@ -271,9 +233,18 @@ func testQwen4Serving(t *testing.T, tok *tokenizer.Tokenizer, open qwen4ServingB
 		}
 		qwen4ServeOK(t, m.Close())
 		select {
-		case <-m.done:
+		case <-m.Done():
 		default:
 			t.Fatal("scheduler goroutine remained alive after close")
 		}
 	})
+}
+
+func samplerFor(t *testing.T, vocab int) *engine.Sampler {
+	t.Helper()
+	sampler, err := engine.NewSampler(engine.SamplerConfig{}, vocab)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sampler
 }

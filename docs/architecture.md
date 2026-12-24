@@ -1169,6 +1169,14 @@ measurements or a scope change recorded in the same change.
 
 ## 11. Extensibility rules
 
+Core `serving` holds only scheduling/serving protocol contracts and manager/task
+logic plus `BaseBackend`; concrete CPU adapters live in `serving/cpu` and HIP
+adapters in `serving/hipbackend` (`//go:build hip && linux`). Core `serving` has
+no `gguf`, `model/*`, `tensor`, or `engine/gpu` imports and no cgo transitive
+dependency under `-tags hip` (enforced by static gates and `go list`). Root
+`engine` similarly imports no backend or model packages. Both directions are
+pinned by `tests/kernelpolicy`.
+
 The root `engine` package depends only on stdlib, `tokenizer`, and stop/sampling
 types — `go list -deps ./engine` contains no `model/*`, `engine/cpu`, or
 `backend/*` packages. It keeps the `Runtime`/`SpeculativeRuntime`/`MTPRuntime`

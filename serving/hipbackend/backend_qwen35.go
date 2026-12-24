@@ -1,20 +1,20 @@
 //go:build hip && linux
 
-package serving
+package hipbackend
 
 import (
 	"github.com/yuuka-ai/yuuka/backend/hip"
 	"github.com/yuuka-ai/yuuka/engine/gpu"
-	"github.com/yuuka-ai/yuuka/gguf"
 	"github.com/yuuka-ai/yuuka/memory"
 	"github.com/yuuka-ai/yuuka/model/qwen35"
+	"github.com/yuuka-ai/yuuka/serving"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
 // Qwen35GPUBackend executes requests on the HIP backend over a shared paged KV
 // pool. Sessions are stepped serially by the scheduler.
 type Qwen35GPUBackend struct {
-	backendBase
+	serving.BaseBackend
 	model    *gpu.Model
 	graph    bool
 	kvType   tensor.DType
@@ -22,15 +22,15 @@ type Qwen35GPUBackend struct {
 }
 
 // NewQwen35GPUBackend opens the shared device model and KV pools.
-func NewQwen35GPUBackend(reader *gguf.Reader, model *qwen35.Model, key string,
+func NewQwen35GPUBackend(model *qwen35.Model, key string,
 	blocks, blockSize, prefillChunk int, graph bool) (*Qwen35GPUBackend, error) {
-	return NewQwen35GPUBackendWithKV(reader, model, key, blocks, blockSize,
+	return NewQwen35GPUBackendWithKV(model, key, blocks, blockSize,
 		prefillChunk, graph, gpu.DefaultKVType)
 }
 
 // NewQwen35GPUBackendWithKV is NewQwen35GPUBackend with an explicit KV pool
 // storage type. key must include the format for prefix-cache correctness.
-func NewQwen35GPUBackendWithKV(reader *gguf.Reader, model *qwen35.Model, key string,
+func NewQwen35GPUBackendWithKV(model *qwen35.Model, key string,
 	blocks, blockSize, prefillChunk int, graph bool, kvType tensor.DType) (*Qwen35GPUBackend, error) {
 	m, err := gpu.Open(model, gpu.Options{
 		Blocks:        blocks,
@@ -45,16 +45,11 @@ func NewQwen35GPUBackendWithKV(reader *gguf.Reader, model *qwen35.Model, key str
 		return nil, err
 	}
 	return &Qwen35GPUBackend{
-		backendBase: backendBase{
-			key:       key,
-			vocabSize: m.VocabSize(),
-			blockSize: m.BlockSize(),
-			alloc:     m.Allocator(),
-		},
-		model:    m,
-		graph:    graph,
-		kvType:   kvType,
-		chunkRow: prefillChunk,
+		BaseBackend: serving.NewBaseBackend(key, m.VocabSize(), m.BlockSize(), m.Allocator()),
+		model:       m,
+		graph:       graph,
+		kvType:      kvType,
+		chunkRow:    prefillChunk,
 	}, nil
 }
 
@@ -70,7 +65,7 @@ func (b *Qwen35GPUBackend) EffectiveConfig() map[string]any {
 }
 
 // NewSession binds a block table and restores recurrent state.
-func (b *Qwen35GPUBackend) NewSession(table *memory.Table, capacity, position int, state []byte) (Sequence, error) {
+func (b *Qwen35GPUBackend) NewSession(table *memory.Table, capacity, position int, state []byte) (serving.Sequence, error) {
 	s, err := b.model.NewSession(table, position, state, gpu.SessionOptions{
 		Capacity:      capacity,
 		EnableGraph:   b.graph,
@@ -79,7 +74,7 @@ func (b *Qwen35GPUBackend) NewSession(table *memory.Table, capacity, position in
 	if err != nil {
 		return nil, err
 	}
-	return &sessionSequence[*gpu.Session]{session: s}, nil
+	return s, nil
 }
 
 // CopyBlock copies a complete KV block across all full-attention layers.
@@ -88,10 +83,8 @@ func (b *Qwen35GPUBackend) CopyBlock(dst, src int) error { return b.model.CopyBl
 // Close releases the device model and KV pools.
 func (b *Qwen35GPUBackend) Close() error { return b.model.Close() }
 
-// GPUModel exposes the shared model for diagnostics and tests.
-func (b *Qwen35GPUBackend) GPUModel() *gpu.Model { return b.model }
-
 var (
-	_ Backend  = (*Qwen35GPUBackend)(nil)
-	_ Sequence = (*sessionSequence[*gpu.Session])(nil)
+	_ serving.Backend                 = (*Qwen35GPUBackend)(nil)
+	_ serving.Sequence                = (*gpu.Session)(nil)
+	_ serving.EffectiveConfigReporter = (*Qwen35GPUBackend)(nil)
 )

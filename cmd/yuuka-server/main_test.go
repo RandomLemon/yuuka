@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	qwen4ref "github.com/yuuka-ai/yuuka/model/qwen4exp/ref"
+	servicpu "github.com/yuuka-ai/yuuka/serving/cpu"
 	"io"
 	"math"
 	"net/http"
@@ -108,7 +109,7 @@ func newTestServerWithConfig(t *testing.T, backend serving.Backend, tok *tokeniz
 func newTestServer(t *testing.T) *server {
 	t.Helper()
 	_, tok, model := loadTiny(t)
-	backend, err := serving.NewQwen35Backend(model.qwen35, "tiny-server-test", 64, 8)
+	backend, err := servicpu.NewQwen35Backend(model.qwen35, "tiny-server-test", 64, 8)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -480,7 +481,7 @@ func waitForScheduler(t *testing.T, s *server, check func(scheduler.Metrics) boo
 
 func TestStreamQueueFullReturnsHTTP429(t *testing.T) {
 	_, tok, model := loadTiny(t)
-	base, err := serving.NewQwen35Backend(model.qwen35, "tiny-queue-full-test", 64, 8)
+	base, err := servicpu.NewQwen35Backend(model.qwen35, "tiny-queue-full-test", 64, 8)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -574,7 +575,7 @@ func TestStreamQueueFullReturnsHTTP429(t *testing.T) {
 
 func TestStreamClientCancellationReleasesBlocks(t *testing.T) {
 	_, tok, model := loadTiny(t)
-	base, err := serving.NewQwen35Backend(model.qwen35, "tiny-cancel-test", 64, 8)
+	base, err := servicpu.NewQwen35Backend(model.qwen35, "tiny-cancel-test", 64, 8)
 	if err != nil {
 		t.Fatal(err)
 	}

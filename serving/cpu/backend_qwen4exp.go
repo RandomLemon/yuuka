@@ -1,4 +1,4 @@
-package serving
+package cpu
 
 import (
 	"fmt"
@@ -6,11 +6,12 @@ import (
 
 	"github.com/yuuka-ai/yuuka/memory"
 	"github.com/yuuka-ai/yuuka/model/qwen4exp"
+	"github.com/yuuka-ai/yuuka/serving"
 )
 
 // Qwen4ExpBackend serves CPU requests over shared main and indexer KV pages.
 type Qwen4ExpBackend struct {
-	backendBase
+	serving.BaseBackend
 	model *qwen4exp.Model
 	pool  *qwen4ref.KVPool
 }
@@ -35,14 +36,9 @@ func NewQwen4ExpBackendWithFormat(model *qwen4exp.Model, key string, blocks, blo
 		return nil, err
 	}
 	return &Qwen4ExpBackend{
-		backendBase: backendBase{
-			key:       key,
-			vocabSize: int(model.Config.VocabSize),
-			blockSize: alloc.BlockSize(),
-			alloc:     alloc,
-		},
-		model: model,
-		pool:  pool,
+		BaseBackend: serving.NewBaseBackend(key, int(model.Config.VocabSize), alloc.BlockSize(), alloc),
+		model:       model,
+		pool:        pool,
 	}, nil
 }
 
@@ -61,8 +57,8 @@ func (b *Qwen4ExpBackend) KVFormat() memory.KVFormat { return b.pool.Format() }
 
 // NewSession binds a table from this backend and optionally restores a YQ4S
 // snapshot. A nonzero position requires a matching snapshot and paged history.
-func (b *Qwen4ExpBackend) NewSession(table *memory.Table, capacity, position int, state []byte) (Sequence, error) {
-	if table == nil || table.Allocator() != b.alloc || (position != 0 && len(state) == 0) {
+func (b *Qwen4ExpBackend) NewSession(table *memory.Table, capacity, position int, state []byte) (serving.Sequence, error) {
+	if table == nil || table.Allocator() != b.Allocator() || (position != 0 && len(state) == 0) {
 		return nil, fmt.Errorf("serving: qwen4exp needs a local block table and a snapshot at nonzero position")
 	}
 	st, err := qwen4ref.NewPagedState(b.model.Config, b.pool, table, capacity)
@@ -93,6 +89,6 @@ func (b *Qwen4ExpBackend) CopyBlock(dst, src int) error { return b.pool.CopyBloc
 func (b *Qwen4ExpBackend) Close() error { return nil }
 
 var (
-	_ Backend  = (*Qwen4ExpBackend)(nil)
-	_ Sequence = (*stateSequence[*qwen4ref.State])(nil)
+	_ serving.Backend  = (*Qwen4ExpBackend)(nil)
+	_ serving.Sequence = (*stateSequence[*qwen4ref.State])(nil)
 )

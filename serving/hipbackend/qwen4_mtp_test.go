@@ -1,10 +1,11 @@
 //go:build hip && linux
 
-package serving
+package hipbackend
 
 import (
 	"context"
 	"errors"
+	"github.com/yuuka-ai/yuuka/serving"
 	"os"
 	"path/filepath"
 	"slices"
@@ -47,7 +48,7 @@ func qwen4MTPFixture(t *testing.T) (*gguf.Reader, *qwen4exp.Model, *tokenizer.To
 
 func qwen4MTPBackend(t *testing.T, reader *gguf.Reader, model *qwen4exp.Model) *Qwen4ExpGPUBackend {
 	t.Helper()
-	backend, err := NewQwen4ExpGPUBackendWithOptions(reader, model, "qwen4-mtp-serving", gpu.Options{
+	backend, err := NewQwen4ExpGPUBackendWithOptions(model, "qwen4-mtp-serving", gpu.Options{
 		Blocks: 48, BlockSize: 16, PrefillChunk: 3,
 		KVType: tensor.F32, KVTypeSet: true,
 	}, gpu.Qwen4ExpOptions{})
@@ -57,9 +58,9 @@ func qwen4MTPBackend(t *testing.T, reader *gguf.Reader, model *qwen4exp.Model) *
 	return backend
 }
 
-func qwen4MTPManager(t *testing.T, tok *tokenizer.Tokenizer, backend Backend, budget uint64, prefix bool) *Manager {
+func qwen4MTPManager(t *testing.T, tok *tokenizer.Tokenizer, backend serving.Backend, budget uint64, prefix bool) *serving.Manager {
 	t.Helper()
-	m, err := NewManager(backend, tok, Options{
+	m, err := serving.NewManager(backend, tok, serving.Options{
 		ContextSize: 96, PrefixEnabled: prefix, PrefixEntries: 8,
 		MTPCheckpointBudgetBytes: budget,
 		Scheduler: scheduler.Config{
@@ -112,7 +113,7 @@ func TestRealQwen4MTPGPUServingMatchesPlain(t *testing.T) {
 		ids = ids[:160]
 	}
 	prompt := ids[:min(len(ids), 128)]
-	backend, err := NewQwen4ExpGPUBackendWithOptions(reader, model, "qwen4-real-mtp-serving", gpu.Options{
+	backend, err := NewQwen4ExpGPUBackendWithOptions(model, "qwen4-real-mtp-serving", gpu.Options{
 		Blocks: 128, BlockSize: 16, PrefillChunk: 128,
 		KVType: tensor.F16, KVTypeSet: true,
 	}, gpu.Qwen4ExpOptions{PrefillFastNumerics: true})
@@ -123,7 +124,7 @@ func TestRealQwen4MTPGPUServingMatchesPlain(t *testing.T) {
 		_ = backend.Close()
 		t.Skip("checkpoint has no MTP draft block")
 	}
-	manager, err := NewManager(backend, tok, Options{
+	manager, err := serving.NewManager(backend, tok, serving.Options{
 		ContextSize: 512, PrefixEnabled: true, PrefixEntries: 4, PrefixCapacityBlocks: 128,
 		MTPCheckpointBudgetBytes: backend.MTPSessionBytes() * 2,
 		Scheduler: scheduler.Config{
@@ -139,15 +140,15 @@ func TestRealQwen4MTPGPUServingMatchesPlain(t *testing.T) {
 	if err := manager.Start(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	plain, err := manager.Generate(t.Context(), Request{
+	plain, err := manager.Generate(t.Context(), serving.Request{
 		Prompt: prompt, MaxTokens: 8, Sampler: samplerFor(t, tok.VocabSize()), IgnoreEOS: true,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	mtp, err := manager.Generate(t.Context(), Request{
+	mtp, err := manager.Generate(t.Context(), serving.Request{
 		Prompt: prompt, MaxTokens: 8, Sampler: samplerFor(t, tok.VocabSize()), IgnoreEOS: true,
-		MTP: &MTPOptions{MaxDraft: 4},
+		MTP: &serving.MTPOptions{MaxDraft: 4},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -155,9 +156,9 @@ func TestRealQwen4MTPGPUServingMatchesPlain(t *testing.T) {
 	if mtp.PrefixCacheHit || !slices.Equal(mtp.Tokens, plain.Tokens) {
 		t.Fatalf("first real MTP serving result %+v, want miss and tokens %v", mtp, plain.Tokens)
 	}
-	reused, err := manager.Generate(t.Context(), Request{
+	reused, err := manager.Generate(t.Context(), serving.Request{
 		Prompt: prompt, MaxTokens: 8, Sampler: samplerFor(t, tok.VocabSize()), IgnoreEOS: true,
-		MTP: &MTPOptions{MaxDraft: 4},
+		MTP: &serving.MTPOptions{MaxDraft: 4},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -171,9 +172,9 @@ func TestRealQwen4MTPGPUServingMatchesPlain(t *testing.T) {
 		plain.PrefillTime, mtp.PrefillTime, reused.PrefillTime, reused.PrefixTokens)
 	if len(ids) > len(prompt) {
 		longPrompt := ids
-		mtpLong, err := manager.Generate(t.Context(), Request{
+		mtpLong, err := manager.Generate(t.Context(), serving.Request{
 			Prompt: longPrompt, MaxTokens: 8, Sampler: samplerFor(t, tok.VocabSize()), IgnoreEOS: true,
-			MTP: &MTPOptions{MaxDraft: 4},
+			MTP: &serving.MTPOptions{MaxDraft: 4},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -181,8 +182,8 @@ func TestRealQwen4MTPGPUServingMatchesPlain(t *testing.T) {
 		if !mtpLong.PrefixCacheHit || mtpLong.PrefixTokens != len(prompt) {
 			t.Fatalf("real MTP suffix result %+v, want prefix %d", mtpLong, len(prompt))
 		}
-		manager.cache.Purge()
-		plainLong, err := manager.Generate(t.Context(), Request{
+		manager.PurgePrefixCache()
+		plainLong, err := manager.Generate(t.Context(), serving.Request{
 			Prompt: longPrompt, MaxTokens: 8, Sampler: samplerFor(t, tok.VocabSize()), IgnoreEOS: true,
 		})
 		if err != nil {
@@ -220,7 +221,7 @@ func TestQwen4MTPGPUServingMatchesPlain(t *testing.T) {
 		t.Fatal(err)
 	}
 	prompt := []int32{5, 9, 3, 7, 11, 13, 17}
-	plain, err := manager.Generate(t.Context(), Request{
+	plain, err := manager.Generate(t.Context(), serving.Request{
 		Prompt: prompt, MaxTokens: 6, Sampler: samplerFor(t, tok.VocabSize()), IgnoreEOS: true,
 	})
 	if err != nil {
@@ -231,13 +232,13 @@ func TestQwen4MTPGPUServingMatchesPlain(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name string
-		mtp  *MTPOptions
+		mtp  *serving.MTPOptions
 	}{
-		{"mtp-depth-1", &MTPOptions{MaxDraft: 1}},
-		{"mtp-depth-3", &MTPOptions{MaxDraft: 3}},
-		{"mtp-default", &MTPOptions{}},
+		{"mtp-depth-1", &serving.MTPOptions{MaxDraft: 1}},
+		{"mtp-depth-3", &serving.MTPOptions{MaxDraft: 3}},
+		{"mtp-default", &serving.MTPOptions{}},
 	} {
-		result, err := manager.Generate(t.Context(), Request{
+		result, err := manager.Generate(t.Context(), serving.Request{
 			ID: tc.name, Prompt: prompt, MaxTokens: 6, Sampler: samplerFor(t, tok.VocabSize()),
 			IgnoreEOS: true, MTP: tc.mtp,
 		})
@@ -269,7 +270,7 @@ func TestQwen4MTPGPUServingPrefixAndBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	prompt := []int32{5, 9, 3, 7, 11, 13, 17}
-	plain, err := manager.Generate(t.Context(), Request{
+	plain, err := manager.Generate(t.Context(), serving.Request{
 		Prompt: prompt, MaxTokens: 5, Sampler: samplerFor(t, tok.VocabSize()), IgnoreEOS: true,
 	})
 	if err != nil {
@@ -278,9 +279,9 @@ func TestQwen4MTPGPUServingPrefixAndBudget(t *testing.T) {
 	// The plain prompt cached a snapshot without draft state, so the first MTP
 	// request misses and prefills fresh; its MTP snapshot is then usable by
 	// later plain requests (and later MTP requests, see the reuse test).
-	mtp, err := manager.Generate(t.Context(), Request{
+	mtp, err := manager.Generate(t.Context(), serving.Request{
 		Prompt: prompt, MaxTokens: 5, Sampler: samplerFor(t, tok.VocabSize()), IgnoreEOS: true,
-		MTP: &MTPOptions{MaxDraft: 3},
+		MTP: &serving.MTPOptions{MaxDraft: 3},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -288,7 +289,7 @@ func TestQwen4MTPGPUServingPrefixAndBudget(t *testing.T) {
 	if mtp.PrefixCacheHit || !slices.Equal(mtp.Tokens, plain.Tokens) {
 		t.Fatalf("MTP result %+v, plain %+v", mtp, plain)
 	}
-	cached, err := manager.Generate(t.Context(), Request{
+	cached, err := manager.Generate(t.Context(), serving.Request{
 		Prompt: prompt, MaxTokens: 5, Sampler: samplerFor(t, tok.VocabSize()), IgnoreEOS: true,
 	})
 	if err != nil {
@@ -305,11 +306,11 @@ func TestQwen4MTPGPUServingPrefixAndBudget(t *testing.T) {
 	if err := reject.Start(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	_, err = reject.Generate(t.Context(), Request{
+	_, err = reject.Generate(t.Context(), serving.Request{
 		Prompt: prompt, MaxTokens: 4, Sampler: samplerFor(t, tok.VocabSize()), IgnoreEOS: true,
-		MTP: &MTPOptions{MaxDraft: 2},
+		MTP: &serving.MTPOptions{MaxDraft: 2},
 	})
-	if !errors.Is(err, ErrMTPCapacity) {
+	if !errors.Is(err, serving.ErrMTPCapacity) {
 		t.Fatalf("small MTP budget error = %v, want ErrMTPCapacity", err)
 	}
 	qwen4ServingReleased(t, reject)
@@ -321,9 +322,9 @@ func TestQwen4MTPGPUServingPrefixAndBudget(t *testing.T) {
 	if err := unbudgeted.Start(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := unbudgeted.Generate(t.Context(), Request{
+	if _, err := unbudgeted.Generate(t.Context(), serving.Request{
 		Prompt: prompt, MaxTokens: 4, Sampler: samplerFor(t, tok.VocabSize()), IgnoreEOS: true,
-		MTP: &MTPOptions{MaxDraft: 2},
+		MTP: &serving.MTPOptions{MaxDraft: 2},
 	}); err == nil {
 		t.Fatal("MTP request without a checkpoint budget was accepted")
 	}
@@ -348,15 +349,15 @@ func TestQwen4MTPGPUServingPrefixReuse(t *testing.T) {
 		t.Fatal(err)
 	}
 	prompt := []int32{5, 9, 3, 7, 11, 13, 17}
-	plain, err := manager.Generate(t.Context(), Request{
+	plain, err := manager.Generate(t.Context(), serving.Request{
 		Prompt: prompt, MaxTokens: 6, Sampler: samplerFor(t, tok.VocabSize()), IgnoreEOS: true,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	mtp, err := manager.Generate(t.Context(), Request{
+	mtp, err := manager.Generate(t.Context(), serving.Request{
 		Prompt: prompt, MaxTokens: 6, Sampler: samplerFor(t, tok.VocabSize()), IgnoreEOS: true,
-		MTP: &MTPOptions{MaxDraft: 3},
+		MTP: &serving.MTPOptions{MaxDraft: 3},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -364,9 +365,9 @@ func TestQwen4MTPGPUServingPrefixReuse(t *testing.T) {
 	if mtp.PrefixCacheHit || !slices.Equal(mtp.Tokens, plain.Tokens) {
 		t.Fatalf("first MTP request = %+v, want miss and tokens %v", mtp, plain.Tokens)
 	}
-	reused, err := manager.Generate(t.Context(), Request{
+	reused, err := manager.Generate(t.Context(), serving.Request{
 		Prompt: prompt, MaxTokens: 6, Sampler: samplerFor(t, tok.VocabSize()), IgnoreEOS: true,
-		MTP: &MTPOptions{MaxDraft: 3},
+		MTP: &serving.MTPOptions{MaxDraft: 3},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -385,15 +386,15 @@ func TestQwen4MTPGPUServingPrefixReuse(t *testing.T) {
 	if err := fresh.Start(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	plainLong, err := fresh.Generate(t.Context(), Request{
+	plainLong, err := fresh.Generate(t.Context(), serving.Request{
 		Prompt: longPrompt, MaxTokens: 6, Sampler: samplerFor(t, tok.VocabSize()), IgnoreEOS: true,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	mtpLong, err := manager.Generate(t.Context(), Request{
+	mtpLong, err := manager.Generate(t.Context(), serving.Request{
 		Prompt: longPrompt, MaxTokens: 6, Sampler: samplerFor(t, tok.VocabSize()), IgnoreEOS: true,
-		MTP: &MTPOptions{MaxDraft: 3},
+		MTP: &serving.MTPOptions{MaxDraft: 3},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -406,7 +407,7 @@ func TestQwen4MTPGPUServingPrefixReuse(t *testing.T) {
 	}
 	// The MTP suffix request cached its full prompt envelope; a plain request
 	// restores the embedded YQ4S state and ignores the draft sidecar.
-	plainLongCached, err := manager.Generate(t.Context(), Request{
+	plainLongCached, err := manager.Generate(t.Context(), serving.Request{
 		Prompt: longPrompt, MaxTokens: 6, Sampler: samplerFor(t, tok.VocabSize()), IgnoreEOS: true,
 	})
 	if err != nil {
@@ -419,21 +420,21 @@ func TestQwen4MTPGPUServingPrefixReuse(t *testing.T) {
 	// A block-aligned prompt exercises the full-block copy on MTP resume: the
 	// draft KV row at position-1 lands in a private copy of the cached block.
 	blockPrompt := []int32{5, 9, 3, 7, 11, 13, 17, 19, 21, 23, 25, 27, 29, 31, 33, 35}
-	plainBlock, err := manager.Generate(t.Context(), Request{
+	plainBlock, err := manager.Generate(t.Context(), serving.Request{
 		Prompt: blockPrompt, MaxTokens: 5, Sampler: samplerFor(t, tok.VocabSize()), IgnoreEOS: true,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := manager.Generate(t.Context(), Request{
+	if _, err := manager.Generate(t.Context(), serving.Request{
 		Prompt: blockPrompt, MaxTokens: 5, Sampler: samplerFor(t, tok.VocabSize()), IgnoreEOS: true,
-		MTP: &MTPOptions{MaxDraft: 2},
+		MTP: &serving.MTPOptions{MaxDraft: 2},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	reusedBlock, err := manager.Generate(t.Context(), Request{
+	reusedBlock, err := manager.Generate(t.Context(), serving.Request{
 		Prompt: blockPrompt, MaxTokens: 5, Sampler: samplerFor(t, tok.VocabSize()), IgnoreEOS: true,
-		MTP: &MTPOptions{MaxDraft: 2},
+		MTP: &serving.MTPOptions{MaxDraft: 2},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -470,17 +471,17 @@ func TestQwen4MTPGPUServingCancellationAndSampler(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := manager.Generate(t.Context(), Request{
+	if _, err := manager.Generate(t.Context(), serving.Request{
 		Prompt: prompt, MaxTokens: 4, Sampler: nonGreedy, IgnoreEOS: true,
-		MTP: &MTPOptions{MaxDraft: 2},
+		MTP: &serving.MTPOptions{MaxDraft: 2},
 	}); err == nil {
 		t.Fatal("non-greedy MTP request was accepted")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	_, err = manager.Generate(ctx, Request{
+	_, err = manager.Generate(ctx, serving.Request{
 		Prompt: prompt, MaxTokens: 20, Sampler: samplerFor(t, tok.VocabSize()), IgnoreEOS: true,
-		MTP: &MTPOptions{MaxDraft: 3},
+		MTP: &serving.MTPOptions{MaxDraft: 3},
 		Sink: func(int32, string) error {
 			cancel()
 			return nil

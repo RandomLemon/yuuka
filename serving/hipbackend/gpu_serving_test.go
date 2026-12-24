@@ -1,10 +1,17 @@
 //go:build hip && linux
 
-package serving
+package hipbackend
 
 import (
+	"github.com/yuuka-ai/yuuka/serving"
+	"path/filepath"
+
 	"context"
 	"errors"
+	"github.com/yuuka-ai/yuuka/gguf"
+	"github.com/yuuka-ai/yuuka/model/qwen35"
+	"github.com/yuuka-ai/yuuka/tests/fixture"
+	"github.com/yuuka-ai/yuuka/tokenizer"
 	"reflect"
 	"sync"
 	"testing"
@@ -13,7 +20,44 @@ import (
 	"github.com/yuuka-ai/yuuka/scheduler"
 )
 
-func (h *tinyHarness) newGPUManager(t *testing.T, blocks, blockSize, contextSize int, cache, graph bool, cfg scheduler.Config) *Manager {
+type gpuTinyHarness struct {
+	reader *gguf.Reader
+	tok    *tokenizer.Tokenizer
+	model  *qwen35.Model
+}
+
+func newGPUTinyHarness(t *testing.T) *gpuTinyHarness {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "tiny-qwen35.gguf")
+	if err := fixture.WriteTinyQwen35(path); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := gguf.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reader.Close() })
+	tok, err := tokenizer.NewFromGGUF(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model, err := qwen35.Load(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &gpuTinyHarness{reader: reader, tok: tok, model: model}
+}
+
+func (h *gpuTinyHarness) prompt(t *testing.T, text string) []int32 {
+	t.Helper()
+	ids, err := h.tok.Encode(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ids
+}
+
+func (h *gpuTinyHarness) newGPUManager(t *testing.T, blocks, blockSize, contextSize int, cache, graph bool, cfg scheduler.Config) *serving.Manager {
 	t.Helper()
 	manager := h.newStoppedGPUManager(t, blocks, blockSize, contextSize, cache, graph, cfg)
 	if err := manager.Start(context.Background()); err != nil {
@@ -22,13 +66,13 @@ func (h *tinyHarness) newGPUManager(t *testing.T, blocks, blockSize, contextSize
 	return manager
 }
 
-func (h *tinyHarness) newStoppedGPUManager(t *testing.T, blocks, blockSize, contextSize int, cache, graph bool, cfg scheduler.Config) *Manager {
+func (h *gpuTinyHarness) newStoppedGPUManager(t *testing.T, blocks, blockSize, contextSize int, cache, graph bool, cfg scheduler.Config) *serving.Manager {
 	t.Helper()
-	backend, err := NewQwen35GPUBackend(h.reader, h.model, "tiny-qwen35-gpu-test", blocks, blockSize, 32, graph)
+	backend, err := NewQwen35GPUBackend(h.model, "tiny-qwen35-gpu-test", blocks, blockSize, 32, graph)
 	if err != nil {
 		t.Skipf("HIP backend unavailable: %v", err)
 	}
-	opts := Options{
+	opts := serving.Options{
 		ContextSize:   contextSize,
 		PrefixEnabled: cache,
 		PrefixEntries: 16,
@@ -37,7 +81,7 @@ func (h *tinyHarness) newStoppedGPUManager(t *testing.T, blocks, blockSize, cont
 	if cache {
 		opts.PrefixCapacityBlocks = blocks
 	}
-	manager, err := NewManager(backend, h.tok, opts)
+	manager, err := serving.NewManager(backend, h.tok, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +90,7 @@ func (h *tinyHarness) newStoppedGPUManager(t *testing.T, blocks, blockSize, cont
 }
 
 func TestGPUConcurrentRequestsMatchIsolated(t *testing.T) {
-	h := newTinyHarness(t)
+	h := newGPUTinyHarness(t)
 	isolated := h.newGPUManager(t, 32, 8, 96, false, true, scheduler.Config{
 		MaxActive: 1, MaxQueue: 4, RequestTimeout: time.Minute,
 	})
@@ -55,9 +99,9 @@ func TestGPUConcurrentRequestsMatchIsolated(t *testing.T) {
 		RequestTimeout: time.Minute,
 	})
 	cases := []string{"Hello world", "The capital of France is", "1+1="}
-	want := make(map[string]*Result)
+	want := make(map[string]*serving.Result)
 	for _, prompt := range cases {
-		result, err := isolated.Generate(context.Background(), Request{
+		result, err := isolated.Generate(context.Background(), serving.Request{
 			ID: prompt, Prompt: h.prompt(t, prompt), MaxTokens: 4,
 			Sampler: samplerFor(t, h.tok.VocabSize()), IgnoreEOS: true,
 		})
@@ -69,13 +113,13 @@ func TestGPUConcurrentRequestsMatchIsolated(t *testing.T) {
 
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	got := make(map[string]*Result)
+	got := make(map[string]*serving.Result)
 	var failures []error
 	for _, prompt := range cases {
 		wg.Add(1)
 		go func(prompt string) {
 			defer wg.Done()
-			result, err := concurrent.Generate(context.Background(), Request{
+			result, err := concurrent.Generate(context.Background(), serving.Request{
 				ID: prompt, Prompt: h.prompt(t, prompt), MaxTokens: 4,
 				Sampler: samplerFor(t, h.tok.VocabSize()), IgnoreEOS: true,
 			})
@@ -122,19 +166,19 @@ func TestGPUConcurrentRequestsMatchIsolated(t *testing.T) {
 }
 
 func TestGPUPrefixCacheMatchesFreshRun(t *testing.T) {
-	h := newTinyHarness(t)
+	h := newGPUTinyHarness(t)
 	cached := h.newGPUManager(t, 48, 8, 128, true, true, scheduler.Config{MaxActive: 1, MaxQueue: 4, RequestTimeout: time.Minute})
 	fresh := h.newGPUManager(t, 48, 8, 128, false, false, scheduler.Config{MaxActive: 1, MaxQueue: 4, RequestTimeout: time.Minute})
 
 	prefix := h.prompt(t, "Hello world")
 	sampler := samplerFor(t, h.tok.VocabSize())
-	first, err := cached.Generate(context.Background(), Request{
+	first, err := cached.Generate(context.Background(), serving.Request{
 		ID: "first", Prompt: prefix, MaxTokens: 3, Sampler: sampler, IgnoreEOS: true,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := cached.Generate(context.Background(), Request{
+	second, err := cached.Generate(context.Background(), serving.Request{
 		ID: "second", Prompt: prefix, MaxTokens: 3, Sampler: sampler, IgnoreEOS: true,
 	})
 	if err != nil {
@@ -149,13 +193,13 @@ func TestGPUPrefixCacheMatchesFreshRun(t *testing.T) {
 	}
 
 	longer := append(append([]int32(nil), prefix...), h.prompt(t, " again")...)
-	longCached, err := cached.Generate(context.Background(), Request{
+	longCached, err := cached.Generate(context.Background(), serving.Request{
 		ID: "long", Prompt: longer, MaxTokens: 3, Sampler: sampler, IgnoreEOS: true,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	longFresh, err := fresh.Generate(context.Background(), Request{
+	longFresh, err := fresh.Generate(context.Background(), serving.Request{
 		ID: "fresh", Prompt: longer, MaxTokens: 3, Sampler: sampler, IgnoreEOS: true,
 	})
 	if err != nil {
@@ -170,11 +214,11 @@ func TestGPUPrefixCacheMatchesFreshRun(t *testing.T) {
 }
 
 func TestGPUCancellationReleasesBlocks(t *testing.T) {
-	h := newTinyHarness(t)
+	h := newGPUTinyHarness(t)
 	manager := h.newGPUManager(t, 32, 8, 96, false, true, scheduler.Config{MaxActive: 1, MaxQueue: 4, RequestTimeout: time.Minute})
 	ctx, cancel := context.WithCancel(context.Background())
 	var once sync.Once
-	_, err := manager.Generate(ctx, Request{
+	_, err := manager.Generate(ctx, serving.Request{
 		ID: "cancel", Prompt: h.prompt(t, "Hello world"), MaxTokens: 16,
 		Sampler: samplerFor(t, h.tok.VocabSize()), IgnoreEOS: true,
 		Sink: func(int32, string) error {
@@ -202,13 +246,13 @@ func TestGPUCancellationReleasesBlocks(t *testing.T) {
 }
 
 func TestGPURepeatedRequestsDoNotGrowMemory(t *testing.T) {
-	h := newTinyHarness(t)
+	h := newGPUTinyHarness(t)
 	manager := h.newGPUManager(t, 32, 8, 96, false, true, scheduler.Config{
 		MaxActive: 2, MaxQueue: 4, RequestTimeout: time.Minute,
 	})
 	ids := h.prompt(t, "Once upon a time")
 	for i := range 12 {
-		_, err := manager.Generate(context.Background(), Request{
+		_, err := manager.Generate(context.Background(), serving.Request{
 			ID: "cycle", Prompt: ids, MaxTokens: 4,
 			Sampler: samplerFor(t, h.tok.VocabSize()), IgnoreEOS: true,
 		})

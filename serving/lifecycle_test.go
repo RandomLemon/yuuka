@@ -12,7 +12,7 @@ import (
 
 func mustBackend(t *testing.T, h *tinyHarness) Backend {
 	t.Helper()
-	b, err := NewQwen35Backend(h.model, "lifecycle-test", 64, 16)
+	b, err := newTestQwen35Backend(h.model, "lifecycle-test", 64, 16)
 	if err != nil {
 		t.Fatal(err)
 	}

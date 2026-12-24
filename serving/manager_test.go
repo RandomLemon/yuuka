@@ -49,7 +49,7 @@ func newTinyHarness(t *testing.T) *tinyHarness {
 
 func (h *tinyHarness) newManager(t *testing.T, blocks, blockSize, contextSize int, cache bool, cfg scheduler.Config) *Manager {
 	t.Helper()
-	backend, err := NewQwen35Backend(h.model, "tiny-qwen35-test", blocks, blockSize)
+	backend, err := newTestQwen35Backend(h.model, "tiny-qwen35-test", blocks, blockSize)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func samplerFor(t *testing.T, vocab int) *engine.Sampler {
 
 func TestPrefixCapacityRequiresEnable(t *testing.T) {
 	h := newTinyHarness(t)
-	backend, err := NewQwen35Backend(h.model, "tiny-qwen35-test", 8, 8)
+	backend, err := newTestQwen35Backend(h.model, "tiny-qwen35-test", 8, 8)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func TestPrefixCapacityRequiresEnable(t *testing.T) {
 func TestConcurrentRequestsMatchIsolatedRuns(t *testing.T) {
 	h := newTinyHarness(t)
 	isolated := h.newManager(t, 32, 8, 96, false, scheduler.Config{MaxActive: 1, MaxQueue: 4, RequestTimeout: time.Minute})
-	concurrentBackend, err := NewQwen35Backend(h.model, "tiny-qwen35-concurrent-test", 32, 8)
+	concurrentBackend, err := newTestQwen35Backend(h.model, "tiny-qwen35-concurrent-test", 32, 8)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +222,7 @@ func TestConcurrentRequestsMatchIsolatedRuns(t *testing.T) {
 
 func TestTimeToFirstIncludesQueueWait(t *testing.T) {
 	h := newTinyHarness(t)
-	backend, err := NewQwen35Backend(h.model, "tiny-ttft-test", 32, 8)
+	backend, err := newTestQwen35Backend(h.model, "tiny-ttft-test", 32, 8)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -436,7 +436,7 @@ func (s *failingSequence) Decode(int32) ([]float32, error) {
 
 func TestDecodeFailureReleasesBlocks(t *testing.T) {
 	h := newTinyHarness(t)
-	backend, err := NewQwen35Backend(h.model, "tiny-qwen35-failure-test", 32, 8)
+	backend, err := newTestQwen35Backend(h.model, "tiny-qwen35-failure-test", 32, 8)
 	if err != nil {
 		t.Fatal(err)
 	}

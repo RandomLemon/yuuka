@@ -1,38 +1,36 @@
 //go:build hip && linux
 
-package serving
+package hipbackend
 
 import (
-	"context"
-
 	"github.com/yuuka-ai/yuuka/engine/gpu"
-	"github.com/yuuka-ai/yuuka/gguf"
 	"github.com/yuuka-ai/yuuka/memory"
 	"github.com/yuuka-ai/yuuka/model/qwen4exp"
+	"github.com/yuuka-ai/yuuka/serving"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
 // Qwen4ExpGPUBackend serves HIP requests over shared main and indexer KV pages.
 // The caller keeps the GGUF reader open until the backend closes.
 type Qwen4ExpGPUBackend struct {
-	backendBase
+	serving.BaseBackend
 	model         *gpu.Qwen4Model
 	graph         bool
 	graphMinSteps int
 }
 
 // NewQwen4ExpGPUBackend opens the shared device model and KV pools.
-func NewQwen4ExpGPUBackend(reader *gguf.Reader, model *qwen4exp.Model, key string,
+func NewQwen4ExpGPUBackend(model *qwen4exp.Model, key string,
 	blocks, blockSize, prefillChunk int, graph bool) (*Qwen4ExpGPUBackend, error) {
-	return NewQwen4ExpGPUBackendWithKV(reader, model, key, blocks, blockSize,
+	return NewQwen4ExpGPUBackendWithKV(model, key, blocks, blockSize,
 		prefillChunk, graph, gpu.DefaultKVType)
 }
 
 // NewQwen4ExpGPUBackendWithKV is NewQwen4ExpGPUBackend with an explicit KV pool
 // storage type. key must include the format for prefix-cache correctness.
-func NewQwen4ExpGPUBackendWithKV(reader *gguf.Reader, model *qwen4exp.Model, key string,
+func NewQwen4ExpGPUBackendWithKV(model *qwen4exp.Model, key string,
 	blocks, blockSize, prefillChunk int, graph bool, kvType tensor.DType) (*Qwen4ExpGPUBackend, error) {
-	return NewQwen4ExpGPUBackendWithOptions(reader, model, key, gpu.Options{
+	return NewQwen4ExpGPUBackendWithOptions(model, key, gpu.Options{
 		Blocks:        blocks,
 		BlockSize:     blockSize,
 		PrefillChunk:  prefillChunk,
@@ -45,19 +43,14 @@ func NewQwen4ExpGPUBackendWithKV(reader *gguf.Reader, model *qwen4exp.Model, key
 
 // NewQwen4ExpGPUBackendWithOptions opens a shared model with explicit HIP
 // options. key must include the KV format for prefix-cache correctness.
-func NewQwen4ExpGPUBackendWithOptions(reader *gguf.Reader, model *qwen4exp.Model, key string,
+func NewQwen4ExpGPUBackendWithOptions(model *qwen4exp.Model, key string,
 	opts gpu.Options, q4 gpu.Qwen4ExpOptions) (*Qwen4ExpGPUBackend, error) {
 	m, err := gpu.OpenQwen4(model, opts, q4)
 	if err != nil {
 		return nil, err
 	}
 	return &Qwen4ExpGPUBackend{
-		backendBase: backendBase{
-			key:       key,
-			vocabSize: m.VocabSize(),
-			blockSize: m.BlockSize(),
-			alloc:     m.Allocator(),
-		},
+		BaseBackend:   serving.NewBaseBackend(key, m.VocabSize(), m.BlockSize(), m.Allocator()),
 		model:         m,
 		graph:         opts.EnableGraph,
 		graphMinSteps: opts.GraphMinSteps,
@@ -65,7 +58,7 @@ func NewQwen4ExpGPUBackendWithOptions(reader *gguf.Reader, model *qwen4exp.Model
 }
 
 // NewSession binds a block table and optionally restores a YQ4S snapshot.
-func (b *Qwen4ExpGPUBackend) NewSession(table *memory.Table, capacity, position int, state []byte) (Sequence, error) {
+func (b *Qwen4ExpGPUBackend) NewSession(table *memory.Table, capacity, position int, state []byte) (serving.Sequence, error) {
 	s, err := b.model.NewSession(table, position, state, gpu.SessionOptions{
 		Capacity:      capacity,
 		EnableGraph:   b.graph,
@@ -74,38 +67,7 @@ func (b *Qwen4ExpGPUBackend) NewSession(table *memory.Table, capacity, position 
 	if err != nil {
 		return nil, err
 	}
-	return &qwen4GPUSequence{session: s}, nil
-}
-
-// qwen4GPUSequence implements Sequence and the optional greedy MTP
-// speculative surface for the qwen4exp HIP session.
-type qwen4GPUSequence struct {
-	session *gpu.Qwen4Session
-}
-
-func (q *qwen4GPUSequence) Prefill(tokens []int32, final bool) ([]float32, error) {
-	return q.session.Prefill(tokens, final)
-}
-
-func (q *qwen4GPUSequence) Decode(token int32) ([]float32, error) {
-	return q.session.Decode(token)
-}
-
-func (q *qwen4GPUSequence) Snapshot() ([]byte, error) { return q.session.Snapshot() }
-
-func (q *qwen4GPUSequence) SnapshotMTP() ([]byte, error) { return q.session.SnapshotMTP() }
-
-func (q *qwen4GPUSequence) Close() error { return q.session.Close() }
-
-func (q *qwen4GPUSequence) MTPAvailable() bool { return q.session.MTPAvailable() }
-
-func (q *qwen4GPUSequence) PrefillMTPStep(tokens []int32, final bool) ([]float32, error) {
-	return q.session.PrefillMTPStep(tokens, final)
-}
-
-func (q *qwen4GPUSequence) MTPDecodeCycle(ctx context.Context, anchor int32, limit int) (
-	[]int32, int, int, int32, error) {
-	return q.session.MTPDecodeCycle(ctx, anchor, limit)
+	return s, nil
 }
 
 // CopyBlock duplicates main K/V rows and compressed indexer keys for a page.
@@ -131,12 +93,10 @@ func (b *Qwen4ExpGPUBackend) EffectiveConfig() map[string]any {
 	return b.model.EffectiveConfig()
 }
 
-// GPUModel exposes the shared model for diagnostics and tests.
-func (b *Qwen4ExpGPUBackend) GPUModel() *gpu.Qwen4Model { return b.model }
-
 var (
-	_ Backend     = (*Qwen4ExpGPUBackend)(nil)
-	_ MTPBackend  = (*Qwen4ExpGPUBackend)(nil)
-	_ Sequence    = (*qwen4GPUSequence)(nil)
-	_ MTPSequence = (*qwen4GPUSequence)(nil)
+	_ serving.Backend                 = (*Qwen4ExpGPUBackend)(nil)
+	_ serving.MTPBackend              = (*Qwen4ExpGPUBackend)(nil)
+	_ serving.Sequence                = (*gpu.Qwen4Session)(nil)
+	_ serving.MTPSequence             = (*gpu.Qwen4Session)(nil)
+	_ serving.EffectiveConfigReporter = (*Qwen4ExpGPUBackend)(nil)
 )

@@ -152,7 +152,7 @@ func (s *slowOnceSeq) Decode(token int32) ([]float32, error) {
 
 func TestGenerateCancelBoundedGraceReleasesKV(t *testing.T) {
 	h := newTinyHarness(t)
-	base, err := NewQwen35Backend(h.model, "cancel-grace-test", 64, 16)
+	base, err := newTestQwen35Backend(h.model, "cancel-grace-test", 64, 16)
 	if err != nil {
 		t.Fatal(err)
 	}
