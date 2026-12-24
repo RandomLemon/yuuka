@@ -20,6 +20,7 @@ import (
 	"os/signal"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -86,6 +87,7 @@ func main() {
 	idleTimeout := flag.Duration("idle-timeout", 60*time.Second, "HTTP keep-alive idle timeout")
 	streamWriteTimeout := flag.Duration("stream-write-timeout", 10*time.Second, "per-write SSE write/flush deadline (0 disables)")
 	pprofAddr := flag.String("pprof-addr", "", "separate listen address for unauthenticated /debug/pprof (e.g. 127.0.0.1:6060; empty disables, never served on --addr)")
+	shutdownTimeout := flag.Duration("shutdown-timeout", 15*time.Second, "shared total budget for HTTP and scheduler graceful shutdown")
 	prefixCache := flag.Bool("prefix-cache", true, "enable prompt prefix caching")
 	prefixEntries := flag.Int("prefix-entries", 64, "maximum cached prefixes")
 	prefixBlocks := flag.Int("prefix-blocks", 0, "maximum blocks held by the prefix cache (0 = pool)")
@@ -128,6 +130,9 @@ func main() {
 	}
 	if *readHeaderTimeout < 0 || *readTimeout < 0 || *idleTimeout < 0 || *streamWriteTimeout < 0 {
 		log.Fatal("HTTP timeouts must not be negative")
+	}
+	if *shutdownTimeout <= 0 {
+		log.Fatal("--shutdown-timeout must be positive")
 	}
 	if *mtpDraft > 0 && *mtpCheckpointMB <= 0 {
 		log.Fatal("--mtp-checkpoint-mb must be positive when --mtp-draft is enabled")
@@ -268,29 +273,63 @@ func main() {
 	go func() { serveErr <- httpServer.ListenAndServe() }()
 	select {
 	case <-ctx.Done():
-		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		httpDone := make(chan struct{})
-		go func() {
-			_ = httpServer.Shutdown(shutdownCtx)
-			close(httpDone)
-		}()
-		drainCtx, drainCancel := context.WithTimeout(context.Background(), 10*time.Second)
-		_ = manager.Shutdown(drainCtx)
-		drainCancel()
-		shutdownCancel()
-		<-httpDone
-		_ = httpServer.Close()
+		if err := shutdownServers(httpServer, serveErr, manager, *shutdownTimeout); err != nil {
+			log.Printf("server shutdown completed with errors: %v", err)
+		}
 		if pprofServer != nil {
 			_ = pprofServer.Close()
-		}
-		if err := <-serveErr; err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Printf("server stopped: %v", err)
 		}
 	case err := <-serveErr:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatal(err)
 		}
 	}
+}
+
+// shutdownServers drains httpServer and manager concurrently under one shared
+// total budget and joins the serve loop with bounded fallback Close calls. It
+// never waits unboundedly on httpDone or scheduler done after budget expiry.
+func shutdownServers(httpServer *http.Server, serveErr <-chan error, manager *serving.Manager, budget time.Duration) error {
+	if budget <= 0 {
+		budget = 15 * time.Second
+	}
+	totalCtx, cancel := context.WithTimeout(context.Background(), budget)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	var httpErr, mgrErr error
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		httpErr = httpServer.Shutdown(totalCtx)
+	}()
+	go func() {
+		defer wg.Done()
+		mgrErr = manager.Shutdown(totalCtx)
+	}()
+	// Both Shutdown implementations honor totalCtx and return at its deadline.
+	wg.Wait()
+
+	var errs []error
+	if httpErr != nil {
+		errs = append(errs, fmt.Errorf("http shutdown: %w", httpErr))
+	}
+	if mgrErr != nil {
+		errs = append(errs, fmt.Errorf("manager shutdown: %w", mgrErr))
+	}
+	// Close unconditionally as a backstop for connections still open after
+	// Shutdown returns (including timeout paths); safe and idempotent.
+	_ = httpServer.Close()
+
+	select {
+	case serr := <-serveErr:
+		if serr != nil && !errors.Is(serr, http.ErrServerClosed) {
+			errs = append(errs, fmt.Errorf("http serve: %w", serr))
+		}
+	case <-time.After(2 * time.Second):
+		errs = append(errs, errors.New("http serve loop did not exit after Close"))
+	}
+	return errors.Join(errs...)
 }
 
 // routes builds the business API mux. pprof endpoints are deliberately not

@@ -41,6 +41,7 @@ type Manager struct {
 
 	mu        sync.Mutex
 	started   bool
+	closed    bool
 	runCancel context.CancelFunc
 	done      chan struct{}
 	closeOnce sync.Once
@@ -111,6 +112,9 @@ func (m *Manager) Start(parent context.Context) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.closed {
+		return fmt.Errorf("serving: manager is closed")
+	}
 	if m.started {
 		return fmt.Errorf("serving: manager already started")
 	}
@@ -131,31 +135,34 @@ func (m *Manager) Close() error {
 	var closeErr error
 	m.closeOnce.Do(func() {
 		m.mu.Lock()
+		m.closed = true
 		started := m.started
 		cancel := m.runCancel
 		done := m.done
 		m.mu.Unlock()
-		if started {
-			if cancel != nil {
-				cancel()
-			}
-			_ = m.sched.Close()
-			if done != nil {
-				<-done
-			}
+		if cancel != nil {
+			cancel()
+		}
+		// sched.Close is safe and non-blocking whether or not Start was called.
+		closeErr = errors.Join(closeErr, m.sched.Close())
+		if started && done != nil {
+			<-done
 		}
 		if m.cache != nil {
 			m.cache.Purge()
 		}
 		if m.backend != nil {
-			closeErr = m.backend.Close()
+			closeErr = errors.Join(closeErr, m.backend.Close())
 		}
 	})
 	return closeErr
 }
 
 // Shutdown stops admission and waits for active requests to finish, cancelling
-// them at the deadline.
+// them at the deadline. On deadline expiry it returns ctx.Err() promptly while
+// the scheduler finishes releasing cancelled tasks in the background; Close
+// joins that drain via sched.Close. Start after Close always fails with an
+// explicit error.
 func (m *Manager) Shutdown(ctx context.Context) error {
 	m.mu.Lock()
 	started := m.started

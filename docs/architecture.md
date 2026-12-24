@@ -124,6 +124,39 @@ prompt-lookup drafting when the block is absent or `SpeculativeOptions.DisableMT
 is set. The runtime owns model execution state; the engine owns sampling, stop
 handling, timings, and text streaming.
 
+**Cancellation and lifecycle error contract.** All `Engine.Generate` paths
+(plain decode, prompt-lookup `generateSpeculative`, and MTP `generateMTP`)
+return a non-nil error matching `context.Canceled` or `context.DeadlineExceeded`
+via `errors.Is` whenever the request `ctx` is cancelled — never `nil` with only
+`FinishReason: "cancelled"`. When tokens were already produced, the partial
+result (with `FinishReason: "cancelled"` and updated `Text`/`OutputTokens`/timing
+stats) is returned alongside `ctx.Err()`; cancellation before prefill returns
+`(nil, ctx.Err())`. Callback `ErrStop` only selects a clean `"stop"` finish when
+`ctx.Err() == nil`. `cmd/yuuka run` uses `signal.NotifyContext` and maps
+`context.Canceled` to an explicit `generation cancelled by user` error so the
+process exits non-zero rather than reporting a normal completion.
+
+Scheduler and manager lifecycle (`scheduler.Scheduler`, `serving.Manager`):
+
+- `Scheduler.Run` may be called at most once (later calls return immediately).
+  `Scheduler.Close` is idempotent and safe before `Run`: it stops admission,
+  finishes queued handles with `ErrClosed`, and closes `Done()` exactly once via
+  `doneOnce` (never deadlocking on an unstarted loop).
+- `Scheduler.Shutdown(ctx)` cancels queued requests immediately and drains active
+  ones until `ctx` expires. On expiry it cancels active request contexts
+  non-blockingly (`stopAccepting`) and returns `ctx.Err()` promptly without
+  calling blocking `Close`; the `Run` goroutine still runs `finishRun` (task
+  `Close`, KV release) in the background and closes `Done()` when finished.
+  `Close` after a timed-out `Shutdown` joins that drain.
+- `Manager.Start` after `Manager.Close` returns an explicit `"manager is closed"`
+  error. `Manager.Close` is safe before `Start` and after a timed-out `Shutdown`,
+  and joins `errors.Join` of scheduler and backend close errors.
+- `yuuka-server` shuts down `http.Server` and `serving.Manager` concurrently
+  under one shared `--shutdown-timeout` budget (default 15s), calls
+  `httpServer.Close()` unconditionally as a backstop after `Shutdown` returns,
+  joins `serveErr` with bounded fallback, and logs shutdown errors while keeping
+  non-signal `ListenAndServe` failures fatal (non-zero exit).
+
 **Serving contracts (`serving.Backend`, `serving.Sequence`).** `serving`
 defines the contracts its scheduler consumes:
 

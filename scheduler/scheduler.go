@@ -149,12 +149,14 @@ func (c *Config) applyDefaults() {
 // Scheduler is a single-model continuous batching controller. Run must be
 // called exactly once; Submit and Close may be called concurrently with it.
 type Scheduler struct {
-	cfg    Config
-	seq    atomic.Uint64
-	wake   chan struct{}
-	done   chan struct{}
-	close  chan struct{}
-	closed chan struct{}
+	cfg   Config
+	seq   atomic.Uint64
+	wake  chan struct{}
+	done  chan struct{}
+	close chan struct{}
+
+	runStarted bool
+	doneOnce   sync.Once
 
 	mu       sync.Mutex
 	queue    []*pending
@@ -192,11 +194,10 @@ func New(cfg Config) (*Scheduler, error) {
 		return nil, fmt.Errorf("scheduler: invalid configuration")
 	}
 	s := &Scheduler{
-		cfg:    cfg,
-		wake:   make(chan struct{}, 1),
-		done:   make(chan struct{}),
-		close:  make(chan struct{}),
-		closed: make(chan struct{}),
+		cfg:   cfg,
+		wake:  make(chan struct{}, 1),
+		done:  make(chan struct{}),
+		close: make(chan struct{}),
 	}
 	return s, nil
 }
@@ -263,9 +264,18 @@ func (s *Scheduler) Submit(parent context.Context, sub Submission) (*Handle, err
 }
 
 // Run drives the scheduling loop until Close or the parent context ends. It
-// must be called once, typically from a dedicated goroutine.
+// must be called at most once, typically from a dedicated goroutine; subsequent
+// calls return immediately. If Close ran before Run, Run returns promptly after
+// observing the stopped state without closing done a second time.
 func (s *Scheduler) Run(ctx context.Context) {
-	defer close(s.done)
+	s.mu.Lock()
+	if s.runStarted {
+		s.mu.Unlock()
+		return
+	}
+	s.runStarted = true
+	s.mu.Unlock()
+	defer s.doneOnce.Do(func() { close(s.done) })
 	for {
 		if ctx.Err() != nil {
 			s.stopAccepting()
@@ -296,19 +306,30 @@ func (s *Scheduler) stopAccepting() {
 	s.signal()
 }
 
-// Close stops admission, cancels queued and active requests, waits for the
-// controller to drain, and releases every task. It is idempotent.
+// Done returns a channel closed once the Run loop has exited and released all
+// tasks, or immediately when Close is called before Run. It is safe to observe
+// without blocking (for example after a timed-out Shutdown).
+func (s *Scheduler) Done() <-chan struct{} { return s.done }
+
+// Close stops admission, cancels queued and active requests, and waits for the
+// controller to drain and release every task. It is idempotent and never
+// deadlocks when called before Run (in which case done is closed immediately and
+// any queued-but-unadmitted handles are finished with ErrClosed).
 func (s *Scheduler) Close() error {
+	s.stopAccepting()
 	s.mu.Lock()
-	if !s.stopping {
-		s.stopping = true
-		close(s.close)
-		for _, item := range s.queue {
-			item.cancel()
+	started := s.runStarted
+	if !started {
+		var expired []*pending
+		expired = s.queue
+		s.queue = nil
+		s.mu.Unlock()
+		s.doneOnce.Do(func() { close(s.done) })
+		for _, item := range expired {
+			item.handle.finish("cancelled", ErrClosed)
 		}
-		for _, item := range s.active {
-			item.cancel()
-		}
+		<-s.done
+		return nil
 	}
 	s.mu.Unlock()
 	s.signal()
@@ -317,8 +338,11 @@ func (s *Scheduler) Close() error {
 }
 
 // Shutdown stops admission and waits up to ctx for active requests to finish
-// naturally. Requests still running at the deadline are cancelled. Pending
-// requests are failed with ErrClosed.
+// naturally. Pending requests are cancelled immediately. If ctx expires before
+// active work drains, Shutdown cancels remaining active requests non-blockingly
+// and returns ctx.Err() promptly without waiting for uncooperative in-flight
+// steps; the Run goroutine still finishes tasks (Close + KV release) in the
+// background and closes Done(), after which Close joins immediately.
 func (s *Scheduler) Shutdown(ctx context.Context) error {
 	s.mu.Lock()
 	if !s.stopping {
@@ -340,7 +364,7 @@ func (s *Scheduler) Shutdown(ctx context.Context) error {
 		}
 		select {
 		case <-ctx.Done():
-			_ = s.Close()
+			s.stopAccepting()
 			return ctx.Err()
 		case <-ticker.C:
 		}

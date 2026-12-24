@@ -115,6 +115,9 @@ func (e *Engine) generateSpeculative(ctx context.Context, prompt []int32, opts G
 	started := time.Now()
 	logits, err := rt.Forward(prompt)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, fmt.Errorf("prefill: %w", err)
 	}
 	result.PrefillTime = time.Since(started)
@@ -146,9 +149,12 @@ func (e *Engine) generateSpeculative(ctx context.Context, prompt []int32, opts G
 		history = append(history, token)
 		if delta != "" && opts.OnToken != nil {
 			if err := opts.OnToken(token, delta); err != nil {
-				if errors.Is(err, ErrStop) {
+				if errors.Is(err, ErrStop) && ctx.Err() == nil {
 					result.FinishReason = "stop"
 					return true, nil
+				}
+				if ctx.Err() != nil {
+					return false, ctx.Err()
 				}
 				return false, err
 			}
@@ -156,6 +162,7 @@ func (e *Engine) generateSpeculative(ctx context.Context, prompt []int32, opts G
 		return false, nil
 	}
 
+specLoop:
 	for len(result.Tokens) < opts.MaxTokens {
 		if err := ctx.Err(); err != nil {
 			result.FinishReason = "cancelled"
@@ -171,6 +178,9 @@ func (e *Engine) generateSpeculative(ctx context.Context, prompt []int32, opts G
 			token := Argmax(logits)
 			stop, err := emit(token)
 			if err != nil {
+				if ctx.Err() != nil {
+					break specLoop
+				}
 				return nil, err
 			}
 			if stop {
@@ -233,6 +243,9 @@ func (e *Engine) generateSpeculative(ctx context.Context, prompt []int32, opts G
 		for _, token := range emitted {
 			stop, err := emit(token)
 			if err != nil {
+				if ctx.Err() != nil {
+					break specLoop
+				}
 				return nil, err
 			}
 			if stop {
@@ -251,11 +264,17 @@ func (e *Engine) generateSpeculative(ctx context.Context, prompt []int32, opts G
 	if stopped {
 		result.FinishReason = "stop"
 	}
+	if ctx.Err() != nil {
+		result.FinishReason = "cancelled"
+		result.Text = text.Text()
+		result.OutputTokens = len(result.Tokens)
+		return result, ctx.Err()
+	}
 	if delta := text.Flush(); delta != "" && opts.OnToken != nil {
 		if err := opts.OnToken(-1, delta); err != nil {
-			if errors.Is(err, ErrStop) {
+			if errors.Is(err, ErrStop) && ctx.Err() == nil {
 				result.FinishReason = "stop"
-			} else {
+			} else if ctx.Err() == nil {
 				return nil, err
 			}
 		}
@@ -290,7 +309,7 @@ func (e *Engine) generateMTP(ctx context.Context, prompt []int32, opts GenerateO
 	emit := func(token int32) (bool, error) {
 		if err := ctx.Err(); err != nil {
 			result.FinishReason = "cancelled"
-			return true, nil
+			return true, err
 		}
 		if _, stop := stops[token]; stop {
 			result.FinishReason = "stop"
@@ -309,6 +328,9 @@ func (e *Engine) generateMTP(ctx context.Context, prompt []int32, opts GenerateO
 		result.Tokens = append(result.Tokens, token)
 		if delta != "" && opts.OnToken != nil {
 			if err := opts.OnToken(token, delta); err != nil {
+				if ctx.Err() != nil {
+					return false, ctx.Err()
+				}
 				if errors.Is(err, ErrStop) {
 					result.FinishReason = "stop"
 					stopped = true
@@ -329,21 +351,25 @@ func (e *Engine) generateMTP(ctx context.Context, prompt []int32, opts GenerateO
 	if prefill > 0 {
 		result.PromptTokensPS = float64(len(prompt)) / prefill.Seconds()
 	}
+	if ctx.Err() != nil {
+		result.FinishReason = "cancelled"
+		result.Text = text.Text()
+		result.OutputTokens = len(result.Tokens)
+		return result, ctx.Err()
+	}
 	if err != nil {
-		if ctx.Err() != nil && (errors.Is(err, ctx.Err()) ||
-			errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
-			result.FinishReason = "cancelled"
-		} else {
-			return nil, err
-		}
+		return nil, err
 	}
 	if delta := text.Flush(); delta != "" && opts.OnToken != nil {
 		if err := opts.OnToken(-1, delta); err != nil {
-			if errors.Is(err, ErrStop) {
-				result.FinishReason = "stop"
-				stopped = true
-			} else {
-				return nil, err
+			// When ctx is cancelled, the check below returns ctx.Err() after stats.
+			if ctx.Err() == nil {
+				if errors.Is(err, ErrStop) {
+					result.FinishReason = "stop"
+					stopped = true
+				} else {
+					return nil, err
+				}
 			}
 		}
 	}
@@ -357,6 +383,10 @@ func (e *Engine) generateMTP(ctx context.Context, prompt []int32, opts GenerateO
 		if result.DecodeTime > 0 {
 			result.DecodeTokensPS = float64(result.OutputTokens-1) / result.DecodeTime.Seconds()
 		}
+	}
+	if ctx.Err() != nil {
+		result.FinishReason = "cancelled"
+		return result, ctx.Err()
 	}
 	return result, nil
 }

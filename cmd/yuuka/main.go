@@ -298,6 +298,18 @@ func fileSHA256(path string) (string, error) {
 	return fmt.Sprintf("%x", hash.Sum(nil)), nil
 }
 
+// wrapRunGenerateError turns context cancellation from signal-driven user
+// interruption into an explicit non-success error (exit code 1 via main).
+func wrapRunGenerateError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, context.Canceled) {
+		return fmt.Errorf("generation cancelled by user: %w", err)
+	}
+	return err
+}
+
 func runGenerate(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	modelPath := fs.String("model", "", "GGUF model path")
@@ -394,7 +406,7 @@ func runGenerate(args []string) error {
 		},
 	}))
 	if err != nil {
-		return err
+		return wrapRunGenerateError(err)
 	}
 	if !strings.HasSuffix(result.Text, "\n") {
 		fmt.Println()

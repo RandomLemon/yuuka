@@ -186,6 +186,11 @@ func NewWithRuntime(runtime Runtime, tok *tokenizer.Tokenizer, sampler *Sampler)
 }
 
 // Generate runs one prompt through the model and returns the generated tokens.
+// If ctx is cancelled before or during generation, Generate returns an error
+// matching context.Canceled or context.DeadlineExceeded (never nil). When
+// tokens were already produced, the partial result (FinishReason "cancelled"
+// with Text/OutputTokens/timings) is returned alongside ctx.Err(); otherwise
+// the result is nil.
 func (e *Engine) Generate(ctx context.Context, prompt []int32, opts GenerateOptions) (*GenerateResult, error) {
 	if opts.Speculative != nil {
 		return e.generateSpeculative(ctx, prompt, opts)
@@ -218,6 +223,9 @@ func (e *Engine) Generate(ctx context.Context, prompt []int32, opts GenerateOpti
 	started := time.Now()
 	logits, err := e.Runtime.Forward(prompt)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, fmt.Errorf("prefill: %w", err)
 	}
 	result.PrefillTime = time.Since(started)
@@ -256,6 +264,12 @@ func (e *Engine) Generate(ctx context.Context, prompt []int32, opts GenerateOpti
 		result.Tokens = append(result.Tokens, token)
 		if delta != "" && opts.OnToken != nil {
 			if err := opts.OnToken(token, delta); err != nil {
+				if ctx.Err() != nil {
+					result.FinishReason = "cancelled"
+					result.Text = text.Text()
+					result.OutputTokens = len(result.Tokens)
+					return result, ctx.Err()
+				}
 				if errors.Is(err, ErrStop) {
 					result.FinishReason = "stop"
 					result.Text = text.Text()
@@ -270,11 +284,23 @@ func (e *Engine) Generate(ctx context.Context, prompt []int32, opts GenerateOpti
 		}
 		logits, err = e.Runtime.Step(token)
 		if err != nil {
+			if ctx.Err() != nil {
+				result.FinishReason = "cancelled"
+				result.Text = text.Text()
+				result.OutputTokens = len(result.Tokens)
+				return result, ctx.Err()
+			}
 			return nil, fmt.Errorf("decode: %w", err)
 		}
 	}
 	if delta := text.Flush(); delta != "" && opts.OnToken != nil {
 		if err := opts.OnToken(-1, delta); err != nil {
+			if ctx.Err() != nil {
+				result.FinishReason = "cancelled"
+				result.Text = text.Text()
+				result.OutputTokens = len(result.Tokens)
+				return result, ctx.Err()
+			}
 			if errors.Is(err, ErrStop) {
 				result.FinishReason = "stop"
 				result.Text = text.Text()
@@ -291,6 +317,10 @@ func (e *Engine) Generate(ctx context.Context, prompt []int32, opts GenerateOpti
 		if result.DecodeTime > 0 {
 			result.DecodeTokensPS = float64(result.OutputTokens-1) / result.DecodeTime.Seconds()
 		}
+	}
+	if ctx.Err() != nil {
+		result.FinishReason = "cancelled"
+		return result, ctx.Err()
 	}
 	return result, nil
 }

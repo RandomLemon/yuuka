@@ -314,8 +314,8 @@ func TestSpeculativeMTPEmitsAndStops(t *testing.T) {
 			IgnoreEOS:   true,
 			Speculative: &SpeculativeOptions{MaxDraft: 4},
 		})
-		if err != nil {
-			t.Fatal(err)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled MTP error = %v, want context.Canceled", err)
 		}
 		if !reflect.DeepEqual(result.Tokens, []int32{3}) || result.FinishReason != "cancelled" {
 			t.Fatalf("tokens=%v finish=%q, want [3]/cancelled", result.Tokens, result.FinishReason)

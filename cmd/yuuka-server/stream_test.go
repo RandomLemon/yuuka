@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -335,5 +336,54 @@ func TestPprofSeparatedAndHTTPServerTimeouts(t *testing.T) {
 	}
 	if srv.ReadHeaderTimeout != 3*time.Second || srv.ReadTimeout != 15*time.Second || srv.IdleTimeout != 45*time.Second {
 		t.Fatalf("http.Server timeouts = %+v", srv)
+	}
+}
+
+func TestShutdownServersBoundedSharedBudget(t *testing.T) {
+	_, tok, model := loadTiny(t)
+	base, err := serving.NewQwen35Backend(model.qwen35, "shutdown-budget-test", 64, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Manager with uncooperative slow Decode (80ms) so Shutdown with 40ms budget
+	// returns context.DeadlineExceeded promptly instead of hanging.
+	s := newTestServerWith(t, slowBackend{Backend: base, delay: 80 * time.Millisecond}, tok, model)
+	s.manager.Metrics()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/slow", func(w http.ResponseWriter, r *http.Request) {
+		// Handler ignores request cancellation briefly, longer than shutdown budget.
+		time.Sleep(400 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+	})
+	httpSrv := newHTTPServer("127.0.0.1:0", mux, httpServerOptions{ReadHeaderTimeout: time.Second})
+	serveErr := make(chan error, 1)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpSrv.Addr = ln.Addr().String()
+	go func() { serveErr <- httpSrv.Serve(ln) }()
+
+	// Fire a slow HTTP request that ignores cancellation.
+	clientDone := make(chan struct{})
+	go func() {
+		defer close(clientDone)
+		resp, err := http.Get("http://" + ln.Addr().String() + "/slow")
+		if err == nil {
+			io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+		}
+	}()
+	time.Sleep(30 * time.Millisecond)
+
+	start := time.Now()
+	err = shutdownServers(httpSrv, serveErr, s.manager, 60*time.Millisecond)
+	elapsed := time.Since(start)
+	if elapsed > 500*time.Millisecond {
+		t.Fatalf("shutdownServers took %v with 60ms budget", elapsed)
+	}
+	if err == nil {
+		t.Fatal("expected deadline errors from bounded shutdown")
 	}
 }

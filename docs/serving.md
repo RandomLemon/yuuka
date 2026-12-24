@@ -523,6 +523,11 @@ HTTP timeouts and profiling isolation:
   (e.g. `127.0.0.1:6060`) is explicitly set. It is disabled by default and
   never mounted on `--addr`, so binding the API to `0.0.0.0` does not expose
   unauthenticated profiles.
+- On SIGINT/SIGTERM the server drains `http.Server` and `Manager.Shutdown`
+  concurrently under one shared `--shutdown-timeout` budget (default 15s), then
+  calls `httpServer.Close()` as a backstop and joins `serveErr` with a bounded
+  wait. A budget timeout cancels in-flight requests via the scheduler and logs
+  the shutdown errors; unexpected listener errors exit non-zero.
 
 ### 9.3 Error model
 
