@@ -115,7 +115,10 @@ error before calling `Forward`, never continuing with unreset state.
 `engine` owns this interface; `engine/cpu` (the CPU reference runtime) and the
 HIP runtime implement it, and `engine.SpeculativeRuntime` extends it with
 per-position logits plus snapshot/restore for exact greedy speculative
-decoding. `engine.MTPRuntime` is the optional built-in draft surface:
+decoding. Single-request engine loops and `serving.generationTask` share
+`engine.TokenEmitter` (`engine.TokenFilter` for serving's stop-string filter)
+for stop-token checks, token decoding, `stream.Decoder` output, callback
+`ErrStop`/error/cancellation classification, and final flush. `engine.MTPRuntime` is the optional built-in draft surface:
 `HasMTP` reports whether the runtime loaded a draft block and `GenerateMTP`
 resets, prefills, and runs the greedy MTP loop while delivering accepted tokens
 to a callback with per-cycle stop and cancellation checks; `Qwen4Runtime`

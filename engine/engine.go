@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/yuuka-ai/yuuka/tokenizer"
-	"github.com/yuuka-ai/yuuka/tokenizer/stream"
 )
 
 // DefaultStopTokenProvider is an optional Runtime capability returning
@@ -211,10 +210,24 @@ func (e *Engine) Generate(ctx context.Context, prompt []int32, opts GenerateOpti
 
 	stops := e.stopSet(opts.StopTokens, opts.IgnoreEOS)
 
-	text := &stream.Decoder{}
 	result.Tokens = make([]int32, 0, opts.MaxTokens)
 	firstTokenAt := time.Time{}
 	result.FinishReason = "length"
+	emitter, err := NewTokenEmitter(TokenEmitterConfig{
+		Tokenizer: e.Tokenizer,
+		Stops:     stops,
+		OnToken:   opts.OnToken,
+		OnAccept: func(token int32) {
+			if firstTokenAt.IsZero() {
+				firstTokenAt = time.Now()
+				result.TimeToFirst = firstTokenAt.Sub(started)
+			}
+			result.Tokens = append(result.Tokens, token)
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
 	for i := 0; i < opts.MaxTokens; i++ {
 		if err := ctx.Err(); err != nil {
 			result.FinishReason = "cancelled"
@@ -224,36 +237,19 @@ func (e *Engine) Generate(ctx context.Context, prompt []int32, opts GenerateOpti
 		if err != nil {
 			return nil, err
 		}
-		if _, stop := stops[token]; stop {
-			result.FinishReason = "stop"
-			break
-		}
-		piece, err := e.Tokenizer.DecodeToken(token)
+		stop, err := emitter.Emit(ctx, token)
 		if err != nil {
+			if ctx.Err() != nil {
+				result.FinishReason = "cancelled"
+				result.Text = emitter.Text()
+				result.OutputTokens = len(result.Tokens)
+				return result, ctx.Err()
+			}
 			return nil, err
 		}
-		delta := text.Feed(piece)
-		if firstTokenAt.IsZero() {
-			firstTokenAt = time.Now()
-			result.TimeToFirst = firstTokenAt.Sub(started)
-		}
-		result.Tokens = append(result.Tokens, token)
-		if delta != "" && opts.OnToken != nil {
-			if err := opts.OnToken(token, delta); err != nil {
-				if ctx.Err() != nil {
-					result.FinishReason = "cancelled"
-					result.Text = text.Text()
-					result.OutputTokens = len(result.Tokens)
-					return result, ctx.Err()
-				}
-				if errors.Is(err, ErrStop) {
-					result.FinishReason = "stop"
-					result.Text = text.Text()
-					result.OutputTokens = len(result.Tokens)
-					return result, nil
-				}
-				return nil, err
-			}
+		if stop {
+			result.FinishReason = "stop"
+			break
 		}
 		if i+1 == opts.MaxTokens {
 			break
@@ -262,31 +258,27 @@ func (e *Engine) Generate(ctx context.Context, prompt []int32, opts GenerateOpti
 		if err != nil {
 			if ctx.Err() != nil {
 				result.FinishReason = "cancelled"
-				result.Text = text.Text()
+				result.Text = emitter.Text()
 				result.OutputTokens = len(result.Tokens)
 				return result, ctx.Err()
 			}
 			return nil, fmt.Errorf("decode: %w", err)
 		}
 	}
-	if delta := text.Flush(); delta != "" && opts.OnToken != nil {
-		if err := opts.OnToken(-1, delta); err != nil {
-			if ctx.Err() != nil {
-				result.FinishReason = "cancelled"
-				result.Text = text.Text()
-				result.OutputTokens = len(result.Tokens)
-				return result, ctx.Err()
-			}
-			if errors.Is(err, ErrStop) {
-				result.FinishReason = "stop"
-				result.Text = text.Text()
-				result.OutputTokens = len(result.Tokens)
-				return result, nil
-			}
-			return nil, err
+	flushStop, flushErr := emitter.Flush(ctx)
+	if flushErr != nil {
+		if ctx.Err() != nil {
+			result.FinishReason = "cancelled"
+			result.Text = emitter.Text()
+			result.OutputTokens = len(result.Tokens)
+			return result, ctx.Err()
 		}
+		return nil, flushErr
 	}
-	result.Text = text.Text()
+	if flushStop {
+		result.FinishReason = "stop"
+	}
+	result.Text = emitter.Text()
 	result.OutputTokens = len(result.Tokens)
 	if result.OutputTokens > 1 && !firstTokenAt.IsZero() {
 		result.DecodeTime = time.Since(firstTokenAt)

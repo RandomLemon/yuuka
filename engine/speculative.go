@@ -2,11 +2,8 @@ package engine
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
-
-	"github.com/yuuka-ai/yuuka/tokenizer/stream"
 )
 
 // SpeculativeOptions controls exact greedy speculative decoding. Runtimes with
@@ -124,42 +121,26 @@ func (e *Engine) generateSpeculative(ctx context.Context, prompt []int32, opts G
 	result.PromptTokensPS = float64(len(prompt)) / result.PrefillTime.Seconds()
 
 	stops := e.stopSet(opts.StopTokens, opts.IgnoreEOS)
-	text := &stream.Decoder{}
 	result.Tokens = make([]int32, 0, opts.MaxTokens)
 	history := append([]int32(nil), prompt...)
 	firstTokenAt := time.Time{}
 	result.FinishReason = "length"
 	stopped := false
-
-	emit := func(token int32) (bool, error) {
-		if _, stop := stops[token]; stop {
-			result.FinishReason = "stop"
-			return true, nil
-		}
-		piece, err := e.Tokenizer.DecodeToken(token)
-		if err != nil {
-			return false, err
-		}
-		delta := text.Feed(piece)
-		if firstTokenAt.IsZero() {
-			firstTokenAt = time.Now()
-			result.TimeToFirst = firstTokenAt.Sub(started)
-		}
-		result.Tokens = append(result.Tokens, token)
-		history = append(history, token)
-		if delta != "" && opts.OnToken != nil {
-			if err := opts.OnToken(token, delta); err != nil {
-				if errors.Is(err, ErrStop) && ctx.Err() == nil {
-					result.FinishReason = "stop"
-					return true, nil
-				}
-				if ctx.Err() != nil {
-					return false, ctx.Err()
-				}
-				return false, err
+	emitter, err := NewTokenEmitter(TokenEmitterConfig{
+		Tokenizer: e.Tokenizer,
+		Stops:     stops,
+		OnToken:   opts.OnToken,
+		OnAccept: func(token int32) {
+			if firstTokenAt.IsZero() {
+				firstTokenAt = time.Now()
+				result.TimeToFirst = firstTokenAt.Sub(started)
 			}
-		}
-		return false, nil
+			result.Tokens = append(result.Tokens, token)
+			history = append(history, token)
+		},
+	})
+	if err != nil {
+		return nil, err
 	}
 
 specLoop:
@@ -176,7 +157,7 @@ specLoop:
 		draft := lookupDraft(history, limit, so.MinMatch)
 		if len(draft) == 0 {
 			token := Argmax(logits)
-			stop, err := emit(token)
+			stop, err := emitter.Emit(ctx, token)
 			if err != nil {
 				if ctx.Err() != nil {
 					break specLoop
@@ -241,7 +222,7 @@ specLoop:
 			emitted = replay
 		}
 		for _, token := range emitted {
-			stop, err := emit(token)
+			stop, err := emitter.Emit(ctx, token)
 			if err != nil {
 				if ctx.Err() != nil {
 					break specLoop
@@ -266,26 +247,34 @@ specLoop:
 	}
 	if ctx.Err() != nil {
 		result.FinishReason = "cancelled"
-		result.Text = text.Text()
+		result.Text = emitter.Text()
 		result.OutputTokens = len(result.Tokens)
 		return result, ctx.Err()
 	}
-	if delta := text.Flush(); delta != "" && opts.OnToken != nil {
-		if err := opts.OnToken(-1, delta); err != nil {
-			if errors.Is(err, ErrStop) && ctx.Err() == nil {
-				result.FinishReason = "stop"
-			} else if ctx.Err() == nil {
-				return nil, err
-			}
+	flushStop, flushErr := emitter.Flush(ctx)
+	if flushErr != nil {
+		if ctx.Err() != nil {
+			result.FinishReason = "cancelled"
+			result.Text = emitter.Text()
+			result.OutputTokens = len(result.Tokens)
+			return result, ctx.Err()
 		}
+		return nil, flushErr
 	}
-	result.Text = text.Text()
+	if flushStop {
+		result.FinishReason = "stop"
+	}
+	result.Text = emitter.Text()
 	result.OutputTokens = len(result.Tokens)
 	if result.OutputTokens > 1 && !firstTokenAt.IsZero() {
 		result.DecodeTime = time.Since(firstTokenAt)
 		if result.DecodeTime > 0 {
 			result.DecodeTokensPS = float64(result.OutputTokens-1) / result.DecodeTime.Seconds()
 		}
+	}
+	if ctx.Err() != nil {
+		result.FinishReason = "cancelled"
+		return result, ctx.Err()
 	}
 	return result, nil
 }
@@ -300,44 +289,39 @@ func (e *Engine) generateMTP(ctx context.Context, prompt []int32, opts GenerateO
 	started := time.Now()
 	result := &GenerateResult{PromptTokens: len(prompt)}
 	stops := e.stopSet(opts.StopTokens, opts.IgnoreEOS)
-	text := &stream.Decoder{}
 	result.Tokens = make([]int32, 0, opts.MaxTokens)
 	firstTokenAt := time.Time{}
 	result.FinishReason = "length"
 	stopped := false
+	emitter, err := NewTokenEmitter(TokenEmitterConfig{
+		Tokenizer: e.Tokenizer,
+		Stops:     stops,
+		OnToken:   opts.OnToken,
+		OnAccept: func(token int32) {
+			if firstTokenAt.IsZero() {
+				firstTokenAt = time.Now()
+				result.TimeToFirst = firstTokenAt.Sub(started)
+			}
+			result.Tokens = append(result.Tokens, token)
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
 
 	emit := func(token int32) (bool, error) {
-		if err := ctx.Err(); err != nil {
-			result.FinishReason = "cancelled"
-			return true, err
+		stop, err := emitter.Emit(ctx, token)
+		if err != nil {
+			if ctx.Err() != nil {
+				result.FinishReason = "cancelled"
+				return true, err
+			}
+			return false, err
 		}
-		if _, stop := stops[token]; stop {
+		if stop {
 			result.FinishReason = "stop"
 			stopped = true
 			return true, nil
-		}
-		piece, err := e.Tokenizer.DecodeToken(token)
-		if err != nil {
-			return false, err
-		}
-		delta := text.Feed(piece)
-		if firstTokenAt.IsZero() {
-			firstTokenAt = time.Now()
-			result.TimeToFirst = firstTokenAt.Sub(started)
-		}
-		result.Tokens = append(result.Tokens, token)
-		if delta != "" && opts.OnToken != nil {
-			if err := opts.OnToken(token, delta); err != nil {
-				if ctx.Err() != nil {
-					return false, ctx.Err()
-				}
-				if errors.Is(err, ErrStop) {
-					result.FinishReason = "stop"
-					stopped = true
-					return true, nil
-				}
-				return false, err
-			}
 		}
 		if len(result.Tokens) >= opts.MaxTokens {
 			return true, nil
@@ -353,27 +337,23 @@ func (e *Engine) generateMTP(ctx context.Context, prompt []int32, opts GenerateO
 	}
 	if ctx.Err() != nil {
 		result.FinishReason = "cancelled"
-		result.Text = text.Text()
+		result.Text = emitter.Text()
 		result.OutputTokens = len(result.Tokens)
 		return result, ctx.Err()
 	}
 	if err != nil {
 		return nil, err
 	}
-	if delta := text.Flush(); delta != "" && opts.OnToken != nil {
-		if err := opts.OnToken(-1, delta); err != nil {
-			// When ctx is cancelled, the check below returns ctx.Err() after stats.
-			if ctx.Err() == nil {
-				if errors.Is(err, ErrStop) {
-					result.FinishReason = "stop"
-					stopped = true
-				} else {
-					return nil, err
-				}
-			}
+	flushStop, flushErr := emitter.Flush(ctx)
+	if flushErr != nil {
+		if ctx.Err() == nil {
+			return nil, flushErr
 		}
+	} else if flushStop {
+		result.FinishReason = "stop"
+		stopped = true
 	}
-	result.Text = text.Text()
+	result.Text = emitter.Text()
 	result.OutputTokens = len(result.Tokens)
 	if stopped {
 		result.FinishReason = "stop"

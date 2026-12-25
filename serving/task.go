@@ -11,7 +11,6 @@ import (
 	"github.com/yuuka-ai/yuuka/engine"
 	"github.com/yuuka-ai/yuuka/scheduler"
 	"github.com/yuuka-ai/yuuka/tokenizer"
-	"github.com/yuuka-ai/yuuka/tokenizer/stream"
 )
 
 // generationTask drives one request through prefill, sampling, stop handling,
@@ -25,8 +24,7 @@ type generationTask struct {
 	tok      *tokenizer.Tokenizer
 	stops    map[int32]struct{}
 	sink     func(token int32, delta string) error
-	filter   *stopFilter
-	stream   stream.Decoder
+	emitter  *engine.TokenEmitter
 
 	promptOffset int
 	promptDone   bool
@@ -98,6 +96,7 @@ func newGenerationTask(
 		mergedStops = append(append([]int32(nil), stops...), defaultStops[0]...)
 	}
 	stopSet := engine.StopSet(mergedStops, tok.EOSToken(), ignoreEOS)
+	filter := newStopFilter(stopStrings)
 	task := &generationTask{
 		id:            id,
 		prompt:        prompt,
@@ -107,7 +106,6 @@ func newGenerationTask(
 		tok:           tok,
 		stops:         stopSet,
 		sink:          sink,
-		filter:        newStopFilter(stopStrings),
 		started:       started,
 		promptOffset:  initialPosition,
 		initial:       initialLogits,
@@ -119,6 +117,27 @@ func newGenerationTask(
 		mtpMaxDraft:   mtpMaxDraft,
 		collectText:   collectText,
 		queue:         queue,
+	}
+	emitter, err := engine.NewTokenEmitter(engine.TokenEmitterConfig{
+		Tokenizer: tok,
+		Stops:     stopSet,
+		OnToken: func(token int32, delta string) error {
+			return task.deliver(token, delta)
+		},
+		OnAccept: func(token int32) {
+			task.countGenerated++
+			if task.collectText {
+				task.generated = append(task.generated, token)
+			}
+		},
+		Filter: stopFilterAdapter{f: filter},
+	})
+	if err != nil {
+		task.failure = err
+		task.finished = true
+		task.reason = "error"
+	} else {
+		task.emitter = emitter
 	}
 	if initialPosition == len(prompt) {
 		task.promptDone = true
@@ -133,6 +152,27 @@ func newGenerationTask(
 		task.reason = "error"
 	}
 	return task
+}
+
+// stopFilterAdapter adapts the serving stop-string filter to engine.TokenFilter.
+type stopFilterAdapter struct{ f *stopFilter }
+
+func (a stopFilterAdapter) Filter(_ int32, delta string) (string, bool) {
+	return a.f.Feed(delta)
+}
+
+func (a stopFilterAdapter) Flush() string { return a.f.Flush() }
+
+// deliver forwards one filtered delta to the request sink and optional text
+// collector.
+func (t *generationTask) deliver(token int32, delta string) error {
+	if t.collectText {
+		t.text.WriteString(delta)
+	}
+	if t.sink != nil {
+		return t.sink(token, delta)
+	}
+	return nil
 }
 
 // PrefillOnce processes at most budget prompt tokens. The first token is sampled
@@ -168,14 +208,14 @@ func (t *generationTask) PrefillOnce(ctx context.Context, budget int) (scheduler
 				return stats, true, t.failure
 			}
 			if _, stop := t.stops[anchor]; stop {
-				t.finish("stop")
+				t.finish(ctx, "stop")
 				return stats, true, t.failure
 			}
 			t.mtpAnchor = anchor
 			t.mtpHasAnchor = true
 			return stats, true, nil
 		}
-		elapsed, err := t.sampleAndEmit(t.initial)
+		elapsed, err := t.sampleAndEmit(ctx, t.initial)
 		t.sampling += elapsed
 		stats.SamplingTime = elapsed
 		if err != nil {
@@ -235,14 +275,14 @@ func (t *generationTask) PrefillOnce(ctx context.Context, budget int) (scheduler
 			return stats, true, err
 		}
 		if _, stop := t.stops[anchor]; stop {
-			t.finish("stop")
+			t.finish(ctx, "stop")
 			return stats, true, t.failure
 		}
 		t.mtpAnchor = anchor
 		t.mtpHasAnchor = true
 		return stats, true, nil
 	}
-	sampleElapsed, err := t.sampleAndEmit(logits)
+	sampleElapsed, err := t.sampleAndEmit(ctx, logits)
 	t.sampling += sampleElapsed
 	stats.SamplingTime = sampleElapsed
 	if t.capturePrefix {
@@ -299,7 +339,7 @@ func (t *generationTask) DecodeOnce(ctx context.Context) (scheduler.StepStats, b
 		t.failure = err
 		return stats, false, err
 	}
-	sampleElapsed, err := t.sampleAndEmit(logits)
+	sampleElapsed, err := t.sampleAndEmit(ctx, logits)
 	t.sampling += sampleElapsed
 	stats.SamplingTime = sampleElapsed
 	if err != nil {
@@ -328,7 +368,7 @@ func (t *generationTask) decodeMTPOnce(ctx context.Context) (scheduler.StepStats
 	}
 	remaining := t.maxToken - t.countGenerated
 	if remaining <= 0 {
-		t.finish("length")
+		t.finish(ctx, "length")
 		return stats, true, nil
 	}
 	limit := min(t.mtpMaxDraft, remaining)
@@ -351,21 +391,25 @@ func (t *generationTask) decodeMTPOnce(ctx context.Context) (scheduler.StepStats
 		if err := ctx.Err(); err != nil {
 			return stats, false, err
 		}
-		if _, stop := t.stops[token]; stop {
-			t.finish("stop")
-			break
-		}
-		if err := t.emit(token); err != nil {
+		beforeToken := t.countGenerated
+		stop, err := t.emitter.Emit(ctx, token)
+		if err != nil {
 			t.failure = err
 			return stats, false, err
 		}
-		if t.firstAt.IsZero() {
-			t.firstAt = time.Now()
+		if t.countGenerated != beforeToken {
+			if t.firstAt.IsZero() {
+				t.firstAt = time.Now()
+			}
+			t.lastAt = time.Now()
 		}
-		t.lastAt = time.Now()
+		if stop {
+			t.finish(ctx, "stop")
+			break
+		}
 		if t.finished || t.countGenerated >= t.maxToken {
 			if !t.finished {
-				t.finish("length")
+				t.finish(ctx, "length")
 			}
 			break
 		}
@@ -386,7 +430,7 @@ func (t *generationTask) decodeMTPOnce(ctx context.Context) (scheduler.StepStats
 
 // sampleAndEmit selects a token, applies stop conditions, and streams the
 // decoded text. It is called with the logits for the current position.
-func (t *generationTask) sampleAndEmit(logits []float32) (time.Duration, error) {
+func (t *generationTask) sampleAndEmit(ctx context.Context, logits []float32) (time.Duration, error) {
 	if len(logits) != t.tok.VocabSize() {
 		return 0, fmt.Errorf("logits have %d entries, want %d", len(logits), t.tok.VocabSize())
 	}
@@ -396,19 +440,23 @@ func (t *generationTask) sampleAndEmit(logits []float32) (time.Duration, error) 
 	if err != nil {
 		return elapsed, err
 	}
-	if _, stop := t.stops[token]; stop {
-		t.finish("stop")
-		return elapsed, t.failure
-	}
-	if err := t.emit(token); err != nil {
+	before := t.countGenerated
+	stop, err := t.emitter.Emit(ctx, token)
+	if err != nil {
 		return elapsed, err
 	}
-	if t.firstAt.IsZero() {
-		t.firstAt = time.Now()
+	if t.countGenerated != before {
+		if t.firstAt.IsZero() {
+			t.firstAt = time.Now()
+		}
+		t.lastAt = time.Now()
 	}
-	t.lastAt = time.Now()
+	if stop {
+		t.finish(ctx, "stop")
+		return elapsed, t.failure
+	}
 	if t.countGenerated >= t.maxToken {
-		t.finish("length")
+		t.finish(ctx, "length")
 		return elapsed, t.failure
 	}
 	t.pending = token
@@ -416,60 +464,18 @@ func (t *generationTask) sampleAndEmit(logits []float32) (time.Duration, error) 
 	return elapsed, nil
 }
 
-// emit decodes one token and forwards complete text to the sink.
-func (t *generationTask) emit(token int32) error {
-	piece, err := t.tok.DecodeToken(token)
-	if err != nil {
-		return fmt.Errorf("decode token %d: %w", token, err)
-	}
-	t.countGenerated++
-	if t.collectText {
-		t.generated = append(t.generated, token)
-	}
-	delta := t.stream.Feed(piece)
-	safe, stopped := t.filter.Feed(delta)
-	if safe != "" {
-		if t.collectText {
-			t.text.WriteString(safe)
-		}
-		if t.sink != nil {
-			if err := t.sink(token, safe); err != nil {
-				return err
-			}
-		}
-	}
-	if stopped {
-		t.finish("stop")
-	}
-	return nil
-}
-
 // finish flushes buffered text, marks the request terminal, and records why.
-func (t *generationTask) finish(reason string) {
+func (t *generationTask) finish(ctx context.Context, reason string) {
 	if t.finished {
 		return
 	}
 	t.finished = true
 	t.reason = reason
-	if tail := t.filter.Flush(); tail != "" {
-		if t.collectText {
-			t.text.WriteString(tail)
-		}
-		if t.sink != nil {
-			if err := t.sink(-1, tail); err != nil && t.failure == nil {
-				t.failure = err
-			}
-		}
+	if t.emitter == nil {
+		return
 	}
-	if tail := t.stream.Flush(); tail != "" {
-		if t.collectText {
-			t.text.WriteString(tail)
-		}
-		if t.sink != nil {
-			if err := t.sink(-1, tail); err != nil && t.failure == nil {
-				t.failure = err
-			}
-		}
+	if _, err := t.emitter.Flush(ctx); err != nil && t.failure == nil {
+		t.failure = err
 	}
 }
 

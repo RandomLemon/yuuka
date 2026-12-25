@@ -33,6 +33,77 @@ func (s *recordingSequence) Snapshot() ([]byte, error) {
 
 func (s *recordingSequence) Close() error { return nil }
 
+func TestGenerationStopsOnStringAcrossTokens(t *testing.T) {
+	h := newTinyHarness(t)
+	ids := h.prompt(t, "abcd")
+	if len(ids) != 4 {
+		t.Fatalf("tiny fixture encoded abcd as %v, want four byte tokens", ids)
+	}
+	var pieces string
+	for _, id := range ids {
+		piece, err := h.tok.DecodeToken(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pieces += piece
+	}
+	if pieces != "abcd" {
+		t.Fatalf("tiny fixture pieces = %q, want abcd", pieces)
+	}
+
+	seq := &scriptedSequence{tokens: ids, vocab: h.tok.VocabSize()}
+	var sunk []string
+	task := newGenerationTask("stop-string", []int32{ids[0]}, 10, seq,
+		samplerFor(t, h.tok.VocabSize()), h.tok, nil, []string{"cd"}, true,
+		false, nil, nil, 0, func(_ int32, delta string) error {
+			sunk = append(sunk, delta)
+			return nil
+		}, time.Now(), nil, 0, true, nil)
+	ctx := context.Background()
+	if _, done, err := task.PrefillOnce(ctx, 1); err != nil || !done {
+		t.Fatalf("PrefillOnce: done=%v err=%v", done, err)
+	}
+	for i := 0; i < 4 && !task.finished; i++ {
+		if _, _, err := task.DecodeOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := task.Outcome()
+	if out.FinishReason != "stop" || task.text.String() != "ab" || len(sunk) != 2 {
+		t.Fatalf("outcome=%+v text=%q sunk=%q, want stop/ab/[a b]", out, task.text.String(), sunk)
+	}
+}
+
+// scriptedSequence emits logits selecting tokens in order: Prefill selects
+// tokens[0], and each Decode advances to the next token.
+type scriptedSequence struct {
+	tokens []int32
+	next   int
+	vocab  int
+}
+
+func (s *scriptedSequence) logits(token int32) []float32 {
+	out := make([]float32, s.vocab)
+	out[token] = 1
+	return out
+}
+
+func (s *scriptedSequence) Prefill([]int32, bool) ([]float32, error) {
+	s.next = 0
+	return s.logits(s.tokens[s.next]), nil
+}
+
+func (s *scriptedSequence) Decode(int32) ([]float32, error) {
+	s.next++
+	if s.next >= len(s.tokens) {
+		s.next = len(s.tokens) - 1
+	}
+	return s.logits(s.tokens[s.next]), nil
+}
+
+func (s *scriptedSequence) Snapshot() ([]byte, error) { return nil, nil }
+func (s *scriptedSequence) Close() error              { return nil }
+
 func newSnapshotTestTask(t *testing.T, capturePrefix bool) (*generationTask, *recordingSequence) {
 	t.Helper()
 	h := newTinyHarness(t)
