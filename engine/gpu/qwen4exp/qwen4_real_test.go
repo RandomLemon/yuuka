@@ -238,7 +238,7 @@ func qwen4ReferenceGreedy(t *testing.T, path string, tokens []int32) []int32 {
 	driver := filepath.Join(t.TempDir(), "qwen4_reference")
 	build := exec.CommandContext(t.Context(), "c++", "-std=c++17", "-O3", "-fopenmp", "-ffp-contract=off",
 		"-I"+filepath.Join(root, "include"), "-I"+filepath.Join(root, "ggml", "include"),
-		"../../model/qwen4exp/testdata/llama_reference.cpp", filepath.Join(lib, "libllama.so"),
+		"../../../model/qwen4exp/testdata/llama_reference.cpp", filepath.Join(lib, "libllama.so"),
 		filepath.Join(lib, "libggml-base.so"), "-Wl,-rpath,"+lib, "-o", driver)
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("compile strix-llama.cpp oracle: %v\n%s", err, output)
