@@ -35,6 +35,50 @@ var opsRoleTokens = map[string]string{
 	"control":     "RoleControl",
 }
 
+var opsFieldTypes = map[string]string{
+	"u64":   "OpFieldTypeU64",
+	"u32":   "OpFieldTypeU32",
+	"f32":   "OpFieldTypeF32",
+	"dtype": "OpFieldTypeDType",
+	"bool":  "OpFieldTypeBool",
+}
+
+type opsFieldSchema struct {
+	n []string
+	u []string
+	f []string
+}
+
+func parseOpsFieldSpec(t *testing.T, line int, slot, raw string, cap int) []string {
+	t.Helper()
+	spec := unquoteField(t, raw)
+	if spec == "" {
+		return nil
+	}
+	fields := strings.Split(spec, ";")
+	if len(fields) > cap {
+		t.Fatalf("ops.def:%d %s schema has %d fields, max %d", line, slot, len(fields), cap)
+	}
+	names := make([]string, 0, len(fields))
+	for _, field := range fields {
+		parts := strings.Split(field, ":")
+		if len(parts) != 2 || parts[0] == "" || opsFieldTypes[parts[1]] == "" {
+			t.Fatalf("ops.def:%d bad %s field descriptor %q", line, slot, field)
+		}
+		names = append(names, parts[0])
+	}
+	return names
+}
+
+func opsFieldSchemaFromArgs(t *testing.T, line int, args []string) opsFieldSchema {
+	t.Helper()
+	return opsFieldSchema{
+		n: parseOpsFieldSpec(t, line, "n", args[0], 6),
+		u: parseOpsFieldSpec(t, line, "u", args[1], 4),
+		f: parseOpsFieldSpec(t, line, "f", args[2], 4),
+	}
+}
+
 func stripSpaces(s string) string {
 	return strings.Map(func(r rune) rune {
 		if r == ' ' || r == '\t' || r == '\n' || r == '\r' {
@@ -114,6 +158,25 @@ func readOpsDef(t *testing.T, root string) ([]opsDefRow, map[int]int) {
 					t.Fatalf("ops.def:%d unknown route role token %q", i+1, r)
 				}
 			}
+		case "YUUKA_OP_FIELDS":
+			if len(parts) != 4 {
+				t.Fatalf("ops.def:%d YUUKA_OP_FIELDS expects 4 args, got %d", i+1, len(parts))
+			}
+			if _, err := strconv.Atoi(parts[0]); err != nil {
+				t.Fatalf("ops.def:%d bad field schema opcode: %v", i+1, err)
+			}
+			opsFieldSchemaFromArgs(t, i+1, parts[1:])
+		case "YUUKA_ROUTE_FIELDS":
+			if len(parts) != 7 {
+				t.Fatalf("ops.def:%d YUUKA_ROUTE_FIELDS expects 7 args, got %d", i+1, len(parts))
+			}
+			if _, err := strconv.Atoi(parts[0]); err != nil {
+				t.Fatalf("ops.def:%d bad route field schema opcode: %v", i+1, err)
+			}
+			if _, err := strconv.Atoi(parts[1]); err != nil {
+				t.Fatalf("ops.def:%d bad route field schema route: %v", i+1, err)
+			}
+			opsFieldSchemaFromArgs(t, i+1, parts[4:])
 		default:
 			t.Fatalf("ops.def:%d unknown macro %s", i+1, m[1])
 		}
@@ -148,6 +211,18 @@ func parseHeaderEnums(t *testing.T, root string) (ops map[string]int, routes map
 	}
 	abi, _ = strconv.Atoi(abiM[1])
 	return ops, routes, abi
+}
+
+func pascalFieldName(name string) string {
+	var b strings.Builder
+	for _, part := range strings.Split(name, "_") {
+		if part == "" {
+			continue
+		}
+		b.WriteString(strings.ToUpper(part[:1]))
+		b.WriteString(part[1:])
+	}
+	return b.String()
 }
 
 func TestOpsDefMatchesHeaderAndGeneratedGo(t *testing.T) {
@@ -223,6 +298,51 @@ func TestOpsDefMatchesHeaderAndGeneratedGo(t *testing.T) {
 		t.Fatalf("ops.def active rows = %d, header active opcodes = %d", len(opDescByNum), len(activeNums))
 	}
 
+	// Field schemas cover every active opcode exactly once, no holes, and every
+	// route override matches an existing route row and enum binding.
+	baseSchemas := map[int]opsFieldSchema{}
+	routeSchemas := map[string]opsFieldSchema{}
+	routeOps := map[string]bool{}
+	for _, r := range rows {
+		if r.macro == "YUUKA_ROUTE_OP" {
+			routeOps[r.args[0]+"/"+r.args[1]] = true
+		}
+	}
+	for _, r := range rows {
+		switch r.macro {
+		case "YUUKA_OP_FIELDS":
+			n, _ := strconv.Atoi(r.args[0])
+			if opDescByNum[n] == nil {
+				t.Errorf("ops.def:%d field schema for inactive opcode %d", r.line, n)
+			}
+			if _, dup := baseSchemas[n]; dup {
+				t.Errorf("ops.def:%d duplicate field schema for opcode %d", r.line, n)
+			}
+			baseSchemas[n] = opsFieldSchemaFromArgs(t, r.line, r.args[1:])
+		case "YUUKA_ROUTE_FIELDS":
+			key := r.args[0] + "/" + r.args[1]
+			if !routeOps[key] {
+				t.Errorf("ops.def:%d route field schema %s has no YUUKA_ROUTE_OP row", r.line, key)
+			}
+			routeRow := opDescByNum[func() int { n, _ := strconv.Atoi(r.args[0]); return n }()]
+			if routeRow == nil || routeRow[1] != r.args[2] {
+				t.Errorf("ops.def:%d route field schema code enum %s mismatch", r.line, r.args[2])
+			}
+			routeNum, _ := strconv.Atoi(r.args[1])
+			if hval, ok := routeEnums[r.args[3]]; !ok || hval != routeNum {
+				t.Errorf("ops.def:%d route field schema route enum %s value %d != route %d",
+					r.line, r.args[3], hval, routeNum)
+			}
+			if _, dup := routeSchemas[key]; dup {
+				t.Errorf("ops.def:%d duplicate route field schema for %s", r.line, key)
+			}
+			routeSchemas[key] = opsFieldSchemaFromArgs(t, r.line, r.args[4:])
+		}
+	}
+	if len(baseSchemas) != len(opDescByNum) {
+		t.Fatalf("ops.def base field schemas = %d, active opcodes = %d", len(baseSchemas), len(opDescByNum))
+	}
+
 	// 2. Generated opinfo_gen.go constants and tables match ops.def and bind C constants.
 	fset := token.NewFileSet()
 	genPath := filepath.Join(root, "backend", "hip", "opinfo_gen.go")
@@ -278,6 +398,38 @@ func TestOpsDefMatchesHeaderAndGeneratedGo(t *testing.T) {
 		}
 		if entries := compositeVals["opBaseNameTable"]; entries[strconv.Itoa(num)] != args[3] {
 			t.Errorf("opBaseNameTable[%d] = %q, want %q", num, entries[strconv.Itoa(num)], args[3])
+		}
+		schema := baseSchemas[num]
+		for slot, fields := range map[string][]string{"N": schema.n, "U": schema.u, "F": schema.f} {
+			for idx, name := range fields {
+				constName := goName + pascalFieldName(name)
+				if got := constVals[constName]; got != strconv.Itoa(idx) {
+					t.Errorf("opinfo_gen.go %s = %q, want field %s[%d]", constName, got, slot, idx)
+				}
+			}
+		}
+	}
+	for _, name := range []string{"opBaseParamSchemas", "opRouteParamSchemas"} {
+		found := false
+		for _, decl := range genAST.Decls {
+			gd, ok := decl.(*ast.GenDecl)
+			if !ok {
+				continue
+			}
+			for _, spec := range gd.Specs {
+				vs, ok := spec.(*ast.ValueSpec)
+				if !ok {
+					continue
+				}
+				for _, id := range vs.Names {
+					if id.Name == name {
+						found = true
+					}
+				}
+			}
+		}
+		if !found {
+			t.Errorf("opinfo_gen.go lacks generated schema table %s", name)
 		}
 	}
 	for _, r := range rows {
@@ -351,6 +503,8 @@ func TestOpsDefMatchesHeaderAndGeneratedGo(t *testing.T) {
 	bs := string(bridgeSrc)
 	for _, needle := range []string{
 		`#include "ops.def"`,
+		`#include "op_schema_gen.h"`,
+		"op_field_schema_checks",
 		"static_assert(sizeof(yuuka_op) == 352",
 		"offsetof(yuuka_op, route) == 8",
 		"static_assert(sizeof(yuuka_device_info) == 416",

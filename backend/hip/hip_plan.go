@@ -728,3 +728,17 @@ func (p *Plan) addWithBuffers(op C.yuuka_op, offsets []uint64, buffers ...*Buffe
 	}
 	return p.add(op)
 }
+
+func boolU32(v bool) uint32 {
+	if v {
+		return 1
+	}
+	return 0
+}
+
+func boolU64(v bool) uint64 {
+	if v {
+		return 1
+	}
+	return 0
+}

@@ -16,7 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yuuka-ai/yuuka/engine/gpu"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
+	gpuqwen4 "github.com/yuuka-ai/yuuka/engine/gpu/qwen4exp"
 	"github.com/yuuka-ai/yuuka/gguf"
 	"github.com/yuuka-ai/yuuka/model/qwen4exp"
 	"github.com/yuuka-ai/yuuka/scheduler"
@@ -184,11 +185,11 @@ func BenchmarkRealQwen4GPUServingConcurrency(b *testing.B) {
 	if mtpDraft < 0 || mtpDraft > 16 {
 		b.Fatal("YUUKA_QWEN4_SERVING_MTP must be between 0 and 16")
 	}
-	backend, err := NewQwen4ExpGPUBackendWithOptions(model, "qwen4-serving-concurrency", gpu.Options{
+	backend, err := NewQwen4ExpGPUBackendWithOptions(model, "qwen4-serving-concurrency", core.Options{
 		Blocks: blocks, BlockSize: blockSize, PrefillChunk: chunk,
 		EnableGraph: graph, GraphMinSteps: 1,
 		KVType: tensor.F16, KVTypeSet: true,
-	}, gpu.Qwen4ExpOptions{PrefillFastNumerics: !exact})
+	}, gpuqwen4.Qwen4ExpOptions{PrefillFastNumerics: !exact})
 	require(err)
 	var mtpBudget uint64
 	if mtpDraft > 0 {

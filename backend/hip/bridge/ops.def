@@ -1,16 +1,25 @@
-// Single source of plan opcode, route, role, and capture metadata.
-// Consumed by C++ bridge.cpp (kOpDesc via X-macro) and scripts/gen_opinfo.py
-// (backend/hip/opinfo_gen.go). Numeric slots are ABI-frozen: retired ABI 51
-// holes stay as YUUKA_OP_HOLE rows and must never be renumbered or reused.
+// Single source of plan opcode, route, role, capture, and parameter schema
+// metadata. Consumed by C++ bridge.cpp (kOpDesc via X-macro), C++ static field
+// schema checks through generated op_schema_gen.h, and scripts/gen_opinfo.py
+// (backend/hip/opinfo_gen.go and op_schema_gen.h). Numeric slots are
+// ABI-frozen: retired ABI 51 holes stay as YUUKA_OP_HOLE rows and must never
+// be renumbered or reused.
 //
 // Role tokens: none, weight, activation, accumulator, output, state, pool,
 // table, scratch, control.
 //
+// Field schema tokens: N_SPEC, U_SPEC, and F_SPEC are quoted semicolon-
+// separated "name:type" descriptors in slot order; an empty string means no
+// used slots. Types: u64, u32, f32, dtype, bool. A route override replaces the
+// base schema for that (opcode, route) pair.
+//
 // Format:
 //   YUUKA_OP_HOLE(NUM)
 //   YUUKA_OP_DESC(NUM, C_ENUM, GO_NAME, "base_name", validate_fn, dispatch_fn, CapturePolicyToken, R0, R1, R2)
+//   YUUKA_OP_FIELDS(NUM, "N_SPEC", "U_SPEC", "F_SPEC")
 //   YUUKA_ROUTE_CONST(C_ROUTE_ENUM, GO_ROUTE_NAME)
 //   YUUKA_ROUTE_OP(CODE_NUM, ROUTE_NUM, C_CODE_ENUM, C_ROUTE_ENUM, "route_short_name_or_empty", R0, R1, R2)
+//   YUUKA_ROUTE_FIELDS(CODE_NUM, ROUTE_NUM, C_CODE_ENUM, C_ROUTE_ENUM, "N_SPEC", "U_SPEC", "F_SPEC")
 
 // unassigned slot 0
 YUUKA_OP_HOLE(0)
@@ -115,6 +124,83 @@ YUUKA_OP_DESC(76, YUUKA_OP_HC_CONCAT, OpHCConcat, "hc_concat", validate_hc_conca
 YUUKA_OP_DESC(77, YUUKA_OP_DYNAMIC_ADVANCE, OpDynamicAdvance, "dynamic_advance", validate_dynamic_advance, dispatch_dynamic_advance, Replay, none, none, none)
 YUUKA_OP_DESC(78, YUUKA_OP_HC_WRITE_NORM_QUANT_Q8, OpHCWriteNormQuantQ8, "hc_write_norm_quant_q8", validate_hc_replicate, dispatch_hc_write_norm_quant_q8, Replay, accumulator, activation, activation)
 YUUKA_OP_DESC(79, YUUKA_OP_GEMM_SWIGLU_Q8_TILED, OpGemmSwigluQ8Tiled, "gemm_swiglu_q8_tiled", validate_gemm_swiglu_q8_tiled, dispatch_gemm_swiglu_q8_tiled, Replay, weight, weight, activation)
+
+// Per-op parameter schema: N_SPEC, U_SPEC, and F_SPEC are semicolon-
+// separated name:type field descriptors in slot order (empty means unused).
+// A route override replaces the base schema for that (opcode, route) pair.
+// Types: u64, u32, f32, dtype, bool.
+YUUKA_OP_FIELDS(1, "n_in:u64;n_out:u64", "dtype:dtype", "")
+YUUKA_OP_FIELDS(2, "cols:u64", "", "eps:f32")
+YUUKA_OP_FIELDS(3, "heads:u64;size:u64;stride:u64", "", "eps:f32;extra_scale:f32")
+YUUKA_OP_FIELDS(4, "size:u64;heads:u64;stride:u64", "gate_mode:u32", "eps:f32")
+YUUKA_OP_FIELDS(5, "heads:u64;stride:u64;head_dim:u64;rot_dim:u64", "", "rope_base:f32")
+YUUKA_OP_FIELDS(6, "kv_heads:u64;heads:u64;head_dim:u64;kv_dim:u64", "capacity:u32", "scale:f32")
+YUUKA_OP_FIELDS(7, "channels:u64;kernel:u64", "", "")
+YUUKA_OP_FIELDS(8, "groups:u64;heads:u64;state_size:u64", "", "")
+YUUKA_OP_FIELDS(9, "elements:u64", "", "")
+YUUKA_OP_FIELDS(10, "elements:u64", "", "")
+YUUKA_OP_FIELDS(11, "elements:u64", "", "")
+YUUKA_OP_FIELDS(12, "elements:u64", "", "scale:f32")
+YUUKA_OP_FIELDS(13, "cols:u64;row_bytes:u64", "dtype:dtype", "")
+YUUKA_OP_FIELDS(14, "kv_dim:u64", "", "")
+YUUKA_OP_FIELDS(15, "size:u64;heads:u64;stride:u64", "", "eps:f32")
+YUUKA_OP_FIELDS(16, "n_in:u64;n_out:u64;rows:u64;layout_or_scratch:u64;head_stride:u64;rot_dim_or_block:u64", "dtype:dtype;path:u32;tile_or_schedule:u32;threads_or_pool:u32", "scale_or_eps:f32;rope_base:f32;token_displacement:f32")
+YUUKA_OP_FIELDS(22, "kv_heads:u64;heads:u64;head_dim:u64;kv_dim:u64;rows:u64", "capacity:u32", "")
+YUUKA_OP_FIELDS(23, "rows:u64;groups:u64;heads:u64;state_size:u64;conv_dim:u64;inner:u64", "kernel_size:u32;gate_mode:u32;disable_row_pair:bool;reserved:u32", "eps:f32;q_scale:f32")
+YUUKA_OP_FIELDS(25, "elements:u64", "", "")
+YUUKA_OP_FIELDS(30, "rows:u64;experts:u64;used:u64", "", "")
+YUUKA_OP_FIELDS(31, "hidden:u64;ffn:u64;rows:u64;experts:u64;used:u64", "dtype:dtype", "")
+YUUKA_OP_FIELDS(32, "ffn:u64;hidden:u64;rows:u64;experts:u64;used:u64", "dtype:dtype", "")
+YUUKA_OP_FIELDS(33, "hidden:u64;rows:u64;used:u64", "mode:u32;shared_gate_dtype:dtype", "")
+YUUKA_OP_FIELDS(34, "n_in:u64;n_out:u64;rows:u64", "dtype:dtype", "")
+YUUKA_OP_FIELDS(35, "n_in:u64;n_out:u64", "dtype:dtype", "")
+YUUKA_OP_FIELDS(36, "width:u64;rows:u64", "", "")
+YUUKA_OP_FIELDS(37, "n_in:u64;n_out:u64;rows:u64", "dtype:dtype", "")
+YUUKA_OP_FIELDS(38, "n_in:u64;n_out:u64", "dtype:dtype;activation_source:u32", "")
+YUUKA_OP_FIELDS(39, "groups:u64;heads:u64;state_size:u64", "gate_mode:u32", "eps:f32")
+YUUKA_OP_FIELDS(40, "channels:u64;kernel:u64;qk_channels:u64;q_channels:u64;state_size:u64", "", "eps:f32;q_scale:f32")
+YUUKA_OP_FIELDS(41, "n_in:u64;n_out:u64;rows:u64", "dtype:dtype", "")
+YUUKA_OP_FIELDS(42, "n_in:u64;n_out_a:u64;n_out_b:u64;rows:u64", "dtype:dtype;dtype_b:dtype;epilogue:u32", "")
+YUUKA_OP_FIELDS(43, "width:u64;rows:u64", "", "")
+YUUKA_OP_FIELDS(46, "hidden:u64;rows:u64", "gate_dtype:dtype", "")
+YUUKA_OP_FIELDS(52, "n_in:u64;n_out:u64;rows:u64", "dtype_a:dtype;dtype_b:dtype", "")
+YUUKA_OP_FIELDS(53, "hidden:u64;streams:u64;rows:u64", "", "")
+YUUKA_OP_FIELDS(54, "hidden:u64;streams:u64;rows:u64", "", "eps:f32")
+YUUKA_OP_FIELDS(55, "hidden:u64", "", "scale:f32")
+YUUKA_OP_FIELDS(56, "hidden:u64;streams:u64;rows:u64", "", "")
+YUUKA_OP_FIELDS(57, "hidden:u64;streams:u64;rows:u64", "", "")
+YUUKA_OP_FIELDS(58, "cols:u64;rows:u64", "dtype:dtype", "")
+YUUKA_OP_FIELDS(59, "hidden:u64;streams:u64;rows:u64", "", "")
+YUUKA_OP_FIELDS(60, "width:u64;rows:u64;kernel:u64;dilation:u64", "weight_dtype:dtype", "")
+YUUKA_OP_FIELDS(61, "idx_dim:u64;rot_dim:u64;ratio:u64;rows:u64;displacement:u64", "block_size:u32;capacity:u32;pool_dtype:dtype", "eps:f32;rope_base:f32")
+YUUKA_OP_FIELDS(62, "idx_heads:u64;idx_dim:u64;ratio:u64;budget:u64;rows:u64;displacement:u64", "block_size:u32;capacity:u32;pool_dtype:dtype;strip_rows:u32", "")
+YUUKA_OP_FIELDS(63, "kv_heads:u64;heads:u64;head_dim:u64;ratio:u64;budget:u64;rows:u64", "block_size:u32;capacity:u32;pool_dtype:dtype;displacement:u32", "scale:f32;fast_flag:f32")
+YUUKA_OP_FIELDS(64, "elements:u64", "", "")
+YUUKA_OP_FIELDS(65, "hidden:u64;streams:u64;rows:u64", "", "eps:f32")
+YUUKA_OP_FIELDS(66, "rank:u64;width:u64;mixes:u64;rows:u64", "", "")
+YUUKA_OP_FIELDS(70, "rows:u64;vocab:u64", "", "")
+YUUKA_OP_FIELDS(73, "rank:u64;width:u64;mixes:u64;rows:u64", "weight_dtype:dtype;input_mode:u32", "scale:f32")
+YUUKA_OP_FIELDS(74, "hidden:u64;streams:u64;rows:u64", "inject_dtype:dtype", "eps:f32")
+YUUKA_OP_FIELDS(75, "hidden:u64;streams:u64;rows:u64;used:u64", "shared_gate_dtype:dtype;restage_mode:u32;inject_dtype:dtype", "eps:f32")
+YUUKA_OP_FIELDS(76, "hidden:u64;streams:u64;rows:u64", "", "")
+YUUKA_OP_FIELDS(77, "delta:u64", "", "")
+YUUKA_OP_FIELDS(78, "hidden:u64;streams:u64;rows:u64", "inject_dtype:dtype;restage_mode:u32", "eps:f32")
+YUUKA_OP_FIELDS(79, "n_in:u64;n_out:u64;rows:u64", "dtype:dtype", "")
+
+YUUKA_ROUTE_FIELDS(1, 1, YUUKA_OP_GEMV, YUUKA_ROUTE_GEMV_BATCH, "n_in:u64;n_out:u64;batch:u64", "dtype:dtype", "")
+YUUKA_ROUTE_FIELDS(2, 1, YUUKA_OP_RMSNORM, YUUKA_ROUTE_RMSNORM_BATCH, "cols:u64;rows:u64;src_stride:u64;dst_stride:u64", "", "eps:f32")
+YUUKA_ROUTE_FIELDS(5, 1, YUUKA_OP_ROPE, YUUKA_ROUTE_ROPE_BATCH, "heads:u64;stride:u64;head_dim:u64;rot_dim:u64;rows:u64;row_stride:u64", "displacement:u32", "rope_base:f32")
+YUUKA_ROUTE_FIELDS(6, 1, YUUKA_OP_ATTENTION, YUUKA_ROUTE_ATTENTION_PAGED, "kv_heads:u64;heads:u64;head_dim:u64;kv_dim:u64;score_stride:u64", "block_size:u32;capacity:u32;pool_dtype:dtype;dense_layout:bool", "scale:f32")
+YUUKA_ROUTE_FIELDS(13, 1, YUUKA_OP_EMBEDDING, YUUKA_ROUTE_EMBEDDING_BATCH, "cols:u64;rows:u64;row_bytes:u64;vocab:u64", "dtype:dtype", "")
+YUUKA_ROUTE_FIELDS(14, 1, YUUKA_OP_KV_WRITE, YUUKA_ROUTE_KV_WRITE_BATCH, "kv_dim:u64;rows:u64", "capacity:u32", "")
+YUUKA_ROUTE_FIELDS(14, 2, YUUKA_OP_KV_WRITE, YUUKA_ROUTE_KV_WRITE_PAGED, "kv_dim:u64", "block_size:u32;capacity:u32;pool_dtype:dtype", "")
+YUUKA_ROUTE_FIELDS(14, 3, YUUKA_OP_KV_WRITE, YUUKA_ROUTE_KV_WRITE_PAGED_BATCH, "kv_dim:u64;rows:u64", "block_size:u32;capacity:u32;pool_dtype:dtype", "")
+YUUKA_ROUTE_FIELDS(15, 1, YUUKA_OP_RMSNORM_HEADS, YUUKA_ROUTE_RMSNORM_HEADS_BATCH, "size:u64;heads:u64;stride:u64;rows:u64", "", "eps:f32")
+YUUKA_ROUTE_FIELDS(22, 1, YUUKA_OP_ATTENTION_PREFILL, YUUKA_ROUTE_ATTENTION_PREFILL_PAGED, "kv_heads:u64;heads:u64;head_dim:u64;kv_dim:u64;rows:u64;displacement:u64", "block_size:u32;capacity:u32;pool_dtype:dtype;dense_layout:bool", "scale:f32")
+YUUKA_ROUTE_FIELDS(31, 3, YUUKA_OP_MOE_GATE_UP, YUUKA_ROUTE_MOE_MMQ, "hidden:u64;ffn:u64;rows:u64;experts:u64;used:u64;tile_j:u64", "dtype:dtype;gate_up_mode:u32;direct_all:bool", "")
+YUUKA_ROUTE_FIELDS(31, 5, YUUKA_OP_MOE_GATE_UP, YUUKA_ROUTE_MOE_SELECTED, "hidden:u64;ffn:u64;rows:u64;used:u64;experts:u64", "dtype:dtype", "")
+YUUKA_ROUTE_FIELDS(32, 3, YUUKA_OP_MOE_DOWN, YUUKA_ROUTE_MOE_MMQ, "ffn:u64;hidden:u64;rows:u64;experts:u64;used:u64;tile_j:u64", "dtype:dtype", "")
+YUUKA_ROUTE_FIELDS(32, 5, YUUKA_OP_MOE_DOWN, YUUKA_ROUTE_MOE_SELECTED, "ffn:u64;hidden:u64;rows:u64;used:u64;experts:u64", "dtype:dtype", "")
 
 // Route selector constants bound directly to C enum values.
 YUUKA_ROUTE_CONST(YUUKA_ROUTE_MOE_GROUPED, RouteMoEGrouped)

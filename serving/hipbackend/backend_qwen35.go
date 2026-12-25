@@ -4,7 +4,8 @@ package hipbackend
 
 import (
 	"github.com/yuuka-ai/yuuka/backend/hip"
-	"github.com/yuuka-ai/yuuka/engine/gpu"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
+	gpuqwen35 "github.com/yuuka-ai/yuuka/engine/gpu/qwen35"
 	"github.com/yuuka-ai/yuuka/memory"
 	"github.com/yuuka-ai/yuuka/model/qwen35"
 	"github.com/yuuka-ai/yuuka/serving"
@@ -15,7 +16,7 @@ import (
 // pool. Sessions are stepped serially by the scheduler.
 type Qwen35GPUBackend struct {
 	serving.BaseBackend
-	model    *gpu.Model
+	model    *gpuqwen35.Model
 	graph    bool
 	kvType   tensor.DType
 	chunkRow int
@@ -25,14 +26,14 @@ type Qwen35GPUBackend struct {
 func NewQwen35GPUBackend(model *qwen35.Model, key string,
 	blocks, blockSize, prefillChunk int, graph bool) (*Qwen35GPUBackend, error) {
 	return NewQwen35GPUBackendWithKV(model, key, blocks, blockSize,
-		prefillChunk, graph, gpu.DefaultKVType)
+		prefillChunk, graph, core.DefaultKVType)
 }
 
 // NewQwen35GPUBackendWithKV is NewQwen35GPUBackend with an explicit KV pool
 // storage type. key must include the format for prefix-cache correctness.
 func NewQwen35GPUBackendWithKV(model *qwen35.Model, key string,
 	blocks, blockSize, prefillChunk int, graph bool, kvType tensor.DType) (*Qwen35GPUBackend, error) {
-	m, err := gpu.Open(model, gpu.Options{
+	m, err := gpuqwen35.Open(model, core.Options{
 		Blocks:        blocks,
 		BlockSize:     blockSize,
 		PrefillChunk:  prefillChunk,
@@ -40,7 +41,7 @@ func NewQwen35GPUBackendWithKV(model *qwen35.Model, key string,
 		GraphMinSteps: 1,
 		KVType:        kvType,
 		KVTypeSet:     true,
-	}, gpu.Qwen35Options{})
+	}, gpuqwen35.Qwen35Options{})
 	if err != nil {
 		return nil, err
 	}
@@ -66,7 +67,7 @@ func (b *Qwen35GPUBackend) EffectiveConfig() map[string]any {
 
 // NewSession binds a block table and restores recurrent state.
 func (b *Qwen35GPUBackend) NewSession(table *memory.Table, capacity, position int, state []byte) (serving.Sequence, error) {
-	s, err := b.model.NewSession(table, position, state, gpu.SessionOptions{
+	s, err := b.model.NewSession(table, position, state, core.SessionOptions{
 		Capacity:      capacity,
 		EnableGraph:   b.graph,
 		GraphMinSteps: 1,
@@ -85,6 +86,6 @@ func (b *Qwen35GPUBackend) Close() error { return b.model.Close() }
 
 var (
 	_ serving.Backend                 = (*Qwen35GPUBackend)(nil)
-	_ serving.Sequence                = (*gpu.Session)(nil)
+	_ serving.Sequence                = (*gpuqwen35.Session)(nil)
 	_ serving.EffectiveConfigReporter = (*Qwen35GPUBackend)(nil)
 )

@@ -231,3 +231,88 @@ func TestProfiledTailAlignment(t *testing.T) {
 		}
 	}
 }
+
+// TestOpParamSchemaCoverage checks that every active opcode exposes a
+// generated parameter schema, route overrides are well formed, and field-index
+// constants match the schema metadata.
+func TestOpParamSchemaCoverage(t *testing.T) {
+	for code := uint32(1); code <= MaxOpCode; code++ {
+		if OpName(code) == "unknown" {
+			continue
+		}
+		schema, ok := OpParamSchemaFor(code, 0)
+		if !ok {
+			t.Errorf("active op %d (%s) has no parameter schema", code, OpName(code))
+			continue
+		}
+		if schema.NCount < 0 || schema.NCount > 6 ||
+			schema.UCount < 0 || schema.UCount > 4 ||
+			schema.FCount < 0 || schema.FCount > 4 {
+			t.Errorf("op %d (%s) schema counts N=%d U=%d F=%d exceed slot capacity",
+				code, OpName(code), schema.NCount, schema.UCount, schema.FCount)
+		}
+		if schema.NCount+schema.UCount+schema.FCount == 0 {
+			t.Errorf("active op %d (%s) has an empty parameter schema", code, OpName(code))
+		}
+		seen := map[string]bool{}
+		check := func(slot string, fields []OpField, count int) {
+			for i := 0; i < count; i++ {
+				field := fields[i]
+				if field.Name == "" {
+					t.Errorf("op %d (%s) %s[%d] has an empty field name", code, OpName(code), slot, i)
+				}
+				if seen[field.Name] {
+					t.Errorf("op %d (%s) duplicates field name %q", code, OpName(code), field.Name)
+				}
+				seen[field.Name] = true
+				if field.Type > OpFieldTypeBool {
+					t.Errorf("op %d (%s) %s[%d] has unknown type %d", code, OpName(code), slot, i, field.Type)
+				}
+			}
+		}
+		check("N", schema.N[:], schema.NCount)
+		check("U", schema.U[:], schema.UCount)
+		check("F", schema.F[:], schema.FCount)
+	}
+	if _, ok := OpParamSchemaFor(OpGemm, 0); !ok {
+		t.Fatal("GEMM base schema missing")
+	}
+	if OpGemmNIn != 0 || OpGemmNOut != 1 || OpGemmRows != 2 ||
+		OpGemmLayoutOrScratch != 3 || OpGemmHeadStride != 4 || OpGemmRotDimOrBlock != 5 ||
+		OpGemmDtype != 0 || OpGemmPath != 1 ||
+		OpGemmTileOrSchedule != 2 || OpGemmThreadsOrPool != 3 ||
+		OpGemmScaleOrEps != 0 || OpGemmRopeBase != 1 || OpGemmTokenDisplacement != 2 {
+		t.Fatalf("GEMM field constants do not match the base schema")
+	}
+	if idx, ok := OpFieldIndex(OpGemm, 0, OpFieldSlotU, "path"); !ok || idx != 1 {
+		t.Fatalf("OpFieldIndex(GEMM,U,path)=%d,%v want 1,true", idx, ok)
+	}
+	if _, ok := OpFieldIndex(OpGemm, 0, OpFieldSlotF, "missing"); ok {
+		t.Fatal("OpFieldIndex accepted an unknown field")
+	}
+
+	schema, ok := OpParamSchemaFor(OpAttentionPrefill, RouteAttentionPrefillPaged)
+	if !ok {
+		t.Fatal("paged prefill attention route schema missing")
+	}
+	if schema.NCount != 6 || schema.N[5].Name != "displacement" ||
+		schema.UCount != 4 || schema.U[3].Name != "dense_layout" ||
+		schema.FCount != 1 || schema.F[0].Name != "scale" {
+		t.Fatalf("paged prefill attention schema = %+v", schema)
+	}
+	schema, ok = OpParamSchemaFor(OpMoEGateUp, RouteMoEMMQ)
+	if !ok || schema.NCount != 6 || schema.N[5].Name != "tile_j" ||
+		schema.UCount != 3 || schema.U[2].Name != "direct_all" {
+		t.Fatalf("MMQ MoE gate/up schema = %+v, %v", schema, ok)
+	}
+	schema, ok = OpParamSchemaFor(OpMoEGateUp, RouteMoESelected)
+	if !ok || schema.NCount != 5 || schema.N[3].Name != "used" || schema.N[4].Name != "experts" {
+		t.Fatalf("selected MoE gate/up schema = %+v, %v", schema, ok)
+	}
+	if _, ok := OpParamSchemaFor(17, 0); ok {
+		t.Fatal("retired opcode 17 has a parameter schema")
+	}
+	if _, ok := OpParamSchemaFor(OpGemm, 0); !ok {
+		t.Fatal("GEMM schema disappeared")
+	}
+}

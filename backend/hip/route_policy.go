@@ -2,7 +2,11 @@
 
 package hip
 
-import "github.com/yuuka-ai/yuuka/tensor"
+import (
+	"fmt"
+
+	"github.com/yuuka-ai/yuuka/tensor"
+)
 
 // denseF16Rule is one measured cell of the wide F16 dense route table, keyed
 // by device, dtype, shape, and row bucket.
@@ -120,4 +124,182 @@ func DenseF16ShapeEligible(device string, dtype tensor.DType, rows, nIn, nOut in
 func SelectMoEMMQDirectAll(dtype tensor.DType, tileJ, rows, hidden, ffn int64) bool {
 	return dtype == tensor.IQ2XXS && tileJ == 32 && rows == 512 &&
 		hidden == 2048 && ffn == 512
+}
+
+// MMQDirectDecision is the fully resolved direct-route decision for one int8
+// MMQ GEMM. The Go planner writes the concrete values into the plan op
+// (n[3]=Direct, u[2]=TileJ, u[3]=Swizzle); the native bridge executes them
+// without consulting a measured-shape table.
+type MMQDirectDecision struct {
+	Direct  bool
+	TileJ   uint32
+	Swizzle bool
+}
+
+const (
+	mmqStepK       int64  = 128
+	mmqDirectTileI int64  = 128
+	mmqDirectTileJ uint32 = 64
+)
+
+// mmqDirectCell is one measured (dtype, shape, rows) cell of the direct MMQ
+// route. Zero maxRows is unbounded. The table was measured on gfx1151 (Radeon
+// 8060S) with ROCm 10.1.0 / HIP 7.16.26385; see docs/benchmarks.md and
+// docs/kernels.md section 5.2.
+type mmqDirectCell struct {
+	dtype   tensor.DType
+	nIn     int64
+	nOut    int64
+	minRows int64
+	maxRows int64
+}
+
+var mmqDirectCells = [...]mmqDirectCell{
+	// Qwen4 attention and GDN projections at 64..1024 rows. All three K-quant
+	// types fill the channel tiles.
+	{dtype: tensor.Q4_K, nIn: 2560, nOut: 6144, minRows: 64, maxRows: 1024},
+	{dtype: tensor.Q4_K, nIn: 2560, nOut: 10240, minRows: 64, maxRows: 1024},
+	{dtype: tensor.Q4_K, nIn: 2560, nOut: 12288, minRows: 64, maxRows: 1024},
+	{dtype: tensor.Q4_K, nIn: 6144, nOut: 2560, minRows: 64, maxRows: 1024},
+	{dtype: tensor.Q5_K, nIn: 2560, nOut: 6144, minRows: 64, maxRows: 1024},
+	{dtype: tensor.Q5_K, nIn: 2560, nOut: 10240, minRows: 64, maxRows: 1024},
+	{dtype: tensor.Q5_K, nIn: 2560, nOut: 12288, minRows: 64, maxRows: 1024},
+	{dtype: tensor.Q5_K, nIn: 6144, nOut: 2560, minRows: 64, maxRows: 1024},
+	{dtype: tensor.Q6_K, nIn: 2560, nOut: 6144, minRows: 64, maxRows: 1024},
+	{dtype: tensor.Q6_K, nIn: 2560, nOut: 10240, minRows: 64, maxRows: 1024},
+	{dtype: tensor.Q6_K, nIn: 2560, nOut: 12288, minRows: 64, maxRows: 1024},
+	{dtype: tensor.Q6_K, nIn: 6144, nOut: 2560, minRows: 64, maxRows: 1024},
+	// Q4_K measured Qwen4 projections.
+	{dtype: tensor.Q4_K, nIn: 2560, nOut: 1024, minRows: 64},
+	{dtype: tensor.Q4_K, nIn: 2560, nOut: 4096, minRows: 64},
+	{dtype: tensor.Q4_K, nIn: 2560, nOut: 8192, minRows: 64},
+	{dtype: tensor.Q4_K, nIn: 2560, nOut: 9216, minRows: 64},
+	{dtype: tensor.Q4_K, nIn: 4096, nOut: 2560, minRows: 64},
+	{dtype: tensor.Q4_K, nIn: 9216, nOut: 2560, minRows: 64},
+	// Q6_K measured Qwen4 projections.
+	{dtype: tensor.Q6_K, nIn: 9216, nOut: 2560, minRows: 64},
+	{dtype: tensor.Q6_K, nIn: 2560, nOut: 1024, minRows: 64},
+	// Q5_K prompt GEMMs at the release chunk size.
+	{dtype: tensor.Q5_K, nIn: 2048, nOut: 8192, minRows: 512, maxRows: 512},
+	{dtype: tensor.Q5_K, nIn: 2048, nOut: 4096, minRows: 512, maxRows: 512},
+	{dtype: tensor.Q5_K, nIn: 2048, nOut: 512, minRows: 512, maxRows: 512},
+	{dtype: tensor.Q5_K, nIn: 4096, nOut: 2048, minRows: 512, maxRows: 512},
+	{dtype: tensor.Q5_K, nIn: 2560, nOut: 8192, minRows: 64},
+	{dtype: tensor.Q5_K, nIn: 4096, nOut: 2560, minRows: 64},
+	// Dense Qwen4 FFN projections.
+	{dtype: tensor.IQ4NL, nIn: 640, nOut: 2560, minRows: 64},
+	{dtype: tensor.IQ4XS, nIn: 2560, nOut: 640, minRows: 64},
+	{dtype: tensor.IQ4XS, nIn: 2560, nOut: 6144, minRows: 64},
+	{dtype: tensor.IQ4XS, nIn: 2560, nOut: 10240, minRows: 64},
+	{dtype: tensor.IQ4XS, nIn: 2560, nOut: 12288, minRows: 64},
+}
+
+// MMQDirectShape reports whether the measured direct int8 tile serves a
+// prefill GEMM shape. It replaces the former native mmq_measured_direct_shape
+// table; every shape outside the measured cells keeps the generic tile.
+func MMQDirectShape(dtype tensor.DType, nIn, nOut, rows int64) bool {
+	if rows < 64 {
+		return false
+	}
+	// Q8_0 exists only in the direct layout. It serves every shape that fills
+	// a channel tile and a 128-value K step. Rows below the tile height stay
+	// on the WMMA route, where the activation tile is amortized better.
+	if dtype == tensor.Q8_0 {
+		return nIn%mmqStepK == 0 && nOut%mmqDirectTileI == 0
+	}
+	for _, cell := range mmqDirectCells {
+		if cell.dtype != dtype || cell.nIn != nIn || cell.nOut != nOut {
+			continue
+		}
+		if rows < cell.minRows || (cell.maxRows != 0 && rows > cell.maxRows) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// SelectMMQDirectTileJ resolves the direct Q8_0 GEMM token tile. override 0
+// selects the measured policy (32 tokens for the 8192->256 hyper-connection
+// down projection, 64 otherwise); 32 or 64 is an explicit override. The
+// returned value is a concrete plan field, never an auto sentinel.
+func SelectMMQDirectTileJ(nIn, nOut int64, override uint32) (uint32, error) {
+	switch override {
+	case 0:
+		if nIn >= 8192 && nOut <= 256 {
+			return 32, nil
+		}
+		return mmqDirectTileJ, nil
+	case 32, 64:
+		return override, nil
+	default:
+		return 0, fmt.Errorf("hip: MMQ direct tile override %d must be 0, 32, or 64", override)
+	}
+}
+
+// SelectMMQDirectSwizzle resolves the direct MMQ channel-group swizzle for the
+// measured shape classes: Q4_K/Q5_K direct cells with nOut >= 8192, nOut
+// divisible by 1024, and rows <= 4096, and the measured Q6_K cells (nIn ==
+// 2560 with nOut 10240 or 12288). swizzleOverride 0 selects the measured
+// policy, 1 forces swizzle on, and 2 forces it off. The returned bool is the
+// concrete plan field.
+func SelectMMQDirectSwizzle(dtype tensor.DType, nIn, nOut, rows int64, swizzleOverride uint32) (bool, error) {
+	switch swizzleOverride {
+	case 0:
+		if dtype == tensor.Q4_K || dtype == tensor.Q5_K {
+			return nOut >= 8192 && nOut%1024 == 0 && rows <= 4096, nil
+		}
+		if dtype == tensor.Q6_K {
+			return nIn == 2560 && (nOut == 10240 || nOut == 12288), nil
+		}
+		return false, nil
+	case 1:
+		return true, nil
+	case 2:
+		return false, nil
+	default:
+		return false, fmt.Errorf("hip: MMQ swizzle override %d must be 0, 1, or 2", swizzleOverride)
+	}
+}
+
+// ResolveMMQDirectDecision computes every explicit direct-route plan field for
+// one int8 MMQ GEMM. The Go builders call it before yuuka_plan_add; C++
+// dispatch receives the resulting direct/tile/swizzle values without looking
+// up any measured table.
+func ResolveMMQDirectDecision(dtype tensor.DType, nIn, nOut, rows int64, tileOverride, swizzleOverride uint32) (MMQDirectDecision, error) {
+	tileJ, err := SelectMMQDirectTileJ(nIn, nOut, tileOverride)
+	if err != nil {
+		return MMQDirectDecision{}, err
+	}
+	swizzle, err := SelectMMQDirectSwizzle(dtype, nIn, nOut, rows, swizzleOverride)
+	if err != nil {
+		return MMQDirectDecision{}, err
+	}
+	return MMQDirectDecision{
+		Direct:  MMQDirectShape(dtype, nIn, nOut, rows),
+		TileJ:   tileJ,
+		Swizzle: swizzle,
+	}, nil
+}
+
+// AttentionPrefillSplitCount returns the explicit split-key count for a paged
+// prefill attention op. It returns 4 for the measured split cells when split
+// scratch is present, and 0 for the single-pass route. It replaces the former
+// native attention_prefill_measured_splits helper; the Go planner writes the
+// concrete PREFILL_SPLIT_* flag and C++ dispatch never evaluates a policy.
+func AttentionPrefillSplitCount(rows int64, dtype tensor.DType, first int64, hasScratch bool) int {
+	if !hasScratch {
+		return 0
+	}
+	f16 := dtype == tensor.F16
+	measuredRows := rows == 512 || (f16 && (rows == 1024 || rows == 2048))
+	measuredTail := f16 && (rows == 64 || rows == 513) && first >= 7680
+	minPosition := int64(6144)
+	if dtype == tensor.Q8_0 {
+		minPosition = 8192
+	}
+	if (measuredRows || measuredTail) && first >= minPosition && first <= 14336 {
+		return 4
+	}
+	return 0
 }

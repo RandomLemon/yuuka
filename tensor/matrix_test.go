@@ -9,7 +9,7 @@ import (
 func TestMatrixValidateChecksLayoutAndBytesOnly(t *testing.T) {
 	// Q2_K has a known GGML block layout (256 elements / 84 bytes) but no CPU
 	// execution kernel. Validate checks block layout and byte length only;
-	// CPU execution capability is queried via backend/cpu.Supported.
+	// CPU execution capability is queried via quant.Supported.
 	rb, err := tensor.Q2_K.RowBytes(256)
 	if err != nil {
 		t.Fatal(err)

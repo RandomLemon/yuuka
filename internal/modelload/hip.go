@@ -7,7 +7,9 @@ import (
 	"fmt"
 
 	"github.com/yuuka-ai/yuuka/engine"
-	"github.com/yuuka-ai/yuuka/engine/gpu"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
+	gpuqwen35 "github.com/yuuka-ai/yuuka/engine/gpu/qwen35"
+	gpuqwen4 "github.com/yuuka-ai/yuuka/engine/gpu/qwen4exp"
 	"github.com/yuuka-ai/yuuka/serving"
 	servinghip "github.com/yuuka-ai/yuuka/serving/hipbackend"
 )
@@ -17,20 +19,20 @@ func NewHIPRuntime(l *Loaded, capacity int, cfg HIPRuntimeConfig) (engine.Runtim
 	if cfg.PrefillChunkRows <= 0 {
 		return nil, fmt.Errorf("chunk size must be positive")
 	}
-	opts := gpu.Options{
+	opts := core.Options{
 		KVType: cfg.KVType, KVTypeSet: true, PrefillChunk: cfg.PrefillChunkRows,
 		EnableGraph: cfg.Graph, GraphMinSteps: 1,
 	}
 	if l.Qwen4 != nil {
-		runtime, err := gpu.NewQwen4RuntimeWithOptions(l.Qwen4, capacity, opts,
-			gpu.Qwen4ExpOptions{DisablePackedHCDown: cfg.NoPackedHCDown, PrefillFastNumerics: !cfg.PrefillExact,
+		runtime, err := gpuqwen4.NewQwen4RuntimeWithOptions(l.Qwen4, capacity, opts,
+			gpuqwen4.Qwen4ExpOptions{DisablePackedHCDown: cfg.NoPackedHCDown, PrefillFastNumerics: !cfg.PrefillExact,
 				ReencodePrefillQ8: cfg.ReencodePrefillQ8})
 		if err != nil {
 			return nil, fmt.Errorf("HIP runtime: %w", err)
 		}
 		return runtime, nil
 	}
-	runtime, err := gpu.NewWithOptions(l.Qwen35, capacity, opts, gpu.Qwen35Options{})
+	runtime, err := gpuqwen35.NewWithOptions(l.Qwen35, capacity, opts, gpuqwen35.Qwen35Options{})
 	if err != nil {
 		return nil, fmt.Errorf("HIP runtime: %w", err)
 	}
@@ -48,10 +50,10 @@ func NewHIPRuntime(l *Loaded, capacity int, cfg HIPRuntimeConfig) (engine.Runtim
 
 func newHIPServingBackend(l *Loaded, cfg ServingBackendConfig) (serving.Backend, error) {
 	if l.Qwen4 != nil {
-		return servinghip.NewQwen4ExpGPUBackendWithOptions(l.Qwen4, cfg.ModelKey, gpu.Options{
+		return servinghip.NewQwen4ExpGPUBackendWithOptions(l.Qwen4, cfg.ModelKey, core.Options{
 			Blocks: cfg.Blocks, BlockSize: cfg.BlockSize, PrefillChunk: cfg.PrefillChunk,
 			EnableGraph: cfg.Graph, GraphMinSteps: 1, KVType: cfg.KVFormat.DType(), KVTypeSet: true,
-		}, gpu.Qwen4ExpOptions{DisablePackedHCDown: cfg.NoPackedHCDown, PrefillFastNumerics: !cfg.PrefillExact,
+		}, gpuqwen4.Qwen4ExpOptions{DisablePackedHCDown: cfg.NoPackedHCDown, PrefillFastNumerics: !cfg.PrefillExact,
 			ReencodePrefillQ8: cfg.ReencodePrefillQ8})
 	}
 	return servinghip.NewQwen35GPUBackendWithKV(l.Qwen35, cfg.ModelKey, cfg.Blocks,

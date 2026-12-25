@@ -113,6 +113,7 @@ and NPU Linux runtime support are not assumed from marketing specifications.
 - [Qwen4-35B-A3B benchmark](benchmarks/qwen4_35b_a3b.md) — Matched single-request prefill and decode against llama.cpp, the current fast/exact route, attribution, and correctness gates.
 - [Qwen4-35B-A3B GSQ-RCO IQ3_XXS benchmark](benchmarks/qwen4_35b_a3b_gsq_rco_iq3_xxs.md) — Mixed-quantization prefill/decode, wide F16 route attribution, and correctness gates with the auxiliary Q8_0 PLE shard.
 - [Qwen4exp prefill performance plan](plans/qwen4exp-prefill-performance.md) — The GSQ-RCO prefill program toward 3000 token/s: routing scatter, producer epilogues, W8A8 tiled Q8, IQ MoE kernel structure, dense/HC/attention/GDN tuning, milestones, and rejected routes.
+- [Architecture improvement plan](plans/architecture-improvements.md) — Phased structural cleanup: neutral quantization helpers, server API split, unified generation state, options/env retirement, planner ownership with ABI 54, and the `engine/gpu` package split.
 - [Qwen3.8-Flash-Next benchmark](benchmarks/qwen3.8_flash_next_iq3_s.md) — HIP prefill and decode comparisons, long-prompt PLE reads, per-operation timings, graph replay, and HTTP first-token latency.
 
 ## Reading paths

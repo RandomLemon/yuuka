@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/tensor"
+	"github.com/yuuka-ai/yuuka/tensor/quant"
 )
 
 func putHalf(dst []byte, off int, v float32) {
@@ -23,7 +24,7 @@ func TestDequantizeQ4_0(t *testing.T) {
 		src[2+i] = byte((i & 0x0f) | ((15 - i) << 4))
 	}
 	dst := make([]float32, 32)
-	if err := DequantizeRow(dst, tensor.Q4_0, src); err != nil {
+	if err := quant.DequantizeRow(dst, tensor.Q4_0, src); err != nil {
 		t.Fatal(err)
 	}
 	for i := range 16 {
@@ -45,7 +46,7 @@ func TestDequantizeQ5_0(t *testing.T) {
 		src[6+i] = byte(i & 0x0f)
 	}
 	dst := make([]float32, 32)
-	if err := DequantizeRow(dst, tensor.Q5_0, src); err != nil {
+	if err := quant.DequantizeRow(dst, tensor.Q5_0, src); err != nil {
 		t.Fatal(err)
 	}
 	if dst[0] != 0 {
@@ -69,7 +70,7 @@ func TestDequantizeQ8_0(t *testing.T) {
 		src[2+i] = byte(int8(i - 16))
 	}
 	dst := make([]float32, 32)
-	if err := DequantizeRow(dst, tensor.Q8_0, src); err != nil {
+	if err := quant.DequantizeRow(dst, tensor.Q8_0, src); err != nil {
 		t.Fatal(err)
 	}
 	for i := range 32 {
@@ -95,7 +96,7 @@ func TestDequantizeQ4K(t *testing.T) {
 		src[i] = 0x01
 	}
 	dst := make([]float32, 256)
-	if err := DequantizeRow(dst, tensor.Q4_K, src); err != nil {
+	if err := quant.DequantizeRow(dst, tensor.Q4_K, src); err != nil {
 		t.Fatal(err)
 	}
 	for i := range 256 {
@@ -122,7 +123,7 @@ func TestDequantizeQ5K(t *testing.T) {
 	// High-bit lane 0 enables +16 for the first value of every group.
 	src[16] = 0x55
 	dst := make([]float32, 256)
-	if err := DequantizeRow(dst, tensor.Q5_K, src); err != nil {
+	if err := quant.DequantizeRow(dst, tensor.Q5_K, src); err != nil {
 		t.Fatal(err)
 	}
 	for _, i := range []int{0, 64, 128, 192} {
@@ -142,7 +143,7 @@ func TestDequantizeQ6K(t *testing.T) {
 	src[192] = 1
 	putHalf(src, 208, 1)
 	dst := make([]float32, 256)
-	if err := DequantizeRow(dst, tensor.Q6_K, src); err != nil {
+	if err := quant.DequantizeRow(dst, tensor.Q6_K, src); err != nil {
 		t.Fatal(err)
 	}
 	if dst[0] != 15 {
@@ -229,7 +230,7 @@ func TestDequantizeIQReference(t *testing.T) {
 				t.Fatal(err)
 			}
 			dst := make([]float32, 256)
-			if err := DequantizeRow(dst, tc.dtype, raw); err != nil {
+			if err := quant.DequantizeRow(dst, tc.dtype, raw); err != nil {
 				t.Fatal(err)
 			}
 			for i, want := range tc.first {
@@ -318,7 +319,7 @@ func TestMatMulMatchesDequantizedDot(t *testing.T) {
 			for r := range rows {
 				decoded := make([]float32, cols)
 				row := data[int64(r)*rowBytes : int64(r+1)*rowBytes]
-				if err := DequantizeRow(decoded, dtype, row); err != nil {
+				if err := quant.DequantizeRow(decoded, dtype, row); err != nil {
 					t.Fatal(err)
 				}
 				var sum float32
@@ -351,7 +352,7 @@ func TestQuantizeQ8_0Row(t *testing.T) {
 	row[0] = 2
 	row[33] = -1
 	dst := make([]byte, len(row)/32*34)
-	if err := QuantizeQ8_0Row(dst, row); err != nil {
+	if err := quant.QuantizeQ8_0Row(dst, row); err != nil {
 		t.Fatal(err)
 	}
 	// The first block stores the FP16 scale 2/127 and the clipped digits of
@@ -366,7 +367,7 @@ func TestQuantizeQ8_0Row(t *testing.T) {
 		t.Fatalf("block 1 scale = %#04x, want %#04x", scale, tensor.Float32ToFloat16(1.0/127.0))
 	}
 	decoded := make([]float32, len(row))
-	if err := DequantizeRow(decoded, tensor.Q8_0, dst); err != nil {
+	if err := quant.DequantizeRow(decoded, tensor.Q8_0, dst); err != nil {
 		t.Fatal(err)
 	}
 	for i := range row {
@@ -374,14 +375,14 @@ func TestQuantizeQ8_0Row(t *testing.T) {
 			t.Fatalf("element %d: quantized %.6g, want %.6g", i, decoded[i], row[i])
 		}
 	}
-	if err := QuantizeQ8_0Row(make([]byte, 33), row[:32]); err == nil {
+	if err := quant.QuantizeQ8_0Row(make([]byte, 33), row[:32]); err == nil {
 		t.Fatal("accepted a short destination")
 	}
-	if err := QuantizeQ8_0Row(make([]byte, 34), row[:31]); err == nil {
+	if err := quant.QuantizeQ8_0Row(make([]byte, 34), row[:31]); err == nil {
 		t.Fatal("accepted a non-32-aligned width")
 	}
 	row[0] = float32(math.NaN())
-	if err := QuantizeQ8_0Row(dst, row); err == nil {
+	if err := quant.QuantizeQ8_0Row(dst, row); err == nil {
 		t.Fatal("accepted a NaN input")
 	}
 }
@@ -415,12 +416,12 @@ func TestPackedCPUDecodersAndMatMul(t *testing.T) {
 						} else {
 							putHalf(packed, i*size, float32(1+row+i)/32)
 						}
-						if err := DequantizeRow(singles[i*width:(i+1)*width], dtype, packed[i*size:(i+1)*size]); err != nil {
+						if err := quant.DequantizeRow(singles[i*width:(i+1)*width], dtype, packed[i*size:(i+1)*size]); err != nil {
 							t.Fatal(err)
 						}
 					}
 					decoded := make([]float32, cols)
-					if err := DequantizeRow(decoded, dtype, packed); err != nil {
+					if err := quant.DequantizeRow(decoded, dtype, packed); err != nil {
 						t.Fatal(err)
 					}
 					for i, v := range decoded {
@@ -451,10 +452,10 @@ func TestPackedCPUDecodersAndMatMul(t *testing.T) {
 				}
 			}
 
-			if err := DequantizeRow(make([]float32, width), dtype, make([]byte, size-1)); err == nil {
+			if err := quant.DequantizeRow(make([]float32, width), dtype, make([]byte, size-1)); err == nil {
 				t.Error("accepted truncated packed row")
 			}
-			if err := DequantizeRow(make([]float32, width-1), dtype, make([]byte, size)); err == nil {
+			if err := quant.DequantizeRow(make([]float32, width-1), dtype, make([]byte, size)); err == nil {
 				t.Error("accepted destination with the wrong width")
 			}
 			if width > 1 {

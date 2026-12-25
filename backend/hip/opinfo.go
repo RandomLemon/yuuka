@@ -4,9 +4,10 @@
 
 package hip
 
-// Op*, Route*, MaxOpCode, and opFlagTail are generated from
-// backend/hip/bridge/ops.def into opinfo_gen.go bound to C constants. Keep
-// backend/hip/bridge/ops.def as the single source when editing names or roles.
+// Op*, Route*, MaxOpCode, opFlagTail, field-index constants, and the base/route
+// parameter schema tables are generated from backend/hip/bridge/ops.def into
+// opinfo_gen.go bound to C constants. Keep backend/hip/bridge/ops.def as the
+// single source when editing names, roles, or field schemas.
 
 // OpRole names what a plan operation holds in one of its buffer slots. The role
 // is a property of the ABI opcode and route, so it is recorded once per
@@ -120,4 +121,94 @@ func opRoles(code, route uint32) [3]OpRole {
 		}
 	}
 	return opBaseRolesTable[code]
+}
+
+// OpFieldType names the scalar type of one op parameter slot as declared by
+// the per-op schema in ops.def.
+type OpFieldType uint8
+
+const (
+	// OpFieldTypeU64 is a uint64 n[] slot.
+	OpFieldTypeU64 OpFieldType = iota
+	// OpFieldTypeU32 is a uint32 u[] selector slot.
+	OpFieldTypeU32
+	// OpFieldTypeF32 is a float32 f[] slot.
+	OpFieldTypeF32
+	// OpFieldTypeDType is a yuuka_dtype selector stored in a u[] slot.
+	OpFieldTypeDType
+	// OpFieldTypeBool is a 0/1 selector stored in a u[] or n[] slot.
+	OpFieldTypeBool
+)
+
+// OpField describes one named n[], u[], or f[] slot of an op schema.
+type OpField struct {
+	Name string
+	Type OpFieldType
+}
+
+// OpParamSchema is the generated parameter schema of one (code, route) pair.
+// The count fields are the number of leading slots with descriptors; unused
+// slots stay zero.
+type OpParamSchema struct {
+	N      [6]OpField
+	NCount int
+	U      [4]OpField
+	UCount int
+	F      [4]OpField
+	FCount int
+}
+
+// OpFieldSlot selects the n[], u[], or f[] parameter block.
+type OpFieldSlot uint8
+
+const (
+	// OpFieldSlotN selects the n[] dimension block.
+	OpFieldSlotN OpFieldSlot = iota
+	// OpFieldSlotU selects the u[] selector block.
+	OpFieldSlotU
+	// OpFieldSlotF selects the f[] float block.
+	OpFieldSlotF
+)
+
+// OpParamSchemaFor returns the parameter schema of code under route. A
+// route-specific override wins when one is declared in ops.def; otherwise the
+// base schema of the opcode is returned. Retired holes and out-of-range codes
+// report false.
+func OpParamSchemaFor(code, route uint32) (OpParamSchema, bool) {
+	if code == 0 || code > MaxOpCode || opBaseNameTable[code] == "" {
+		return OpParamSchema{}, false
+	}
+	if route != 0 {
+		if schema, ok := opRouteParamSchemas[uint64(code)<<32|uint64(route)]; ok {
+			return schema, true
+		}
+	}
+	return opBaseParamSchemas[code], true
+}
+
+// OpFieldIndex returns the slot index of the named field in the schema of
+// code under route. Unused fields, unknown names, and invalid slots report
+// false.
+func OpFieldIndex(code, route uint32, slot OpFieldSlot, name string) (int, bool) {
+	schema, ok := OpParamSchemaFor(code, route)
+	if !ok {
+		return 0, false
+	}
+	var fields []OpField
+	switch slot {
+	case OpFieldSlotN:
+		fields = schema.N[:schema.NCount]
+	case OpFieldSlotU:
+		fields = schema.U[:schema.UCount]
+	case OpFieldSlotF:
+		fields = schema.F[:schema.FCount]
+	default:
+		return 0, false
+	}
+	for i, field := range fields {
+		if field.Name == name {
+			return i, true
+		}
+	}
+	return 0, false
 }

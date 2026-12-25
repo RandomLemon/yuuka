@@ -438,8 +438,12 @@ int test_policy_field_overrides(context & ctx) {
         bad.u[0] = YUUKA_DTYPE_Q8_0; bad.u[1] = YUUKA_GEMM_PATH_MMQ;
         bad.u[2] = 16;
         ok &= expect_plan_add(ctx, bad, YUUKA_ERR_INVALID_ARGUMENT, "bad MMQ J", "MMQ direct tile");
-        bad.u[2] = 32; bad.u[3] = 3;
+        bad.u[2] = 0;
+        ok &= expect_plan_add(ctx, bad, YUUKA_ERR_INVALID_ARGUMENT, "MMQ auto J rejected", "MMQ direct tile");
+        bad.u[2] = 32; bad.u[3] = 2;
         ok &= expect_plan_add(ctx, bad, YUUKA_ERR_INVALID_ARGUMENT, "bad MMQ swizzle", "swizzle");
+        bad.u[3] = 0; bad.n[3] = 2;
+        ok &= expect_plan_add(ctx, bad, YUUKA_ERR_INVALID_ARGUMENT, "bad MMQ direct flag", "direct");
     }
     {
         yuuka_op bad{};

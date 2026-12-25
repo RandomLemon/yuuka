@@ -3,7 +3,8 @@
 package hipbackend
 
 import (
-	"github.com/yuuka-ai/yuuka/engine/gpu"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
+	gpuqwen4 "github.com/yuuka-ai/yuuka/engine/gpu/qwen4exp"
 	"github.com/yuuka-ai/yuuka/memory"
 	"github.com/yuuka-ai/yuuka/model/qwen4exp"
 	"github.com/yuuka-ai/yuuka/serving"
@@ -14,7 +15,7 @@ import (
 // The caller keeps the GGUF reader open until the backend closes.
 type Qwen4ExpGPUBackend struct {
 	serving.BaseBackend
-	model         *gpu.Qwen4Model
+	model         *gpuqwen4.Qwen4Model
 	graph         bool
 	graphMinSteps int
 }
@@ -23,14 +24,14 @@ type Qwen4ExpGPUBackend struct {
 func NewQwen4ExpGPUBackend(model *qwen4exp.Model, key string,
 	blocks, blockSize, prefillChunk int, graph bool) (*Qwen4ExpGPUBackend, error) {
 	return NewQwen4ExpGPUBackendWithKV(model, key, blocks, blockSize,
-		prefillChunk, graph, gpu.DefaultKVType)
+		prefillChunk, graph, core.DefaultKVType)
 }
 
 // NewQwen4ExpGPUBackendWithKV is NewQwen4ExpGPUBackend with an explicit KV pool
 // storage type. key must include the format for prefix-cache correctness.
 func NewQwen4ExpGPUBackendWithKV(model *qwen4exp.Model, key string,
 	blocks, blockSize, prefillChunk int, graph bool, kvType tensor.DType) (*Qwen4ExpGPUBackend, error) {
-	return NewQwen4ExpGPUBackendWithOptions(model, key, gpu.Options{
+	return NewQwen4ExpGPUBackendWithOptions(model, key, core.Options{
 		Blocks:        blocks,
 		BlockSize:     blockSize,
 		PrefillChunk:  prefillChunk,
@@ -38,14 +39,14 @@ func NewQwen4ExpGPUBackendWithKV(model *qwen4exp.Model, key string,
 		GraphMinSteps: 1,
 		KVType:        kvType,
 		KVTypeSet:     true,
-	}, gpu.Qwen4ExpOptions{})
+	}, gpuqwen4.Qwen4ExpOptions{})
 }
 
 // NewQwen4ExpGPUBackendWithOptions opens a shared model with explicit HIP
 // options. key must include the KV format for prefix-cache correctness.
 func NewQwen4ExpGPUBackendWithOptions(model *qwen4exp.Model, key string,
-	opts gpu.Options, q4 gpu.Qwen4ExpOptions) (*Qwen4ExpGPUBackend, error) {
-	m, err := gpu.OpenQwen4(model, opts, q4)
+	opts core.Options, q4 gpuqwen4.Qwen4ExpOptions) (*Qwen4ExpGPUBackend, error) {
+	m, err := gpuqwen4.OpenQwen4(model, opts, q4)
 	if err != nil {
 		return nil, err
 	}
@@ -59,7 +60,7 @@ func NewQwen4ExpGPUBackendWithOptions(model *qwen4exp.Model, key string,
 
 // NewSession binds a block table and optionally restores a YQ4S snapshot.
 func (b *Qwen4ExpGPUBackend) NewSession(table *memory.Table, capacity, position int, state []byte) (serving.Sequence, error) {
-	s, err := b.model.NewSession(table, position, state, gpu.SessionOptions{
+	s, err := b.model.NewSession(table, position, state, core.SessionOptions{
 		Capacity:      capacity,
 		EnableGraph:   b.graph,
 		GraphMinSteps: b.graphMinSteps,
@@ -93,7 +94,7 @@ func (b *Qwen4ExpGPUBackend) MTPSessionBytes() uint64 { return b.model.MTPSessio
 // MTPPrefixReady reports whether state is a qwen4exp MTP prompt snapshot with
 // the draft state needed to resume an MTP request from a cached prefix.
 func (b *Qwen4ExpGPUBackend) MTPPrefixReady(state []byte) bool {
-	return gpu.MTPPrefixSnapshotReady(state)
+	return gpuqwen4.MTPPrefixSnapshotReady(state)
 }
 
 // EffectiveConfig implements EffectiveConfigReporter.
@@ -104,7 +105,7 @@ func (b *Qwen4ExpGPUBackend) EffectiveConfig() map[string]any {
 var (
 	_ serving.Backend                 = (*Qwen4ExpGPUBackend)(nil)
 	_ serving.MTPBackend              = (*Qwen4ExpGPUBackend)(nil)
-	_ serving.Sequence                = (*gpu.Qwen4Session)(nil)
-	_ serving.MTPSequence             = (*gpu.Qwen4Session)(nil)
+	_ serving.Sequence                = (*gpuqwen4.Qwen4Session)(nil)
+	_ serving.MTPSequence             = (*gpuqwen4.Qwen4Session)(nil)
 	_ serving.EffectiveConfigReporter = (*Qwen4ExpGPUBackend)(nil)
 )

@@ -4,12 +4,12 @@ package hip
 
 import (
 	"encoding/binary"
-	"github.com/yuuka-ai/yuuka/backend/cpu"
 	"math"
 	"math/rand"
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/tensor"
+	"github.com/yuuka-ai/yuuka/tensor/quant"
 )
 
 // q6kMatrix builds a packed Q6_K matrix whose block scales stay in a range
@@ -96,7 +96,7 @@ func TestPlanLMHeadMatchesDequant(t *testing.T) {
 			row := make([]float32, nIn)
 			want := make([]float32, nOut*rows)
 			for col := 0; col < nOut; col++ {
-				if err := cpu.DequantizeRow(row, tc.dtype,
+				if err := quant.DequantizeRow(row, tc.dtype,
 					tc.weights[col*rowBytes:(col+1)*rowBytes]); err != nil {
 					t.Fatal(err)
 				}

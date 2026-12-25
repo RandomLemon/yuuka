@@ -1105,8 +1105,11 @@ bool test_shared_format_validation(yuuka_device * device, yuuka_plan * plan) {
     tiled_gemm.n[0] = n_in;
     tiled_gemm.n[1] = 128;
     tiled_gemm.n[2] = rows;
+    tiled_gemm.n[3] = 1;
     tiled_gemm.u[0] = YUUKA_DTYPE_Q8_0;
     tiled_gemm.u[1] = YUUKA_GEMM_PATH_MMQ;
+    tiled_gemm.u[2] = 64;
+    tiled_gemm.u[3] = 0;
     add(tiled_gemm, gfx1151 ? YUUKA_OK : YUUKA_ERR_UNSUPPORTED,
         "tiled Q8 MMQ consumer");
     if (gfx1151) {
@@ -1382,8 +1385,9 @@ bool test_p3_tiled_validation(yuuka_device * device, yuuka_plan * plan) {
     gemm.code = YUUKA_OP_GEMM;
     gemm.flags = YUUKA_OP_FLAG_MMQ_TILED_ACT;
     gemm.buf[0] = w; gemm.buf[1] = tiled; gemm.buf[2] = out;
-    gemm.n[0] = n_in; gemm.n[1] = n_out; gemm.n[2] = rows;
+    gemm.n[0] = n_in; gemm.n[1] = n_out; gemm.n[2] = rows; gemm.n[3] = 1;
     gemm.u[0] = YUUKA_DTYPE_Q8_0; gemm.u[1] = YUUKA_GEMM_PATH_MMQ;
+    gemm.u[2] = 64; gemm.u[3] = 0;
     add(gemm, gfx1151 ? YUUKA_OK : YUUKA_ERR_UNSUPPORTED, "W8A8 tiled MMQ default");
     yuuka_op legacy = gemm;
     legacy.flags |= YUUKA_OP_FLAG_MMQ_TILED_LEGACY;
@@ -1399,8 +1403,9 @@ bool test_p3_tiled_validation(yuuka_device * device, yuuka_plan * plan) {
     hc.code = YUUKA_OP_GEMM;
     hc.flags = YUUKA_OP_FLAG_MMQ_TILED_ACT | YUUKA_OP_FLAG_MMQ_SILU_F16;
     hc.buf[0] = w; hc.buf[1] = tiled_big; hc.buf[2] = out;
-    hc.n[0] = n_in; hc.n[1] = n_out; hc.n[2] = 128;
+    hc.n[0] = n_in; hc.n[1] = n_out; hc.n[2] = 128; hc.n[3] = 1;
     hc.u[0] = YUUKA_DTYPE_Q8_0; hc.u[1] = YUUKA_GEMM_PATH_MMQ;
+    hc.u[2] = 64; hc.u[3] = 0;
     hc.f[0] = 0.25f;
     add(hc, gfx1151 ? YUUKA_OK : YUUKA_ERR_UNSUPPORTED, "W8A8 HC SILU_F16");
     bad = hc;

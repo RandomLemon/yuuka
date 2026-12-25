@@ -367,7 +367,8 @@ inline bool check_q8_1(const char * name, const std::vector<float> & x,
 // the documented GEMM tolerance.
 inline bool test_gemm_mmq(yuuka_device * device, yuuka_stream * stream, yuuka_event * event,
                    yuuka_dtype dtype, const char * name, int64_t n_in, int64_t n_out,
-                   int64_t rows, std::mt19937 & rng) {
+                   int64_t rows, std::mt19937 & rng,
+                   bool direct = false, uint32_t tile_j = 64, bool swizzle = false) {
     std::uniform_real_distribution<float> dist(-0.5f, 0.5f);
     std::vector<float> x(size_t(n_in * rows));
     for (float & v : x) v = dist(rng);
@@ -382,8 +383,32 @@ inline bool test_gemm_mmq(yuuka_device * device, yuuka_stream * stream, yuuka_ev
     if (ok) {
         ok = check_status(yuuka_quantize_q8_1(stream, qsb.buf, dsb.buf, xb.buf, n_in, rows,
                                        event), "q8_1 quantize") &&
-             check_status(yuuka_event_wait(event), "quantize wait") &&
-             check_status(yuuka_gemm_mmq(stream, ob.buf, qsb.buf, dsb.buf, wb.buf, n_in,
+             check_status(yuuka_event_wait(event), "quantize wait");
+    }
+    if (ok && (direct || dtype == YUUKA_DTYPE_Q8_0)) {
+        yuuka_plan * plan = nullptr;
+        ok = check_status(yuuka_plan_create(device, &plan), "mmq policy plan create");
+        if (ok) {
+            yuuka_op op{};
+            op.code = YUUKA_OP_GEMM;
+            op.buf[0] = wb.buf;
+            op.buf[1] = qsb.buf;
+            op.buf[2] = ob.buf;
+            op.buf[3] = dsb.buf;
+            op.n[0] = n_in;
+            op.n[1] = n_out;
+            op.n[2] = rows;
+            op.n[3] = 1;
+            op.u[0] = dtype;
+            op.u[1] = YUUKA_GEMM_PATH_MMQ;
+            op.u[2] = tile_j;
+            op.u[3] = swizzle ? 1 : 0;
+            ok = check_status(yuuka_plan_add(plan, &op), "mmq policy plan add") &&
+                 execute(plan, stream, event, 0);
+        }
+        if (plan != nullptr) yuuka_plan_destroy(plan);
+    } else if (ok) {
+        ok = check_status(yuuka_gemm_mmq(stream, ob.buf, qsb.buf, dsb.buf, wb.buf, n_in,
                                   n_out, rows, dtype, event), "gemm mmq") &&
              check_status(yuuka_event_wait(event), "mmq wait");
     }
@@ -403,8 +428,11 @@ inline bool test_gemm_mmq(yuuka_device * device, yuuka_stream * stream, yuuka_ev
         op.n[0] = n_in;
         op.n[1] = n_out;
         op.n[2] = rows;
+        op.n[3] = 0;
         op.u[0] = dtype;
         op.u[1] = YUUKA_GEMM_PATH_MMQ;
+        op.u[2] = 64;
+        op.u[3] = 0;
         std::vector<float> planned(got.size(), -12345.0f);
         ok = check_status(yuuka_plan_create(device, &plan), "create IQ4 MMQ plan") &&
              check_status(yuuka_plan_add(plan, &op), "add IQ4 MMQ") &&

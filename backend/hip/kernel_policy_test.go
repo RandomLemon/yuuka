@@ -55,8 +55,9 @@ func TestKernelPolicyBuildersFieldsAndValidation(t *testing.T) {
 		t.Fatalf("AddGemmMmqOffPolicyAt valid overrides rejected: %v", err)
 	}
 	last := p.Ops()[len(p.Ops())-1]
-	if last.U[2] != 32 || last.U[3] != 1 {
-		t.Fatalf("MMQ policy fields = U[2]=%d U[3]=%d, want 32/1", last.U[2], last.U[3])
+	if last.U[2] != 32 || last.U[3] != 1 || last.N[3] != 0 {
+		t.Fatalf("MMQ policy fields = N[3]=%d U[2]=%d U[3]=%d, want 0/32/1",
+			last.N[3], last.U[2], last.U[3])
 	}
 	if err := p.AddGemmMmqOffPolicyAt(b[0], 0, b[1], 0, b[3], 0, b[2], 0, 256, 256, 128, tensor.Q4_K, 16, 0); err == nil {
 		t.Fatal("MMQ directJ=16 accepted by Go builder")
@@ -170,4 +171,93 @@ func putF32(dst []byte, v float32) {
 	dst[1] = byte(u >> 8)
 	dst[2] = byte(u >> 16)
 	dst[3] = byte(u >> 24)
+}
+
+// TestKernelPolicyExplicitPolicyPlanFields verifies that the Go builders write
+// the concrete measured MMQ and attention split policy decisions into the plan
+// op fields, matching the former native policy outputs.
+func TestKernelPolicyExplicitPolicyPlanFields(t *testing.T) {
+	dev, err := Open(0)
+	if err != nil {
+		t.Skipf("no HIP device: %v", err)
+	}
+	defer dev.Close()
+	p, err := dev.NewPlan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+
+	b := make([]*Buffer, 4)
+	for i := range b {
+		b[i], err = dev.Alloc(32 << 20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = b[i].Close() })
+	}
+
+	// Measured Q4_K direct cell 2560->6144 at 512 rows: direct, tile 64, no
+	// swizzle (n[3]=1, u[2]=64, u[3]=0).
+	if err := p.AddGemmMmqOffPolicyAt(b[0], 0, b[1], 0, b[3], 0, b[2], 0,
+		2560, 6144, 512, tensor.Q4_K, 0, 0); err != nil {
+		t.Fatalf("measured Q4_K MMQ cell rejected: %v", err)
+	}
+	last := p.Ops()[len(p.Ops())-1]
+	if last.N[3] != 1 || last.U[2] != 64 || last.U[3] != 0 {
+		t.Fatalf("measured Q4_K fields N[3]=%d U[2]=%d U[3]=%d, want 1/64/0",
+			last.N[3], last.U[2], last.U[3])
+	}
+
+	// Measured wide Q4_K cell 2560->9216 at 512 rows adds channel swizzle.
+	if err := p.AddGemmMmqOffPolicyAt(b[0], 0, b[1], 0, b[3], 0, b[2], 0,
+		2560, 9216, 512, tensor.Q4_K, 0, 0); err != nil {
+		t.Fatalf("measured wide Q4_K MMQ cell rejected: %v", err)
+	}
+	last = p.Ops()[len(p.Ops())-1]
+	if last.N[3] != 1 || last.U[2] != 64 || last.U[3] != 1 {
+		t.Fatalf("measured wide Q4_K fields N[3]=%d U[2]=%d U[3]=%d, want 1/64/1",
+			last.N[3], last.U[2], last.U[3])
+	}
+
+	// Paged prefill attention split scratch: measured F32 512-row cell at
+	// position 6144 selects 4 splits; position 0 selects the explicit
+	// single-pass flag 0.
+	const heads, kvHeads, headDim, rows, capacity, blockSize = 4, 1, 256, 512, 512, 16
+	alloc := func(bytes uint64) *Buffer {
+		buf, err := dev.Alloc(bytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = buf.Close() })
+		return buf
+	}
+	q := alloc(uint64(rows * heads * 2 * headDim * 4))
+	kPool := alloc(uint64(capacity * kvHeads * headDim * 4))
+	vPool := alloc(uint64(capacity * kvHeads * headDim * 4))
+	out := alloc(uint64(rows * heads * headDim * 4))
+	table := alloc(uint64(((capacity + blockSize - 1) / blockSize) * 4))
+	partial := alloc(uint64(rows * heads * (4*(headDim+2) + 1) * 4))
+	splitFlag, err := attentionPrefillSplitFlag(4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.AddAttentionPrefillPagedSplitTypedAt(q, 0, kPool, vPool, out, 0,
+		table, partial, kvHeads, heads, headDim, kvHeads*headDim, rows, capacity,
+		blockSize, 0.0625, tensor.F32, 6144, 0); err != nil {
+		t.Fatalf("measured split attention plan rejected: %v", err)
+	}
+	last = p.Ops()[len(p.Ops())-1]
+	if last.Flags&0x18 != splitFlag {
+		t.Fatalf("measured split attention flags 0x%x, want 0x%x", last.Flags&0x18, splitFlag)
+	}
+	if err := p.AddAttentionPrefillPagedSplitTypedAt(q, 0, kPool, vPool, out, 0,
+		table, partial, kvHeads, heads, headDim, kvHeads*headDim, rows, capacity,
+		blockSize, 0.0625, tensor.F32, 0, 0); err != nil {
+		t.Fatalf("single-pass attention plan rejected: %v", err)
+	}
+	last = p.Ops()[len(p.Ops())-1]
+	if last.Flags&0x18 != 0 {
+		t.Fatalf("single-pass attention flags 0x%x, want 0", last.Flags&0x18)
+	}
 }

@@ -40,12 +40,12 @@ var historicalFiles = []string{
 type corpusSection struct{ question, path string }
 
 var extensionSections = []corpusSection{
-	{"How does chunking preserve the prefill result?", "engine/gpu/qwen4_session_prefill.go"},
+	{"How does chunking preserve the prefill result?", "engine/gpu/qwen4exp/qwen4_session_prefill.go"},
 	{"Where do selected key positions come from? Follow the indexer and the attention step.", "model/qwen4exp/qsa.go"},
 	{"Which part of sparse attention grows with total context, and which is bounded by the selected keys?", "docs/qwen3.8flash/prefill-optimization/p3.md"},
-	{"Explain how the runtime sizes persistent state and scratch space for a longer request.", "engine/gpu/qwen4_runtime.go"},
+	{"Explain how the runtime sizes persistent state and scratch space for a longer request.", "engine/gpu/qwen4exp/qwen4_runtime.go"},
 	{"Which measurements would show that fusing the hyper-connection operations also helps end-to-end prefill?", "docs/qwen3.8flash/prefill-optimization/p4.md"},
-	{"Trace how prefill writes the final logits for the caller.", "engine/gpu/plan_qwen4exp_prefill.go"},
+	{"Trace how prefill writes the final logits for the caller.", "engine/gpu/qwen4exp/plan_qwen4exp_prefill.go"},
 }
 
 var contextSections = []corpusSection{
@@ -55,12 +55,12 @@ var contextSections = []corpusSection{
 	{"Follow page allocation, sharing and copy-on-write as a prompt extends an existing prefix.", "memory/memory.go"},
 	{"Which conditions make a saved prefix usable, and when are its pages released?", "memory/prefix.go"},
 	{"How does admission balance prompt work, output work and cancellation?", "scheduler/scheduler.go"},
-	{"Separate recurrent, indexer and convolution state from paged keys in a request snapshot.", "engine/gpu/qwen4_session.go"},
+	{"Separate recurrent, indexer and convolution state from paged keys in a request snapshot.", "engine/gpu/qwen4exp/qwen4_session.go"},
 	{"Explain how the operator and KV geometry follows from the model metadata.", "model/qwen4exp/config.go"},
 	{"Trace eligibility, scoring and selection of compressed keys across the GPU indexer pipeline.", "kernels/hip/attention/qsa.hip"},
-	{"What bounds the largest prefill workspace, including KV and indexer allocations?", "engine/gpu/qwen4_prefill.go"},
+	{"What bounds the largest prefill workspace, including KV and indexer allocations?", "engine/gpu/qwen4exp/qwen4_prefill.go"},
 	{"Which recurrent data drives updates and which intermediate can be computed ahead?", "kernels/hip/prefill/gdn_chunk.hip"},
-	{"Walk through how the host loads and accounts for dense and expert weights.", "engine/gpu/qwen4_model.go"},
+	{"Walk through how the host loads and accounts for dense and expert weights.", "engine/gpu/qwen4exp/qwen4_model.go"},
 	{"Describe the data movement between hyper-connection normalization and projection stages.", "kernels/hip/ops/hc.hip"},
 	{"Which timings isolate state snapshot overhead from the first-token critical path?", "docs/prefill-optimization/phase2/stage5ab-snapshot-critical-path.md"},
 	{"How do the prefill convolution and prepared recurrence preserve state across a boundary?", "kernels/hip/prefill/prefill.hip"},

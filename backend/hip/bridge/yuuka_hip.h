@@ -12,7 +12,7 @@
 extern "C" {
 #endif
 
-#define YUUKA_HIP_ABI_VERSION 53
+#define YUUKA_HIP_ABI_VERSION 54
 
 #if defined(_WIN32)
 #define YUUKA_API __declspec(dllexport)
@@ -672,8 +672,11 @@ YUUKA_API yuuka_status yuuka_gemm_wmma(yuuka_stream * stream, yuuka_buffer * out
  * multiple of 128. yuuka_gemm_mmq multiplies those activations by packed
  * Q4_K/Q5_K/Q6_K, IQ4_NL, or IQ4_XS weights. The kernel decodes the weights to int8
  * and accumulates exact int32 products before applying the FP32 scale.
- * n_in must be a multiple of 256 for K-quants and IQ4_XS or 128 for IQ4_NL. Both
- * calls submit asynchronously on stream and can record completion. */
+ * n_in must be a multiple of 256 for K-quants and IQ4_XS or 128 for IQ4_NL. The
+ * direct entry point has no policy parameters: Q8_0 uses the 64-token direct
+ * layout and other dtypes use the portable generic tile; measured direct
+ * routes require a plan op with explicit n[3]/u[2]/u[3]. Both calls submit
+ * asynchronously on stream and can record completion. */
 YUUKA_API yuuka_status yuuka_quantize_q8_1(yuuka_stream * stream, yuuka_buffer * qs,
                         yuuka_buffer * ds, const yuuka_buffer * x,
                         uint64_t n, uint64_t batch, yuuka_event * completion);
@@ -880,7 +883,9 @@ YUUKA_API yuuka_status yuuka_gemv_batch(yuuka_stream * stream, yuuka_buffer * ou
  *                        compatibility.
  *   GEMM with path MMQ:  buf0 packed weights, buf1 Q8_1 int8 activations,
  *                        buf2 FP32 out, buf3 float2 block scales;
- *                        n={n_in,n_out,rows}; u[0]=Q4_K/Q5_K/Q6_K/Q8_0/IQ4;
+ *                        n={n_in,n_out,rows,direct}; u[0]=Q4_K/Q5_K/Q6_K/Q8_0/IQ4;
+ *                        u[2]=explicit direct tile_j (32 or 64);
+ *                        u[3]=explicit swizzle (0 or 1);
  *                        n_in must be a multiple of 256 (Q8_0 direct: 128).
  *                        With YUUKA_OP_FLAG_MMQ_TILED_ACT buf1 is the tiled
  *                        Q8 layout and buf3 must be null; requires Q8_0,

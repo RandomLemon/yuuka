@@ -650,21 +650,6 @@ yuuka_status dispatch_attention_paged(const yuuka_op & op, const OpContext & ctx
     return YUUKA_OK;
 }
 
-namespace {
-int attention_prefill_measured_splits(int rows, uint32_t dtype, int64_t position,
-                                      bool has_scratch) {
-    if (!has_scratch) {
-        return 0;
-    }
-    const bool f16 = dtype == YUUKA_DTYPE_F16;
-    const bool measured_rows = rows == 512 || (f16 && (rows == 1024 || rows == 2048));
-    const bool measured_tail = f16 && (rows == 64 || rows == 513) && position >= 7680;
-    const int64_t min_position = dtype == YUUKA_DTYPE_Q8_0 ? 8192 : 6144;
-    return (measured_rows || measured_tail) &&
-            position >= min_position && position <= 14336 ? 4 : 0;
-}
-} // namespace
-
 yuuka_status dispatch_attention_prefill_paged(const yuuka_op & op, const OpContext & ctx) {
     const hipStream_t stream = ctx.owner->stream;
     const uint32_t position = ctx.position;
@@ -701,14 +686,12 @@ yuuka_status dispatch_attention_prefill_paged(const yuuka_op & op, const OpConte
         // the parent chunk's WMMA preference.
         const bool prefer_wmma = (op.flags & YUUKA_OP_FLAG_PREFILL_ATTENTION_TILED) == 0 &&
             yuuka::attention_wmma_preferred(int(rows + op.n[5]), int(position), op.u[2]);
+        // The Go planner writes the concrete split count into the PREFILL_SPLIT_*
+        // flag bits. Zero is an explicit single-pass request, not an automatic
+        // policy lookup; the launcher receives the resolved count unchanged.
         const uint32_t split_flag = op.flags & YUUKA_OP_FLAG_PREFILL_SPLIT_MASK;
-        // Split count is chosen here in host dispatch from a pure measured
-        // policy function (or explicit PREFILL_SPLIT_* flags) and passed as a
-        // plain parameter to the kernel launcher (no position branch in .hip).
-        const int measured_splits = attention_prefill_measured_splits(
-            int(rows), op.u[2], int64_t(first), op_ptr<float>(op, 6) != nullptr);
         const int forced_splits = split_flag == 0
-            ? measured_splits : (1 << ((split_flag >> 3) - 1));
+            ? 0 : (1 << ((split_flag >> 3) - 1));
         const hipError_t error = yuuka::launch_attention_prefill_paged_f32(
             op_ptr<float>(op, 3), op_ptr<const float>(op, 0),
             op_ptr<const void>(op, 1), op_ptr<const void>(op, 2),

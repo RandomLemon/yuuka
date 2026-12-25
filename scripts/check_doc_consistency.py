@@ -2,9 +2,10 @@
 """Lightweight documentation consistency checks (stdlib only, no GPU/cgo).
 
 Checks current ABI version references, yuuka_op struct field parity with the
-C header, the ops.def-generated active opcode table in architecture.md, stale
-retired opcode labels in header comments, AGENTS.md section 3 size/content
-constraints, docs/README.md index completeness, and relative .md link targets.
+C header, the ops.def-generated active opcode and op parameter schema tables in
+architecture.md, stale retired opcode labels in header comments, AGENTS.md
+section 3 size/content constraints, docs/README.md index completeness, and
+relative .md link targets.
 """
 
 from pathlib import Path
@@ -62,6 +63,97 @@ def expected_opcode_rows(ops_def: str) -> list[str]:
     return rows
 
 
+FIELD_TYPES = {"u64", "u32", "f32", "dtype", "bool"}
+FIELD_CAP = {"n": 6, "u": 4, "f": 4}
+
+
+def parse_field_spec(raw: str, label: str, slot: str) -> list[str]:
+    spec = raw.strip()
+    if not (spec.startswith('"') and spec.endswith('"')):
+        fail(f"{label} {slot} field spec must be quoted")
+    spec = spec[1:-1]
+    if spec == "":
+        return []
+    fields = []
+    for item in spec.split(";"):
+        if item.count(":") != 1:
+            fail(f"{label} bad {slot} field descriptor {item!r}")
+        name, typ = item.split(":")
+        if not re.fullmatch(r"[a-z][a-z0-9_]*", name) or typ not in FIELD_TYPES:
+            fail(f"{label} bad {slot} field descriptor {item!r}")
+        fields.append(item)
+    if len(fields) > FIELD_CAP[slot]:
+        fail(f"{label} {slot} schema has too many fields")
+    return fields
+
+
+def parse_ops_field_schemas(ops_def: str):
+    """Return base/route schemas keyed as in ops.def: n/u/f lists of descriptors."""
+    base = {}
+    routes = {}
+    route_ops = {}
+    active = set()
+    for raw in ops_def.splitlines():
+        ln = raw.strip()
+        if ln.startswith("YUUKA_OP_DESC("):
+            f = [x.strip() for x in ln[len("YUUKA_OP_DESC(") : -1].split(",")]
+            active.add(int(f[0]))
+        elif ln.startswith("YUUKA_ROUTE_OP("):
+            f = [x.strip() for x in ln[len("YUUKA_ROUTE_OP(") : -1].split(",")]
+            route_ops[(int(f[0]), int(f[1]))] = f[4].strip('"')
+        elif ln.startswith("YUUKA_OP_FIELDS("):
+            f = [x.strip() for x in ln[len("YUUKA_OP_FIELDS(") : -1].split(",")]
+            if len(f) != 4:
+                fail(f"malformed YUUKA_OP_FIELDS row: {ln}")
+            code = int(f[0])
+            base[code] = {
+                slot: parse_field_spec(f[i], f"op {code}", slot)
+                for i, slot in enumerate(("n", "u", "f"), 1)
+            }
+        elif ln.startswith("YUUKA_ROUTE_FIELDS("):
+            f = [x.strip() for x in ln[len("YUUKA_ROUTE_FIELDS(") : -1].split(",")]
+            if len(f) != 7:
+                fail(f"malformed YUUKA_ROUTE_FIELDS row: {ln}")
+            code, route = int(f[0]), int(f[1])
+            routes[(code, route)] = {
+                slot: parse_field_spec(f[i], f"route {code}/{route}", slot)
+                for i, slot in enumerate(("n", "u", "f"), 4)
+            }
+    if set(base) != active:
+        fail("ops.def field schemas must cover every active opcode exactly once")
+    for key in routes:
+        if key not in route_ops:
+            fail(f"ops.def route field schema {key} has no YUUKA_ROUTE_OP row")
+    return base, routes, route_ops
+
+
+def render_field_set(schema) -> tuple[str, str, str]:
+    def fmt(items):
+        return ", ".join(f"`{item}`" for item in items) if items else "—"
+    return fmt(schema["n"]), fmt(schema["u"]), fmt(schema["f"])
+
+
+def expected_field_tables(ops_def: str):
+    base, routes, route_ops = parse_ops_field_schemas(ops_def)
+    names = {}
+    for raw in ops_def.splitlines():
+        ln = raw.strip()
+        if ln.startswith("YUUKA_OP_DESC("):
+            f = [x.strip() for x in ln[len("YUUKA_OP_DESC(") : -1].split(",")]
+            names[int(f[0])] = f[3].strip('"')
+    base_rows = []
+    for code, schema in sorted(base.items()):
+        n, u, f = render_field_set(schema)
+        base_rows.append(f"| {code} | `{names[code]}` | {n} | {u} | {f} |")
+    route_rows = []
+    for (code, route), schema in sorted(routes.items()):
+        n, u, f = render_field_set(schema)
+        route_rows.append(
+            f"| {code} | {route} | `{route_ops[(code, route)]}` | {n} | {u} | {f} |"
+        )
+    return base_rows, route_rows
+
+
 def main() -> None:
     hdr_path = ROOT / "backend" / "hip" / "bridge" / "yuuka_hip.h"
     hdr = hdr_path.read_text()
@@ -102,6 +194,18 @@ def main() -> None:
     found_rows = re.findall(r"(?m)^\| \d+ \| `[^`]+` \(`[^`]+`\) \|.*\|$", s61)
     if len(found_rows) != len(expected_rows):
         fail(f"architecture.md §6.1 table has {len(found_rows)} rows, expected {len(expected_rows)}")
+
+    # 3b. Op parameter schema tables match ops.def field schema rows.
+    base_fields, route_fields = expected_field_tables(ops_def)
+    for row in base_fields + route_fields:
+        if row not in s61:
+            fail(f"architecture.md §6.1 parameter schema table missing/mismatched row: {row[:100]}")
+    found_base = re.findall(r"(?m)^\| \d+ \| `[^`]+` \| .*\|$", s61)
+    if len(found_base) != len(base_fields):
+        fail(f"architecture.md §6.1 base schema table has {len(found_base)} rows, expected {len(base_fields)}")
+    found_route = re.findall(r"(?m)^\| \d+ \| \d+ \| `[^`]+` \| .*\|$", s61)
+    if len(found_route) != len(route_fields):
+        fail(f"architecture.md §6.1 route schema table has {len(found_route)} rows, expected {len(route_fields)}")
 
     # 4. No stale bare retired opcode labels in non-retirement header comments.
     retired_names = re.findall(r"Code \d+ retired in ABI 51 \(was ([A-Z0-9_]+)\)", hdr)

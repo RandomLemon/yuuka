@@ -165,8 +165,8 @@ int test_graph_released_buffers(context & ctx) {
 }
 
 int test_abi_destructors(context & ctx) {
-    CHECK(YUUKA_HIP_ABI_VERSION == 53);
-    CHECK(yuuka_abi_version() == 53);
+    CHECK(YUUKA_HIP_ABI_VERSION == 54);
+    CHECK(yuuka_abi_version() == 54);
     CHECK(yuuka_buffer_free(nullptr) == YUUKA_OK);
     CHECK(yuuka_device_close(nullptr) == YUUKA_OK);
     CHECK(yuuka_stream_destroy(nullptr) == YUUKA_OK);

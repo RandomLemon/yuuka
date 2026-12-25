@@ -209,7 +209,7 @@ constexpr int kFlashMaxTile = 64;
 constexpr int kFlashWideContext = 1024;
 
 // flash_tile returns the tile length for a capacity. It must match
-// decodeAttentionTile in engine/gpu/model.go.
+// decodeAttentionTile in engine/gpu/qwen35/model.go.
 __host__ __device__ __forceinline__ int flash_tile(int capacity) {
     return capacity > kFlashWideContext ? kFlashMaxTile : kFlashMaxTile / 2;
 }

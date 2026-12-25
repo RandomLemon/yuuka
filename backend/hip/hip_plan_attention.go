@@ -235,7 +235,7 @@ func (p *Plan) addKVWritePaged(k, v, kPool, vPool, table *Buffer, kvDim, rows, c
 // scoreStride is the per-head stride of the scores workspace (usually the
 // maximum context); capacity bounds live positions. The workspace also holds the
 // split-key partials, so it must be at least heads*ntiles*(headDim+2) floats with
-// ntiles = ceil(scoreStride / tile); see decodeAttentionScratch in engine/gpu.
+// ntiles = ceil(scoreStride / tile); see decodeAttentionScratch in engine/gpu/qwen35.
 // The pool is F32.
 func (p *Plan) AddAttentionPagedAt(q, kPool, vPool, out, scores, table *Buffer, kvHeads, heads, headDim, kvDim, scoreStride, capacity, blockSize int, scale float32) error {
 	return p.AddAttentionPagedFormatAt(q, kPool, vPool, out, scores, table, kvHeads, heads, headDim, kvDim, scoreStride, capacity, blockSize, scale, tensor.F32)
@@ -333,26 +333,52 @@ func (p *Plan) AddAttentionPrefillPagedFormatAt(q *Buffer, qOff uint64, kPool, v
 // chunk of displacement+rows and can force the scalar tiled implementation.
 func (p *Plan) AddAttentionPrefillPagedOffsetFormatAt(q *Buffer, qOff uint64, kPool, vPool, out *Buffer, outOff uint64, table *Buffer, kvHeads, heads, headDim, kvDim, rows, capacity, blockSize int, scale float32, dtype tensor.DType, displacement uint32, tiled bool) error {
 	return p.addAttentionPrefillPagedFlag(q, qOff, kPool, vPool, out, outOff, table, nil,
-		kvHeads, heads, headDim, kvDim, rows, capacity, blockSize, scale, dtype, displacement, false, tiled)
+		kvHeads, heads, headDim, kvDim, rows, capacity, blockSize, scale, dtype, displacement, false, tiled, 0)
 }
 
 // AddAttentionPrefillPagedSplitTypedAt appends gated prefill attention with
-// borrowed split scratch and the storage dtype of both KV buffers. The
-// executor chooses the split count at submission from the current position.
-func (p *Plan) AddAttentionPrefillPagedSplitTypedAt(q, kPool, vPool, out, table, partial *Buffer, kvHeads, heads, headDim, kvDim, rows, capacity, blockSize int, scale float32, dtype tensor.DType) error {
+// borrowed split scratch and the storage dtype of both KV buffers. position is
+// the execution position of the first query row and displacement is added to
+// it; the Go planner resolves the measured split policy from those values and
+// writes the concrete split flag before yuuka_plan_add. When the policy does
+// not select the split route, the op carries the explicit single-pass flag
+// value 0 and the borrowed scratch remains unused.
+func (p *Plan) AddAttentionPrefillPagedSplitTypedAt(q *Buffer, qOff uint64, kPool, vPool, out *Buffer, outOff uint64, table, partial *Buffer, kvHeads, heads, headDim, kvDim, rows, capacity, blockSize int, scale float32, dtype tensor.DType, position int64, displacement uint32) error {
 	if partial == nil {
 		return errors.New("hip: split attention scratch is nil")
 	}
-	return p.addAttentionPrefillPagedFlag(q, 0, kPool, vPool, out, 0, table, partial,
-		kvHeads, heads, headDim, kvDim, rows, capacity, blockSize, scale, dtype, 0, false, false)
+	splitFlag, err := attentionPrefillSplitFlag(AttentionPrefillSplitCount(int64(rows), dtype, position+int64(displacement), true))
+	if err != nil {
+		return err
+	}
+	return p.addAttentionPrefillPagedFlag(q, qOff, kPool, vPool, out, outOff, table, partial,
+		kvHeads, heads, headDim, kvDim, rows, capacity, blockSize, scale, dtype, displacement, false, false, splitFlag)
+}
+
+// attentionPrefillSplitFlag maps a concrete split count to the ABI flag word.
+// Zero splits means the explicit single-pass route (flag word 0); 1, 2, and 4
+// select the corresponding PREFILL_SPLIT_* value.
+func attentionPrefillSplitFlag(splits int) (uint32, error) {
+	switch splits {
+	case 0:
+		return 0, nil
+	case 1:
+		return uint32(C.YUUKA_OP_FLAG_PREFILL_SPLIT_1), nil
+	case 2:
+		return uint32(C.YUUKA_OP_FLAG_PREFILL_SPLIT_2), nil
+	case 4:
+		return uint32(C.YUUKA_OP_FLAG_PREFILL_SPLIT_4), nil
+	default:
+		return 0, fmt.Errorf("hip: attention prefill split count %d is not 0, 1, 2, or 4", splits)
+	}
 }
 
 func (p *Plan) addAttentionPrefillPaged(q *Buffer, qOff uint64, kPool, vPool, out *Buffer, outOff uint64, table *Buffer, kvHeads, heads, headDim, kvDim, rows, capacity, blockSize int, scale float32, dtype tensor.DType, dense bool) error {
 	return p.addAttentionPrefillPagedFlag(q, qOff, kPool, vPool, out, outOff, table, nil,
-		kvHeads, heads, headDim, kvDim, rows, capacity, blockSize, scale, dtype, 0, dense, false)
+		kvHeads, heads, headDim, kvDim, rows, capacity, blockSize, scale, dtype, 0, dense, false, 0)
 }
 
-func (p *Plan) addAttentionPrefillPagedFlag(q *Buffer, qOff uint64, kPool, vPool, out *Buffer, outOff uint64, table, partial *Buffer, kvHeads, heads, headDim, kvDim, rows, capacity, blockSize int, scale float32, dtype tensor.DType, displacement uint32, dense, tiled bool) error {
+func (p *Plan) addAttentionPrefillPagedFlag(q *Buffer, qOff uint64, kPool, vPool, out *Buffer, outOff uint64, table, partial *Buffer, kvHeads, heads, headDim, kvDim, rows, capacity, blockSize int, scale float32, dtype tensor.DType, displacement uint32, dense, tiled bool, splitFlag uint32) error {
 	if rows <= 0 || heads <= 0 || kvHeads <= 0 || headDim <= 0 || heads%kvHeads != 0 ||
 		kvDim != kvHeads*headDim || capacity < rows ||
 		blockSize <= 0 || blockSize > capacity {
@@ -367,7 +393,7 @@ func (p *Plan) addAttentionPrefillPagedFlag(q *Buffer, qOff uint64, kPool, vPool
 	if err := p.check(q, kPool, vPool, out, table); err != nil {
 		return err
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_ATTENTION_PREFILL, route: C.uint32_t(RouteAttentionPrefillPaged)}
+	op := C.yuuka_op{code: C.YUUKA_OP_ATTENTION_PREFILL, route: C.uint32_t(RouteAttentionPrefillPaged), flags: C.uint32_t(splitFlag)}
 	op.buf[0] = q.ptr
 	op.buf[1] = kPool.ptr
 	op.buf[2] = vPool.ptr
@@ -381,11 +407,11 @@ func (p *Plan) addAttentionPrefillPagedFlag(q *Buffer, qOff uint64, kPool, vPool
 	}
 	op.off[0] = C.uint64_t(qOff)
 	op.off[3] = C.uint64_t(outOff)
-	op.n[0] = C.uint64_t(kvHeads)
-	op.n[1] = C.uint64_t(heads)
-	op.n[2] = C.uint64_t(headDim)
-	op.n[3] = C.uint64_t(kvDim)
-	op.n[4] = C.uint64_t(rows)
+	op.n[OpAttentionPrefillKvHeads] = C.uint64_t(kvHeads)
+	op.n[OpAttentionPrefillHeads] = C.uint64_t(heads)
+	op.n[OpAttentionPrefillHeadDim] = C.uint64_t(headDim)
+	op.n[OpAttentionPrefillKvDim] = C.uint64_t(kvDim)
+	op.n[OpAttentionPrefillRows] = C.uint64_t(rows)
 	op.n[5] = C.uint64_t(displacement)
 	op.u[0] = C.uint32_t(blockSize)
 	op.u[1] = C.uint32_t(capacity)

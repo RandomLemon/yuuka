@@ -16,7 +16,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/yuuka-ai/yuuka/engine/gpu"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
+	gpuqwen35 "github.com/yuuka-ai/yuuka/engine/gpu/qwen35"
+	gpuqwen4 "github.com/yuuka-ai/yuuka/engine/gpu/qwen4exp"
 	"github.com/yuuka-ai/yuuka/gguf"
 	"github.com/yuuka-ai/yuuka/memory"
 	"github.com/yuuka-ai/yuuka/model/qwen35"
@@ -145,26 +147,17 @@ func run(cfg config) (runErr error) {
 	if err != nil {
 		return err
 	}
-	opts := gpu.Options{
+	opts := core.Options{
 		Blocks: (capacity + blockSize - 1) / blockSize, BlockSize: blockSize,
 		PrefillChunk: initChunk, KVType: format.DType(), KVTypeSet: true,
 		EnableGraph: cfg.graph, GraphMinSteps: 1, NoPairFusion: cfg.noPairFusion,
 	}
-	qwen35Opts := gpu.Qwen35Options{ForceTiledAttention: cfg.forceTiled}
-	qwen4Opts := gpu.Qwen4ExpOptions{
-		HCNormBF16: cfg.hcNormBF16, PackedHCDown: cfg.packedHCDown, DisablePackedHCDown: cfg.noPackedHCDown,
-		PrefillFastNumerics:         !cfg.prefillExact,
-		DisablePrefillDenseF16:      cfg.disableDenseF16,
-		PrefillDenseTile:            cfg.denseTile,
-		PrefillDenseThreads:         cfg.denseThreads,
-		DisablePrefillHCQ8:          cfg.disableHCQ8,
-		DisablePrefillReduceCombine: cfg.disableReduceCombine,
-		DisablePrefillMoEOutF16:     cfg.disableMoEOutF16,
-		DisableQSAPacked:            cfg.qsaSingleRow,
-		DisablePrefillSSMConv:       cfg.disableSSMConv,
-		DisablePrefillTailFast:      cfg.disableTailFast,
+	qwen35Opts := gpuqwen35.Qwen35Options{ForceTiledAttention: cfg.forceTiled}
+	qwen4Opts := gpuqwen4.Qwen4ExpOptions{
+		PackedHCDown: cfg.packedHCDown, DisablePackedHCDown: cfg.noPackedHCDown,
+		PrefillFastNumerics: !cfg.prefillExact, Tuning: gpuqwen4.Qwen4TuningOptions{Prefill: gpuqwen4.PrefillTuning{DisableDenseF16: cfg.disableDenseF16, DenseTile: cfg.denseTile, DenseThreads: cfg.denseThreads, DisableSSMConv: cfg.disableSSMConv, DisableTailFast: cfg.disableTailFast}, MoE: gpuqwen4.MoETuning{DisableMoEOutF16: cfg.disableMoEOutF16}, HC: gpuqwen4.HCTuning{NormBF16: cfg.hcNormBF16, DisableQ8: cfg.disableHCQ8, DisableReduceCombine: cfg.disableReduceCombine}, Attention: gpuqwen4.AttentionTuning{DisablePacked: cfg.qsaSingleRow}},
 	}
-	sessionOpts := gpu.SessionOptions{Capacity: capacity, EnableGraph: cfg.graph, GraphMinSteps: 1}
+	sessionOpts := core.SessionOptions{Capacity: capacity, EnableGraph: cfg.graph, GraphMinSteps: 1}
 	var alloc *memory.Allocator
 	var vocab int
 	var newSession func(*memory.Table) (comparisonSession, error)
@@ -180,7 +173,7 @@ func run(cfg config) (runErr error) {
 		}
 		vocab = int(model.Config.VocabSize)
 		loadStart := time.Now()
-		device, err := gpu.OpenQwen4(model, opts, qwen4Opts)
+		device, err := gpuqwen4.OpenQwen4(model, opts, qwen4Opts)
 		if err != nil {
 			return err
 		}
@@ -202,7 +195,7 @@ func run(cfg config) (runErr error) {
 			return err
 		}
 		vocab = model.Config.VocabSize
-		device, err := gpu.Open(model, opts, qwen35Opts)
+		device, err := gpuqwen35.Open(model, opts, qwen35Opts)
 		if err != nil {
 			return err
 		}

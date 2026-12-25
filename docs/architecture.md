@@ -80,8 +80,8 @@ Execution Planner / Operator Dispatch / Allocation (Go)
 | Model and tokenizer | GGUF metadata interpretation, tokenizer, chat template, sampling policy | HIP calls, request scheduling |
 | Scheduler | Admission, batching, token/KV budgets, cancellation | Kernel selection, weight layout |
 | Executor | Prefill/decode orchestration, KV block tables, sampling loop | Format parsing, transport concerns |
-| Planner | Planned operator sequence, operator selection, scratch sizing, kernel signatures | Device-specific kernel internals |
-| Backend | Device allocation, streams, events, kernel launch, graph capture | GGUF parsing, model architecture decisions |
+| Planner | Planned operator sequence, all measured route, tile, split, and order selection, scratch sizing, concrete plan fields and kernel signatures | Device-specific kernel internals |
+| Backend | Device allocation, streams, events, structural plan validation, explicit-parameter kernel launch, graph capture | GGUF parsing, model architecture decisions, measured route-policy tables consulted during dispatch |
 | Kernels | Device-side computation | Model metadata, request lifecycle |
 
 **Dependency rule:** higher layers depend on interfaces, not on HIP. A
@@ -115,7 +115,10 @@ error before calling `Forward`, never continuing with unreset state.
 `engine` owns this interface; `engine/cpu` (the CPU reference runtime) and the
 HIP runtime implement it, and `engine.SpeculativeRuntime` extends it with
 per-position logits plus snapshot/restore for exact greedy speculative
-decoding. `engine.MTPRuntime` is the optional built-in draft surface:
+decoding. Single-request engine loops and `serving.generationTask` share
+`engine.TokenEmitter` (`engine.TokenFilter` for serving's stop-string filter)
+for stop-token checks, token decoding, `stream.Decoder` output, callback
+`ErrStop`/error/cancellation classification, and final flush. `engine.MTPRuntime` is the optional built-in draft surface:
 `HasMTP` reports whether the runtime loaded a draft block and `GenerateMTP`
 resets, prefills, and runs the greedy MTP loop while delivering accepted tokens
 to a callback with per-cycle stop and cancellation checks; `Qwen4Runtime`
@@ -364,120 +367,84 @@ chunk geometry invalidates the cached plans.
 
 ### 4.3 Runtime environment and option policy
 
-`internal/config` is the single pure-Go (no HIP/cgo) parser for runtime
-`YUUKA_QWEN4_*` environment overrides. `config.ParseRuntimeEnv(getenv)` takes an
-injectable `EnvGetter` (`os.LookupEnv` signature) so tests supply a map lookup
-without mutating process-global state. `OpenQwen4` calls `ParseRuntimeEnv` exactly
-once at model `Open` (before any device allocation) and merges it into
-`Options`/`Qwen4ExpOptions`; both `yuuka` and `yuuka-server` therefore share the
-same parser and fail startup with a named error when an env value is invalid. The
-legacy `cmd/internal/qwen4env` package was removed and its test cases moved into
-`internal/config`. Production `engine/gpu` files never call `os.Getenv` or
-`os.LookupEnv` (asserted by
-`config.TestEnvClassificationConsistencyAndDocsWhitelist`). Planner functions
-read `m.runtimeEnv` fields stored on `Qwen4Model` instead of reading process env
-during plan construction, and the MTP profile flag uses `m.runtimeEnv.MTPProfile`
-instead of `os.Getenv`.
+`internal/config` is the single pure-Go (no HIP/cgo) parser for production
+runtime environment overrides and environment-variable classification.
+`config.ParseRuntimeEnv(getenv)` takes an injectable `EnvGetter`
+(`os.LookupEnv` signature) so tests supply a map lookup without mutating
+process-global state. `OpenQwen4` calls `ParseRuntimeEnv` exactly once at model
+`Open` (before any device allocation) and merges the parsed production override
+into `Qwen4ExpOptions`; both `yuuka` and `yuuka-server` share the same parser.
+Production files under `engine/gpu/core`, `engine/gpu/qwen35`, and
+`engine/gpu/qwen4exp` never call `os.Getenv` or `os.LookupEnv` (asserted by
+`config.TestEnvClassificationConsistencyAndDocsWhitelist`).
 
-Truth and precedence rules:
+`Qwen4ExpOptions` carries the stable production surface (`PackedHCDown`,
+`ReencodePrefillQ8`, `DisablePackedHCDown`, `PrefillFastNumerics`, and
+`MTPAdaptiveDepth`) plus a grouped `Tuning Qwen4TuningOptions` section
+(`Prefill`, `MoE`, `HC`, `Attention`, and `MTP`). Measurement, A/B comparison,
+and diagnostic route overrides live in those tuning groups as programmatic
+options; production `OpenQwen4` does not read them from process environment.
+Benchmark and diagnostic harnesses set tuning fields directly, or read their
+harness-only variables through a test-only helper so production binaries never
+consult those variables. `config.ClassifyEnv(name)` maps each recognized
+variable to exactly one class (`production`, `test-only`, or `c-side`);
+`RuntimeEnvNames`, `TestOnlyEnvNames`, and `CEnvNames` are sorted and disjoint.
 
-- Boolean opt-out switches enable **only** on exact `"1"` (never `!= ""`, `"true"`,
-  or `"2"`). The one default-on flag `YUUKA_QWEN4_HC_RECON` accepts `"0"` (disable),
-  `"1"`/`""` (enable), and returns an error on any other non-empty value.
-- Numeric env values are validated strictly: `PREFILL_ROW_LIMIT` and
-  `REDUCE_COMBINE_BLOCK` require positive integers (`0`, negatives, whitespace,
-  and non-integers are errors — `REDUCE_COMBINE_BLOCK` no longer silently falls
-  back on bad input); `DENSE_TILE` accepts `0`/`128`/`256` and `DENSE_THREADS`
-  accepts `0`/`256`/`512` (`0` = model default).
-- Merge precedence: boolean overrides OR with programmatic options (env never
-  clears a programmatic `true`), numeric overrides apply only when the
-  programmatic field is `0` (explicit programmatic value wins).
+`Qwen4ExpOptions.Validate(opts)` runs after the production env merge and calls
+the per-group `Validate` methods. It rejects conflicting combinations
+explicitly rather than letting one boolean win implicitly: `ExpertRoute`
+non-Auto with `ForceMoEQ8`/`ForceF32Grouped`, `PackedHCDown` with
+`DisablePackedHCDown`, `VerifySelected` with `DisableVerifySelected`, invalid
+`DenseTile`/`DenseThreads` values, negative `RowLimit`, and out-of-range
+router-order, MMQ, or MoE schedule selectors.
 
-`Qwen4ExpOptions.Validate(opts)` runs after the env merge and rejects conflicting
-combinations explicitly rather than letting one boolean win implicitly:
-`PrefillExpertRoute` non-Auto with `ForceMoEQ8`/`ForceMoEF32Grouped`,
-`PackedHCDown` with `DisablePackedHCDown`, `MoEVerifySelected` with
-`DisableMoEVerifySelected`, invalid `PrefillDenseTile`/`PrefillDenseThreads`
-values, and negative `PrefillRowLimit`. Flat `Qwen4ExpOptions` A/B fields are
-retained (rather than mass-renamed into a nested struct) with `Validate` to keep
-reviews readable per the plan's compatibility allowance.
+Truth and merge rules:
 
-`SessionOptions` graph policy is tri-state via `SessionOptions.GraphMode`:
-`GraphModeInherit` (0, default) resolves `EnableGraph || model.EnableGraph`
-(preserving legacy `EnableGraph` callers), `GraphModeForceOn` forces capture on,
-and `GraphModeForceOff` forces capture off even when the model was opened with
-`Options.EnableGraph = true` (previously impossible because `EnableGraph` was
-OR-ed). `NewSession` returns an error on an out-of-range `GraphMode`.
+- The remaining production boolean switch (`YUUKA_QWEN4_MTP_ADAPTIVE`) enables
+  only on exact `"1"` (never `!= ""`, `"true"`, or `"2"`).
+- Merge precedence: production boolean overrides OR with programmatic options
+  (environment never clears a programmatic `true`).
 
-Runtime env whitelist (38 variables, all parsed at `OpenQwen4` and working in
-production `yuuka` and `yuuka-server` binaries, not just test binaries):
+Production runtime env whitelist (1 variable, parsed at `OpenQwen4` and working
+in `yuuka` and `yuuka-server` binaries):
 
 | Env variable | Target setting / meaning |
 | --- | --- |
-| `YUUKA_QWEN4_PREFILL_ROW_LIMIT` | `Qwen4ExpOptions.PrefillRowLimit` (positive int) |
-| `YUUKA_QWEN4_DENSE_TILE` / `YUUKA_QWEN4_DENSE_THREADS` | `PrefillDenseTile` / `PrefillDenseThreads` |
-| `YUUKA_QWEN4_HC_COMBINE_NORM_RESTAGE` / `YUUKA_QWEN4_REDUCE_COMBINE_RESTAGE` | `m.runtimeEnv.HCCombineNormReRead` / `ReduceCombineRestage` (`HCReReadRow` stage mode) |
-| `YUUKA_QWEN4_REDUCE_COMBINE_BLOCK` | `m.runtimeEnv.ReduceCombineBlock` fused reduce/combine row block cap |
-| `YUUKA_QWEN4_HC_RECON` | `m.runtimeEnv.HCRestageRecon` HC norm reconstruction (default on, `"0"` disables) |
-| `YUUKA_QWEN4_MTP_PROFILE` | `m.runtimeEnv.MTPProfile` per-phase MTP profile print (exact `"1"`) |
-| `YUUKA_QWEN4_NO_SHARED_EXPERT_OVERLAP` | `DisablePrefillSharedExpertOverlap` |
-| `YUUKA_QWEN4_NO_PREFILL_PAIR_WIDE` | `DisablePrefillPairWide` |
-| `YUUKA_QWEN4_NO_MOE_OUT_F16` | `DisablePrefillMoEOutF16` |
-| `YUUKA_QWEN4_NO_PREFILL_TAIL_FAST` | `DisablePrefillTailFast` |
-| `YUUKA_QWEN4_NO_QSA_PIPELINE` / `YUUKA_QWEN4_NO_QSA_DENSE_SPLIT` | `DisablePrefillQSAPipeline` / `DisablePrefillQSADenseSplit` |
-| `YUUKA_QWEN4_NO_GDN_ROWSPLIT` | `DisablePrefillGDNRowSplit` |
-| `YUUKA_QWEN4_NO_HC_MIX_RETILE` | `DisablePrefillHCMixRetile` |
-| `YUUKA_QWEN4_NO_DENSE_PREFETCH` | `DisablePrefillDensePrefetch` |
-| `YUUKA_QWEN4_NO_MOE_F16_WIDE` | `DisableMoEF16Wide` |
-| `YUUKA_QWEN4_NO_HC_COMBINE_NORM` | `DisablePrefillHCCombineNorm` |
-| `YUUKA_QWEN4_NO_W8A8` | `DisablePrefillW8A8` |
-| `YUUKA_QWEN4_NO_ATTENTION_FUSION` | `DisablePrefillAttentionFusion` |
-| `YUUKA_QWEN4_NO_SHARED_EXPERT_FUSION` | `DisablePrefillSharedExpertFusion` |
-| `YUUKA_QWEN4_NO_MOE_TILES` | `DisableMoETiles` |
-| `YUUKA_QWEN4_NO_ROUTER_TILE` | `DisableRouterTile` |
-| `YUUKA_QWEN4_DISABLE_HC_Q8` | `DisablePrefillHCQ8` |
-| `YUUKA_QWEN4_DISABLE_DENSE_F16` | `DisablePrefillDenseF16` |
-| `YUUKA_QWEN4_DISABLE_MOE_F16` | `DisableMoEPrefillF16` |
-| `YUUKA_QWEN4_DISABLE_SSM_CONV` | `DisablePrefillSSMConv` |
-| `YUUKA_QWEN4_DISABLE_REDUCE_COMBINE` | `DisablePrefillReduceCombine` |
-| `YUUKA_QWEN4_DISABLE_QSA_PACKED` | `DisableQSAPacked` |
-| `YUUKA_QWEN4_DISABLE_VERIFY_STREAMING` | `DisableVerifyStreaming` |
-| `YUUKA_QWEN4_MOE_F16_REFERENCE` | `MoEF16ReferenceRoute` |
-| `YUUKA_QWEN4_HC_NORM_BF16` | `HCNormBF16` (measurement-only numerics toggle) |
-| `YUUKA_QWEN4_MTP_ADAPTIVE` | `MTPAdaptiveDepth` |
-| `YUUKA_QWEN4_NO_DENSE_LARGE_RASTER` | `DisableDenseLargeRaster` (`n[3]` plain wide F16 raster override) |
-| `YUUKA_GDN_ROW_PAIR` | `DisableGDNRowPair` (`"0"` disables row pair; `RECURRENT_CHUNK` `u[2]`) |
-| `YUUKA_F32_ROUTER_ROWMAJOR` | `F32RouterOrder` (`"1"` row-major `u[2]=1`, `"0"` col-major `u[2]=2`) |
-| `YUUKA_MMQ_DIRECT_J` | `MMQDirectTileJ` (`"32"`/`"64"` direct MMQ tile override `u[2]`) |
+| `YUUKA_QWEN4_MTP_ADAPTIVE` | `Qwen4ExpOptions.MTPAdaptiveDepth` (exact `"1"`) |
 
-Harness-only `YUUKA_QWEN4_*` variables (read ONLY by `_test.go` benchmark/diagnostic
-harnesses, never by model `Open`; catalogued in `config.TestOnlyEnvNames()` and
-disjoint from runtime envs): `YUUKA_QWEN4_MOE_DIAG`, `YUUKA_QWEN4_COUNTS_DIR`,
-`YUUKA_QWEN4_DUMP_DENSE_TENSOR`, `YUUKA_QWEN4_DUMP_DIR`, `YUUKA_QWEN4_DUMP_MOE_LAYER`,
-`YUUKA_QWEN4_HC_DETAIL`, `YUUKA_QWEN4_MOE_VERIFY_SELECTED` (tri-state `"0"`/`"1"` in
-harness), `YUUKA_QWEN4_EXPERT_ROUTE`, `YUUKA_QWEN4_FAST_NUMERICS` (harness
-attribution toggle), `YUUKA_QWEN4_PACKED_HC_DOWN`, `YUUKA_QWEN4_NO_PAIR_FUSION`,
-`YUUKA_QWEN4_ENABLE_GRAPH` (harness struct literal), `YUUKA_QWEN4_PROFILE_PREFIX`,
-`YUUKA_QWEN4_PROFILE_ROWS`, `YUUKA_QWEN4_PROFILE_TOKENS`, `YUUKA_QWEN4_MTP_PROMPT`,
+The former measurement/A-B runtime variables (the previous 38-variable
+whitelist) are retired from production parsing. They are catalogued in
+`config.TestOnlyEnvNames()` and read only by `_test.go` benchmark/diagnostic
+harnesses through test-only helpers. Existing harness-only diagnostic variables
+remain in that test-only catalog (`YUUKA_QWEN4_MOE_DIAG`,
+`YUUKA_QWEN4_COUNTS_DIR`, `YUUKA_QWEN4_DUMP_DENSE_TENSOR`, `YUUKA_QWEN4_DUMP_DIR`,
+`YUUKA_QWEN4_DUMP_MOE_LAYER`, `YUUKA_QWEN4_HC_DETAIL`,
+`YUUKA_QWEN4_MOE_VERIFY_SELECTED`, `YUUKA_QWEN4_EXPERT_ROUTE`,
+`YUUKA_QWEN4_FAST_NUMERICS`, `YUUKA_QWEN4_PACKED_HC_DOWN`,
+`YUUKA_QWEN4_NO_PAIR_FUSION`, `YUUKA_QWEN4_ENABLE_GRAPH`,
+`YUUKA_QWEN4_PROFILE_PREFIX`, `YUUKA_QWEN4_PROFILE_ROWS`,
+`YUUKA_QWEN4_PROFILE_TOKENS`, `YUUKA_QWEN4_MTP_PROMPT`,
 `YUUKA_QWEN4_MTP_TOKENS`, `YUUKA_QWEN4_MTP_CHUNK`, `YUUKA_QWEN4_MTP_DECODE`,
-`YUUKA_QWEN4_MTP_DRAFT`, `YUUKA_QWEN4_SERVING_CONCURRENCY`, `YUUKA_QWEN4_SERVING_DECODE`,
-`YUUKA_QWEN4_SERVING_EXACT`, `YUUKA_QWEN4_SERVING_GRAPH`, `YUUKA_QWEN4_SERVING_MTP`,
-`YUUKA_QWEN4_SERVING_PREFIX`, `YUUKA_QWEN4_SERVING_PROMPT`, `YUUKA_QWEN4_SERVING_REQUESTS`.
-All `YUUKA_TEST_*` variables are test-only by convention
-(`config.IsTestOnlyEnvName`). The meta-test in `internal/config` verifies every
-quoted `YUUKA_QWEN4_*`/`YUUKA_TEST_*` token in `_test.go` and every full token in
-this document, `AGENTS.md`, and kernels/serving/testing docs is classified in
-exactly one of runtime, C-side, or harness-only, and that lists are sorted and
-disjoint. The same test enforces that no production `engine/gpu` file calls
-`os.Getenv`/`os.LookupEnv`.
+`YUUKA_QWEN4_MTP_DRAFT`, `YUUKA_QWEN4_SERVING_CONCURRENCY`,
+`YUUKA_QWEN4_SERVING_DECODE`, `YUUKA_QWEN4_SERVING_EXACT`,
+`YUUKA_QWEN4_SERVING_GRAPH`, `YUUKA_QWEN4_SERVING_MTP`,
+`YUUKA_QWEN4_SERVING_PREFIX`, `YUUKA_QWEN4_SERVING_PROMPT`,
+`YUUKA_QWEN4_SERVING_REQUESTS`). All `YUUKA_TEST_*` variables are test-only by
+convention (`config.IsTestOnlyEnvName`). The meta-test in `internal/config`
+verifies every quoted `YUUKA_QWEN4_*`/`YUUKA_TEST_*` token in `_test.go` and
+every full token in this document, `AGENTS.md`, and kernels/serving/testing
+docs is classified in exactly one class, and that lists are sorted and
+disjoint.
 
-All four former C-side `getenv` variables have been migrated into the Go
-`internal/config` runtime parser (`CEnvNames()` returns empty), and C++/HIP
-kernel and bridge production sources contain **zero** `getenv` calls (enforced
-by `tests/kernelpolicy.TestNoGetenvInKernelOrBridgeProduction`):
-`YUUKA_F32_ROUTER_ROWMAJOR`, `YUUKA_GDN_ROW_PAIR`, `YUUKA_MMQ_DIRECT_J`, and
-`YUUKA_QWEN4_NO_DENSE_LARGE_RASTER` are all parsed once at `OpenQwen4` into
-`Qwen4ExpOptions` and emitted as plan fields.## 5. Execution model
+All four former C-side `getenv` variables are retired from native code
+(`CEnvNames()` returns empty), and C++/HIP kernel and bridge production sources
+contain **zero** `getenv` calls (enforced by
+`tests/kernelpolicy.TestNoGetenvInKernelOrBridgeProduction`). Their override
+values are now `Qwen4TuningOptions` fields: `Prefill.Qwen4ExpOptions.Tuning.Prefill.DisableGDNRowPair`,
+`Prefill.Qwen4ExpOptions.Tuning.Prefill.DisableDenseLargeRaster`, `MoE.RouterOrder`, and
+`Prefill.Qwen4ExpOptions.Tuning.Prefill.MMQDirectTileJ`.
+
+## 5. Execution model
 
 ```text
 Open and validate GGUF
@@ -541,7 +508,7 @@ benchmark. `Qwen4Runtime` implements `engine.MTPRuntime`, so single-request
 and falls back to prompt-lookup drafting only when the block is absent or
 `SpeculativeOptions.DisableMTP` is set. The verify block pairs the shared-expert
 SwiGLU and beta/alpha projections with the packed-span multi-row pair, and
-`Options.MTPAdaptiveDepth` chooses the draft depth from the acceptance history
+`Qwen4ExpOptions.MTPAdaptiveDepth` chooses the draft depth from the acceptance history
 and measured cycle wall time, probing depth 2 at long contexts with low
 depth-3 acceptance. With `Options.EnableGraph`, the draft step is captured as a
 second per-session graph that reads the device token/position slots and runs the
@@ -562,43 +529,40 @@ multi-row routes that the diverse-criteria gate accepts; standalone shorter
 plans, including a standalone short prompt, keep the arithmetic of the 16-row
 submission, whose row cap stays at `qwen4PrefillRowCap` (128). A final tail of
 16..127 rows after a fast prefix takes the lower-row fast tail route unless
-`Options.DisablePrefillTailFast` or `YUUKA_QWEN4_NO_PREFILL_TAIL_FAST=1`
-selects the tier-1 tail. The fast route drifts from
+`Qwen4ExpOptions.Tuning.Prefill.DisableTailFast` (or its test-only harness
+env) selects the tier-1 tail. The fast route drifts from
 the FP32 reference on the checkpoints measured so far, so it is gated on
 numerics rather than on bitwise equality, and `--prefill-exact` (or
-`Options.PrefillFastNumerics` left false) keeps the tier-1 route for A/B and
+`Qwen4ExpOptions.PrefillFastNumerics` left false) keeps the tier-1 route for A/B and
 parity runs. Within the fast route, ABI 42's W8A8 blocked Q8_0 WMMA kernel
 consumes tiled Q8 activations from the HC, SwiGLU, and quantize producers for
 eligible Q8_0 dense projections, with a fused scaled-SiLU F16 epilogue for the
 hyper-connection down projection and an F16-input up/read-mix; the shared Q8_0
 pair keeps the legacy direct tiled down consumer because W8A8 measured slower
-on that shape. `Options.DisablePrefillW8A8` (and `YUUKA_QWEN4_NO_W8A8=1`, parsed at model Open)
-keeps the P2.4 row-major/direct route for A/B
-measurement. `Options.PrefillRowLimit` overrides the cap for measurement, with
-`qwen4MaxPrefillChunk` (16384) as the qwen4exp ceiling; the `yuuka` and
-`yuuka-server` HIP backends read the same override from
-`YUUKA_QWEN4_PREFILL_ROW_LIMIT`. On gfx1151 the fast route also overlaps the
+on that shape. `Qwen4ExpOptions.Tuning.Prefill.DisableW8A8` keeps the P2.4
+row-major/direct route for A/B measurement.
+`Qwen4ExpOptions.Tuning.Prefill.RowLimit` overrides the cap for measurement,
+with `qwen4MaxPrefillChunk` (16384) as the qwen4exp ceiling; measurement plans
+set it programmatically rather than through production env. On gfx1151 the fast route also overlaps the
 Q8_0 shared-expert gate/up and down projections with the routed experts of the
 same layer on a model-owned side stream (ABI 49 plan ranges, joined before the
 reduce), while the subIn quantization stays on the main stream; the schedule
 is bit-identical to the serial plan and
-`Options.DisablePrefillSharedExpertOverlap` /
-`YUUKA_QWEN4_NO_SHARED_EXPERT_OVERLAP=1` restore the serial order. On the
+`Qwen4ExpOptions.Tuning.MoE.DisableSharedExpertOverlap` restores the serial
+order. On the
 gfx1151 fast route the beta/alpha paired projection also defaults to ABI 50's
 `YUUKA_ROUTE_PREFILL_PAIR_WIDE` (route 1): the 64-output wide kernel computes
 32 channels of both matrices per wave, shares one activation operand across
 four WMMA accumulators, keeps panel-local accumulators, and packs generic
 decoded weight spans directly into the WMMA operand layout; route 0 remains
 the short-Q8_0 and A/B arm, and
-`Options.DisablePrefillPairWide` /
-`YUUKA_QWEN4_NO_PREFILL_PAIR_WIDE=1` select it. Both routes are bit-identical.
+`Qwen4ExpOptions.Tuning.Prefill.DisablePairWide` selects it. Both routes are bit-identical.
 When the fused routed-expert reduce is active, the down rows default to F16
 (`YUUKA_OP_FLAG_MOE_OUT_F16`) so the reduce's vectorized half-read path reads
 eight columns per lane through a 16-byte nontemporal load; the F16 rows are
 the round-to-nearest image of the FP32 rows, so this route is not bit-identical
 but repeated prefill is exact and the fast-route numerics gate records the
-rounding; `Options.DisablePrefillMoEOutF16` /
-`YUUKA_QWEN4_NO_MOE_OUT_F16=1` keep FP32 rows for A/B. The
+rounding; `Qwen4ExpOptions.Tuning.MoE.DisableMoEOutF16` keeps FP32 rows for A/B. The
 production prefill row default stays at 2048 because 4096, 8192, and
 14208-row submissions measured slower per token at depth 8192 and 32768.
 Growing a chunk clamps to the ceiling and checks the incremental
@@ -629,7 +593,7 @@ Event -> Go completion -> sampling/streaming
 
 ### 6.1 ABI rules
 
-Current ABI version is **53** (`YUUKA_HIP_ABI_VERSION` in
+Current ABI version is **54** (`YUUKA_HIP_ABI_VERSION` in
 `backend/hip/bridge/yuuka_hip.h`). Historical ABI changes from earlier
 versions (including the retired ABI 51 variant opcodes and per-version feature
 introductions) are archived in [abi-changelog.md](abi-changelog.md); the rules
@@ -660,16 +624,25 @@ and table below describe only the current contract.
   `constexpr OpDesc kOpDesc[]` (`bridge.cpp`), which carries `code` and is
   checked at compile time by `static_assert` (slot index == `code` for every
   row, null `validate`/`dispatch` pairs for unassigned slot 0 and retired holes,
-  paired non-null pointers for active rows). Go constants, route constants,
-  `opFlagTail`, name tables, and role tables are generated into
-  `backend/hip/opinfo_gen.go` by `scripts/gen_opinfo.py` (`go generate` in
-  `backend/hip` or direct; `--check` verifies freshness) with `Op*`/`Route*`/
-  `opFlagTail` bound directly to `C.YUUKA_*` constants and retired holes mapped
-  to `unknown` with zero roles. Quantization route traits live separately in
-  `quant_traits.def` -> `backend/hip/quant_traits_gen.go` (`gen_quant_traits.py`).
-  The pure-Go `tests/opbindings` parity tests cross-check `ops.def`,
-  `quant_traits.def`, header enums, generated Go tables, and C++ static
-  assertions without requiring cgo.
+  paired non-null pointers for active rows). Per-op parameter schemas are
+  declared in the same file with `YUUKA_OP_FIELDS` and `YUUKA_ROUTE_FIELDS`
+  (named `n[]`/`u[]`/`f[]` descriptors and route overrides); `ops.def` is the
+  single source for opcode numbers, roles, capture policies, and field
+  schemas. Go constants, route constants, `opFlagTail`, name tables, role
+  tables, field-index constants, and base/route parameter schema tables are
+  generated into `backend/hip/opinfo_gen.go` by `scripts/gen_opinfo.py`
+  (`go generate` in `backend/hip` or direct; `--check` verifies freshness) with
+  `Op*`/`Route*`/`opFlagTail` bound directly to `C.YUUKA_*` constants and
+  retired holes mapped to `unknown` with zero roles. The same generator writes
+  `backend/hip/bridge/op_schema_gen.h`; `bridge.cpp` includes it and runs
+  compile-time `op_field_schema_checks` (slot bounds, schema counts, active-row
+  coverage, unique route overrides) beside the `kOpDesc` assertions.
+  Quantization route traits live separately in `quant_traits.def` ->
+  `backend/hip/quant_traits_gen.go` (`gen_quant_traits.py`). The pure-Go
+  `tests/opbindings` parity tests cross-check `ops.def`, `quant_traits.def`,
+  header enums, generated Go tables and schema constants, and C++ static
+  assertions without requiring cgo; `backend/hip` tests exercise the compiled
+  Go schema metadata against the active opcode set.
 
 **Plan construction and validation contract (`yuuka_plan_add`):**
 
@@ -711,18 +684,19 @@ and table below describe only the current contract.
   F32 `GEMM` `u[2]` router grid order (`0` measured row/column cutoff at 512
   rows, `1` force row-major, `2` force column-major; `u[3]=0`); plain
   non-epilogue wide F16 `GEMM` `n[3]` dense large-raster opt-out (`0` or `1`,
-  and `0` on fused SSM conv and other paths); MMQ `GEMM` `u[2]` direct Q8
-  tile-J override (`0`/`32`/`64`) and `u[3]` swizzle override (`0` auto policy
-  table, `1` force on, `2` force off); `RECURRENT_CHUNK` `u[2]` GDN K4 row-pair
-  opt-out (`0` allow, `1` disable; `u[3]=0`); non-fused MMQ `MOE_GATE_UP` `u[2]`
-  direct-all schedule (`0` flat, `1` direct-all; `u[3]=0`, ignored on fused
-  `SWIGLU_Q8` which always passes `0`).
-  Measured shape tables live in Go `SelectMoEMMQDirectAll`
-  (`backend/hip/route_policy.go`) and host `mmq_policy.cpp`
-  (`mmq_direct_q8_tile_j`/`mmq_direct_swizzle`); paged prefill attention split
-  counts come from host `attention_prefill_measured_splits` (or explicit
-  `PREFILL_SPLIT_*` flags). `position` in the `.hip` attention launcher is
-  used only for KV window addressing, never for kernel variant choice.
+  and `0` on fused SSM conv and other paths); MMQ `GEMM` `n[3]` explicit direct
+  layout (`0` or `1`), `u[2]` explicit direct tile-J (`32` or `64`), and `u[3]`
+  explicit channel-group swizzle (`0` or `1`); `RECURRENT_CHUNK` `u[2]` GDN K4
+  row-pair opt-out (`0` allow, `1` disable; `u[3]=0`); non-fused MMQ
+  `MOE_GATE_UP` `u[2]` direct-all schedule (`0` flat, `1` direct-all; `u[3]=0`,
+  ignored on fused `SWIGLU_Q8` which always passes `0`). Paged prefill
+  attention split counts are written as explicit `PREFILL_SPLIT_*` flags where
+  flag value `0` is the single-pass route, not an automatic policy lookup.
+  Measured shape tables live only in Go `backend/hip/route_policy.go`:
+  `SelectMoEMMQDirectAll`, `MMQDirectShape`, `SelectMMQDirectTileJ`,
+  `SelectMMQDirectSwizzle`, and `AttentionPrefillSplitCount`. C++ dispatch
+  never evaluates a measured table. `position` in the `.hip` attention launcher
+  is used only for KV window addressing, never for kernel variant choice.
 
 **Graph capture eligibility (evaluated by `op_is_graph_capturable` in `bridge.cpp`):**
 
@@ -803,6 +777,92 @@ constant names (`YUUKA_ROUTE_*`) are defined in `yuuka_hip.h` and mirrored as
 | 77 | `"dynamic_advance"` (`YUUKA_OP_DYNAMIC_ADVANCE`) | — (route 0 only) | `Replay` | none, none, none |
 | 78 | `"hc_write_norm_quant_q8"` (`YUUKA_OP_HC_WRITE_NORM_QUANT_Q8`) | — (route 0 only) | `Replay` | accumulator, activation, activation |
 | 79 | `"gemm_swiglu_q8_tiled"` (`YUUKA_OP_GEMM_SWIGLU_Q8_TILED`) | — (route 0 only) | `Replay` | weight, weight, activation |
+
+**Op parameter schema (generated from `ops.def`; verified by
+`scripts/check_doc_consistency.py`):**
+
+Base schema rows list the used `n[]`, `u[]`, and `f[]` positions in order as
+`name:type` descriptors. Route overrides replace the base row for that
+`(opcode, route)` pair; routes without an override use the base schema.
+
+| Code | Base opcode | `n[]` fields | `u[]` fields | `f[]` fields |
+| ---: | --- | --- | --- | --- |
+| 1 | `gemv` | `n_in:u64`, `n_out:u64` | `dtype:dtype` | — |
+| 2 | `rmsnorm` | `cols:u64` | — | `eps:f32` |
+| 3 | `l2norm` | `heads:u64`, `size:u64`, `stride:u64` | — | `eps:f32`, `extra_scale:f32` |
+| 4 | `gated_rmsnorm` | `size:u64`, `heads:u64`, `stride:u64` | `gate_mode:u32` | `eps:f32` |
+| 5 | `rope` | `heads:u64`, `stride:u64`, `head_dim:u64`, `rot_dim:u64` | — | `rope_base:f32` |
+| 6 | `attention` | `kv_heads:u64`, `heads:u64`, `head_dim:u64`, `kv_dim:u64` | `capacity:u32` | `scale:f32` |
+| 7 | `conv1d` | `channels:u64`, `kernel:u64` | — | — |
+| 8 | `gdn` | `groups:u64`, `heads:u64`, `state_size:u64` | — | — |
+| 9 | `silu_mul` | `elements:u64` | — | — |
+| 10 | `add` | `elements:u64` | — | — |
+| 11 | `copy` | `elements:u64` | — | — |
+| 12 | `scale` | `elements:u64` | — | `scale:f32` |
+| 13 | `embedding` | `cols:u64`, `row_bytes:u64` | `dtype:dtype` | — |
+| 14 | `kv_write` | `kv_dim:u64` | — | — |
+| 15 | `rmsnorm_heads` | `size:u64`, `heads:u64`, `stride:u64` | — | `eps:f32` |
+| 16 | `gemm` | `n_in:u64`, `n_out:u64`, `rows:u64`, `layout_or_scratch:u64`, `head_stride:u64`, `rot_dim_or_block:u64` | `dtype:dtype`, `path:u32`, `tile_or_schedule:u32`, `threads_or_pool:u32` | `scale_or_eps:f32`, `rope_base:f32`, `token_displacement:f32` |
+| 22 | `attention_prefill` | `kv_heads:u64`, `heads:u64`, `head_dim:u64`, `kv_dim:u64`, `rows:u64` | `capacity:u32` | — |
+| 23 | `recurrent_chunk` | `rows:u64`, `groups:u64`, `heads:u64`, `state_size:u64`, `conv_dim:u64`, `inner:u64` | `kernel_size:u32`, `gate_mode:u32`, `disable_row_pair:bool`, `reserved:u32` | `eps:f32`, `q_scale:f32` |
+| 25 | `cast_f16` | `elements:u64` | — | — |
+| 30 | `moe_route` | `rows:u64`, `experts:u64`, `used:u64` | — | — |
+| 31 | `moe_gate_up` | `hidden:u64`, `ffn:u64`, `rows:u64`, `experts:u64`, `used:u64` | `dtype:dtype` | — |
+| 32 | `moe_down` | `ffn:u64`, `hidden:u64`, `rows:u64`, `experts:u64`, `used:u64` | `dtype:dtype` | — |
+| 33 | `moe_reduce_add` | `hidden:u64`, `rows:u64`, `used:u64` | `mode:u32`, `shared_gate_dtype:dtype` | — |
+| 34 | `gemm_swiglu` | `n_in:u64`, `n_out:u64`, `rows:u64` | `dtype:dtype` | — |
+| 35 | `dequant_f16` | `n_in:u64`, `n_out:u64` | `dtype:dtype` | — |
+| 36 | `quant_q8_1` | `width:u64`, `rows:u64` | — | — |
+| 37 | `lm_head` | `n_in:u64`, `n_out:u64`, `rows:u64` | `dtype:dtype` | — |
+| 38 | `gemv_q8_1` | `n_in:u64`, `n_out:u64` | `dtype:dtype`, `activation_source:u32` | — |
+| 39 | `recurrent_token` | `groups:u64`, `heads:u64`, `state_size:u64` | `gate_mode:u32` | `eps:f32` |
+| 40 | `conv_l2norm` | `channels:u64`, `kernel:u64`, `qk_channels:u64`, `q_channels:u64`, `state_size:u64` | — | `eps:f32`, `q_scale:f32` |
+| 41 | `gemv_residual` | `n_in:u64`, `n_out:u64`, `rows:u64` | `dtype:dtype` | — |
+| 42 | `gemv_pair` | `n_in:u64`, `n_out_a:u64`, `n_out_b:u64`, `rows:u64` | `dtype:dtype`, `dtype_b:dtype`, `epilogue:u32` | — |
+| 43 | `silu_mul_quant_q8_1` | `width:u64`, `rows:u64` | — | — |
+| 46 | `moe_shared_add` | `hidden:u64`, `rows:u64` | `gate_dtype:dtype` | — |
+| 52 | `prefill_q8_0_pair` | `n_in:u64`, `n_out:u64`, `rows:u64` | `dtype_a:dtype`, `dtype_b:dtype` | — |
+| 53 | `hc_replicate` | `hidden:u64`, `streams:u64`, `rows:u64` | — | — |
+| 54 | `hc_norm` | `hidden:u64`, `streams:u64`, `rows:u64` | — | `eps:f32` |
+| 55 | `hc_scale_silu` | `hidden:u64` | — | `scale:f32` |
+| 56 | `hc_read_mix` | `hidden:u64`, `streams:u64`, `rows:u64` | — | — |
+| 57 | `hc_write_combine` | `hidden:u64`, `streams:u64`, `rows:u64` | — | — |
+| 58 | `ple_dequant` | `cols:u64`, `rows:u64` | `dtype:dtype` | — |
+| 59 | `ple_gate_mul` | `hidden:u64`, `streams:u64`, `rows:u64` | — | — |
+| 60 | `ple_conv_add` | `width:u64`, `rows:u64`, `kernel:u64`, `dilation:u64` | `weight_dtype:dtype` | — |
+| 61 | `qsa_indexer_write` | `idx_dim:u64`, `rot_dim:u64`, `ratio:u64`, `rows:u64`, `displacement:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype` | `eps:f32`, `rope_base:f32` |
+| 62 | `qsa_select` | `idx_heads:u64`, `idx_dim:u64`, `ratio:u64`, `budget:u64`, `rows:u64`, `displacement:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype`, `strip_rows:u32` | — |
+| 63 | `qsa_attention` | `kv_heads:u64`, `heads:u64`, `head_dim:u64`, `ratio:u64`, `budget:u64`, `rows:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype`, `displacement:u32` | `scale:f32`, `fast_flag:f32` |
+| 64 | `cast_bf16` | `elements:u64` | — | — |
+| 65 | `hc_write_norm` | `hidden:u64`, `streams:u64`, `rows:u64` | — | `eps:f32` |
+| 66 | `hc_up_read_mix` | `rank:u64`, `width:u64`, `mixes:u64`, `rows:u64` | — | — |
+| 70 | `argmax` | `rows:u64`, `vocab:u64` | — | — |
+| 73 | `hc_up_read_mix_q8` | `rank:u64`, `width:u64`, `mixes:u64`, `rows:u64` | `weight_dtype:dtype`, `input_mode:u32` | `scale:f32` |
+| 74 | `hc_norm_quant_q8` | `hidden:u64`, `streams:u64`, `rows:u64` | `inject_dtype:dtype` | `eps:f32` |
+| 75 | `moe_reduce_hc_combine_q8` | `hidden:u64`, `streams:u64`, `rows:u64`, `used:u64` | `shared_gate_dtype:dtype`, `restage_mode:u32`, `inject_dtype:dtype` | `eps:f32` |
+| 76 | `hc_concat` | `hidden:u64`, `streams:u64`, `rows:u64` | — | — |
+| 77 | `dynamic_advance` | `delta:u64` | — | — |
+| 78 | `hc_write_norm_quant_q8` | `hidden:u64`, `streams:u64`, `rows:u64` | `inject_dtype:dtype`, `restage_mode:u32` | `eps:f32` |
+| 79 | `gemm_swiglu_q8_tiled` | `n_in:u64`, `n_out:u64`, `rows:u64` | `dtype:dtype` | — |
+
+Route-specific overrides:
+
+| Code | Route | Short name | `n[]` fields | `u[]` fields | `f[]` fields |
+| ---: | ---: | --- | --- | --- | --- |
+| 1 | 1 | `gemv_batch` | `n_in:u64`, `n_out:u64`, `batch:u64` | `dtype:dtype` | — |
+| 2 | 1 | `rmsnorm_batch` | `cols:u64`, `rows:u64`, `src_stride:u64`, `dst_stride:u64` | — | `eps:f32` |
+| 5 | 1 | `rope_batch` | `heads:u64`, `stride:u64`, `head_dim:u64`, `rot_dim:u64`, `rows:u64`, `row_stride:u64` | `displacement:u32` | `rope_base:f32` |
+| 6 | 1 | `attention_paged` | `kv_heads:u64`, `heads:u64`, `head_dim:u64`, `kv_dim:u64`, `score_stride:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype`, `dense_layout:bool` | `scale:f32` |
+| 13 | 1 | `embedding_batch` | `cols:u64`, `rows:u64`, `row_bytes:u64`, `vocab:u64` | `dtype:dtype` | — |
+| 14 | 1 | `kv_write_batch` | `kv_dim:u64`, `rows:u64` | `capacity:u32` | — |
+| 14 | 2 | `kv_write_paged` | `kv_dim:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype` | — |
+| 14 | 3 | `kv_write_batch_paged` | `kv_dim:u64`, `rows:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype` | — |
+| 15 | 1 | `rmsnorm_heads_batch` | `size:u64`, `heads:u64`, `stride:u64`, `rows:u64` | — | `eps:f32` |
+| 22 | 1 | `attention_prefill_paged` | `kv_heads:u64`, `heads:u64`, `head_dim:u64`, `kv_dim:u64`, `rows:u64`, `displacement:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype`, `dense_layout:bool` | `scale:f32` |
+| 31 | 3 | `moe_gate_up_mmq` | `hidden:u64`, `ffn:u64`, `rows:u64`, `experts:u64`, `used:u64`, `tile_j:u64` | `dtype:dtype`, `gate_up_mode:u32`, `direct_all:bool` | — |
+| 31 | 5 | `moe_gate_up_selected` | `hidden:u64`, `ffn:u64`, `rows:u64`, `used:u64`, `experts:u64` | `dtype:dtype` | — |
+| 32 | 3 | `moe_down_mmq` | `ffn:u64`, `hidden:u64`, `rows:u64`, `experts:u64`, `used:u64`, `tile_j:u64` | `dtype:dtype` | — |
+| 32 | 5 | `moe_down_selected` | `ffn:u64`, `hidden:u64`, `rows:u64`, `used:u64`, `experts:u64` | `dtype:dtype` | — |
 
 Per-kernel dtype support, alignment floors, route-specific flags, and fusion
 contracts are owned by [kernels.md](kernels.md) and must not be duplicated as
@@ -924,8 +984,10 @@ open. Keep the reader open through model close.
 
 Model-owned weight bindings (`Model.Bindings()`, elements of
 `model/binding.Binding`) are built at `Load` and are the only weight source for
-`engine/gpu.Open(model, opts, route)` and `engine/gpu.OpenQwen4(model, opts, q4)`
-(and their `New*`/`NewQwen4Runtime*` helpers). Those constructors take no
+`engine/gpu/qwen35.Open(model, opts, route)` and
+`engine/gpu/qwen4exp.OpenQwen4(model, opts, q4)` (and their
+`New*`/`NewQwen4Runtime*` helpers), where `opts` is the shared `core.Options`
+value. Those constructors take no
 `*gguf.Reader` parameter: `qwen35` populates `m.weights` from the binding list
 (keys are the GGUF names referenced during `Load`, so unreferenced GGUF tensors
 are never uploaded), and `qwen4exp` derives `qwen4WeightSpec` entries by
@@ -934,9 +996,9 @@ decoded `Floats` slice against `model.Bindings()` (fused parents contribute
 explicit logical view names such as `blk.0.attn_qkv.weight` backed by their view
 byte slices). Vector bindings retain both raw `Packed`/`DType` GGUF bytes and the
 CPU-decoded `Floats` values; GPU kernels that consume packed vectors use `Packed`
-while F32-vector kernels use `Floats`. `engine/gpu` production sources import
-neither `gguf` nor `reader`. Models without bindings or with tampered byte views
-fail explicitly. `qwen35` GPU `Model.outputName` is set at `Open` from
+while F32-vector kernels use `Floats`. Production sources in `engine/gpu/core`
+and both architecture packages import neither `gguf` nor `reader`. Models
+without bindings or with tampered byte views fail explicitly. `qwen35` GPU `Model.outputName` is set at `Open` from
 `model.OutputTied()` and used by decode and prefill plan builders
 (`lmHeadWeightName`) rather than probing `m.weights["output.weight"]`; `qwen4exp`
 likewise sets `outputName` from `model.OutputTied()`. For MoE prefill tile
@@ -1049,6 +1111,20 @@ dependency under `-tags hip` (enforced by static gates and `go list`). Root
 `engine` similarly imports no backend or model packages. Both directions are
 pinned by `tests/kernelpolicy`.
 
+The HIP Go engine is split into `engine/gpu/core`, `engine/gpu/qwen35`, and
+`engine/gpu/qwen4exp`, all constrained to `//go:build hip && linux`. `core`
+owns the shared `Options`, `SessionOptions`, graph-mode policy, prefill and
+speculative row constants, `BufferSpec`, buffer/plan cleanup and stream
+synchronization helpers, and dense/MoE matrix capability checks. `qwen35` owns
+`Model`, `Session`, `Runtime`, `Qwen35Options`, and the dense/hybrid plan
+builders. `qwen4exp` owns `Qwen4Model`, `Qwen4Session`, `Qwen4Runtime`,
+`Qwen4ExpOptions`, MTP/snapshot policy, and the qwen4exp plan builders. The
+dependency direction is architecture package -> `core` -> `backend/hip`; the
+architecture packages do not import each other, `serving`, `internal/modelload`,
+`gguf`, `backend/cpu`, `backend/npu`, or the other architecture's root model
+package. `tests/kernelpolicy` pins these imports, the build constraints, and the
+no-`Getenv` rule across all three packages.
+
 The root `engine` package depends only on stdlib, `tokenizer`, and stop/sampling
 types — `go list -deps ./engine` contains no `model/*`, `engine/cpu`, or
 `backend/*` packages. It keeps the `Runtime`/`SpeculativeRuntime`/`MTPRuntime`
@@ -1075,7 +1151,11 @@ returning `"HIP backend is not built; use 'go build -tags hip'"` (default
 (512) for their default prefill chunk flags and `memory.ParseKVFormat` for KV
 format parsing (so defaults stay unchanged and identical, with existing
 `--chunk-size`/`--prefill-chunk` overrides preserved), and contain no model
-union structs or `switch arch` blocks.
+union structs or `switch arch` blocks. The server HTTP surface lives in
+`internal/httpserver`; it depends on `serving`, `scheduler`, `tokenizer`, and
+the root `engine` package (sampling types) but not on model loaders, GGUF,
+`model/*`, or execution backends, and `cmd/yuuka-server/main.go` remains flag
+parsing, model/backend wiring, pprof, and shutdown lifecycle.
 
 Model-specific default stop tokens are exposed via the optional
 `DefaultStopTokens() []int32` provider interfaces (`engine.DefaultStopTokenProvider`
@@ -1110,17 +1190,20 @@ Package responsibilities for tensor formats and backend kernels are strictly
 layered: `tensor` holds backend-independent GGUF dtype and block-layout
 descriptors (`BlockLayout`/`RowBytes`), `Matrix` byte views (`Validate()` checks
 block layout and byte length only), half/BF16 bit conversions, and I-quant
-codebook tables. CPU decoding, Q8_0 encoding, reference matrix multiplication,
-and `Supported(dtype)` live in `backend/cpu` (`cpu.DequantizeRow`,
-`cpu.QuantizeQ8_0Row`, `cpu.MatVec(m, dst, x)`, `cpu.MatMul(m, dst, x, batch)`);
-model CPU forward and loader code call `backend/cpu` directly with no
-deprecated forwarders on `tensor` (Go forbids the import cycle
-`tensor -> backend/cpu -> tensor`). HIP quantization traits (`QuantTraits`,
+codebook tables. `tensor/quant` holds the pure-Go scalar dtype codecs
+(`quant.Supported`, `quant.DequantizeRow`, `quant.DequantizeBlock`,
+`quant.QuantizeQ8_0Row`) and imports no backend or model package. `backend/cpu`
+holds reference matrix multiplication and numeric operators (`cpu.MatVec(m,
+dst, x)`, `cpu.MatMul(m, dst, x, batch)`) and uses `tensor/quant` for packed
+block decoding. Model loaders, the `engine/gpu` packages, and the root model
+packages use `tensor/quant` directly for dtype capability and scalar encoding,
+so the model layer has no dependency on `backend/cpu`. HIP quantization traits (`QuantTraits`,
 `DecodeKind`, `DTypeTraits`, `AllQuantTraits`) live in `backend/hip` and are
 generated into `backend/hip/quant_traits_gen.go` by
 `python3 scripts/gen_quant_traits.py` from the single native
 `quant_traits.def` table (CPU column excluded from HIP traits). Static gates in
-`tests/kernelpolicy` pin `tensor` importing no backend/model packages and
+`tests/kernelpolicy` pin `tensor` and `tensor/quant` importing no backend/model
+packages, root `model/*` production files importing no backend packages, and
 `backend/cpu` importing neither HIP nor model/GGUF packages.
 
 - **New architecture:** add a metadata adapter and a model builder. Do not add

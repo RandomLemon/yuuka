@@ -45,7 +45,7 @@ PLE="$HOME/llm/models/qwen4-35b-a3b-gsq-rco/Qwen4-35B-A3B-ngram-Q8_0.gguf"
 YUUKA_TEST_QWEN4_MODEL="$MODEL" YUUKA_TEST_QWEN4_SHARD="$PLE" \
 YUUKA_QWEN4_FAST_NUMERICS=1 YUUKA_QWEN4_PROFILE_ROWS=2048 \
   go test -tags hip,profile -run '^$' -bench BenchmarkRealQwen4GPUAttribution \
-    -benchtime=1x -v ./engine/gpu
+    -benchtime=1x -v ./engine/gpu/qwen4exp
 ```
 
 Device event time at 2048 rows (diagnostic attribution, not a release cell):
@@ -159,8 +159,8 @@ attribution delta before the next package builds on it.
     serially. Keep blocks of one token tile adjacent in dispatch order so they
     share the gathered activation tile through L2.
 - Files: `kernels/hip/moe/moe.hip`, `backend/hip/hip_plan_moe.go`,
-  `backend/hip/bridge/bridge_moe.cpp`, `engine/gpu/qwen4_prefill.go`,
-  `engine/gpu/plan_qwen4exp_prefill_ffn.go`.
+  `backend/hip/bridge/bridge_moe.cpp`, `engine/gpu/qwen4exp/qwen4_prefill.go`,
+  `engine/gpu/qwen4exp/plan_qwen4exp_prefill_ffn.go`.
 - Acceptance target: `moe_route` 43.1 -> <= 8 ms; repeated prefill logits
   bit-identical; `TestRealQwen4MTPMatchesGreedy` diverse cells and native
   tile-invariance tests pass; an A/B switch restores the current scatter/tile
@@ -187,7 +187,7 @@ attribution delta before the next package builds on it.
   Evaluate a BF16 split-precision WMMA router with an exact near-tie fallback
   only after the tiled FP32 form is measured and only with an explicit route
   flag; it is not part of the first landing.
-- Files: `kernels/hip/gemm/gemm.hip`, `engine/gpu/plan_qwen4exp_prefill_ffn.go`.
+- Files: `kernels/hip/gemm/gemm.hip`, `engine/gpu/qwen4exp/plan_qwen4exp_prefill_ffn.go`.
 - Acceptance target: router 27.1 -> 10–15 ms; router logits bit-identical on
   the real checkpoint; all greedy gates unchanged.
 - Landed 2026-12-17: ABI 38 wide 104x256 416-thread router tile with one
@@ -229,7 +229,7 @@ round trips, following gufo's producer formats.
 - This replaces the current separate `cast_f16` and `quantize_q8_1` work for
   the mixer outputs (the standalone cast bucket is 22.8 ms across the model).
 - Files: `kernels/hip/gemm/wmma_gemm.hip`, `backend/hip/bridge/bridge_hc.cpp`,
-  `engine/gpu/plan_qwen4exp_prefill_hc.go`.
+  `engine/gpu/qwen4exp/plan_qwen4exp_prefill_hc.go`.
 - Acceptance target: bit-identical F16/Q8 conversion values against the
   standalone cast/quantize paths; check all consumers see the same buffer and
   prefix/checkpoint paths still work.
@@ -768,7 +768,7 @@ For every package:
    `hip_plan_validation`, `hip_qsa_correctness`, `hip_iq_moe_correctness`,
    `hip_iq_moe_mmq_correctness`, and `hip_ssm_conv_f16_exact` when touched.
 3. Run `go test ./...`, `go test -race ./...`, and the HIP Go tier
-   `go test -tags hip -short ./engine/gpu ./backend/hip`.
+   `go test -tags hip -short ./engine/gpu/... ./backend/hip`.
 4. Run the real-model GSQ gates with both `YUUKA_TEST_QWEN4_MODEL` and
    `YUUKA_TEST_QWEN4_SHARD`: `TestRealQwen4ExpGSQCPUPrefill`,
    `TestRealQwen4ExpGPUPrefillFastNumerics`, repeated prefill determinism on

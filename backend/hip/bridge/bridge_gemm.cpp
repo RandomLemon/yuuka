@@ -1,7 +1,6 @@
 // Dense prefill GEMM family: rocBLAS, WMMA, MMQ, and the SwiGLU epilogue.
 #include "bridge_internal.h"
 
-#include "mmq_policy.h"
 #include "quant_traits.h"
 
 #include "yuuka_kernels.h"
@@ -9,19 +8,24 @@
 #include <cmath>
 
 // check_mmq_weights admits the int8 MMQ weight dtypes. Q8_0 has no generic tile:
-// the direct layout is its only form, so its shape must also be one the direct
-// layout serves, and every other Q8_0 shape has to stay on the WMMA route.
+// the explicit direct field must be set and the shape must fill the channel and
+// K tiles. The measured direct-shape selection is a Go planner decision.
 yuuka_status check_mmq_weights(uint64_t n_in, uint64_t n_out, uint64_t batch,
-                               uint32_t dtype) {
+                               uint32_t dtype, bool direct) {
     const yuuka::QuantTrait * trait = yuuka::quant_trait(dtype);
     if (trait != nullptr && trait->int8_digits) {
         if (dtype == YUUKA_DTYPE_Q8_0) {
-            if (yuuka::mmq_direct_serves(dtype, n_in, n_out, batch)) {
+            const bool aligned = trait->mmq_k_align > 0 && trait->mmq_n_align > 0 &&
+                n_in % static_cast<uint64_t>(trait->mmq_k_align) == 0 &&
+                n_out % static_cast<uint64_t>(trait->mmq_n_align) == 0;
+            if (direct && aligned && batch >= 64) {
                 return YUUKA_OK;
             }
             return fail(YUUKA_ERR_UNSUPPORTED,
-                        "Q8_0 mmq requires 128-aligned input and output widths and at "
-                        "least 64 rows, got %llu -> %llu at %llu rows",
+                        "Q8_0 mmq requires explicit direct layout, %lld-aligned input, "
+                        "%lld-aligned output, and at least 64 rows, got %llu -> %llu at %llu rows",
+                        static_cast<long long>(trait->mmq_k_align),
+                        static_cast<long long>(trait->mmq_n_align),
                         static_cast<unsigned long long>(n_in),
                         static_cast<unsigned long long>(n_out),
                         static_cast<unsigned long long>(batch));
@@ -80,14 +84,19 @@ yuuka_status validate_gemm_plan_op(const yuuka_op & op) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT,
                     "F32 router order u[2] must be 0..2 and u[3] must be zero");
     }
-    if (path == YUUKA_GEMM_PATH_MMQ &&
-        !(op.u[2] == 0 || op.u[2] == 32 || op.u[2] == 64)) {
-        return fail(YUUKA_ERR_INVALID_ARGUMENT,
-                    "MMQ direct tile override u[2] must be 0, 32, or 64");
-    }
-    if (path == YUUKA_GEMM_PATH_MMQ && op.u[3] > 2) {
-        return fail(YUUKA_ERR_INVALID_ARGUMENT,
-                    "MMQ swizzle override u[3] must be 0, 1, or 2");
+    if (path == YUUKA_GEMM_PATH_MMQ) {
+        if (op.u[2] != 32 && op.u[2] != 64) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                        "MMQ direct tile u[2] must be the explicit value 32 or 64");
+        }
+        if (op.u[3] > 1) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                        "MMQ swizzle u[3] must be the explicit value 0 or 1");
+        }
+        if (op.n[3] > 1) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                        "MMQ direct n[3] must be the explicit value 0 or 1");
+        }
     }
     if (wide_f16 && !attn_epi && (op.n[3] > 1 || (ssm_conv && op.n[3] != 0))) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT,
@@ -271,7 +280,7 @@ yuuka_status validate_gemm_plan_op(const yuuka_op & op) {
         }
     }
     if (path == YUUKA_GEMM_PATH_MMQ) {
-        const yuuka_status weights = check_mmq_weights(n_in, n_out, batch, dtype);
+        const yuuka_status weights = check_mmq_weights(n_in, n_out, batch, dtype, op.n[3] != 0);
         if (weights != YUUKA_OK) {
             return weights;
         }
@@ -634,14 +643,9 @@ yuuka_status launch_gemm_dispatch(yuuka_op const & op, yuuka_stream * owner,
             }
             return YUUKA_OK;
         }
-        const bool direct = yuuka::mmq_measured_direct_shape(
-            dtype, static_cast<int64_t>(n_in), static_cast<int64_t>(n_out),
-            static_cast<int64_t>(batch));
-        const int tile_j = yuuka::mmq_direct_q8_tile_j(
-            static_cast<int64_t>(n_in), static_cast<int64_t>(n_out), op.u[2]);
-        const bool swizzle = yuuka::mmq_direct_swizzle(
-            dtype, static_cast<int64_t>(n_in), static_cast<int64_t>(n_out),
-            static_cast<int64_t>(batch), op.u[3]);
+        const bool direct = op.n[3] != 0;
+        const int tile_j = static_cast<int>(op.u[2]);
+        const bool swizzle = op.u[3] != 0;
         yuuka::launch_gemm_mmq_f32out(out, op_ptr<const void>(op, 1),
                                       op_ptr<const void>(op, 3), w, n_in, n_out,
                                       batch, dtype, direct, tile_j, tiled_act,

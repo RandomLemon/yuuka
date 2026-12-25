@@ -692,9 +692,11 @@ bool test_attention_prefill_split(yuuka_device * device, yuuka_stream * stream,
     };
     std::vector<float> control(outputs), got(outputs);
     if (auto_splits >= 0) {
-        const uint32_t forced = auto_splits == 4 ? YUUKA_OP_FLAG_PREFILL_SPLIT_4 : 0;
-        ok = ok && run(forced, control) && run(0, got, true) && got == control;
-        std::printf("auto split attention dtype=%u rows=%d position=%d splits=%d: %s\n",
+        // ABI 54 requires the plan op to carry the explicit split flag; zero is
+        // the single-pass route, not an automatic policy lookup.
+        const uint32_t flag = auto_splits == 4 ? YUUKA_OP_FLAG_PREFILL_SPLIT_4 : 0;
+        ok = ok && run(flag, control) && run(flag, got, true) && got == control;
+        std::printf("explicit split attention dtype=%u rows=%d position=%d splits=%d: %s\n",
                     dtype, rows, position, auto_splits, ok ? "ok" : "FAILED");
     } else {
         std::vector<float> repeated(outputs);

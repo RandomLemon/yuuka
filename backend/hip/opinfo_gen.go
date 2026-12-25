@@ -103,6 +103,260 @@ const (
 	RoutePrefillPairWide       uint32 = uint32(C.YUUKA_ROUTE_PREFILL_PAIR_WIDE)
 )
 
+// Op field indices generated from the base parameter schema. Route-specific
+// overrides are available through OpParamSchemaFor.
+const (
+	OpGemvNIn                             = 0
+	OpGemvNOut                            = 1
+	OpGemvDtype                           = 0
+	OpRMSNormCols                         = 0
+	OpRMSNormEps                          = 0
+	OpL2NormHeads                         = 0
+	OpL2NormSize                          = 1
+	OpL2NormStride                        = 2
+	OpL2NormEps                           = 0
+	OpL2NormExtraScale                    = 1
+	OpGatedRMSNormSize                    = 0
+	OpGatedRMSNormHeads                   = 1
+	OpGatedRMSNormStride                  = 2
+	OpGatedRMSNormGateMode                = 0
+	OpGatedRMSNormEps                     = 0
+	OpRoPEHeads                           = 0
+	OpRoPEStride                          = 1
+	OpRoPEHeadDim                         = 2
+	OpRoPERotDim                          = 3
+	OpRoPERopeBase                        = 0
+	OpAttentionKvHeads                    = 0
+	OpAttentionHeads                      = 1
+	OpAttentionHeadDim                    = 2
+	OpAttentionKvDim                      = 3
+	OpAttentionCapacity                   = 0
+	OpAttentionScale                      = 0
+	OpConv1DChannels                      = 0
+	OpConv1DKernel                        = 1
+	OpGDNGroups                           = 0
+	OpGDNHeads                            = 1
+	OpGDNStateSize                        = 2
+	OpSiluMulElements                     = 0
+	OpAddElements                         = 0
+	OpCopyElements                        = 0
+	OpScaleElements                       = 0
+	OpScaleScale                          = 0
+	OpEmbeddingCols                       = 0
+	OpEmbeddingRowBytes                   = 1
+	OpEmbeddingDtype                      = 0
+	OpKVWriteKvDim                        = 0
+	OpRMSNormHeadsSize                    = 0
+	OpRMSNormHeadsHeads                   = 1
+	OpRMSNormHeadsStride                  = 2
+	OpRMSNormHeadsEps                     = 0
+	OpGemmNIn                             = 0
+	OpGemmNOut                            = 1
+	OpGemmRows                            = 2
+	OpGemmLayoutOrScratch                 = 3
+	OpGemmHeadStride                      = 4
+	OpGemmRotDimOrBlock                   = 5
+	OpGemmDtype                           = 0
+	OpGemmPath                            = 1
+	OpGemmTileOrSchedule                  = 2
+	OpGemmThreadsOrPool                   = 3
+	OpGemmScaleOrEps                      = 0
+	OpGemmRopeBase                        = 1
+	OpGemmTokenDisplacement               = 2
+	OpAttentionPrefillKvHeads             = 0
+	OpAttentionPrefillHeads               = 1
+	OpAttentionPrefillHeadDim             = 2
+	OpAttentionPrefillKvDim               = 3
+	OpAttentionPrefillRows                = 4
+	OpAttentionPrefillCapacity            = 0
+	OpRecurrentChunkRows                  = 0
+	OpRecurrentChunkGroups                = 1
+	OpRecurrentChunkHeads                 = 2
+	OpRecurrentChunkStateSize             = 3
+	OpRecurrentChunkConvDim               = 4
+	OpRecurrentChunkInner                 = 5
+	OpRecurrentChunkKernelSize            = 0
+	OpRecurrentChunkGateMode              = 1
+	OpRecurrentChunkDisableRowPair        = 2
+	OpRecurrentChunkReserved              = 3
+	OpRecurrentChunkEps                   = 0
+	OpRecurrentChunkQScale                = 1
+	OpCastF16Elements                     = 0
+	OpMoERouteRows                        = 0
+	OpMoERouteExperts                     = 1
+	OpMoERouteUsed                        = 2
+	OpMoEGateUpHidden                     = 0
+	OpMoEGateUpFfn                        = 1
+	OpMoEGateUpRows                       = 2
+	OpMoEGateUpExperts                    = 3
+	OpMoEGateUpUsed                       = 4
+	OpMoEGateUpDtype                      = 0
+	OpMoEDownFfn                          = 0
+	OpMoEDownHidden                       = 1
+	OpMoEDownRows                         = 2
+	OpMoEDownExperts                      = 3
+	OpMoEDownUsed                         = 4
+	OpMoEDownDtype                        = 0
+	OpMoEReduceAddHidden                  = 0
+	OpMoEReduceAddRows                    = 1
+	OpMoEReduceAddUsed                    = 2
+	OpMoEReduceAddMode                    = 0
+	OpMoEReduceAddSharedGateDtype         = 1
+	OpGemmSwigluNIn                       = 0
+	OpGemmSwigluNOut                      = 1
+	OpGemmSwigluRows                      = 2
+	OpGemmSwigluDtype                     = 0
+	OpDequantF16NIn                       = 0
+	OpDequantF16NOut                      = 1
+	OpDequantF16Dtype                     = 0
+	OpQuantQ8_1Width                      = 0
+	OpQuantQ8_1Rows                       = 1
+	OpLMHeadNIn                           = 0
+	OpLMHeadNOut                          = 1
+	OpLMHeadRows                          = 2
+	OpLMHeadDtype                         = 0
+	OpGemvQ8_1NIn                         = 0
+	OpGemvQ8_1NOut                        = 1
+	OpGemvQ8_1Dtype                       = 0
+	OpGemvQ8_1ActivationSource            = 1
+	OpRecurrentTokenGroups                = 0
+	OpRecurrentTokenHeads                 = 1
+	OpRecurrentTokenStateSize             = 2
+	OpRecurrentTokenGateMode              = 0
+	OpRecurrentTokenEps                   = 0
+	OpConvL2NormChannels                  = 0
+	OpConvL2NormKernel                    = 1
+	OpConvL2NormQkChannels                = 2
+	OpConvL2NormQChannels                 = 3
+	OpConvL2NormStateSize                 = 4
+	OpConvL2NormEps                       = 0
+	OpConvL2NormQScale                    = 1
+	OpGemvResidualNIn                     = 0
+	OpGemvResidualNOut                    = 1
+	OpGemvResidualRows                    = 2
+	OpGemvResidualDtype                   = 0
+	OpGemvPairNIn                         = 0
+	OpGemvPairNOutA                       = 1
+	OpGemvPairNOutB                       = 2
+	OpGemvPairRows                        = 3
+	OpGemvPairDtype                       = 0
+	OpGemvPairDtypeB                      = 1
+	OpGemvPairEpilogue                    = 2
+	OpSiluMulQuantQ8_1Width               = 0
+	OpSiluMulQuantQ8_1Rows                = 1
+	OpMoESharedAddHidden                  = 0
+	OpMoESharedAddRows                    = 1
+	OpMoESharedAddGateDtype               = 0
+	OpPrefillQ8PairNIn                    = 0
+	OpPrefillQ8PairNOut                   = 1
+	OpPrefillQ8PairRows                   = 2
+	OpPrefillQ8PairDtypeA                 = 0
+	OpPrefillQ8PairDtypeB                 = 1
+	OpHCReplicateHidden                   = 0
+	OpHCReplicateStreams                  = 1
+	OpHCReplicateRows                     = 2
+	OpHCNormHidden                        = 0
+	OpHCNormStreams                       = 1
+	OpHCNormRows                          = 2
+	OpHCNormEps                           = 0
+	OpHCScaleSiLUHidden                   = 0
+	OpHCScaleSiLUScale                    = 0
+	OpHCReadMixHidden                     = 0
+	OpHCReadMixStreams                    = 1
+	OpHCReadMixRows                       = 2
+	OpHCWriteCombineHidden                = 0
+	OpHCWriteCombineStreams               = 1
+	OpHCWriteCombineRows                  = 2
+	OpPLEDequantCols                      = 0
+	OpPLEDequantRows                      = 1
+	OpPLEDequantDtype                     = 0
+	OpPLEGateMulHidden                    = 0
+	OpPLEGateMulStreams                   = 1
+	OpPLEGateMulRows                      = 2
+	OpPLEConvAddWidth                     = 0
+	OpPLEConvAddRows                      = 1
+	OpPLEConvAddKernel                    = 2
+	OpPLEConvAddDilation                  = 3
+	OpPLEConvAddWeightDtype               = 0
+	OpQSAIndexerWriteIdxDim               = 0
+	OpQSAIndexerWriteRotDim               = 1
+	OpQSAIndexerWriteRatio                = 2
+	OpQSAIndexerWriteRows                 = 3
+	OpQSAIndexerWriteDisplacement         = 4
+	OpQSAIndexerWriteBlockSize            = 0
+	OpQSAIndexerWriteCapacity             = 1
+	OpQSAIndexerWritePoolDtype            = 2
+	OpQSAIndexerWriteEps                  = 0
+	OpQSAIndexerWriteRopeBase             = 1
+	OpQSASelectIdxHeads                   = 0
+	OpQSASelectIdxDim                     = 1
+	OpQSASelectRatio                      = 2
+	OpQSASelectBudget                     = 3
+	OpQSASelectRows                       = 4
+	OpQSASelectDisplacement               = 5
+	OpQSASelectBlockSize                  = 0
+	OpQSASelectCapacity                   = 1
+	OpQSASelectPoolDtype                  = 2
+	OpQSASelectStripRows                  = 3
+	OpQSAAttentionKvHeads                 = 0
+	OpQSAAttentionHeads                   = 1
+	OpQSAAttentionHeadDim                 = 2
+	OpQSAAttentionRatio                   = 3
+	OpQSAAttentionBudget                  = 4
+	OpQSAAttentionRows                    = 5
+	OpQSAAttentionBlockSize               = 0
+	OpQSAAttentionCapacity                = 1
+	OpQSAAttentionPoolDtype               = 2
+	OpQSAAttentionDisplacement            = 3
+	OpQSAAttentionScale                   = 0
+	OpQSAAttentionFastFlag                = 1
+	OpCastBF16Elements                    = 0
+	OpHCWriteNormHidden                   = 0
+	OpHCWriteNormStreams                  = 1
+	OpHCWriteNormRows                     = 2
+	OpHCWriteNormEps                      = 0
+	OpHCUpReadMixRank                     = 0
+	OpHCUpReadMixWidth                    = 1
+	OpHCUpReadMixMixes                    = 2
+	OpHCUpReadMixRows                     = 3
+	OpArgmaxRows                          = 0
+	OpArgmaxVocab                         = 1
+	OpHCUpReadMixQ8Rank                   = 0
+	OpHCUpReadMixQ8Width                  = 1
+	OpHCUpReadMixQ8Mixes                  = 2
+	OpHCUpReadMixQ8Rows                   = 3
+	OpHCUpReadMixQ8WeightDtype            = 0
+	OpHCUpReadMixQ8InputMode              = 1
+	OpHCUpReadMixQ8Scale                  = 0
+	OpHCNormQuantQ8Hidden                 = 0
+	OpHCNormQuantQ8Streams                = 1
+	OpHCNormQuantQ8Rows                   = 2
+	OpHCNormQuantQ8InjectDtype            = 0
+	OpHCNormQuantQ8Eps                    = 0
+	OpMoEReduceHCCombineQ8Hidden          = 0
+	OpMoEReduceHCCombineQ8Streams         = 1
+	OpMoEReduceHCCombineQ8Rows            = 2
+	OpMoEReduceHCCombineQ8Used            = 3
+	OpMoEReduceHCCombineQ8SharedGateDtype = 0
+	OpMoEReduceHCCombineQ8RestageMode     = 1
+	OpMoEReduceHCCombineQ8InjectDtype     = 2
+	OpMoEReduceHCCombineQ8Eps             = 0
+	OpHCConcatHidden                      = 0
+	OpHCConcatStreams                     = 1
+	OpHCConcatRows                        = 2
+	OpDynamicAdvanceDelta                 = 0
+	OpHCWriteNormQuantQ8Hidden            = 0
+	OpHCWriteNormQuantQ8Streams           = 1
+	OpHCWriteNormQuantQ8Rows              = 2
+	OpHCWriteNormQuantQ8InjectDtype       = 0
+	OpHCWriteNormQuantQ8RestageMode       = 1
+	OpHCWriteNormQuantQ8Eps               = 0
+	OpGemmSwigluQ8TiledNIn                = 0
+	OpGemmSwigluQ8TiledNOut               = 1
+	OpGemmSwigluQ8TiledRows               = 2
+	OpGemmSwigluQ8TiledDtype              = 0
+)
+
 // opBaseNameTable maps active op codes to short base names; holes are "".
 var opBaseNameTable = [MaxOpCode + 1]string{
 	1:  "gemv",
@@ -272,4 +526,83 @@ var opRouteRolesOverrides = map[uint64][3]OpRole{
 	uint64(C.YUUKA_OP_MOE_DOWN)<<32 | uint64(C.YUUKA_ROUTE_MOE_F16):                          [3]OpRole{RoleActivation, RoleWeight, RoleControl},
 	uint64(C.YUUKA_OP_MOE_DOWN)<<32 | uint64(C.YUUKA_ROUTE_MOE_SELECTED):                     [3]OpRole{RoleActivation, RoleControl, RoleWeight},
 	uint64(C.YUUKA_OP_LM_HEAD)<<32 | uint64(C.YUUKA_ROUTE_LM_HEAD_WIDE):                      [3]OpRole{RoleWeight, RoleActivation, RoleOutput},
+}
+
+// opBaseParamSchemas holds the base parameter schema for each active op code.
+var opBaseParamSchemas = [MaxOpCode + 1]OpParamSchema{
+	1:  {NCount: 2, N: [6]OpField{{Name: "n_in", Type: OpFieldTypeU64}, {Name: "n_out", Type: OpFieldTypeU64}}, UCount: 1, U: [4]OpField{{Name: "dtype", Type: OpFieldTypeDType}}},
+	2:  {NCount: 1, N: [6]OpField{{Name: "cols", Type: OpFieldTypeU64}}, FCount: 1, F: [4]OpField{{Name: "eps", Type: OpFieldTypeF32}}},
+	3:  {NCount: 3, N: [6]OpField{{Name: "heads", Type: OpFieldTypeU64}, {Name: "size", Type: OpFieldTypeU64}, {Name: "stride", Type: OpFieldTypeU64}}, FCount: 2, F: [4]OpField{{Name: "eps", Type: OpFieldTypeF32}, {Name: "extra_scale", Type: OpFieldTypeF32}}},
+	4:  {NCount: 3, N: [6]OpField{{Name: "size", Type: OpFieldTypeU64}, {Name: "heads", Type: OpFieldTypeU64}, {Name: "stride", Type: OpFieldTypeU64}}, UCount: 1, U: [4]OpField{{Name: "gate_mode", Type: OpFieldTypeU32}}, FCount: 1, F: [4]OpField{{Name: "eps", Type: OpFieldTypeF32}}},
+	5:  {NCount: 4, N: [6]OpField{{Name: "heads", Type: OpFieldTypeU64}, {Name: "stride", Type: OpFieldTypeU64}, {Name: "head_dim", Type: OpFieldTypeU64}, {Name: "rot_dim", Type: OpFieldTypeU64}}, FCount: 1, F: [4]OpField{{Name: "rope_base", Type: OpFieldTypeF32}}},
+	6:  {NCount: 4, N: [6]OpField{{Name: "kv_heads", Type: OpFieldTypeU64}, {Name: "heads", Type: OpFieldTypeU64}, {Name: "head_dim", Type: OpFieldTypeU64}, {Name: "kv_dim", Type: OpFieldTypeU64}}, UCount: 1, U: [4]OpField{{Name: "capacity", Type: OpFieldTypeU32}}, FCount: 1, F: [4]OpField{{Name: "scale", Type: OpFieldTypeF32}}},
+	7:  {NCount: 2, N: [6]OpField{{Name: "channels", Type: OpFieldTypeU64}, {Name: "kernel", Type: OpFieldTypeU64}}},
+	8:  {NCount: 3, N: [6]OpField{{Name: "groups", Type: OpFieldTypeU64}, {Name: "heads", Type: OpFieldTypeU64}, {Name: "state_size", Type: OpFieldTypeU64}}},
+	9:  {NCount: 1, N: [6]OpField{{Name: "elements", Type: OpFieldTypeU64}}},
+	10: {NCount: 1, N: [6]OpField{{Name: "elements", Type: OpFieldTypeU64}}},
+	11: {NCount: 1, N: [6]OpField{{Name: "elements", Type: OpFieldTypeU64}}},
+	12: {NCount: 1, N: [6]OpField{{Name: "elements", Type: OpFieldTypeU64}}, FCount: 1, F: [4]OpField{{Name: "scale", Type: OpFieldTypeF32}}},
+	13: {NCount: 2, N: [6]OpField{{Name: "cols", Type: OpFieldTypeU64}, {Name: "row_bytes", Type: OpFieldTypeU64}}, UCount: 1, U: [4]OpField{{Name: "dtype", Type: OpFieldTypeDType}}},
+	14: {NCount: 1, N: [6]OpField{{Name: "kv_dim", Type: OpFieldTypeU64}}},
+	15: {NCount: 3, N: [6]OpField{{Name: "size", Type: OpFieldTypeU64}, {Name: "heads", Type: OpFieldTypeU64}, {Name: "stride", Type: OpFieldTypeU64}}, FCount: 1, F: [4]OpField{{Name: "eps", Type: OpFieldTypeF32}}},
+	16: {NCount: 6, N: [6]OpField{{Name: "n_in", Type: OpFieldTypeU64}, {Name: "n_out", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}, {Name: "layout_or_scratch", Type: OpFieldTypeU64}, {Name: "head_stride", Type: OpFieldTypeU64}, {Name: "rot_dim_or_block", Type: OpFieldTypeU64}}, UCount: 4, U: [4]OpField{{Name: "dtype", Type: OpFieldTypeDType}, {Name: "path", Type: OpFieldTypeU32}, {Name: "tile_or_schedule", Type: OpFieldTypeU32}, {Name: "threads_or_pool", Type: OpFieldTypeU32}}, FCount: 3, F: [4]OpField{{Name: "scale_or_eps", Type: OpFieldTypeF32}, {Name: "rope_base", Type: OpFieldTypeF32}, {Name: "token_displacement", Type: OpFieldTypeF32}}},
+	22: {NCount: 5, N: [6]OpField{{Name: "kv_heads", Type: OpFieldTypeU64}, {Name: "heads", Type: OpFieldTypeU64}, {Name: "head_dim", Type: OpFieldTypeU64}, {Name: "kv_dim", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}, UCount: 1, U: [4]OpField{{Name: "capacity", Type: OpFieldTypeU32}}},
+	23: {NCount: 6, N: [6]OpField{{Name: "rows", Type: OpFieldTypeU64}, {Name: "groups", Type: OpFieldTypeU64}, {Name: "heads", Type: OpFieldTypeU64}, {Name: "state_size", Type: OpFieldTypeU64}, {Name: "conv_dim", Type: OpFieldTypeU64}, {Name: "inner", Type: OpFieldTypeU64}}, UCount: 4, U: [4]OpField{{Name: "kernel_size", Type: OpFieldTypeU32}, {Name: "gate_mode", Type: OpFieldTypeU32}, {Name: "disable_row_pair", Type: OpFieldTypeBool}, {Name: "reserved", Type: OpFieldTypeU32}}, FCount: 2, F: [4]OpField{{Name: "eps", Type: OpFieldTypeF32}, {Name: "q_scale", Type: OpFieldTypeF32}}},
+	25: {NCount: 1, N: [6]OpField{{Name: "elements", Type: OpFieldTypeU64}}},
+	30: {NCount: 3, N: [6]OpField{{Name: "rows", Type: OpFieldTypeU64}, {Name: "experts", Type: OpFieldTypeU64}, {Name: "used", Type: OpFieldTypeU64}}},
+	31: {NCount: 5, N: [6]OpField{{Name: "hidden", Type: OpFieldTypeU64}, {Name: "ffn", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}, {Name: "experts", Type: OpFieldTypeU64}, {Name: "used", Type: OpFieldTypeU64}}, UCount: 1, U: [4]OpField{{Name: "dtype", Type: OpFieldTypeDType}}},
+	32: {NCount: 5, N: [6]OpField{{Name: "ffn", Type: OpFieldTypeU64}, {Name: "hidden", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}, {Name: "experts", Type: OpFieldTypeU64}, {Name: "used", Type: OpFieldTypeU64}}, UCount: 1, U: [4]OpField{{Name: "dtype", Type: OpFieldTypeDType}}},
+	33: {NCount: 3, N: [6]OpField{{Name: "hidden", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}, {Name: "used", Type: OpFieldTypeU64}}, UCount: 2, U: [4]OpField{{Name: "mode", Type: OpFieldTypeU32}, {Name: "shared_gate_dtype", Type: OpFieldTypeDType}}},
+	34: {NCount: 3, N: [6]OpField{{Name: "n_in", Type: OpFieldTypeU64}, {Name: "n_out", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}, UCount: 1, U: [4]OpField{{Name: "dtype", Type: OpFieldTypeDType}}},
+	35: {NCount: 2, N: [6]OpField{{Name: "n_in", Type: OpFieldTypeU64}, {Name: "n_out", Type: OpFieldTypeU64}}, UCount: 1, U: [4]OpField{{Name: "dtype", Type: OpFieldTypeDType}}},
+	36: {NCount: 2, N: [6]OpField{{Name: "width", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}},
+	37: {NCount: 3, N: [6]OpField{{Name: "n_in", Type: OpFieldTypeU64}, {Name: "n_out", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}, UCount: 1, U: [4]OpField{{Name: "dtype", Type: OpFieldTypeDType}}},
+	38: {NCount: 2, N: [6]OpField{{Name: "n_in", Type: OpFieldTypeU64}, {Name: "n_out", Type: OpFieldTypeU64}}, UCount: 2, U: [4]OpField{{Name: "dtype", Type: OpFieldTypeDType}, {Name: "activation_source", Type: OpFieldTypeU32}}},
+	39: {NCount: 3, N: [6]OpField{{Name: "groups", Type: OpFieldTypeU64}, {Name: "heads", Type: OpFieldTypeU64}, {Name: "state_size", Type: OpFieldTypeU64}}, UCount: 1, U: [4]OpField{{Name: "gate_mode", Type: OpFieldTypeU32}}, FCount: 1, F: [4]OpField{{Name: "eps", Type: OpFieldTypeF32}}},
+	40: {NCount: 5, N: [6]OpField{{Name: "channels", Type: OpFieldTypeU64}, {Name: "kernel", Type: OpFieldTypeU64}, {Name: "qk_channels", Type: OpFieldTypeU64}, {Name: "q_channels", Type: OpFieldTypeU64}, {Name: "state_size", Type: OpFieldTypeU64}}, FCount: 2, F: [4]OpField{{Name: "eps", Type: OpFieldTypeF32}, {Name: "q_scale", Type: OpFieldTypeF32}}},
+	41: {NCount: 3, N: [6]OpField{{Name: "n_in", Type: OpFieldTypeU64}, {Name: "n_out", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}, UCount: 1, U: [4]OpField{{Name: "dtype", Type: OpFieldTypeDType}}},
+	42: {NCount: 4, N: [6]OpField{{Name: "n_in", Type: OpFieldTypeU64}, {Name: "n_out_a", Type: OpFieldTypeU64}, {Name: "n_out_b", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}, UCount: 3, U: [4]OpField{{Name: "dtype", Type: OpFieldTypeDType}, {Name: "dtype_b", Type: OpFieldTypeDType}, {Name: "epilogue", Type: OpFieldTypeU32}}},
+	43: {NCount: 2, N: [6]OpField{{Name: "width", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}},
+	46: {NCount: 2, N: [6]OpField{{Name: "hidden", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}, UCount: 1, U: [4]OpField{{Name: "gate_dtype", Type: OpFieldTypeDType}}},
+	52: {NCount: 3, N: [6]OpField{{Name: "n_in", Type: OpFieldTypeU64}, {Name: "n_out", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}, UCount: 2, U: [4]OpField{{Name: "dtype_a", Type: OpFieldTypeDType}, {Name: "dtype_b", Type: OpFieldTypeDType}}},
+	53: {NCount: 3, N: [6]OpField{{Name: "hidden", Type: OpFieldTypeU64}, {Name: "streams", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}},
+	54: {NCount: 3, N: [6]OpField{{Name: "hidden", Type: OpFieldTypeU64}, {Name: "streams", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}, FCount: 1, F: [4]OpField{{Name: "eps", Type: OpFieldTypeF32}}},
+	55: {NCount: 1, N: [6]OpField{{Name: "hidden", Type: OpFieldTypeU64}}, FCount: 1, F: [4]OpField{{Name: "scale", Type: OpFieldTypeF32}}},
+	56: {NCount: 3, N: [6]OpField{{Name: "hidden", Type: OpFieldTypeU64}, {Name: "streams", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}},
+	57: {NCount: 3, N: [6]OpField{{Name: "hidden", Type: OpFieldTypeU64}, {Name: "streams", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}},
+	58: {NCount: 2, N: [6]OpField{{Name: "cols", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}, UCount: 1, U: [4]OpField{{Name: "dtype", Type: OpFieldTypeDType}}},
+	59: {NCount: 3, N: [6]OpField{{Name: "hidden", Type: OpFieldTypeU64}, {Name: "streams", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}},
+	60: {NCount: 4, N: [6]OpField{{Name: "width", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}, {Name: "kernel", Type: OpFieldTypeU64}, {Name: "dilation", Type: OpFieldTypeU64}}, UCount: 1, U: [4]OpField{{Name: "weight_dtype", Type: OpFieldTypeDType}}},
+	61: {NCount: 5, N: [6]OpField{{Name: "idx_dim", Type: OpFieldTypeU64}, {Name: "rot_dim", Type: OpFieldTypeU64}, {Name: "ratio", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}, {Name: "displacement", Type: OpFieldTypeU64}}, UCount: 3, U: [4]OpField{{Name: "block_size", Type: OpFieldTypeU32}, {Name: "capacity", Type: OpFieldTypeU32}, {Name: "pool_dtype", Type: OpFieldTypeDType}}, FCount: 2, F: [4]OpField{{Name: "eps", Type: OpFieldTypeF32}, {Name: "rope_base", Type: OpFieldTypeF32}}},
+	62: {NCount: 6, N: [6]OpField{{Name: "idx_heads", Type: OpFieldTypeU64}, {Name: "idx_dim", Type: OpFieldTypeU64}, {Name: "ratio", Type: OpFieldTypeU64}, {Name: "budget", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}, {Name: "displacement", Type: OpFieldTypeU64}}, UCount: 4, U: [4]OpField{{Name: "block_size", Type: OpFieldTypeU32}, {Name: "capacity", Type: OpFieldTypeU32}, {Name: "pool_dtype", Type: OpFieldTypeDType}, {Name: "strip_rows", Type: OpFieldTypeU32}}},
+	63: {NCount: 6, N: [6]OpField{{Name: "kv_heads", Type: OpFieldTypeU64}, {Name: "heads", Type: OpFieldTypeU64}, {Name: "head_dim", Type: OpFieldTypeU64}, {Name: "ratio", Type: OpFieldTypeU64}, {Name: "budget", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}, UCount: 4, U: [4]OpField{{Name: "block_size", Type: OpFieldTypeU32}, {Name: "capacity", Type: OpFieldTypeU32}, {Name: "pool_dtype", Type: OpFieldTypeDType}, {Name: "displacement", Type: OpFieldTypeU32}}, FCount: 2, F: [4]OpField{{Name: "scale", Type: OpFieldTypeF32}, {Name: "fast_flag", Type: OpFieldTypeF32}}},
+	64: {NCount: 1, N: [6]OpField{{Name: "elements", Type: OpFieldTypeU64}}},
+	65: {NCount: 3, N: [6]OpField{{Name: "hidden", Type: OpFieldTypeU64}, {Name: "streams", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}, FCount: 1, F: [4]OpField{{Name: "eps", Type: OpFieldTypeF32}}},
+	66: {NCount: 4, N: [6]OpField{{Name: "rank", Type: OpFieldTypeU64}, {Name: "width", Type: OpFieldTypeU64}, {Name: "mixes", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}},
+	70: {NCount: 2, N: [6]OpField{{Name: "rows", Type: OpFieldTypeU64}, {Name: "vocab", Type: OpFieldTypeU64}}},
+	73: {NCount: 4, N: [6]OpField{{Name: "rank", Type: OpFieldTypeU64}, {Name: "width", Type: OpFieldTypeU64}, {Name: "mixes", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}, UCount: 2, U: [4]OpField{{Name: "weight_dtype", Type: OpFieldTypeDType}, {Name: "input_mode", Type: OpFieldTypeU32}}, FCount: 1, F: [4]OpField{{Name: "scale", Type: OpFieldTypeF32}}},
+	74: {NCount: 3, N: [6]OpField{{Name: "hidden", Type: OpFieldTypeU64}, {Name: "streams", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}, UCount: 1, U: [4]OpField{{Name: "inject_dtype", Type: OpFieldTypeDType}}, FCount: 1, F: [4]OpField{{Name: "eps", Type: OpFieldTypeF32}}},
+	75: {NCount: 4, N: [6]OpField{{Name: "hidden", Type: OpFieldTypeU64}, {Name: "streams", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}, {Name: "used", Type: OpFieldTypeU64}}, UCount: 3, U: [4]OpField{{Name: "shared_gate_dtype", Type: OpFieldTypeDType}, {Name: "restage_mode", Type: OpFieldTypeU32}, {Name: "inject_dtype", Type: OpFieldTypeDType}}, FCount: 1, F: [4]OpField{{Name: "eps", Type: OpFieldTypeF32}}},
+	76: {NCount: 3, N: [6]OpField{{Name: "hidden", Type: OpFieldTypeU64}, {Name: "streams", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}},
+	77: {NCount: 1, N: [6]OpField{{Name: "delta", Type: OpFieldTypeU64}}},
+	78: {NCount: 3, N: [6]OpField{{Name: "hidden", Type: OpFieldTypeU64}, {Name: "streams", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}, UCount: 2, U: [4]OpField{{Name: "inject_dtype", Type: OpFieldTypeDType}, {Name: "restage_mode", Type: OpFieldTypeU32}}, FCount: 1, F: [4]OpField{{Name: "eps", Type: OpFieldTypeF32}}},
+	79: {NCount: 3, N: [6]OpField{{Name: "n_in", Type: OpFieldTypeU64}, {Name: "n_out", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}, UCount: 1, U: [4]OpField{{Name: "dtype", Type: OpFieldTypeDType}}},
+}
+
+// opRouteParamSchemas holds route-specific parameter schema overrides.
+var opRouteParamSchemas = map[uint64]OpParamSchema{
+	uint64(C.YUUKA_OP_GEMV)<<32 | uint64(C.YUUKA_ROUTE_GEMV_BATCH):                           {NCount: 3, N: [6]OpField{{Name: "n_in", Type: OpFieldTypeU64}, {Name: "n_out", Type: OpFieldTypeU64}, {Name: "batch", Type: OpFieldTypeU64}}, UCount: 1, U: [4]OpField{{Name: "dtype", Type: OpFieldTypeDType}}},
+	uint64(C.YUUKA_OP_RMSNORM)<<32 | uint64(C.YUUKA_ROUTE_RMSNORM_BATCH):                     {NCount: 4, N: [6]OpField{{Name: "cols", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}, {Name: "src_stride", Type: OpFieldTypeU64}, {Name: "dst_stride", Type: OpFieldTypeU64}}, FCount: 1, F: [4]OpField{{Name: "eps", Type: OpFieldTypeF32}}},
+	uint64(C.YUUKA_OP_ROPE)<<32 | uint64(C.YUUKA_ROUTE_ROPE_BATCH):                           {NCount: 6, N: [6]OpField{{Name: "heads", Type: OpFieldTypeU64}, {Name: "stride", Type: OpFieldTypeU64}, {Name: "head_dim", Type: OpFieldTypeU64}, {Name: "rot_dim", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}, {Name: "row_stride", Type: OpFieldTypeU64}}, UCount: 1, U: [4]OpField{{Name: "displacement", Type: OpFieldTypeU32}}, FCount: 1, F: [4]OpField{{Name: "rope_base", Type: OpFieldTypeF32}}},
+	uint64(C.YUUKA_OP_ATTENTION)<<32 | uint64(C.YUUKA_ROUTE_ATTENTION_PAGED):                 {NCount: 5, N: [6]OpField{{Name: "kv_heads", Type: OpFieldTypeU64}, {Name: "heads", Type: OpFieldTypeU64}, {Name: "head_dim", Type: OpFieldTypeU64}, {Name: "kv_dim", Type: OpFieldTypeU64}, {Name: "score_stride", Type: OpFieldTypeU64}}, UCount: 4, U: [4]OpField{{Name: "block_size", Type: OpFieldTypeU32}, {Name: "capacity", Type: OpFieldTypeU32}, {Name: "pool_dtype", Type: OpFieldTypeDType}, {Name: "dense_layout", Type: OpFieldTypeBool}}, FCount: 1, F: [4]OpField{{Name: "scale", Type: OpFieldTypeF32}}},
+	uint64(C.YUUKA_OP_EMBEDDING)<<32 | uint64(C.YUUKA_ROUTE_EMBEDDING_BATCH):                 {NCount: 4, N: [6]OpField{{Name: "cols", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}, {Name: "row_bytes", Type: OpFieldTypeU64}, {Name: "vocab", Type: OpFieldTypeU64}}, UCount: 1, U: [4]OpField{{Name: "dtype", Type: OpFieldTypeDType}}},
+	uint64(C.YUUKA_OP_KV_WRITE)<<32 | uint64(C.YUUKA_ROUTE_KV_WRITE_BATCH):                   {NCount: 2, N: [6]OpField{{Name: "kv_dim", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}, UCount: 1, U: [4]OpField{{Name: "capacity", Type: OpFieldTypeU32}}},
+	uint64(C.YUUKA_OP_KV_WRITE)<<32 | uint64(C.YUUKA_ROUTE_KV_WRITE_PAGED):                   {NCount: 1, N: [6]OpField{{Name: "kv_dim", Type: OpFieldTypeU64}}, UCount: 3, U: [4]OpField{{Name: "block_size", Type: OpFieldTypeU32}, {Name: "capacity", Type: OpFieldTypeU32}, {Name: "pool_dtype", Type: OpFieldTypeDType}}},
+	uint64(C.YUUKA_OP_KV_WRITE)<<32 | uint64(C.YUUKA_ROUTE_KV_WRITE_PAGED_BATCH):             {NCount: 2, N: [6]OpField{{Name: "kv_dim", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}, UCount: 3, U: [4]OpField{{Name: "block_size", Type: OpFieldTypeU32}, {Name: "capacity", Type: OpFieldTypeU32}, {Name: "pool_dtype", Type: OpFieldTypeDType}}},
+	uint64(C.YUUKA_OP_RMSNORM_HEADS)<<32 | uint64(C.YUUKA_ROUTE_RMSNORM_HEADS_BATCH):         {NCount: 4, N: [6]OpField{{Name: "size", Type: OpFieldTypeU64}, {Name: "heads", Type: OpFieldTypeU64}, {Name: "stride", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}, FCount: 1, F: [4]OpField{{Name: "eps", Type: OpFieldTypeF32}}},
+	uint64(C.YUUKA_OP_ATTENTION_PREFILL)<<32 | uint64(C.YUUKA_ROUTE_ATTENTION_PREFILL_PAGED): {NCount: 6, N: [6]OpField{{Name: "kv_heads", Type: OpFieldTypeU64}, {Name: "heads", Type: OpFieldTypeU64}, {Name: "head_dim", Type: OpFieldTypeU64}, {Name: "kv_dim", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}, {Name: "displacement", Type: OpFieldTypeU64}}, UCount: 4, U: [4]OpField{{Name: "block_size", Type: OpFieldTypeU32}, {Name: "capacity", Type: OpFieldTypeU32}, {Name: "pool_dtype", Type: OpFieldTypeDType}, {Name: "dense_layout", Type: OpFieldTypeBool}}, FCount: 1, F: [4]OpField{{Name: "scale", Type: OpFieldTypeF32}}},
+	uint64(C.YUUKA_OP_MOE_GATE_UP)<<32 | uint64(C.YUUKA_ROUTE_MOE_MMQ):                       {NCount: 6, N: [6]OpField{{Name: "hidden", Type: OpFieldTypeU64}, {Name: "ffn", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}, {Name: "experts", Type: OpFieldTypeU64}, {Name: "used", Type: OpFieldTypeU64}, {Name: "tile_j", Type: OpFieldTypeU64}}, UCount: 3, U: [4]OpField{{Name: "dtype", Type: OpFieldTypeDType}, {Name: "gate_up_mode", Type: OpFieldTypeU32}, {Name: "direct_all", Type: OpFieldTypeBool}}},
+	uint64(C.YUUKA_OP_MOE_GATE_UP)<<32 | uint64(C.YUUKA_ROUTE_MOE_SELECTED):                  {NCount: 5, N: [6]OpField{{Name: "hidden", Type: OpFieldTypeU64}, {Name: "ffn", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}, {Name: "used", Type: OpFieldTypeU64}, {Name: "experts", Type: OpFieldTypeU64}}, UCount: 1, U: [4]OpField{{Name: "dtype", Type: OpFieldTypeDType}}},
+	uint64(C.YUUKA_OP_MOE_DOWN)<<32 | uint64(C.YUUKA_ROUTE_MOE_MMQ):                          {NCount: 6, N: [6]OpField{{Name: "ffn", Type: OpFieldTypeU64}, {Name: "hidden", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}, {Name: "experts", Type: OpFieldTypeU64}, {Name: "used", Type: OpFieldTypeU64}, {Name: "tile_j", Type: OpFieldTypeU64}}, UCount: 1, U: [4]OpField{{Name: "dtype", Type: OpFieldTypeDType}}},
+	uint64(C.YUUKA_OP_MOE_DOWN)<<32 | uint64(C.YUUKA_ROUTE_MOE_SELECTED):                     {NCount: 5, N: [6]OpField{{Name: "ffn", Type: OpFieldTypeU64}, {Name: "hidden", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}, {Name: "used", Type: OpFieldTypeU64}, {Name: "experts", Type: OpFieldTypeU64}}, UCount: 1, U: [4]OpField{{Name: "dtype", Type: OpFieldTypeDType}}},
 }

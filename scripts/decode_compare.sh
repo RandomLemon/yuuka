@@ -292,7 +292,7 @@ if ((run_trace)); then
     echo "   yuuka: TestGPUProfileDecode; llama.cpp: rocprofv3 trace of -p 0 -n 32 -r 2"
     profile_log="${outdir}/yuuka-profile.log"
     (cd "$root" && YUUKA_TEST_MODEL="$model" YUUKA_BUILD_DIR="${YUUKA_BUILD_DIR:-${root}/build}" \
-        go test -tags 'hip profile' ./engine/gpu -run TestGPUProfileDecode -count=1 -v) \
+        go test -tags 'hip profile' ./engine/gpu/qwen35 -run TestGPUProfileDecode -count=1 -v) \
         >"$profile_log" 2>&1 || {
         cat "$profile_log" >&2
         die "TestGPUProfileDecode failed"

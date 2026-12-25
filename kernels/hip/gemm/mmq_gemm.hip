@@ -815,7 +815,7 @@ template <uint32_t DType, bool PackedW = false>
 void launch_direct_mmq(float * out, const int8_t * xs, const float2 * xds,
                        const uint8_t * w, int64_t n_in, int64_t n_out, int64_t rows,
                        uint64_t row_bytes, int tile_j, bool swizzle, hipStream_t stream) {
-    // swizzle is chosen by the host MMQ policy table and passed by the bridge;
+    // swizzle is resolved by the Go planner and passed explicitly by the bridge;
     // this launcher only dispatches on the explicit parameter.
     if constexpr (DType == YUUKA_DTYPE_Q8_0) {
         if (tile_j == 32) {
@@ -1881,8 +1881,8 @@ void launch_gemm_mmq_f32out(float * out, const void * qs, const void * ds,
                                                on, m, row_bytes, stream);
             break;
         case YUUKA_DTYPE_Q8_0:
-            // Q8_0 is served only by the direct layout; the bridge admitted
-            // the shape through mmq_direct_serves in mmq_policy.h.
+            // Q8_0 is served only by the direct layout; the plan op carries
+            // the explicit direct flag and tile chosen by the Go planner.
             if (use_direct) {
                 if (tiled_act) {
                     launch_direct_q8_tiled(
