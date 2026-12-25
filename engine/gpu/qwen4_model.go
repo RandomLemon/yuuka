@@ -292,8 +292,8 @@ func OpenQwen4(model *qwen4exp.Model, opts Options, q4 Qwen4ExpOptions) (_ *Qwen
 		}
 	}
 	m.rowLimit = qwen4PrefillRowCap
-	if q4.PrefillRowLimit > 0 {
-		m.rowLimit = q4.PrefillRowLimit
+	if q4.Tuning.Prefill.RowLimit > 0 {
+		m.rowLimit = q4.Tuning.Prefill.RowLimit
 	} else if q4.PrefillFastNumerics {
 		m.rowLimit = qwen4FastPrefillRowCap
 	}
@@ -355,7 +355,7 @@ func OpenQwen4(model *qwen4exp.Model, opts Options, q4 Qwen4ExpOptions) (_ *Qwen
 	if err != nil {
 		return nil, err
 	}
-	if !q4.DisablePrefillSharedExpertOverlap {
+	if !q4.Tuning.MoE.DisableSharedExpertOverlap {
 		arch, _, _ := strings.Cut(m.DeviceArchitecture(), ":")
 		if arch == "gfx1151" {
 			if m.sideStream, err = m.device.NewStream(); err != nil {
@@ -901,9 +901,9 @@ func (m *Qwen4Model) SetMoEVerifySelected(enabled bool) error {
 		return fmt.Errorf("gpu: SetMoEVerifySelected is a benchmark-only route override and requires a single session (active sessions: %d); use Qwen4ExpOptions at Open for shared/serving models", m.active)
 	}
 	moE, grouped := enabled, !enabled
-	if m.opts.MoEVerifySelected != moE || m.opts.DisableMoEVerifySelected != grouped {
-		m.opts.MoEVerifySelected = moE
-		m.opts.DisableMoEVerifySelected = grouped
+	if m.opts.Tuning.MoE.VerifySelected != moE || m.opts.Tuning.MoE.DisableVerifySelected != grouped {
+		m.opts.Tuning.MoE.VerifySelected = moE
+		m.opts.Tuning.MoE.DisableVerifySelected = grouped
 		m.prefillGen++
 	}
 	return nil

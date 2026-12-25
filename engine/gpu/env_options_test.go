@@ -32,22 +32,22 @@ func TestApplyRuntimeEnvPrecedenceAndValidate(t *testing.T) {
 	opts := Options{}
 	q4 := Qwen4ExpOptions{}
 	applyRuntimeEnv(&opts, &q4, env)
-	if q4.PrefillRowLimit != 1024 || !q4.DisablePrefillQSAPipeline ||
-		q4.PrefillDenseTile != 128 || q4.PrefillDenseThreads != 256 {
+	if q4.Tuning.Prefill.RowLimit != 1024 || !q4.Tuning.Attention.DisablePipeline ||
+		q4.Tuning.Prefill.DenseTile != 128 || q4.Tuning.Prefill.DenseThreads != 256 {
 		t.Fatalf("env merge on zero opts = %+v", q4)
 	}
 
 	// Explicit programmatic numeric values and true bools are preserved.
-	q4Prog := Qwen4ExpOptions{PrefillRowLimit: 2048, PrefillDenseTile: 256, PrefillDenseThreads: 512}
+	q4Prog := Qwen4ExpOptions{Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{RowLimit: 2048, DenseTile: 256, DenseThreads: 512}}}
 	applyRuntimeEnv(&opts, &q4Prog, env)
-	if q4Prog.PrefillRowLimit != 2048 || q4Prog.PrefillDenseTile != 256 || q4Prog.PrefillDenseThreads != 512 {
+	if q4Prog.Tuning.Prefill.RowLimit != 2048 || q4Prog.Tuning.Prefill.DenseTile != 256 || q4Prog.Tuning.Prefill.DenseThreads != 512 {
 		t.Fatalf("explicit programmatic numeric options overwritten by env: %+v", q4Prog)
 	}
 	// Env never silently clears programmatic true.
 	envFalse, _ := config.ParseRuntimeEnv(func(string) (string, bool) { return "", false })
-	q4True := Qwen4ExpOptions{DisablePrefillQSAPipeline: true}
+	q4True := Qwen4ExpOptions{Tuning: Qwen4TuningOptions{Attention: AttentionTuning{DisablePipeline: true}}}
 	applyRuntimeEnv(&opts, &q4True, envFalse)
-	if !q4True.DisablePrefillQSAPipeline {
+	if !q4True.Tuning.Attention.DisablePipeline {
 		t.Fatal("unset env cleared programmatic DisablePrefillQSAPipeline=true")
 	}
 
@@ -61,16 +61,16 @@ func TestApplyRuntimeEnvPrecedenceAndValidate(t *testing.T) {
 		opts Options
 		q4   Qwen4ExpOptions
 	}{
-		{"verify selected conflict", Options{}, Qwen4ExpOptions{MoEVerifySelected: true, DisableMoEVerifySelected: true}},
+		{"verify selected conflict", Options{}, Qwen4ExpOptions{Tuning: Qwen4TuningOptions{MoE: MoETuning{VerifySelected: true, DisableVerifySelected: true}}}},
 		{"packed hc down conflict", Options{}, Qwen4ExpOptions{PackedHCDown: true, DisablePackedHCDown: true}},
-		{"expert route vs force q8", Options{ForceMoEQ8: true}, Qwen4ExpOptions{PrefillExpertRoute: hip.MoEPrefillRouteF16}},
-		{"bad dense tile", Options{}, Qwen4ExpOptions{PrefillDenseTile: 64}},
-		{"bad dense threads", Options{}, Qwen4ExpOptions{PrefillDenseThreads: 128}},
-		{"negative row limit", Options{}, Qwen4ExpOptions{PrefillRowLimit: -5}},
-		{"bad router order", Options{}, Qwen4ExpOptions{F32RouterOrder: 3}},
-		{"bad MMQ direct J", Options{}, Qwen4ExpOptions{MMQDirectTileJ: 16}},
-		{"bad MMQ swizzle", Options{}, Qwen4ExpOptions{MMQDirectSwizzle: 3}},
-		{"bad MoE direct-all schedule", Options{}, Qwen4ExpOptions{MoEMMQDirectAllSchedule: 3}},
+		{"expert route vs force q8", Options{ForceMoEQ8: true}, Qwen4ExpOptions{Tuning: Qwen4TuningOptions{MoE: MoETuning{ExpertRoute: hip.MoEPrefillRouteF16}}}},
+		{"bad dense tile", Options{}, Qwen4ExpOptions{Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{DenseTile: 64}}}},
+		{"bad dense threads", Options{}, Qwen4ExpOptions{Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{DenseThreads: 128}}}},
+		{"negative row limit", Options{}, Qwen4ExpOptions{Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{RowLimit: -5}}}},
+		{"bad router order", Options{}, Qwen4ExpOptions{Tuning: Qwen4TuningOptions{MoE: MoETuning{RouterOrder: 3}}}},
+		{"bad MMQ direct J", Options{}, Qwen4ExpOptions{Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{MMQDirectTileJ: 16}}}},
+		{"bad MMQ swizzle", Options{}, Qwen4ExpOptions{Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{MMQDirectSwizzle: 3}}}},
+		{"bad MoE direct-all schedule", Options{}, Qwen4ExpOptions{Tuning: Qwen4TuningOptions{MoE: MoETuning{DirectAllSchedule: 3}}}},
 	}
 	for _, tc := range badCases {
 		if err := tc.q4.Validate(tc.opts); err == nil {
@@ -169,7 +169,7 @@ func TestOpenQwen4ParsesEnvOnceAndReportsEffectiveConfig(t *testing.T) {
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, gpu.Close()) }()
 
-	if !gpu.runtimeEnv.DisablePrefillQSAPipeline || !gpu.opts.DisablePrefillQSAPipeline {
+	if !gpu.runtimeEnv.DisablePrefillQSAPipeline || !gpu.opts.Tuning.Attention.DisablePipeline {
 		t.Fatal("promoted YUUKA_QWEN4_NO_QSA_PIPELINE=1 did not reach model options in OpenQwen4")
 	}
 	if gpu.runtimeEnv.MTPProfile {
@@ -230,8 +230,8 @@ func TestOpenQwen4AppliesMigratedKernelPolicyEnv(t *testing.T) {
 	}, Qwen4ExpOptions{})
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, gpu.Close()) }()
-	if !gpu.opts.DisableDenseLargeRaster || !gpu.opts.DisableGDNRowPair ||
-		gpu.opts.F32RouterOrder != 1 || gpu.opts.MMQDirectTileJ != 64 {
+	if !gpu.opts.Tuning.Prefill.DisableDenseLargeRaster || !gpu.opts.Tuning.Prefill.DisableGDNRowPair ||
+		gpu.opts.Tuning.MoE.RouterOrder != 1 || gpu.opts.Tuning.Prefill.MMQDirectTileJ != 64 {
 		t.Fatalf("migrated env not applied at Open: %+v", gpu.opts)
 	}
 }

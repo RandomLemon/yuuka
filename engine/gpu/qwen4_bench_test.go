@@ -107,7 +107,7 @@ func dumpQwen4MoELayerSnapshot(
 		gateW.dtype, downW.dtype, r64, u, e, h, f)
 	require(err)
 	path := gatePath
-	if gatePath != downPath || r.model.opts.ForceMoEF32Grouped {
+	if gatePath != downPath || r.model.opts.Tuning.MoE.ForceF32Grouped {
 		path = hip.MoEPrefillF32Grouped
 	}
 	if path == hip.MoEPrefillF32Grouped || pf.moeQ8 == nil || pf.moeDS == nil {
@@ -366,7 +366,7 @@ func BenchmarkRealQwen4MoECounts(b *testing.B) {
 	tokens = tokens[:maxRows]
 	r, err := NewQwen4RuntimeWithOptions(model, maxRows+64, Options{
 		PrefillChunk: maxRows,
-	}, Qwen4ExpOptions{PrefillRowLimit: maxRows, PrefillFastNumerics: true})
+	}, Qwen4ExpOptions{PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{RowLimit: maxRows}}})
 	require(err)
 	defer func() { require(r.Close()) }()
 
@@ -443,7 +443,7 @@ func BenchmarkRealQwen4QSAUnion(b *testing.B) {
 		require(err)
 	}
 	r, err := NewQwen4RuntimeWithOptions(model, needTokens+64,
-		Options{PrefillChunk: rows}, Qwen4ExpOptions{PrefillRowLimit: rows, TraceQSASelection: true})
+		Options{PrefillChunk: rows}, Qwen4ExpOptions{Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{RowLimit: rows}, Attention: AttentionTuning{TraceQSASelection: true}}})
 	require(err)
 	defer func() { require(r.Close()) }()
 
@@ -603,15 +603,17 @@ func BenchmarkRealQwen4GPUAttribution(b *testing.B) {
 	}
 
 	opts := Options{PrefillChunk: chunk}
-	q4 := Qwen4ExpOptions{PrefillRowLimit: chunk}
-	// Harness-only benchmark attribution flags stay local to this harness; all
-	// shared runtime A/B env vars come from the unified runtime env parser.
+	q4 := Qwen4ExpOptions{Tuning: Qwen4TuningOptions{
+		// Harness-only benchmark attribution flags stay local to this harness; all
+		// shared runtime A/B env vars come from the unified runtime env parser.
+		Prefill: PrefillTuning{RowLimit: chunk}}}
+
 	q4.PrefillFastNumerics = os.Getenv("YUUKA_QWEN4_FAST_NUMERICS") == "1"
-	q4.PrefillExpertRoute = qwen4ExpertRouteEnv(b)
+	q4.Tuning.MoE.ExpertRoute = qwen4ExpertRouteEnv(b)
 	if err := ApplyRuntimeEnvFromLookup(&opts, &q4, os.LookupEnv); err != nil {
 		b.Fatal(err)
 	}
-	fmt.Printf("expert_route %s\n", q4.PrefillExpertRoute)
+	fmt.Printf("expert_route %s\n", q4.Tuning.MoE.ExpertRoute)
 	switch value := os.Getenv("YUUKA_QWEN4_PACKED_HC_DOWN"); value {
 	case "":
 	case "0":
@@ -1030,11 +1032,9 @@ func BenchmarkRealQwen4GPUMTP(b *testing.B) {
 	}, Qwen4ExpOptions{
 		// The benchmark measures the production qwen4exp route by default; set
 		// YUUKA_QWEN4_FAST_NUMERICS=0 to measure the tier-1 prefill route.
-		PrefillFastNumerics:      os.Getenv("YUUKA_QWEN4_FAST_NUMERICS") != "0",
-		MoEVerifySelected:        os.Getenv("YUUKA_QWEN4_MOE_VERIFY_SELECTED") == "1",
-		DisableMoEVerifySelected: os.Getenv("YUUKA_QWEN4_MOE_VERIFY_SELECTED") == "0",
-		DisableVerifyStreaming:   os.Getenv("YUUKA_QWEN4_DISABLE_VERIFY_STREAMING") == "1",
-		MTPAdaptiveDepth:         os.Getenv("YUUKA_QWEN4_MTP_ADAPTIVE") == "1",
+		PrefillFastNumerics: os.Getenv("YUUKA_QWEN4_FAST_NUMERICS") != "0",
+
+		MTPAdaptiveDepth: os.Getenv("YUUKA_QWEN4_MTP_ADAPTIVE") == "1", Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{DisableVerifyStreaming: os.Getenv("YUUKA_QWEN4_DISABLE_VERIFY_STREAMING") == "1"}, MoE: MoETuning{VerifySelected: os.Getenv("YUUKA_QWEN4_MOE_VERIFY_SELECTED") == "1", DisableVerifySelected: os.Getenv("YUUKA_QWEN4_MOE_VERIFY_SELECTED") == "0"}},
 	})
 	require(err)
 	defer func() { require(r.Close()) }()

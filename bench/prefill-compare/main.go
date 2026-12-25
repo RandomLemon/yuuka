@@ -152,17 +152,8 @@ func run(cfg config) (runErr error) {
 	}
 	qwen35Opts := gpu.Qwen35Options{ForceTiledAttention: cfg.forceTiled}
 	qwen4Opts := gpu.Qwen4ExpOptions{
-		HCNormBF16: cfg.hcNormBF16, PackedHCDown: cfg.packedHCDown, DisablePackedHCDown: cfg.noPackedHCDown,
-		PrefillFastNumerics:         !cfg.prefillExact,
-		DisablePrefillDenseF16:      cfg.disableDenseF16,
-		PrefillDenseTile:            cfg.denseTile,
-		PrefillDenseThreads:         cfg.denseThreads,
-		DisablePrefillHCQ8:          cfg.disableHCQ8,
-		DisablePrefillReduceCombine: cfg.disableReduceCombine,
-		DisablePrefillMoEOutF16:     cfg.disableMoEOutF16,
-		DisableQSAPacked:            cfg.qsaSingleRow,
-		DisablePrefillSSMConv:       cfg.disableSSMConv,
-		DisablePrefillTailFast:      cfg.disableTailFast,
+		PackedHCDown: cfg.packedHCDown, DisablePackedHCDown: cfg.noPackedHCDown,
+		PrefillFastNumerics: !cfg.prefillExact, Tuning: gpu.Qwen4TuningOptions{Prefill: gpu.PrefillTuning{DisableDenseF16: cfg.disableDenseF16, DenseTile: cfg.denseTile, DenseThreads: cfg.denseThreads, DisableSSMConv: cfg.disableSSMConv, DisableTailFast: cfg.disableTailFast}, MoE: gpu.MoETuning{DisableMoEOutF16: cfg.disableMoEOutF16}, HC: gpu.HCTuning{NormBF16: cfg.hcNormBF16, DisableQ8: cfg.disableHCQ8, DisableReduceCombine: cfg.disableReduceCombine}, Attention: gpu.AttentionTuning{DisablePacked: cfg.qsaSingleRow}},
 	}
 	sessionOpts := gpu.SessionOptions{Capacity: capacity, EnableGraph: cfg.graph, GraphMinSteps: 1}
 	var alloc *memory.Allocator

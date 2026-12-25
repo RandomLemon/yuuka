@@ -87,7 +87,7 @@ func TestQwen4PrefillSharedOverlapEligibleAndPlan(t *testing.T) {
 	}{
 		{"below fast floor", fast, qwen4FastPrefillMinRows - 1, tensor.Q8_0, tensor.Q8_0, tensor.Q8_0, false},
 		{"opted out", model(Qwen4ExpOptions{
-			PrefillFastNumerics: true, DisablePrefillSharedExpertOverlap: true,
+			PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{MoE: MoETuning{DisableSharedExpertOverlap: true}},
 		}, nil), rows, tensor.Q8_0, tensor.Q8_0, tensor.Q8_0, false},
 		{"no side stream", func() *Qwen4Model {
 			m := model(Qwen4ExpOptions{PrefillFastNumerics: true}, nil)
@@ -95,7 +95,7 @@ func TestQwen4PrefillSharedOverlapEligibleAndPlan(t *testing.T) {
 			return m
 		}(), rows, tensor.Q8_0, tensor.Q8_0, tensor.Q8_0, false},
 		{"shared fusion off", model(Qwen4ExpOptions{
-			PrefillFastNumerics: true, DisablePrefillSharedExpertFusion: true,
+			PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{MoE: MoETuning{DisableSharedExpertFusion: true}},
 		}, nil), rows, tensor.Q8_0, tensor.Q8_0, tensor.Q8_0, false},
 		{"non-Q8 down", model(Qwen4ExpOptions{PrefillFastNumerics: true}, map[string]weight{
 			"blk.0.ffn_gate_shexp.weight": {buf: alloc(4), dtype: tensor.Q8_0},

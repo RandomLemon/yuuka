@@ -174,7 +174,7 @@ func (s *qwen4SharedRealModel) acquire(
 		Blocks:       blocks,
 		BlockSize:    blockSize,
 		PrefillChunk: min(initChunk, capTokens),
-	}, Qwen4ExpOptions{HCNormBF16: hcNormBF16, PrefillRowLimit: rowLimit})
+	}, Qwen4ExpOptions{Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{RowLimit: rowLimit}, HC: HCTuning{NormBF16: hcNormBF16}}})
 	if err != nil {
 		_ = reader.Close()
 		t.Fatal(err)
@@ -760,11 +760,13 @@ func TestRealQwen4ExpGPUPrefillFastNumerics(t *testing.T) {
 	run := func(fast bool, route hip.MoEPrefillRoute, chunk int, lengths []int, perplexity bool) arm {
 		t.Helper()
 		opts := Options{PrefillChunk: chunk}
-		q4 := Qwen4ExpOptions{PrefillRowLimit: chunk, PrefillFastNumerics: fast, PrefillExpertRoute: route}
+		q4 := Qwen4ExpOptions{PrefillFastNumerics: fast, Tuning: Qwen4TuningOptions{Prefill:
 		// Test-only A/B opt-out. FORCING the int8 route rejects the two-row
 		// plans this gate builds, so the int8 arm keeps Auto dispatch and turns
 		// the F16 route off instead.
 		// Shared runtime A/B env overrides come from the single config parser.
+		PrefillTuning{RowLimit: chunk}, MoE: MoETuning{ExpertRoute: route}}}
+
 		if err := ApplyRuntimeEnvFromLookup(&opts, &q4, os.LookupEnv); err != nil {
 			t.Fatal(err)
 		}
@@ -1093,7 +1095,7 @@ func runQwen4BitwiseAB(t *testing.T, label, failureFormat string, setDisable fun
 	collect := func(disable bool) map[int][]float32 {
 		opts := Options{PrefillChunk: qwen4FastPrefillRowCap}
 		q4 := Qwen4ExpOptions{
-			PrefillRowLimit: qwen4FastPrefillRowCap, PrefillFastNumerics: true,
+			PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{RowLimit: qwen4FastPrefillRowCap}},
 		}
 		setDisable(&q4, disable)
 		r, err := NewQwen4RuntimeWithOptions(spec, capacity, opts, q4)
@@ -1146,7 +1148,7 @@ func runQwen4BitwiseAB(t *testing.T, label, failureFormat string, setDisable fun
 // the same logits.
 func TestRealQwen4ExpPrefillMoEWideBitwise(t *testing.T) {
 	runQwen4BitwiseAB(t, "P4", "P4 wide logits differ from the narrow arm at prompt %d (%d values, max %g; repeated %d)", func(q4 *Qwen4ExpOptions, disable bool) {
-		q4.DisableMoEF16Wide = disable
+		q4.Tuning.MoE.DisableF16Wide = disable
 	})
 }
 
@@ -1159,7 +1161,7 @@ func TestRealQwen4ExpPrefillMoEWideBitwise(t *testing.T) {
 // the same logits.
 func TestRealQwen4ExpPrefillDensePrefetchBitwise(t *testing.T) {
 	runQwen4BitwiseAB(t, "P5.1", "P5.1 dense prefetch logits differ from the legacy arm at prompt %d (%d values, max %g; repeated %d)", func(q4 *Qwen4ExpOptions, disable bool) {
-		q4.DisablePrefillDensePrefetch = disable
+		q4.Tuning.Prefill.DisableDensePrefetch = disable
 	})
 }
 
@@ -1173,7 +1175,7 @@ func TestRealQwen4ExpPrefillDensePrefetchBitwise(t *testing.T) {
 // same logits.
 func TestRealQwen4ExpPrefillHCMixRetileBitwise(t *testing.T) {
 	runQwen4BitwiseAB(t, "P5.2", "P5.2 HC mix retile logits differ from the legacy arm at prompt %d (%d values, max %g; repeated %d)", func(q4 *Qwen4ExpOptions, disable bool) {
-		q4.DisablePrefillHCMixRetile = disable
+		q4.Tuning.HC.DisableMixRetile = disable
 	})
 }
 
@@ -1210,8 +1212,7 @@ func TestRealQwen4ExpPrefillGDNRowSplitBitwise(t *testing.T) {
 	collect := func(legacy bool) gdnArm {
 		opts := Options{PrefillChunk: qwen4FastPrefillRowCap}
 		q4 := Qwen4ExpOptions{
-			PrefillRowLimit: qwen4FastPrefillRowCap, PrefillFastNumerics: true,
-			DisablePrefillGDNRowSplit: legacy,
+			PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{RowLimit: qwen4FastPrefillRowCap, DisableGDNRowSplit: legacy}},
 		}
 		r, err := NewQwen4RuntimeWithOptions(spec, capacity, opts, q4)
 		qwen4OK(t, err)
@@ -1318,8 +1319,7 @@ func TestRealQwen4ExpPrefillQSAVariantNumerics(t *testing.T) {
 	collect := func(legacy bool) qsaArm {
 		opts := Options{PrefillChunk: qwen4FastPrefillRowCap}
 		q4 := Qwen4ExpOptions{
-			PrefillRowLimit: qwen4FastPrefillRowCap, PrefillFastNumerics: true,
-			DisablePrefillQSAPipeline: legacy,
+			PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{RowLimit: qwen4FastPrefillRowCap}, Attention: AttentionTuning{DisablePipeline: legacy}},
 		}
 		r, err := NewQwen4RuntimeWithOptions(spec, capacity, opts, q4)
 		qwen4OK(t, err)
@@ -1473,9 +1473,8 @@ func TestRealQwen4ExpPrefillLargeChunk(t *testing.T) {
 		r, err := NewQwen4RuntimeWithOptions(spec, capacity,
 			Options{PrefillChunk: qwen4FastPrefillRowCap},
 			Qwen4ExpOptions{
-				PrefillRowLimit:             qwen4MaxPrefillChunk,
-				PrefillFastNumerics:         true,
-				DisablePrefillQSADenseSplit: disableSplit,
+
+				PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{RowLimit: qwen4MaxPrefillChunk}, Attention: AttentionTuning{DisableDenseSplit: disableSplit}},
 			})
 		qwen4OK(t, err)
 		return r
@@ -1485,7 +1484,7 @@ func TestRealQwen4ExpPrefillLargeChunk(t *testing.T) {
 		// Set explicit plan-build raster option and invalidate cached plans
 		// (no process environment mutation on a running model).
 		r.model.stepMu.Lock()
-		r.model.opts.DisableDenseLargeRaster = oldRaster
+		r.model.opts.Tuning.Prefill.DisableDenseLargeRaster = oldRaster
 		r.model.prefillGen++
 		r.model.stepMu.Unlock()
 		qwen4OK(t, r.SetPrefillChunk(chunk))
@@ -1634,8 +1633,7 @@ func TestRealQwen4ExpPrefillSharedOverlapBitwise(t *testing.T) {
 		r, err := NewQwen4RuntimeWithOptions(spec, capacity,
 			Options{PrefillChunk: qwen4FastPrefillRowCap},
 			Qwen4ExpOptions{
-				PrefillRowLimit: qwen4FastPrefillRowCap, PrefillFastNumerics: true,
-				DisablePrefillSharedExpertOverlap: disable,
+				PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{RowLimit: qwen4FastPrefillRowCap}, MoE: MoETuning{DisableSharedExpertOverlap: disable}},
 			})
 		qwen4OK(t, err)
 		defer func() { qwen4OK(t, r.Close()) }()
@@ -1743,8 +1741,7 @@ func TestRealQwen4ExpPrefillMoEOutF16Numerics(t *testing.T) {
 		r, err := NewQwen4RuntimeWithOptions(spec, capacity,
 			Options{PrefillChunk: qwen4FastPrefillRowCap},
 			Qwen4ExpOptions{
-				PrefillRowLimit: qwen4FastPrefillRowCap, PrefillFastNumerics: true,
-				DisablePrefillMoEOutF16: disable,
+				PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{RowLimit: qwen4FastPrefillRowCap}, MoE: MoETuning{DisableMoEOutF16: disable}},
 			})
 		qwen4OK(t, err)
 		defer func() { qwen4OK(t, r.Close()) }()
@@ -1906,8 +1903,7 @@ func TestRealQwen4ExpPrefillPairWideBitwise(t *testing.T) {
 		r, err := NewQwen4RuntimeWithOptions(spec, capacity,
 			Options{PrefillChunk: qwen4FastPrefillRowCap},
 			Qwen4ExpOptions{
-				PrefillRowLimit: qwen4FastPrefillRowCap, PrefillFastNumerics: true,
-				DisablePrefillPairWide: disable,
+				PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{RowLimit: qwen4FastPrefillRowCap, DisablePairWide: disable}},
 			})
 		qwen4OK(t, err)
 		defer func() { qwen4OK(t, r.Close()) }()
@@ -1993,8 +1989,7 @@ func TestRealQwen4ExpPrefillW8A8Bitwise(t *testing.T) {
 	collect := func(disable bool) map[int][]float32 {
 		opts := Options{PrefillChunk: qwen4FastPrefillRowCap}
 		q4 := Qwen4ExpOptions{
-			PrefillRowLimit: qwen4FastPrefillRowCap, PrefillFastNumerics: true,
-			DisablePrefillW8A8: disable,
+			PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{RowLimit: qwen4FastPrefillRowCap, DisableW8A8: disable}},
 		}
 		r, err := NewQwen4RuntimeWithOptions(spec, capacity, opts, q4)
 		qwen4OK(t, err)

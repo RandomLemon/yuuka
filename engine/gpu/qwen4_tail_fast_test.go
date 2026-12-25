@@ -56,7 +56,7 @@ func TestQwen4FastTailPrefillRoutes(t *testing.T) {
 		m    *Qwen4Model
 	}{
 		{"fast numerics off", base(Qwen4ExpOptions{})},
-		{"tail opt-out", base(Qwen4ExpOptions{PrefillFastNumerics: true, DisablePrefillTailFast: true})},
+		{"tail opt-out", base(Qwen4ExpOptions{PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{DisableTailFast: true}}})},
 		{"small prefill chunk", func() *Qwen4Model {
 			m := base(Qwen4ExpOptions{PrefillFastNumerics: true})
 			m.prefillRows = qwen4FastPrefillMinRows - 1
@@ -101,7 +101,7 @@ func TestQwen4FastTailPrefillRoutes(t *testing.T) {
 		t.Fatalf("fast tail path = %s, want mmq", got)
 	}
 	optedOut := &Qwen4Model{
-		opts:        qwen4ModelOpts(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true, DisablePrefillTailFast: true}),
+		opts:        qwen4ModelOpts(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{DisableTailFast: true}}}),
 		prefillRows: qwen4FastPrefillRowCap,
 	}
 	if got := optedOut.selectQwen4PrefillPath(bcTail, tensor.Q8_0, 64, 2048, 12288); got != hip.PrefillBatchedGemv {
@@ -146,7 +146,7 @@ func TestRealQwen4ExpPrefillFastTailNumerics(t *testing.T) {
 	}
 	r, err := NewQwen4RuntimeWithOptions(spec, capacity,
 		Options{PrefillChunk: qwen4FastPrefillRowCap},
-		Qwen4ExpOptions{PrefillFastNumerics: true, PrefillRowLimit: qwen4FastPrefillRowCap})
+		Qwen4ExpOptions{PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{RowLimit: qwen4FastPrefillRowCap}}})
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, r.Close()) }()
 
@@ -157,7 +157,7 @@ func TestRealQwen4ExpPrefillFastTailNumerics(t *testing.T) {
 	}
 	run := func(disable bool, tailRows int) armResult {
 		t.Helper()
-		r.model.opts.DisablePrefillTailFast = disable
+		r.model.opts.Tuning.Prefill.DisableTailFast = disable
 		qwen4OK(t, r.session.closePrefillPlans())
 		replay := func() ([]float32, time.Duration, error) {
 			qwen4OK(t, r.session.Reset())
@@ -236,7 +236,7 @@ func TestRealQwen4ExpPrefillFastTailNumerics(t *testing.T) {
 				tailRows, cos, overlap, equal)
 		}
 		// A repeated fast prefill must be bitwise deterministic.
-		r.model.opts.DisablePrefillTailFast = false
+		r.model.opts.Tuning.Prefill.DisableTailFast = false
 		qwen4OK(t, r.session.closePrefillPlans())
 		first := run(false, tailRows)
 		second := run(false, tailRows)
@@ -246,7 +246,7 @@ func TestRealQwen4ExpPrefillFastTailNumerics(t *testing.T) {
 	}
 	// A standalone prompt below the fast floor stays on tier 1 even when the
 	// fast tail option is enabled.
-	r.model.opts.DisablePrefillTailFast = false
+	r.model.opts.Tuning.Prefill.DisableTailFast = false
 	qwen4OK(t, r.session.closePrefillPlans())
 	qwen4OK(t, r.session.Reset())
 	standalone, err := r.session.Prefill(stream[:65], true)
@@ -255,7 +255,7 @@ func TestRealQwen4ExpPrefillFastTailNumerics(t *testing.T) {
 	if countPlanKeys(r.session.prefillPlans, prefillTailLogit, -1) != 0 {
 		t.Fatal("standalone 65-row prompt built a fast tail plan")
 	}
-	r.model.opts.DisablePrefillTailFast = true
+	r.model.opts.Tuning.Prefill.DisableTailFast = true
 	qwen4OK(t, r.session.closePrefillPlans())
 	qwen4OK(t, r.session.Reset())
 	tier1, err := r.session.Prefill(stream[:65], true)
@@ -263,5 +263,5 @@ func TestRealQwen4ExpPrefillFastTailNumerics(t *testing.T) {
 	if !slices.Equal(standalone, tier1) {
 		t.Fatal("standalone 65-row prompt changed under the fast tail option")
 	}
-	r.model.opts.DisablePrefillTailFast = false
+	r.model.opts.Tuning.Prefill.DisableTailFast = false
 }

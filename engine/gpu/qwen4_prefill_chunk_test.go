@@ -106,7 +106,7 @@ func TestQwen4PrefillLargeChunkAdmissionAndPlanCache(t *testing.T) {
 
 	r, err := NewQwen4RuntimeWithOptions(model, capacity,
 		Options{PrefillChunk: 1 << 20, KVType: tensor.F16, KVTypeSet: true},
-		Qwen4ExpOptions{PrefillRowLimit: 1 << 20, PrefillFastNumerics: true})
+		Qwen4ExpOptions{PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{RowLimit: 1 << 20}}})
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, r.Close()) }()
 

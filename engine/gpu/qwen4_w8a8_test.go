@@ -87,7 +87,7 @@ func TestQwen4PrefillHCW8A8(t *testing.T) {
 	if fast.qwen4PrefillHCW8A8Eligible(&qwen4PlanBuildContext{}, "", 0, 96, width, rank) {
 		t.Fatal("HC W8A8 route admitted below the fast row floor")
 	}
-	if makeModel(Qwen4ExpOptions{PrefillFastNumerics: true, DisablePrefillW8A8: true}, false).
+	if makeModel(Qwen4ExpOptions{PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{DisableW8A8: true}}}, false).
 		qwen4PrefillHCW8A8Eligible(&qwen4PlanBuildContext{}, "", 0, rows, width, rank) {
 		t.Fatal("HC W8A8 route ignored DisablePrefillW8A8")
 	}
@@ -134,7 +134,7 @@ func TestQwen4PrefillHCW8A8(t *testing.T) {
 			qwen4SharedOpNames(ops), quantTiled, downF16, upF16, upRoute)
 	}
 	fastLegacy := makeModel(Qwen4ExpOptions{
-		PrefillFastNumerics: true, DisablePrefillHCMixRetile: true,
+		PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{HC: HCTuning{DisableMixRetile: true}},
 	}, false)
 	legacyOps := build(fastLegacy, 512, rows)
 	var legacyUpRoute uint32
@@ -149,7 +149,7 @@ func TestQwen4PrefillHCW8A8(t *testing.T) {
 		t.Fatalf("unexpected P5.2 legacy HC plan: ops=%v route=%d",
 			qwen4SharedOpNames(legacyOps), legacyUpRoute)
 	}
-	old := makeModel(Qwen4ExpOptions{PrefillFastNumerics: true, DisablePrefillW8A8: true}, false)
+	old := makeModel(Qwen4ExpOptions{PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{DisableW8A8: true}}}, false)
 	oldOps := build(old, 0, rows)
 	var oldQuant, oldMatmul, oldSilu, oldScale, oldUp bool
 	var oldRoute uint32
@@ -173,7 +173,7 @@ func TestQwen4PrefillHCW8A8(t *testing.T) {
 			qwen4SharedOpNames(oldOps), oldRoute, oldSilu, oldScale)
 	}
 	oldLegacy := makeModel(Qwen4ExpOptions{
-		PrefillFastNumerics: true, DisablePrefillW8A8: true, DisablePrefillHCMixRetile: true,
+		PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{DisableW8A8: true}, HC: HCTuning{DisableMixRetile: true}},
 	}, false)
 	oldLegacyOps := build(oldLegacy, 0, rows)
 	var oldLegacyScale, oldLegacyReady, oldLegacyRoute bool
@@ -223,7 +223,7 @@ func TestQwen4PrefillGenericW8A8Plan(t *testing.T) {
 	model := func(disable bool) *Qwen4Model {
 		return &Qwen4Model{
 			device: device,
-			opts:   qwen4ModelOpts(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true, DisablePrefillW8A8: disable}),
+			opts:   qwen4ModelOpts(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{DisableW8A8: disable}}}),
 			weights: map[string]weight{
 				"w": {buf: alloc(uint64(rowBytes) * uint64(nOut)), dtype: tensor.Q8_0},
 			},

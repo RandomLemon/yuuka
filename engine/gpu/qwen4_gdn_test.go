@@ -38,7 +38,7 @@ func TestQwen4PrefillPairVariant(t *testing.T) {
 		})
 	}
 	optedOut := &Qwen4Model{opts: qwen4ModelOpts(Options{}, Qwen4ExpOptions{
-		PrefillFastNumerics: true, DisablePrefillPairWide: true,
+		PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{DisablePairWide: true}},
 	})}
 	for _, dtype := range []tensor.DType{tensor.Q8_0, tensor.BF16, tensor.Q4_K} {
 		if got := optedOut.qwen4PrefillPairVariant(dtype, 32, 2048); got != hip.PrefillPairDefault {
@@ -79,7 +79,7 @@ func TestQwen4PrefillGDNRowSplit(t *testing.T) {
 		{"fast floor", fast, qwen4FastPrefillMinRows, true},
 		{"fast cap", fast, qwen4FastPrefillRowCap, true},
 		{"below fast floor", fast, qwen4FastPrefillMinRows - 1, false},
-		{"opted out", m(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true, DisablePrefillGDNRowSplit: true}, c), 512, false},
+		{"opted out", m(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{DisableGDNRowSplit: true}}}, c), 512, false},
 		{"legacy delta net", m(Options{LegacyDeltaNet: true}, Qwen4ExpOptions{PrefillFastNumerics: true}, c), 512, false},
 		{"not fast", m(Options{}, Qwen4ExpOptions{}, c), 512, false},
 	} {

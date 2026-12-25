@@ -36,8 +36,7 @@ func TestQwen4PrefillQSADenseSplitPlan(t *testing.T) {
 		r, err := NewQwen4RuntimeWithOptions(model, 256,
 			Options{PrefillChunk: qwen4FastPrefillMinRows},
 			Qwen4ExpOptions{
-				PrefillRowLimit: qwen4FastPrefillMinRows, PrefillFastNumerics: true,
-				DisablePrefillQSADenseSplit: disable,
+				PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{RowLimit: qwen4FastPrefillMinRows}, Attention: AttentionTuning{DisableDenseSplit: disable}},
 			})
 		qwen4OK(t, err)
 		defer func() { qwen4OK(t, r.Close()) }()

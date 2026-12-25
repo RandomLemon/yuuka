@@ -33,7 +33,7 @@ func (m *Qwen4Model) usePrefillHCFusion(prefix string, rows int64) bool {
 // own block width and decode kind.
 func (m *Qwen4Model) usePrefillHCFusionQ8(prefix string, rows int64) bool {
 	c := m.config
-	if m.opts.DisablePrefillHCQ8 || m.device == nil || !m.fastPrefill(rows) ||
+	if m.opts.Tuning.HC.DisableQ8 || m.device == nil || !m.fastPrefill(rows) ||
 		rows < qwen4FastPrefillMinRows {
 		return false
 	}
@@ -64,7 +64,7 @@ func (m *Qwen4Model) usePrefillHCFusionQ8(prefix string, rows int64) bool {
 // vectorized P5.2 epilogue; DisablePrefillHCMixRetile keeps the pre-P5.2
 // lane-shuffle form for A/B measurement.
 func (m *Qwen4Model) qwen4HCMixVariant() hip.HCMixVariant {
-	if m.opts.DisablePrefillHCMixRetile {
+	if m.opts.Tuning.HC.DisableMixRetile {
 		return hip.HCMixLegacy
 	}
 	return hip.HCMixDefault
@@ -76,7 +76,7 @@ func (m *Qwen4Model) qwen4HCMixVariant() hip.HCMixVariant {
 // width alignment are admitted), the 4-stream LDS stage to fit the 56 KiB
 // budget, and the explicit A/B opt-out to be off.
 func (m *Qwen4Model) usePrefillHCWriteNormQuant(prefix string, rows int64) bool {
-	if m.opts.DisablePrefillHCCombineNorm || m.usePrefillHCFusion(prefix, rows) {
+	if m.opts.Tuning.HC.DisableCombineNorm || m.usePrefillHCFusion(prefix, rows) {
 		return false
 	}
 	if !m.usePrefillHCFusionQ8(prefix, rows) {
@@ -93,7 +93,7 @@ func (m *Qwen4Model) usePrefillHCWriteNormQuant(prefix string, rows int64) bool 
 // use the P3 W8A8 tiled Q8 kernels. DisablePrefillW8A8 keeps the P2.4
 // row-major/direct route for A/B measurement.
 func (m *Qwen4Model) qwen4PrefillW8A8Available(bc *qwen4PlanBuildContext, rows int64) bool {
-	if m.opts.DisablePrefillW8A8 || m.device == nil || !m.fastPrefillOrTail(bc, rows) {
+	if m.opts.Tuning.Prefill.DisableW8A8 || m.device == nil || !m.fastPrefillOrTail(bc, rows) {
 		return false
 	}
 	arch, _, _ := strings.Cut(m.DeviceArchitecture(), ":")
@@ -203,7 +203,7 @@ func (m *Qwen4Model) addQwen4HCMixQ8RowsUpdate(bc *qwen4PlanBuildContext, p *hip
 			updateInject = update.injectOff + uint64(row0)*uint64(c.HCCount)*4
 		}
 		if update != nil && m.usePrefillHCWriteNormQuant(prefix, rows) {
-			stageRow := !m.runtimeEnv.HCCombineNormReRead
+			stageRow := !m.opts.Tuning.HC.CombineNormReRead
 			var err error
 			layout := hip.Q8RowMajorLayout
 			if tiledHC {
@@ -282,7 +282,7 @@ func (m *Qwen4Model) addQwen4HCMixQ8RowsUpdate(bc *qwen4PlanBuildContext, p *hip
 	}
 	if err := p.AddGemmMmqOffPolicyAt(down.buf, 0, pf.xQ8, q8Bytes, pf.xDS, dsBytes,
 		a.hcLowRank, lowBytes, width, c.HCLowRank, rows, down.dtype,
-		uint32(m.opts.MMQDirectTileJ), uint32(m.opts.MMQDirectSwizzle)); err != nil {
+		uint32(m.opts.Tuning.Prefill.MMQDirectTileJ), uint32(m.opts.Tuning.Prefill.MMQDirectSwizzle)); err != nil {
 		return fmt.Errorf("gpu: %sQ8 down: %w", prefix, err)
 	}
 	if variant == hip.HCMixLegacy {
@@ -356,7 +356,7 @@ type qwen4HCUpdate struct {
 // a K-quant. Options.DisablePrefillReduceCombine keeps the three separate passes
 // for A/B measurement.
 func (m *Qwen4Model) usePrefillReduceCombine(ffnPrefix, nextPrefix string, rows int64) bool {
-	if m.opts.DisablePrefillReduceCombine || nextPrefix == "" || ffnPrefix == "" {
+	if m.opts.Tuning.HC.DisableReduceCombine || nextPrefix == "" || ffnPrefix == "" {
 		return false
 	}
 	c := m.config
@@ -381,7 +381,7 @@ func (m *Qwen4Model) usePrefillReduceCombine(ffnPrefix, nextPrefix string, rows 
 // (YUUKA_QWEN4_REDUCE_COMBINE_BLOCK in m.runtimeEnv) caps block rows for A/B
 // measurement; invalid values fail OpenQwen4 rather than being ignored.
 func (m *Qwen4Model) qwen4ReduceCombineTile(rows int64) (block int64, count int) {
-	if limit := int64(m.runtimeEnv.ReduceCombineBlock); limit > 0 {
+	if limit := int64(m.opts.Tuning.HC.ReduceBlock); limit > 0 {
 		if rows <= limit {
 			return rows, 1
 		}
@@ -408,7 +408,7 @@ func (m *Qwen4Model) addQwen4ReduceCombineRows(bc *qwen4PlanBuildContext, p *hip
 	// YUUKA_QWEN4_REDUCE_COMBINE_RESTAGE=1 is the measurement-only A/B of the
 	// norm operand: the norm pass re-reads the residual row instead of taking it
 	// from the LDS stage.
-	stageRow := !m.runtimeEnv.ReduceCombineRestage
+	stageRow := !m.opts.Tuning.HC.ReduceRestage
 	tiledHC := m.qwen4PrefillHCW8A8Eligible(bc, nextPrefix, row0, rows, width, c.HCLowRank)
 	layout := hip.Q8RowMajorLayout
 	if tiledHC {
@@ -520,7 +520,7 @@ func (m *Qwen4Model) addQwen4PrefillHCMixAfterUpdate(bc *qwen4PlanBuildContext, 
 // that option is requested. It also requires that nothing modifies the residual
 // between the producer and the consumer.
 func (m *Qwen4Model) reconPrefillHCNorm(prefix string, rows int64) bool {
-	return !m.opts.HCNormBF16 && m.runtimeEnv.HCRestageRecon &&
+	return !m.opts.Tuning.HC.NormBF16 && !m.opts.Tuning.HC.DisableRecon &&
 		m.fusePrefillInject(prefix, rows) &&
 		m.weights[prefix+"inject.weight"].dtype == tensor.BF16
 }
@@ -568,7 +568,7 @@ func (m *Qwen4Model) addPrefillHCMix(bc *qwen4PlanBuildContext, p *hip.Plan, pre
 	injectReady := false
 	if !normReady {
 		norm := pf.hcNorm
-		if fused && m.opts.HCNormBF16 {
+		if fused && m.opts.Tuning.HC.NormBF16 {
 			norm = nil
 		}
 		var injectW, injectOut *hip.Buffer
@@ -590,7 +590,7 @@ func (m *Qwen4Model) addPrefillHCMix(bc *qwen4PlanBuildContext, p *hip.Plan, pre
 		injectReady = fused
 	} else if fused && readyInject != nil {
 		inject, injectReady = readyInject, true
-	} else if fused && m.opts.HCNormBF16 {
+	} else if fused && m.opts.Tuning.HC.NormBF16 {
 		return nil, fmt.Errorf("gpu: %s missing fused hyper-connection injection", prefix)
 	}
 	downName := prefix + "down.weight"
@@ -598,7 +598,7 @@ func (m *Qwen4Model) addPrefillHCMix(bc *qwen4PlanBuildContext, p *hip.Plan, pre
 	if packed := m.packedHCDown[downName]; m.opts.PackedHCDown && packed != nil {
 		// The packed input belongs only to this down projection. An unfused
 		// injection or the BF16 up/mix mode keeps the row-major norm.
-		if rows == 512 && injectReady && !m.opts.HCNormBF16 {
+		if rows == 512 && injectReady && !m.opts.Tuning.HC.NormBF16 {
 			downErr = p.AddPackedHCDownBF16FromNorm(packed, pf.xF16, pf.yF16, pf.hcLowRank)
 		} else {
 			downErr = p.AddPackedHCDownBF16(packed, pf.xF16, pf.yF16, pf.hcLowRank, rows)
@@ -629,7 +629,7 @@ func (m *Qwen4Model) addPrefillHCMix(bc *qwen4PlanBuildContext, p *hip.Plan, pre
 			pf.residual, pf.hcNormScales, m.weights[prefix+"norm.weight"].buf, pf.subIn,
 			pf.hcGate, [8]uint64{}, c.HCLowRank, c.HiddenSize, c.HCCount, rows)
 	}
-	normBF16 := fused && m.opts.HCNormBF16
+	normBF16 := fused && m.opts.Tuning.HC.NormBF16
 	norm := pf.hcNorm
 	if normBF16 {
 		norm = pf.xF16
@@ -655,7 +655,7 @@ func (m *Qwen4Model) addPrefillHCWriteNorm(p *hip.Plan, prefix string, rows int6
 		injectW = m.weights[prefix+"inject.weight"].buf
 		injectOut = m.otherInject(activeInject)
 		next = injectOut
-		if m.opts.HCNormBF16 {
+		if m.opts.Tuning.HC.NormBF16 {
 			norm = nil
 		}
 	}

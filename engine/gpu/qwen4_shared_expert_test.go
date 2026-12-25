@@ -71,7 +71,7 @@ func TestQwen4PrefillSharedExpertEligible(t *testing.T) {
 	}{
 		{"q8_0 pair", fast, rows, hidden, shared, tensor.Q8_0, tensor.Q8_0, tensor.Q8_0, true},
 		{"below fast floor", fast, qwen4FastPrefillMinRows - 1, hidden, shared, tensor.Q8_0, tensor.Q8_0, tensor.Q8_0, false},
-		{"opted out", model(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true, DisablePrefillSharedExpertFusion: true}, nil),
+		{"opted out", model(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{MoE: MoETuning{DisableSharedExpertFusion: true}}}, nil),
 			rows, hidden, shared, tensor.Q8_0, tensor.Q8_0, tensor.Q8_0, false},
 		{"no pair fusion", model(Options{NoPairFusion: true}, Qwen4ExpOptions{PrefillFastNumerics: true}, nil),
 			rows, hidden, shared, tensor.Q8_0, tensor.Q8_0, tensor.Q8_0, false},
@@ -113,9 +113,9 @@ func TestQwen4PrefillSharedExpertEligible(t *testing.T) {
 		{"q4_k down at 512", f16Fast, 512, tensor.Q4_K, shared, true},
 		{"below fast floor", f16Fast, qwen4FastPrefillMinRows - 1, tensor.Q4_K, shared, false},
 		{"q8_0 down is mmq", fast, rows, tensor.Q8_0, shared, false},
-		{"opted out", model(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true, DisablePrefillSharedExpertFusion: true}, kQuant),
+		{"opted out", model(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{MoE: MoETuning{DisableSharedExpertFusion: true}}}, kQuant),
 			512, tensor.Q4_K, shared, false},
-		{"dense F16 disabled", model(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true, DisablePrefillDenseF16: true}, kQuant),
+		{"dense F16 disabled", model(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{DisableDenseF16: true}}}, kQuant),
 			512, tensor.Q4_K, shared, false},
 	}
 	for _, test := range f16Cases {
@@ -227,7 +227,7 @@ func TestQwen4PrefillSharedExpertPlan(t *testing.T) {
 	})
 	t.Run("q8 split opt-out", func(t *testing.T) {
 		m := makeModel(tensor.Q8_0, tensor.Q8_0, tensor.Q8_0, Options{},
-			Qwen4ExpOptions{PrefillFastNumerics: true, DisablePrefillSharedExpertFusion: true})
+			Qwen4ExpOptions{PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{MoE: MoETuning{DisableSharedExpertFusion: true}}})
 		ops, _ := build(m)
 		if count(ops, func(op hip.OpInfo) bool { return op.Code == hip.OpGemmSwigluQ8Tiled }) != 0 ||
 			count(ops, func(op hip.OpInfo) bool { return op.Code == hip.OpSiluMul }) != 1 ||
@@ -257,7 +257,7 @@ func TestQwen4PrefillSharedExpertPlan(t *testing.T) {
 	})
 	t.Run("k-quant wide F16 split opt-out", func(t *testing.T) {
 		m := makeModel(tensor.Q4_K, tensor.Q4_K, tensor.Q4_K, Options{},
-			Qwen4ExpOptions{PrefillFastNumerics: true, DisablePrefillSharedExpertFusion: true})
+			Qwen4ExpOptions{PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{MoE: MoETuning{DisableSharedExpertFusion: true}}})
 		ops, _ := build(m)
 		if count(ops, func(op hip.OpInfo) bool { return op.Code == hip.OpCastF16 }) != 2 ||
 			count(ops, func(op hip.OpInfo) bool {

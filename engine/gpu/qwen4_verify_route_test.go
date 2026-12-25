@@ -58,7 +58,7 @@ func TestSelectQwen4VerifyRoutePath(t *testing.T) {
 	tier2 := &Qwen4Model{opts: qwen4ModelOpts(Options{},
 		Qwen4ExpOptions{PrefillFastNumerics: true})}
 	disabled := &Qwen4Model{opts: qwen4ModelOpts(Options{},
-		Qwen4ExpOptions{PrefillFastNumerics: true, DisableVerifyStreaming: true})}
+		Qwen4ExpOptions{PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{DisableVerifyStreaming: true}}})}
 	cases := []struct {
 		name          string
 		dtype         tensor.DType

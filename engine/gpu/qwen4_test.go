@@ -172,7 +172,7 @@ func TestQwen4ValidateAndMemoryGate(t *testing.T) {
 	}
 	if _, err := OpenQwen4(model, Options{
 		BlockSize: 16, Blocks: 4, ForceMoEQ8: true,
-	}, Qwen4ExpOptions{PrefillExpertRoute: hip.MoEPrefillRouteMMQ}); err == nil || !strings.Contains(err.Error(), "cannot be combined") {
+	}, Qwen4ExpOptions{Tuning: Qwen4TuningOptions{MoE: MoETuning{ExpertRoute: hip.MoEPrefillRouteMMQ}}}); err == nil || !strings.Contains(err.Error(), "cannot be combined") {
 		t.Fatalf("forced expert route did not reject the legacy A/B flag: %v", err)
 	}
 }
@@ -1019,7 +1019,7 @@ func TestQwen4HCFusionKQuantOutlier(t *testing.T) {
 	}
 	makePair := func(down, inject, up, nextInject tensor.DType, disabled bool) *Qwen4Model {
 		w := func(dtype tensor.DType) weight { return weight{dtype: dtype} }
-		opts := Qwen4ExpOptions{PrefillFastNumerics: true, DisablePrefillReduceCombine: disabled}
+		opts := Qwen4ExpOptions{PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{HC: HCTuning{DisableReduceCombine: disabled}}}
 		return &Qwen4Model{
 			device: device, config: c,
 			opts: qwen4ModelOpts(Options{}, opts),
@@ -1223,9 +1223,7 @@ func TestSelectQwen4PrefillPath(t *testing.T) {
 	tier2 := &Qwen4Model{opts: qwen4ModelOpts(Options{}, Qwen4ExpOptions{
 		PrefillFastNumerics: true,
 	})}
-	blocked := &Qwen4Model{opts: qwen4ModelOpts(Options{}, Qwen4ExpOptions{
-		DisablePrefillDenseMultiRow: true,
-	})}
+	blocked := &Qwen4Model{opts: qwen4ModelOpts(Options{}, Qwen4ExpOptions{Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{DisableDenseMultiRow: true}}})}
 	cases := []struct {
 		name          string
 		dtype         tensor.DType
@@ -1365,15 +1363,15 @@ func TestQwen4PrefillSSMConvEligible(t *testing.T) {
 		{"f16 weights", fast, 512, 2048, 8192, tensor.F16, false},
 		{"below the fast row floor", fast, qwen4FastPrefillMinRows - 1, 2048, 8192, tensor.Q8_0, false},
 		{"unaligned K", fast, 512, 200, 8192, tensor.Q8_0, false},
-		{"opted out", model(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true, DisablePrefillSSMConv: true}),
+		{"opted out", model(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{DisableSSMConv: true}}}),
 			512, 2048, 8192, tensor.Q8_0, false},
 		{"legacy delta net", model(Options{LegacyDeltaNet: true}, Qwen4ExpOptions{PrefillFastNumerics: true}),
 			512, 2048, 8192, tensor.Q8_0, false},
-		{"reference channel tile", model(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true, PrefillDenseTile: 128}),
+		{"reference channel tile", model(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{DenseTile: 128}}}),
 			512, 2048, 8192, tensor.Q8_0, false},
-		{"transpose thread layout", model(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true, PrefillDenseThreads: 256}),
+		{"transpose thread layout", model(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{DenseThreads: 256}}}),
 			512, 2048, 8192, tensor.Q8_0, false},
-		{"dense F16 disabled", model(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true, DisablePrefillDenseF16: true}),
+		{"dense F16 disabled", model(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{DisableDenseF16: true}}}),
 			512, 2048, 8192, tensor.Q8_0, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -1472,8 +1470,7 @@ func TestQwen4PrefillSSMConvPlan(t *testing.T) {
 		device: device,
 		config: &qwen4exp.Config{SSMStateSize: 128, SSMConvKernel: 4, HiddenSize: 2048},
 		opts: qwen4ModelOpts(Options{}, Qwen4ExpOptions{
-			PrefillFastNumerics:         true,
-			DisablePrefillDensePrefetch: true,
+			PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{DisableDensePrefetch: true}},
 		}),
 		weights: map[string]weight{
 			"w": {buf: alloc(uint64(rowBytes) * nOut), dtype: tensor.Q8_0},
@@ -1597,9 +1594,7 @@ func TestQwen4FastPrefillRows(t *testing.T) {
 	fast := &Qwen4Model{opts: qwen4ModelOpts(Options{}, Qwen4ExpOptions{
 		PrefillFastNumerics: true,
 	})}
-	exact := &Qwen4Model{opts: qwen4ModelOpts(Options{}, Qwen4ExpOptions{
-		DisablePrefillDenseMultiRow: true,
-	})}
+	exact := &Qwen4Model{opts: qwen4ModelOpts(Options{}, Qwen4ExpOptions{Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{DisableDenseMultiRow: true}}})}
 	for _, test := range []struct {
 		rows int64
 		want bool

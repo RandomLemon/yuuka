@@ -192,7 +192,7 @@ func TestRouteSettersRejectSharedMultiSessionServing(t *testing.T) {
 	if err := gm.SetPackedHCDown(false); err == nil || !strings.Contains(err.Error(), "active") {
 		t.Fatalf("SetPackedHCDown with 2 active sessions err = %v", err)
 	}
-	beforeMoE := gm.opts.MoEVerifySelected
+	beforeMoE := gm.opts.Tuning.MoE.VerifySelected
 	if err := gm.SetMoEVerifySelected(!beforeMoE); err == nil {
 		t.Fatal("SetMoEVerifySelected with 2 active sessions succeeded")
 	}
@@ -200,7 +200,7 @@ func TestRouteSettersRejectSharedMultiSessionServing(t *testing.T) {
 	if err := gm.SetMTPAdaptiveDepth(!beforeMTP); err == nil {
 		t.Fatal("SetMTPAdaptiveDepth with 2 active sessions succeeded")
 	}
-	if gm.opts.MoEVerifySelected != beforeMoE || gm.opts.MTPAdaptiveDepth != beforeMTP {
+	if gm.opts.Tuning.MoE.VerifySelected != beforeMoE || gm.opts.MTPAdaptiveDepth != beforeMTP {
 		t.Fatal("rejected route setters mutated model options")
 	}
 	qwen4OK(t, s2.Close())

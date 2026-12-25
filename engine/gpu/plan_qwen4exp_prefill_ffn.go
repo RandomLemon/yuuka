@@ -101,7 +101,7 @@ func (m *Qwen4Model) addQwen4PrefillSharedExpertPlan(bc *qwen4PlanBuildContext, 
 	case sharedF16Ready:
 		err = p.AddGemmF16ActRasterAt(shDown.buf, 0, pf.xF16, 0, pf.sharedOut, 0,
 			shared, h, rows, shDown.dtype, m.qwen4DenseChannelTile(), m.qwen4DenseThreads(),
-			m.qwen4DenseVariant(), m.opts.DisableDenseLargeRaster)
+			m.qwen4DenseVariant(), m.opts.Tuning.Prefill.DisableDenseLargeRaster)
 	default:
 		err = m.addQwen4ProjectionsQ8(bc, p, pf.sharedGate, 0, shared, rows, pf.sharedQ8, pf.sharedDS, false,
 			qwen4Projection{name: prefix + "ffn_down_shexp.weight", out: pf.sharedOut, width: h})
@@ -207,10 +207,10 @@ const qwen4MoEVerifySelectedMaxRows = 8
 // it on the tier-1 route and DisableMoEVerifySelected restores the grouped
 // route for A/B measurement.
 func (m *Qwen4Model) verifyMoESelected(bc *qwen4PlanBuildContext, rows int64) bool {
-	if rows < 2 || rows > qwen4MoEVerifySelectedMaxRows || m.opts.DisableMoEVerifySelected {
+	if rows < 2 || rows > qwen4MoEVerifySelectedMaxRows || m.opts.Tuning.MoE.DisableVerifySelected {
 		return false
 	}
-	return m.opts.MoEVerifySelected ||
+	return m.opts.Tuning.MoE.VerifySelected ||
 		(m.opts.PrefillFastNumerics && bc.Mode == prefillAllLogits)
 }
 
@@ -229,7 +229,7 @@ func (m *Qwen4Model) qwen4SharedQuantizesSubIn(bc *qwen4PlanBuildContext, rows, 
 // DisablePrefillSharedExpertFusion and NoPairFusion keep the split route.
 func (m *Qwen4Model) qwen4PrefillSharedQ8PairEligible(bc *qwen4PlanBuildContext, rows, hidden, shared int64,
 	gate, up, down tensor.DType) bool {
-	if m.opts.DisablePrefillSharedExpertFusion || m.opts.NoPairFusion || m.device == nil ||
+	if m.opts.Tuning.MoE.DisableSharedExpertFusion || m.opts.NoPairFusion || m.device == nil ||
 		!m.fastPrefillOrTail(bc, rows) || rows < 64 || hidden <= 0 || shared <= 0 ||
 		hidden%128 != 0 || shared%128 != 0 {
 		return false
@@ -263,7 +263,7 @@ func (m *Qwen4Model) qwen4PrefillSharedQ8PairEligible(bc *qwen4PlanBuildContext,
 // buffers. The route is gfx1151-only and needs an open side stream.
 func (m *Qwen4Model) qwen4PrefillSharedOverlapEligible(bc *qwen4PlanBuildContext, rows, hidden, shared int64,
 	gate, up, down tensor.DType) bool {
-	if m.opts.DisablePrefillSharedExpertOverlap || m.sideStream == nil || m.device == nil ||
+	if m.opts.Tuning.MoE.DisableSharedExpertOverlap || m.sideStream == nil || m.device == nil ||
 		!m.fastPrefill(rows) || rows < qwen4FastPrefillMinRows {
 		return false
 	}
@@ -282,7 +282,7 @@ type qwen4MoESideSpan struct {
 // down projection's F16 activation directly instead of the FP32 intermediate
 // plus a separate CAST_F16 pass.
 func (m *Qwen4Model) qwen4PrefillSharedF16Eligible(bc *qwen4PlanBuildContext, rows, hidden, shared int64, down tensor.DType) bool {
-	if m.opts.DisablePrefillSharedExpertFusion || m.device == nil || !m.fastPrefill(rows) ||
+	if m.opts.Tuning.MoE.DisableSharedExpertFusion || m.device == nil || !m.fastPrefill(rows) ||
 		hidden <= 0 || shared <= 0 || m.prefill.xF16 == nil {
 		return false
 	}
@@ -296,7 +296,7 @@ func (m *Qwen4Model) qwen4PrefillSharedF16Eligible(bc *qwen4PlanBuildContext, ro
 // prefill route at all: the route is gfx1151-only and has an explicit opt-out.
 func (m *Qwen4Model) qwen4MoEF16Available() bool {
 	arch, _, _ := strings.Cut(m.DeviceArchitecture(), ":")
-	return !m.opts.DisableMoEPrefillF16 && arch == "gfx1151"
+	return !m.opts.Tuning.MoE.DisablePrefillF16 && arch == "gfx1151"
 }
 
 // qwen4MoEF16Eligible reports whether one layer's routed experts take the F16
@@ -323,7 +323,7 @@ func (m *Qwen4Model) selectQwen4MoEPaths(gate, down tensor.DType, rows, used, ex
 	var gatePath, downPath hip.MoEPrefillPath
 	var gateTile, downTile int64
 	qwenTile := qwen4MoEPrefillTile(rows)
-	if route := m.opts.PrefillExpertRoute; route != hip.MoEPrefillRouteAuto {
+	if route := m.opts.Tuning.MoE.ExpertRoute; route != hip.MoEPrefillRouteAuto {
 		var err error
 		gatePath, gateTile, err = hip.SelectMoEPrefillPathForcedTile(route, gate, rows, used, experts, hidden, ffn, qwenTile)
 		if err != nil {
@@ -348,7 +348,7 @@ func (m *Qwen4Model) selectQwen4MoEPaths(gate, down tensor.DType, rows, used, ex
 // is the gfx1151 fast-route default when the caller fuses the reduce;
 // DisablePrefillMoEOutF16 keeps FP32 rows for A/B measurement.
 func (m *Qwen4Model) qwen4PrefillMoEOutF16(fusedCombine bool) bool {
-	return fusedCombine && !m.opts.DisablePrefillMoEOutF16
+	return fusedCombine && !m.opts.Tuning.MoE.DisableMoEOutF16
 }
 
 // addQwen4PrefillMoE submits one layer's routed and shared experts. fusedCombine
@@ -388,10 +388,10 @@ func (m *Qwen4Model) addQwen4PrefillMoE(bc *qwen4PlanBuildContext, p *hip.Plan, 
 	// J=32 there, which re-decodes the hot experts' weights. Use the measured
 	// qwen4 rows per tile instead.
 	counts, rr, ss, offsets, tiles := pf.moeCounts, pf.moeAssignRows, pf.moeAssignSlots, pf.moeOffsets, pf.moeTiles
-	if m.opts.DisableMoETiles {
+	if m.opts.Tuning.MoE.DisableTiles {
 		tiles = nil
 	}
-	fastMoE := m.fastPrefillOrTail(bc, rows) && mode != prefillAllLogits && !m.opts.ForceMoEF32Grouped
+	fastMoE := m.fastPrefillOrTail(bc, rows) && mode != prefillAllLogits && !m.opts.Tuning.MoE.ForceF32Grouped
 	if !fastMoE {
 		gatePath = hip.MoEPrefillF32Grouped
 		downPath = hip.MoEPrefillF32Grouped
@@ -400,7 +400,7 @@ func (m *Qwen4Model) addQwen4PrefillMoE(bc *qwen4PlanBuildContext, p *hip.Plan, 
 	// and are bitwise equal to them at every row count, so tier 1 takes them
 	// wherever the grouped route is selected. Options.ForceMoEF32Grouped keeps
 	// the untyped kernels for A/B measurement.
-	useWS := !m.opts.ForceMoEF32Grouped && !m.fastPrefillOrTail(bc, rows)
+	useWS := !m.opts.Tuning.MoE.ForceF32Grouped && !m.fastPrefillOrTail(bc, rows)
 	dumpThis := bc.Diag.isDumpLayer(layer)
 	if dumpThis && (gatePath == hip.MoEPrefillF16 || downPath == hip.MoEPrefillF16) {
 		// The diagnostic dump records the FP32 gate/up and Q8_1 SwiGLU tensors,
@@ -415,10 +415,10 @@ func (m *Qwen4Model) addQwen4PrefillMoE(bc *qwen4PlanBuildContext, p *hip.Plan, 
 	// (expert, token-tile) descriptor list. It stays off for the LDS reference
 	// oracle, the legacy A/B arm, and plans without the scratch buffer.
 	useF16Tiles := gatePath == hip.MoEPrefillF16 && downPath == hip.MoEPrefillF16 &&
-		!m.opts.DisableMoETiles && !m.opts.MoEF16ReferenceRoute &&
+		!m.opts.Tuning.MoE.DisableTiles && !m.opts.Tuning.MoE.F16ReferenceRoute &&
 		pf.moeF16Tiles != nil && offsets != nil
 	var routeFlags uint32
-	if m.opts.DisableMoETiles {
+	if m.opts.Tuning.MoE.DisableTiles {
 		routeFlags |= hip.MoEFlagLegacyScatter
 	}
 	// An FP16-staged GEMM tile can flip near-tie expert selections, but the
@@ -434,12 +434,12 @@ func (m *Qwen4Model) addQwen4PrefillMoE(bc *qwen4PlanBuildContext, p *hip.Plan, 
 		err = p.AddLMHeadAt(router.buf, 0, pf.subIn, 0, pf.moeLogits, 0, h, e, rows, router.dtype)
 	} else if m.fastPrefillOrTail(bc, rows) && rows >= 64 && rows <= int64(qwen4MaxPrefillChunk) {
 		var routerFlags uint32
-		if m.opts.DisableRouterTile && router.dtype == tensor.F32 {
+		if m.opts.Tuning.MoE.DisableRouterTile && router.dtype == tensor.F32 {
 			routerFlags |= hip.GemmFlagRouterLegacy
 		}
 		routerOrder := uint32(0)
 		if router.dtype == tensor.F32 {
-			routerOrder = uint32(m.opts.F32RouterOrder)
+			routerOrder = uint32(m.opts.Tuning.MoE.RouterOrder)
 		}
 		err = p.AddGemmPathFlagsOrderAt(router.buf, 0, pf.subIn, 0, pf.moeLogits, 0,
 			h, e, rows, router.dtype, hip.GemmAuto, routerFlags, routerOrder)
@@ -510,7 +510,7 @@ func (m *Qwen4Model) addQwen4PrefillMoE(bc *qwen4PlanBuildContext, p *hip.Plan, 
 		// Options.MoEF16ReferenceRoute keeps the LDS weight-block kernels for the
 		// Phase 1 A/B measurement; production sessions leave it false.
 		var expertFlags uint32
-		if m.opts.MoEF16ReferenceRoute {
+		if m.opts.Tuning.MoE.F16ReferenceRoute {
 			expertFlags = hip.MoEF16FlagReference
 		}
 		// The F16 down rows halve the fused reduce input traffic; the
@@ -524,7 +524,7 @@ func (m *Qwen4Model) addQwen4PrefillMoE(bc *qwen4PlanBuildContext, p *hip.Plan, 
 		}
 		if useF16Tiles {
 			gateFlags := expertFlags | hip.MoEFlagF16Tiles
-			if !m.opts.DisableMoEF16Wide && h%256 == 0 && f%128 == 0 &&
+			if !m.opts.Tuning.MoE.DisableF16Wide && h%256 == 0 && f%128 == 0 &&
 				m.fastPrefill(rows) {
 				gateFlags |= hip.MoEF16FlagWide
 				downFlags |= hip.MoEF16FlagWide
@@ -587,10 +587,10 @@ func (m *Qwen4Model) addQwen4PrefillMoE(bc *qwen4PlanBuildContext, p *hip.Plan, 
 					// without disturbing the production Q8 tensors in pf.moeQ8/pf.moeDS.
 					if tiles != nil {
 						err = p.AddMoEGateUpMMQCompactTilesFlags(pf.xQ8, pf.xDS, gate.buf, up.buf, counts, rr, ss,
-							pf.moeGate, pf.moeUp, offsets, tiles, h, f, rows, e, u, gateTile, gate.dtype, compactFlag, m.opts.MoEMMQDirectAllSchedule)
+							pf.moeGate, pf.moeUp, offsets, tiles, h, f, rows, e, u, gateTile, gate.dtype, compactFlag, m.opts.Tuning.MoE.DirectAllSchedule)
 					} else {
 						err = p.AddMoEGateUpMMQCompact(pf.xQ8, pf.xDS, gate.buf, up.buf, counts, rr, ss,
-							pf.moeGate, pf.moeUp, offsets, h, f, rows, e, u, gateTile, gate.dtype, m.opts.MoEMMQDirectAllSchedule)
+							pf.moeGate, pf.moeUp, offsets, h, f, rows, e, u, gateTile, gate.dtype, m.opts.Tuning.MoE.DirectAllSchedule)
 					}
 					if err != nil {
 						return false, err
@@ -603,10 +603,10 @@ func (m *Qwen4Model) addQwen4PrefillMoE(bc *qwen4PlanBuildContext, p *hip.Plan, 
 				if gatePath == hip.MoEPrefillMMQ {
 					if tiles != nil {
 						err = p.AddMoEGateUpMMQCompactTilesFlags(pf.xQ8, pf.xDS, gate.buf, up.buf, counts, rr, ss,
-							pf.moeGate, pf.moeUp, offsets, tiles, h, f, rows, e, u, gateTile, gate.dtype, compactFlag, m.opts.MoEMMQDirectAllSchedule)
+							pf.moeGate, pf.moeUp, offsets, tiles, h, f, rows, e, u, gateTile, gate.dtype, compactFlag, m.opts.Tuning.MoE.DirectAllSchedule)
 					} else {
 						err = p.AddMoEGateUpMMQCompact(pf.xQ8, pf.xDS, gate.buf, up.buf, counts, rr, ss,
-							pf.moeGate, pf.moeUp, offsets, h, f, rows, e, u, gateTile, gate.dtype, m.opts.MoEMMQDirectAllSchedule)
+							pf.moeGate, pf.moeUp, offsets, h, f, rows, e, u, gateTile, gate.dtype, m.opts.Tuning.MoE.DirectAllSchedule)
 					}
 				} else {
 					err = p.AddMoEGateUpQ8Compact(pf.xQ8, pf.xDS, gate.buf, up.buf, counts, rr, ss,

@@ -20,48 +20,91 @@ func optionFieldNames(value any) []string {
 	return names
 }
 
-// TestModelOptionPartition pins the partitioned option fields to exactly one of
-// the shared, qwen35, or qwen4exp structs. A field that is dropped or duplicated
-// fails here; a field placed in the wrong struct is a compile error at the call
-// site because Open and OpenQwen4 take different option types.
+// TestModelOptionPartition pins the partitioned option fields to the shared,
+// qwen35, qwen4exp production, and qwen4exp tuning structs. A field that is
+// dropped or duplicated fails here; a field placed in the wrong struct is a
+// compile error at the call site because Open and OpenQwen4 take different
+// option types.
 func TestModelOptionPartition(t *testing.T) {
-	want := []string{
-		"Blocks", "BlockSize", "DisableMoEPrefillF16", "DisableMoETiles",
-		"DisableMoEVerifySelected",
-		"DisablePackedHCDown", "DisablePrefillDenseF16", "DisablePrefillDenseMultiRow",
-		"DisablePrefillDensePrefetch", "DisablePrefillHCMixRetile",
-		"DisablePrefillAttentionFusion", "DisablePrefillHCCombineNorm", "DisablePrefillHCQ8", "DisablePrefillReduceCombine", "DisablePrefillSSMConv", "DisablePrefillW8A8",
-		"DisablePrefillSharedExpertFusion", "DisablePrefillSharedExpertOverlap",
-		"DisablePrefillPairWide",
-		"DisablePrefillTailFast",
-		"DisablePrefillQSAPipeline", "DisablePrefillQSADenseSplit", "DisablePrefillGDNRowSplit", "DisableQSAPacked", "DisableRouterTile", "DisableVerifyStreaming", "EnableGraph", "ForceDecodeGemv", "ForceMoEF32Grouped",
-		"ForceMoEQ8", "ForceTiledAttention", "GraphMinSteps", "HCNormBF16",
-		"Int8Matvec", "KVType", "KVTypeSet", "LegacyBlasAttention", "LegacyDeltaNet",
-		"MTPAdaptiveDepth", "MoEF16ReferenceRoute", "MoEVerifySelected",
-		"DisableMoEF16Wide",
-		"NoPairFusion", "NoResidualFusion", "PackedHCDown", "PrefillChunk",
-		"PrefillDenseThreads", "PrefillDenseTile", "PrefillExpertRoute",
-		"DisablePrefillMoEOutF16", "PrefillFastNumerics", "PrefillRowLimit",
-		"PrequantizedInt8", "ReencodePrefillQ8", "TraceQSASelection",
-		"DisableDenseLargeRaster", "DisableGDNRowPair", "F32RouterOrder",
-		"MMQDirectTileJ", "MMQDirectSwizzle", "MoEMMQDirectAllSchedule",
+	sharedWant := []string{
+		"Blocks", "BlockSize", "EnableGraph", "ForceDecodeGemv", "ForceMoEQ8",
+		"GraphMinSteps", "KVType", "KVTypeSet", "LegacyDeltaNet", "NoPairFusion",
+		"PrefillChunk",
 	}
-	sort.Strings(want)
-	got := append(optionFieldNames(Options{}),
-		optionFieldNames(Qwen35Options{})...)
-	got = append(got, optionFieldNames(Qwen4ExpOptions{})...)
-	sort.Strings(got)
-	if !slices.Equal(got, want) {
-		t.Fatalf("option fields = %v, want %v", got, want)
+	qwen35Want := []string{
+		"ForceTiledAttention", "Int8Matvec", "LegacyBlasAttention",
+		"NoResidualFusion", "PrequantizedInt8",
 	}
-	shared := optionFieldNames(Options{})
-	qwen35 := optionFieldNames(Qwen35Options{})
-	qwen4 := optionFieldNames(Qwen4ExpOptions{})
-	for _, pair := range [][2][]string{{shared, qwen35}, {shared, qwen4}, {qwen35, qwen4}} {
-		for _, name := range pair[1] {
-			if slices.Contains(pair[0], name) {
-				t.Fatalf("option field %s appears in two option structs", name)
+	qwen4Want := []string{
+		"DisablePackedHCDown", "MTPAdaptiveDepth", "PackedHCDown",
+		"PrefillFastNumerics", "ReencodePrefillQ8", "Tuning",
+	}
+	groups := []struct {
+		name  string
+		value any
+		want  []string
+	}{
+		{"Prefill", PrefillTuning{}, []string{
+			"DisableDenseF16", "DisableDenseLargeRaster", "DisableDenseMultiRow",
+			"DisableDensePrefetch", "DisableGDNRowPair", "DisableGDNRowSplit",
+			"DisablePairWide", "DisableSSMConv", "DisableTailFast",
+			"DisableVerifyStreaming", "DisableW8A8", "DenseThreads", "DenseTile",
+			"MMQDirectSwizzle", "MMQDirectTileJ", "RowLimit",
+		}},
+		{"MoE", MoETuning{}, []string{
+			"DirectAllSchedule", "DisableF16Wide", "DisableMoEOutF16",
+			"DisablePrefillF16", "DisableRouterTile", "DisableSharedExpertFusion",
+			"DisableSharedExpertOverlap", "DisableTiles", "DisableVerifySelected",
+			"ExpertRoute", "F16ReferenceRoute", "ForceF32Grouped", "RouterOrder",
+			"VerifySelected",
+		}},
+		{"HC", HCTuning{}, []string{
+			"CombineNormReRead", "DisableCombineNorm", "DisableMixRetile",
+			"DisableQ8", "DisableRecon", "DisableReduceCombine", "NormBF16",
+			"ReduceBlock", "ReduceRestage",
+		}},
+		{"Attention", AttentionTuning{}, []string{
+			"DisableDenseSplit", "DisableFusion", "DisablePacked",
+			"DisablePipeline", "TraceQSASelection",
+		}},
+		{"MTP", MTPTuning{}, []string{"Profile"}},
+	}
+
+	checkNames := func(label string, value any, want []string) []string {
+		t.Helper()
+		got := optionFieldNames(value)
+		sort.Strings(want)
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s option fields = %v, want %v", label, got, want)
+		}
+		return got
+	}
+	all := append([]string{}, checkNames("shared", Options{}, sharedWant)...)
+	all = append(all, checkNames("qwen35", Qwen35Options{}, qwen35Want)...)
+	all = append(all, checkNames("qwen4exp", Qwen4ExpOptions{}, qwen4Want)...)
+	seen := map[string]string{}
+	for _, item := range []struct {
+		label string
+		names []string
+	}{{"shared", optionFieldNames(Options{})}, {"qwen35", optionFieldNames(Qwen35Options{})}, {"qwen4exp", optionFieldNames(Qwen4ExpOptions{})}} {
+		for _, name := range item.names {
+			if other, dup := seen[name]; dup {
+				t.Fatalf("option field %s appears in both %s and %s", name, other, item.label)
 			}
+			seen[name] = item.label
+		}
+	}
+	tuningSeen := map[string]string{}
+	for _, g := range groups {
+		names := checkNames("qwen4exp/"+g.name, g.value, g.want)
+		for _, name := range names {
+			if other, dup := tuningSeen[name]; dup {
+				t.Fatalf("tuning field %s appears in both %s and %s", name, other, g.name)
+			}
+			if other, dup := seen[name]; dup {
+				t.Fatalf("tuning field %s duplicates %s option field", name, other)
+			}
+			tuningSeen[name] = g.name
 		}
 	}
 }

@@ -53,14 +53,14 @@ func TestQwen4PrefillAttentionEpilogueEligible(t *testing.T) {
 	}{
 		{"query", fast, 512, true, true, true},
 		{"below the fast row floor", fast, qwen4FastPrefillMinRows - 1, false, false, false},
-		{"opted out", model(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true, DisablePrefillAttentionFusion: true}),
+		{"opted out", model(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{Attention: AttentionTuning{DisableFusion: true}}}),
 			512, false, false, false},
-		{"reference channel tile", model(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true, PrefillDenseTile: 128}),
+		{"reference channel tile", model(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{DenseTile: 128}}}),
 			512, false, false, false},
-		{"transpose thread layout", model(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true, PrefillDenseThreads: 256}),
+		{"transpose thread layout", model(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{DenseThreads: 256}}}),
 			512, false, false, false},
 		{"fast route off", model(Options{}, Qwen4ExpOptions{}), 512, false, false, false},
-		{"dense F16 disabled", model(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true, DisablePrefillDenseF16: true}),
+		{"dense F16 disabled", model(Options{}, Qwen4ExpOptions{PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{DisableDenseF16: true}}}),
 			512, false, false, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {

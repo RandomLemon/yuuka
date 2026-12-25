@@ -16,7 +16,7 @@ func TestQwen4PrefillMoEOutF16Option(t *testing.T) {
 		t.Fatal("split reduce selected F16 expert rows")
 	}
 	optedOut := &Qwen4Model{opts: qwen4ModelOpts(Options{}, Qwen4ExpOptions{
-		PrefillFastNumerics: true, DisablePrefillMoEOutF16: true,
+		PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{MoE: MoETuning{DisableMoEOutF16: true}},
 	})}
 	if optedOut.qwen4PrefillMoEOutF16(true) {
 		t.Fatal("opted-out fused reduce selected F16 expert rows")

@@ -105,7 +105,7 @@ func NewQwen4RuntimeWithOptions(model *qwen4exp.Model, capacity int, opts Option
 		return nil, errors.Join(err, m.Close())
 	}
 	s, err := m.NewSession(table, 0, nil, SessionOptions{Capacity: capacity, Trace: true,
-		TraceQSASelection: q4.TraceQSASelection})
+		TraceQSASelection: q4.Tuning.Attention.TraceQSASelection})
 	if err != nil {
 		table.Release()
 		return nil, errors.Join(err, m.Close())

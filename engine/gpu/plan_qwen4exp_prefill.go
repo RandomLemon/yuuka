@@ -63,7 +63,7 @@ func (m *Qwen4Model) fastPrefill(rows int64) bool {
 // 128-row floor. PrefillFastNumerics off and DisablePrefillTailFast keep tier
 // 1, and a standalone short prompt never sets prefillTailLogit.
 func (m *Qwen4Model) fastTailAllowed(rows int64) bool {
-	return m.opts.PrefillFastNumerics && !m.opts.DisablePrefillTailFast &&
+	return m.opts.PrefillFastNumerics && !m.opts.Tuning.Prefill.DisableTailFast &&
 		m.prefillRows >= qwen4FastPrefillMinRows &&
 		rows >= qwen4FastTailMinRows && rows < qwen4FastPrefillMinRows
 }
@@ -120,7 +120,7 @@ func qwen4GDNVariant(disable bool) hip.GDNVariant {
 // LegacyDeltaNet reference switch keep the existing route reachable.
 func (m *Qwen4Model) qwen4PrefillGDNRowSplitEligible(bc *qwen4PlanBuildContext, rows int64) bool {
 	c := m.config
-	return qwen4GDNVariant(m.opts.DisablePrefillGDNRowSplit) == hip.GDNRowSplit &&
+	return qwen4GDNVariant(m.opts.Tuning.Prefill.DisableGDNRowSplit) == hip.GDNRowSplit &&
 		m.device != nil && m.fastPrefillOrTail(bc, rows) && !m.opts.LegacyDeltaNet &&
 		c.SSMStateSize == 128 && m.DeviceArchitecture() == "gfx1151"
 }
@@ -131,7 +131,7 @@ func (m *Qwen4Model) qwen4PrefillGDNRowSplitEligible(bc *qwen4PlanBuildContext, 
 // speculative verify block has only maxSpecDraft rows, and its projections
 // still share each packed weight span across the verify rows.
 func (m *Qwen4Model) verifyStreamingRows(bc *qwen4PlanBuildContext, rows int64) bool {
-	return m.opts.PrefillFastNumerics && !m.opts.DisableVerifyStreaming && bc.Mode ==
+	return m.opts.PrefillFastNumerics && !m.opts.Tuning.Prefill.DisableVerifyStreaming && bc.Mode ==
 		prefillAllLogits && rows >= 2 && rows <= maxSpecDraft
 }
 
@@ -175,7 +175,7 @@ func (m *Qwen4Model) selectQwen4PrefillPath(bc *qwen4PlanBuildContext, dtype ten
 		return hip.PrefillBatchedGemv
 	}
 	if !m.fastPrefillOrTail(bc, rows) {
-		if hip.SelectLMHeadWSPath(dtype, rows, nIn, nOut) && !m.opts.DisablePrefillDenseMultiRow {
+		if hip.SelectLMHeadWSPath(dtype, rows, nIn, nOut) && !m.opts.Tuning.Prefill.DisableDenseMultiRow {
 			return hip.PrefillStreamingWS
 		}
 		return hip.PrefillBatchedGemv
@@ -219,7 +219,7 @@ func qwen4DenseF16ShapeEligible(dtype tensor.DType, rows, nIn, nOut int64) bool 
 // qwen4DenseF16Available reports whether this model may select the wide F16
 // dense route at all: gfx1151, the fast prefill route, and the explicit opt-out.
 func (m *Qwen4Model) qwen4DenseF16Available() bool {
-	if m.device == nil || m.opts.DisablePrefillDenseF16 || !m.opts.PrefillFastNumerics {
+	if m.device == nil || m.opts.Tuning.Prefill.DisableDenseF16 || !m.opts.PrefillFastNumerics {
 		return false
 	}
 	arch, _, _ := strings.Cut(m.DeviceArchitecture(), ":")
@@ -230,19 +230,19 @@ func (m *Qwen4Model) qwen4DenseF16Available() bool {
 // zero default lets the kernel pick 256 channels when the output width is
 // 256-aligned and the 128-channel reference tile otherwise.
 func (m *Qwen4Model) qwen4DenseChannelTile() uint32 {
-	return uint32(m.opts.PrefillDenseTile)
+	return uint32(m.opts.Tuning.Prefill.DenseTile)
 }
 
 // qwen4DenseThreads returns the wide F16 dense wave-layout override.
 func (m *Qwen4Model) qwen4DenseThreads() uint32 {
-	return uint32(m.opts.PrefillDenseThreads)
+	return uint32(m.opts.Tuning.Prefill.DenseThreads)
 }
 
 // qwen4DenseVariant returns the wide F16 dense kernel variant. The production
 // route uses the register-prefetched kernel; DisablePrefillDensePrefetch keeps
 // the pre-P5.1 form for A/B measurement.
 func (m *Qwen4Model) qwen4DenseVariant() hip.GemmF16Variant {
-	if m.opts.DisablePrefillDensePrefetch {
+	if m.opts.Tuning.Prefill.DisableDensePrefetch {
 		return hip.GemmF16Legacy
 	}
 	return hip.GemmF16Default
@@ -331,7 +331,7 @@ func (m *Qwen4Model) addQwen4ProjectionsQ8(bc *qwen4PlanBuildContext, p *hip.Pla
 					tiledReadyWidth = 0
 				}
 				err = p.AddGemmMmqOffPolicyAt(w.buf, 0, qs, 0, ds, 0, proj.out, 0, nIn, nOut, rows, w.dtype,
-					uint32(m.opts.MMQDirectTileJ), uint32(m.opts.MMQDirectSwizzle))
+					uint32(m.opts.Tuning.Prefill.MMQDirectTileJ), uint32(m.opts.Tuning.Prefill.MMQDirectSwizzle))
 			}
 		case hip.PrefillF16:
 			if !f16Ready {
@@ -361,7 +361,7 @@ func (m *Qwen4Model) addQwen4ProjectionsQ8(bc *qwen4PlanBuildContext, p *hip.Pla
 					m.qwen4DenseVariant())
 			} else {
 				err = p.AddGemmF16ActRasterAt(w.buf, 0, pf.xF16, 0, proj.out, 0, nIn, nOut, rows, w.dtype,
-					m.qwen4DenseChannelTile(), m.qwen4DenseThreads(), m.qwen4DenseVariant(), m.opts.DisableDenseLargeRaster)
+					m.qwen4DenseChannelTile(), m.qwen4DenseThreads(), m.qwen4DenseVariant(), m.opts.Tuning.Prefill.DisableDenseLargeRaster)
 			}
 		case hip.PrefillBLAS:
 			if castDType != w.dtype {
@@ -655,7 +655,7 @@ func (m *Qwen4Model) buildPrefillPlan(bc *qwen4PlanBuildContext, s *Qwen4Session
 // measurement overrides keep the split projection and convolution.
 func (m *Qwen4Model) qwen4PrefillSSMConvEligible(bc *qwen4PlanBuildContext, rows int64, dtype tensor.DType, nIn, nOut int64) bool {
 	c := m.config
-	if m.opts.DisablePrefillSSMConv || !m.fastPrefill(rows) || rows < 128 {
+	if m.opts.Tuning.Prefill.DisableSSMConv || !m.fastPrefill(rows) || rows < 128 {
 		return false
 	}
 	if c.SSMStateSize != 128 || c.SSMConvKernel != 4 || m.opts.LegacyDeltaNet {
@@ -677,7 +677,7 @@ func (m *Qwen4Model) qwen4PrefillSSMConvEligible(bc *qwen4PlanBuildContext, rows
 // channel tile or wave layout; Options.DisablePrefillAttentionFusion keeps the
 // split operators for A/B measurement.
 func (m *Qwen4Model) qwen4PrefillAttnProjectionBase(bc *qwen4PlanBuildContext, weightName string, rows, nIn, nOut int64) bool {
-	if m.opts.DisablePrefillAttentionFusion || m.prefill.xF16 == nil ||
+	if m.opts.Tuning.Attention.DisableFusion || m.prefill.xF16 == nil ||
 		!m.qwen4DenseF16Available() || !m.fastPrefill(rows) {
 		return false
 	}
@@ -744,7 +744,7 @@ func (m *Qwen4Model) usePrefillAttnKVFusion(bc *qwen4PlanBuildContext, prefix st
 // (where the route-0 kernel is measured faster) keep the route-0 kernel. Both
 // forms are bit-identical.
 func (m *Qwen4Model) qwen4PrefillPairVariant(dtype tensor.DType, rank, rows int64) hip.PrefillPairVariant {
-	if m.opts.DisablePrefillPairWide || rank%32 != 0 ||
+	if m.opts.Tuning.Prefill.DisablePairWide || rank%32 != 0 ||
 		(dtype == tensor.Q8_0 && rows < qwen4PairWideMinRows) {
 		return hip.PrefillPairDefault
 	}
@@ -796,7 +796,7 @@ func (m *Qwen4Model) addQwen4PrefillGDN(bc *qwen4PlanBuildContext, p *hip.Plan, 
 	// The wide paired arm runs before the other GDN projections so its short
 	// launch is scheduled ahead of the projection group; the route-0 A/B
 	// opt-out keeps the original order after the projections.
-	if pair && !m.opts.DisablePrefillPairWide {
+	if pair && !m.opts.Tuning.Prefill.DisablePairWide {
 		if err := p.AddPrefillNarrowPairVariantAt(betaW.buf, 0, alphaW.buf, 0, pf.subIn, 0,
 			pf.beta, 0, pf.alpha, 0, c.HiddenSize, c.SSMTimeStepRank, rows, betaW.dtype,
 			m.qwen4PrefillPairVariant(betaW.dtype, c.SSMTimeStepRank, rows)); err != nil {
@@ -806,7 +806,7 @@ func (m *Qwen4Model) addQwen4PrefillGDN(bc *qwen4PlanBuildContext, p *hip.Plan, 
 	if err := m.addQwen4Projections(bc, p, pf.subIn, 0, c.HiddenSize, rows, false, projections...); err != nil {
 		return err
 	}
-	if pair && m.opts.DisablePrefillPairWide {
+	if pair && m.opts.Tuning.Prefill.DisablePairWide {
 		if err := p.AddPrefillNarrowPairVariantAt(betaW.buf, 0, alphaW.buf, 0, pf.subIn, 0,
 			pf.beta, 0, pf.alpha, 0, c.HiddenSize, c.SSMTimeStepRank, rows, betaW.dtype,
 			hip.PrefillPairDefault); err != nil {
@@ -832,7 +832,7 @@ func (m *Qwen4Model) addQwen4PrefillGDN(bc *qwen4PlanBuildContext, p *hip.Plan, 
 		variant = hip.GDNRowSplit
 	}
 	if err := p.AddRecurrentChunkWithGate(hip.RecurrentChunkArgs{
-		DisableRowPairConv: m.opts.DisableGDNRowPair,
+		DisableRowPairConv: m.opts.Tuning.Prefill.DisableGDNRowPair,
 		ConvState:          s.conv[layer], State: s.recState[layer], QKV: pf.qkv, Z: pf.z, Alpha: pf.alpha,
 		Beta: pf.beta, ConvWeights: weight("ssm_conv1d.weight"), DT: weight("ssm_dt.bias"),
 		A: weight("ssm_a"), Norm: weight("ssm_norm.weight"), Conv: pf.conv, Out: pf.gdnNorm,
@@ -959,12 +959,12 @@ func (m *Qwen4Model) addQwen4PrefillQSAQueries(bc *qwen4PlanBuildContext, p *hip
 				(m.fastTailPrefill(bc, rows) && rows >= 64),
 			// The packed four-query tile is the measured sparse schedule; the
 			// single-row tile stays as the fallback and the A/B arm.
-			SingleRow: m.opts.DisableQSAPacked,
+			SingleRow: m.opts.Tuning.Attention.DisablePacked,
 			// The software-pipelined dense and sparse tiles are the P5.3 fast
 			// route; DisablePrefillQSAPipeline keeps the pre-P5.3 arm and
 			// DisablePrefillQSADenseSplit keeps the P5.3 tiles without the
 			// pre-budget dense split for A/B.
-			Variant: qwen4QSAVariant(m.opts.DisablePrefillQSAPipeline, m.opts.DisablePrefillQSADenseSplit),
+			Variant: qwen4QSAVariant(m.opts.Tuning.Attention.DisablePipeline, m.opts.Tuning.Attention.DisableDenseSplit),
 		}),
 		m.addQwen4Projections(bc, p, pf.attn, 0, w.query, rows, false,
 			qwen4Projection{name: prefix + "attn_output.weight", out: pf.subOut, width: c.HiddenSize}),
