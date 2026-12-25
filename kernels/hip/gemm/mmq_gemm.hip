@@ -1825,8 +1825,15 @@ void launch_gemm_mmq_f32out(float * out, const void * qs, const void * ds,
     switch (dtype) {
         case YUUKA_DTYPE_Q4_K:
             if (use_direct && in == kDirectInput && on == kDirectOutput && m == kDirectRows) {
-                launch_mmq_tile<YUUKA_DTYPE_Q4_K, true>(
-                    out, activations, scales, weights, in, on, m, row_bytes, stream);
+                // Fixed-shape direct cell: honor the host swizzle policy too
+                // (2560->9216 at 512 rows is a measured swizzled Q4_K cell).
+                if (swizzle) {
+                    launch_mmq_tile<YUUKA_DTYPE_Q4_K, true, true, false, true>(
+                        out, activations, scales, weights, in, on, m, row_bytes, stream);
+                } else {
+                    launch_mmq_tile<YUUKA_DTYPE_Q4_K, true>(
+                        out, activations, scales, weights, in, on, m, row_bytes, stream);
+                }
                 break;
             }
             if (use_direct) {

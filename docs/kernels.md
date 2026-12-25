@@ -1956,7 +1956,9 @@ Go `internal/config` at `OpenQwen4` and passed as explicit plan fields (`u[2]`,
 files contain no model-coordinate special cases: MoE MMQ direct-all schedule is
 selected by Go `SelectMoEMMQDirectAll` (`backend/hip/route_policy.go`) and passed
 in `MOE_GATE_UP` `u[2]`; direct MMQ swizzle is selected by `mmq_direct_swizzle`
-in `mmq_policy.cpp` with explicit `u[3]` override. Paged prefill attention split
+in `mmq_policy.cpp` with explicit `u[3]` override, and every direct launcher
+branch in `mmq_gemm.hip` (including the fixed-shape Q4_K 2560->9216 M=512 cell)
+passes that host `swizzle` flag to its `FixedShape=true` instantiation. Paged prefill attention split
 counts come from host dispatch policy `attention_prefill_measured_splits` (same
 measured thresholds as before: 4 splits for rows 512 or F16 1024/2048 and F16
 64/513 tail at `position >= 7680`, within `[min_position, 14336]` where
