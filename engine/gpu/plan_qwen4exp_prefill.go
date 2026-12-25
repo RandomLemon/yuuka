@@ -51,6 +51,9 @@ type qwen4SSMConv struct {
 // quantized routes. Short plans keep the tier-1 arithmetic of the 16-row
 // submission, so the tier-2 routes never serve a plan whose row count does not
 // amortize them.
+// gdnPreparedMinRows is the row threshold for the prepared GDN prefill path.
+const gdnPreparedMinRows = 2
+
 func (m *Qwen4Model) fastPrefill(rows int64) bool {
 	return m.opts.PrefillFastNumerics && rows >= qwen4FastPrefillMinRows
 }

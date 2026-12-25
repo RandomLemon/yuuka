@@ -8,6 +8,8 @@ import (
 
 	"github.com/yuuka-ai/yuuka/engine"
 	"github.com/yuuka-ai/yuuka/engine/gpu"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
+	gpuqwen35 "github.com/yuuka-ai/yuuka/engine/gpu/qwen35"
 	"github.com/yuuka-ai/yuuka/serving"
 	servinghip "github.com/yuuka-ai/yuuka/serving/hipbackend"
 )
@@ -17,7 +19,7 @@ func NewHIPRuntime(l *Loaded, capacity int, cfg HIPRuntimeConfig) (engine.Runtim
 	if cfg.PrefillChunkRows <= 0 {
 		return nil, fmt.Errorf("chunk size must be positive")
 	}
-	opts := gpu.Options{
+	opts := core.Options{
 		KVType: cfg.KVType, KVTypeSet: true, PrefillChunk: cfg.PrefillChunkRows,
 		EnableGraph: cfg.Graph, GraphMinSteps: 1,
 	}
@@ -30,7 +32,7 @@ func NewHIPRuntime(l *Loaded, capacity int, cfg HIPRuntimeConfig) (engine.Runtim
 		}
 		return runtime, nil
 	}
-	runtime, err := gpu.NewWithOptions(l.Qwen35, capacity, opts, gpu.Qwen35Options{})
+	runtime, err := gpuqwen35.NewWithOptions(l.Qwen35, capacity, opts, gpuqwen35.Qwen35Options{})
 	if err != nil {
 		return nil, fmt.Errorf("HIP runtime: %w", err)
 	}
