@@ -276,6 +276,22 @@ func decodeSamples(shadow []hip.OpInfo, times []hip.OpTime, names map[uintptr]st
 // the operation. Slots are scanned in role priority order so a matmul is named
 // by its weights, a stateful operation by its state, and an elementwise
 // operation by its output.
+
+// profileLeafName removes the per-layer "blk.N." prefix so every layer's copy
+// of one projection aggregates into one row.
+func qwen4ProfileLeafName(name string) string {
+	if bracket := strings.IndexByte(name, '['); bracket >= 0 {
+		return name[:bracket]
+	}
+	if !strings.HasPrefix(name, "blk.") {
+		return name
+	}
+	if dot := strings.Index(name[len("blk."):], "."); dot >= 0 {
+		return name[len("blk.")+dot+1:]
+	}
+	return name
+}
+
 func resolveOperationNames(info hip.OpInfo, names map[uintptr]string) (tensorName, role string) {
 	priority := []hip.OpRole{
 		hip.RoleWeight, hip.RoleState, hip.RoleOutput, hip.RoleAccumulator,

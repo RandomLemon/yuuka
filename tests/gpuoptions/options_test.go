@@ -8,9 +8,9 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/yuuka-ai/yuuka/engine/gpu"
 	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"github.com/yuuka-ai/yuuka/engine/gpu/qwen35"
+	gpuqwen4 "github.com/yuuka-ai/yuuka/engine/gpu/qwen4exp"
 )
 
 // optionFieldNames returns the exported field names of a model option struct.
@@ -48,30 +48,30 @@ func TestModelOptionPartition(t *testing.T) {
 		value any
 		want  []string
 	}{
-		{"Prefill", gpu.PrefillTuning{}, []string{
+		{"Prefill", gpuqwen4.PrefillTuning{}, []string{
 			"DisableDenseF16", "DisableDenseLargeRaster", "DisableDenseMultiRow",
 			"DisableDensePrefetch", "DisableGDNRowPair", "DisableGDNRowSplit",
 			"DisablePairWide", "DisableSSMConv", "DisableTailFast",
 			"DisableVerifyStreaming", "DisableW8A8", "DenseThreads", "DenseTile",
 			"MMQDirectSwizzle", "MMQDirectTileJ", "RowLimit",
 		}},
-		{"MoE", gpu.MoETuning{}, []string{
+		{"MoE", gpuqwen4.MoETuning{}, []string{
 			"DirectAllSchedule", "DisableF16Wide", "DisableMoEOutF16",
 			"DisablePrefillF16", "DisableRouterTile", "DisableSharedExpertFusion",
 			"DisableSharedExpertOverlap", "DisableTiles", "DisableVerifySelected",
 			"ExpertRoute", "F16ReferenceRoute", "ForceF32Grouped", "RouterOrder",
 			"VerifySelected",
 		}},
-		{"HC", gpu.HCTuning{}, []string{
+		{"HC", gpuqwen4.HCTuning{}, []string{
 			"CombineNormReRead", "DisableCombineNorm", "DisableMixRetile",
 			"DisableQ8", "DisableRecon", "DisableReduceCombine", "NormBF16",
 			"ReduceBlock", "ReduceRestage",
 		}},
-		{"Attention", gpu.AttentionTuning{}, []string{
+		{"Attention", gpuqwen4.AttentionTuning{}, []string{
 			"DisableDenseSplit", "DisableFusion", "DisablePacked",
 			"DisablePipeline", "TraceQSASelection",
 		}},
-		{"MTP", gpu.MTPTuning{}, []string{"Profile"}},
+		{"MTP", gpuqwen4.MTPTuning{}, []string{"Profile"}},
 	}
 
 	checkNames := func(label string, value any, want []string) []string {
@@ -85,12 +85,12 @@ func TestModelOptionPartition(t *testing.T) {
 	}
 	all := append([]string{}, checkNames("shared", core.Options{}, sharedWant)...)
 	all = append(all, checkNames("qwen35", qwen35.Qwen35Options{}, qwen35Want)...)
-	all = append(all, checkNames("qwen4exp", gpu.Qwen4ExpOptions{}, qwen4Want)...)
+	all = append(all, checkNames("qwen4exp", gpuqwen4.Qwen4ExpOptions{}, qwen4Want)...)
 	seen := map[string]string{}
 	for _, item := range []struct {
 		label string
 		names []string
-	}{{"shared", optionFieldNames(core.Options{})}, {"qwen35", optionFieldNames(qwen35.Qwen35Options{})}, {"qwen4exp", optionFieldNames(gpu.Qwen4ExpOptions{})}} {
+	}{{"shared", optionFieldNames(core.Options{})}, {"qwen35", optionFieldNames(qwen35.Qwen35Options{})}, {"qwen4exp", optionFieldNames(gpuqwen4.Qwen4ExpOptions{})}} {
 		for _, name := range item.names {
 			if other, dup := seen[name]; dup {
 				t.Fatalf("option field %s appears in both %s and %s", name, other, item.label)
@@ -124,7 +124,7 @@ func TestModelOptionSignatures(t *testing.T) {
 		}
 	}
 	check("Open", qwen35.Open, reflect.TypeOf(qwen35.Qwen35Options{}))
-	check("OpenQwen4", gpu.OpenQwen4, reflect.TypeOf(gpu.Qwen4ExpOptions{}))
+	check("OpenQwen4", gpuqwen4.OpenQwen4, reflect.TypeOf(gpuqwen4.Qwen4ExpOptions{}))
 	check("NewWithOptions", qwen35.NewWithOptions, reflect.TypeOf(qwen35.Qwen35Options{}))
-	check("NewQwen4RuntimeWithOptions", gpu.NewQwen4RuntimeWithOptions, reflect.TypeOf(gpu.Qwen4ExpOptions{}))
+	check("NewQwen4RuntimeWithOptions", gpuqwen4.NewQwen4RuntimeWithOptions, reflect.TypeOf(gpuqwen4.Qwen4ExpOptions{}))
 }

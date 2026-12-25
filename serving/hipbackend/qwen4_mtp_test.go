@@ -15,7 +15,8 @@ import (
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
 	"github.com/yuuka-ai/yuuka/engine"
-	"github.com/yuuka-ai/yuuka/engine/gpu"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
+	gpuqwen4 "github.com/yuuka-ai/yuuka/engine/gpu/qwen4exp"
 	"github.com/yuuka-ai/yuuka/gguf"
 	"github.com/yuuka-ai/yuuka/model/qwen4exp"
 	"github.com/yuuka-ai/yuuka/scheduler"
@@ -48,10 +49,10 @@ func qwen4MTPFixture(t *testing.T) (*gguf.Reader, *qwen4exp.Model, *tokenizer.To
 
 func qwen4MTPBackend(t *testing.T, reader *gguf.Reader, model *qwen4exp.Model) *Qwen4ExpGPUBackend {
 	t.Helper()
-	backend, err := NewQwen4ExpGPUBackendWithOptions(model, "qwen4-mtp-serving", gpu.Options{
+	backend, err := NewQwen4ExpGPUBackendWithOptions(model, "qwen4-mtp-serving", core.Options{
 		Blocks: 48, BlockSize: 16, PrefillChunk: 3,
 		KVType: tensor.F32, KVTypeSet: true,
-	}, gpu.Qwen4ExpOptions{})
+	}, gpuqwen4.Qwen4ExpOptions{})
 	if err != nil {
 		t.Skipf("HIP qwen4exp backend unavailable: %v", err)
 	}
@@ -113,10 +114,10 @@ func TestRealQwen4MTPGPUServingMatchesPlain(t *testing.T) {
 		ids = ids[:160]
 	}
 	prompt := ids[:min(len(ids), 128)]
-	backend, err := NewQwen4ExpGPUBackendWithOptions(model, "qwen4-real-mtp-serving", gpu.Options{
+	backend, err := NewQwen4ExpGPUBackendWithOptions(model, "qwen4-real-mtp-serving", core.Options{
 		Blocks: 128, BlockSize: 16, PrefillChunk: 128,
 		KVType: tensor.F16, KVTypeSet: true,
-	}, gpu.Qwen4ExpOptions{PrefillFastNumerics: true})
+	}, gpuqwen4.Qwen4ExpOptions{PrefillFastNumerics: true})
 	if err != nil {
 		t.Fatal(err)
 	}
