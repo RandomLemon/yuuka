@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"github.com/yuuka-ai/yuuka/model/qwen4exp"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
@@ -92,7 +93,7 @@ func (m *Qwen4Model) prefillSpecsInto(p *qwen4PrefillBuffers, rows int) []buffer
 	r := int64(rows)
 	var specs []bufferSpec
 	add := func(dst **hip.Buffer, bytes uint64) {
-		specs = append(specs, bufferSpec{dst, bytes})
+		specs = append(specs, core.BufferSpec{Target: dst, Bytes: bytes})
 	}
 	floats := func(width int64, buffers ...**hip.Buffer) {
 		for _, dst := range buffers {
@@ -222,21 +223,6 @@ func (m *Qwen4Model) prefillLogitBytes(rows int) uint64 {
 	return uint64(maxSpecDraft*m.config.VocabSize) * 4
 }
 
-// closePrefillBufferList closes a list of partially allocated prefill buffers
-// and joins cleanup errors (used only for temporary pre-swap allocations).
-func closePrefillBufferList(list []*hip.Buffer, extra ...*hip.Buffer) error {
-	var err error
-	for i := len(list) - 1; i >= 0; i-- {
-		err = errors.Join(err, list[i].Close())
-	}
-	for _, buf := range extra {
-		if buf != nil {
-			err = errors.Join(err, buf.Close())
-		}
-	}
-	return err
-}
-
 // allocPrefillInto allocates a complete new prefill buffer set into local
 // temporaries without mutating any model field. On any allocation failure it
 // closes every temporary buffer (and any new logits buffer) and returns the
@@ -252,12 +238,12 @@ func (m *Qwen4Model) allocPrefillInto(rows int, allocLogits bool, specs []buffer
 		allocFn = m.prefillAllocHook
 	}
 	for _, spec := range internal {
-		buf, aerr := allocFn(spec.bytes)
+		buf, aerr := allocFn(spec.Bytes)
 		if aerr != nil {
 			return bufs, nil, nil, fmt.Errorf("gpu: allocate qwen4exp prefill: %w",
-				errors.Join(aerr, closePrefillBufferList(list)))
+				errors.Join(aerr, core.CloseBuffers(list)))
 		}
-		*spec.target = buf
+		*spec.Target = buf
 		list = append(list, buf)
 	}
 	// The grouped gate rows also hold the one-row selected expert output.
@@ -266,7 +252,7 @@ func (m *Qwen4Model) allocPrefillInto(rows int, allocLogits bool, specs []buffer
 		newLogits, err = allocFn(m.prefillLogitBytes(rows))
 		if err != nil {
 			return bufs, nil, nil, fmt.Errorf("gpu: allocate qwen4exp prefill logits: %w",
-				errors.Join(err, closePrefillBufferList(list)))
+				errors.Join(err, core.CloseBuffers(list)))
 		}
 	}
 	return bufs, list, newLogits, nil
@@ -335,11 +321,11 @@ func (m *Qwen4Model) SetPrefillChunk(rows int) error {
 	}
 	next.TotalDeviceBytes += next.PrefillBytes
 	for _, spec := range specs {
-		if math.MaxUint64-next.TotalDeviceBytes < spec.bytes {
+		if math.MaxUint64-next.TotalDeviceBytes < spec.Bytes {
 			return fmt.Errorf("gpu: qwen4exp prefill memory budget overflows")
 		}
-		next.PrefillBytes += spec.bytes
-		next.TotalDeviceBytes += spec.bytes
+		next.PrefillBytes += spec.Bytes
+		next.TotalDeviceBytes += spec.Bytes
 	}
 	available, err := qwen4MemAvailable()
 	if err != nil {
@@ -358,7 +344,7 @@ func (m *Qwen4Model) SetPrefillChunk(rows int) error {
 	// Synchronize before releasing old buffers so in-flight GPU work on the old
 	// workspace completes before its memory is freed or swapped out.
 	if err := m.synchronizeStreams(); err != nil {
-		return errors.Join(err, closePrefillBufferList(nextList, nextLogits))
+		return errors.Join(err, core.CloseBuffers(nextList, nextLogits))
 	}
 	oldBufs := m.prefillBufs
 	oldLogits := m.specLogits
@@ -375,7 +361,7 @@ func (m *Qwen4Model) SetPrefillChunk(rows int) error {
 
 	// Old cached session plans are invalidated by prefillGen on their next use;
 	// close old buffers only after the swap and generation advance.
-	closeErr := closePrefillBufferList(oldBufs)
+	closeErr := core.CloseBuffers(oldBufs)
 	if rows <= 1 && oldLogits != nil {
 		closeErr = errors.Join(closeErr, oldLogits.Close())
 	}

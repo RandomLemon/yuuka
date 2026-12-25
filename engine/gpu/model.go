@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"github.com/yuuka-ai/yuuka/memory"
 	"github.com/yuuka-ai/yuuka/model/binding"
 	"github.com/yuuka-ai/yuuka/model/qwen35"
@@ -17,7 +18,11 @@ import (
 
 // DefaultKVType is the full-attention KV pool storage used when
 // Options.KVTypeSet is false.
-const DefaultKVType = tensor.F16
+const DefaultKVType = core.DefaultKVType
+
+// Options and bufferSpec are temporary aliases while the core package is
+// extracted ahead of the architecture package split.
+type Options = core.Options
 
 type weight struct {
 	buf   *hip.Buffer
@@ -105,57 +110,6 @@ type prefillActivations struct {
 	moeDS            *hip.Buffer // float2 Q8_1 scales for moeQ8
 }
 
-// Options configures the device geometry, KV pool, graph replay, and the
-// route overrides that both model paths read. Model-specific options live in
-// Qwen35Options and Qwen4ExpOptions; passing the wrong set is a compile error.
-type Options struct {
-	Blocks       int
-	BlockSize    int
-	PrefillChunk int
-
-	// EnableGraph lets the session capture the decode plan into a HIP Graph
-	// after GraphMinSteps steps and replay it; serving.md owns the contract.
-	// The CLI and server default to direct decode. Replay is measured on the
-	// reduced decode plan.
-	EnableGraph   bool
-	GraphMinSteps int
-
-	// KVType selects the full-attention KV pool storage when KVTypeSet is true.
-	// An unset selector uses DefaultKVType; tensor.F32 is the zero value, so it
-	// must set KVTypeSet to request the reference format explicitly.
-	KVType tensor.DType
-
-	// KVTypeSet distinguishes an explicit KVType from an unset selector.
-	KVTypeSet bool
-
-	// ForceDecodeGemv keeps the per-row GEMV for every decode matvec, including
-	// the output projection, where SelectDecodeGemvPath selects the streaming
-	// kernel. It exists so a differential test can compare the two families on
-	// identical plan inputs; production sessions leave it false.
-	ForceDecodeGemv bool
-
-	// ForceMoEQ8 keeps the grouped Q8_1 dp4a route for the routed-expert prefill
-	// where SelectMoEPrefillPath would take the int8 WMMA route. It exists so the
-	// two routes can be compared on identical plan inputs; production sessions
-	// leave it false, and the int8 WMMA route is the measured default for the
-	// shapes it serves (docs/kernels.md, docs/benchmarks/qwen3.6_35b_a3b.md).
-	ForceMoEQ8 bool
-
-	// LegacyDeltaNet builds the recurrent layer from the separate CONV1D,
-	// L2NORM, GDN, and GATED_RMSNORM operations instead of the fused
-	// CONV_L2NORM and RECURRENT_TOKEN pair, which is the selected path. It
-	// exists so a differential test can compare the two plans on identical
-	// inputs and so the unfused arithmetic stays reachable when a fused kernel
-	// is suspect; production sessions leave it false.
-	LegacyDeltaNet bool
-
-	// NoPairFusion keeps two projections that share an activation row as two
-	// launches instead of the fused pair that forms both dots over one traversal,
-	// which is the default. With the SwiGLU epilogue it also restores the
-	// separate SILU_MUL.
-	NoPairFusion bool
-}
-
 // Qwen35Options configures routes that only the qwen35 path reads. Passing a
 // Qwen4ExpOptions value to Open is a compile error.
 type Qwen35Options struct {
@@ -198,7 +152,7 @@ const (
 	// maxPrefillChunk is the largest prefill submission the generic model
 	// admits. The qwen4exp fast route keeps its own cap and measurement ceiling
 	// in qwen4MaxPrefillChunk.
-	maxPrefillChunk = 4096
+	maxPrefillChunk = core.MaxPrefillChunk
 	// maxAttentionBlasScratch bounds the reusable per-model scratch allocated
 	// for matrixized prefill attention. Pools whose requirement exceeds the
 	// budget keep the tiled kernel instead of failing model open.
@@ -356,8 +310,8 @@ func Open(model *qwen35.Model, opts Options, route Qwen35Options) (*Model, error
 }
 
 const (
-	defaultPrefillChunk = 512
-	maxSpecDraft        = 16
+	defaultPrefillChunk = core.DefaultPrefillChunk
+	maxSpecDraft        = core.MaxSpecDraft
 )
 
 func (m *Model) setup(bindings []binding.Binding) error {
@@ -633,25 +587,25 @@ func (m *Model) configurePrefill(rows int) error {
 		maxOutWidth = cfg.ExpertCount
 	}
 	rowElems := func(width int) uint64 { return uint64(rows) * uint64(width) * 4 }
-	entries := []bufferSpec{
-		{&p.x, rowElems(cfg.HiddenSize)},
-		{&p.norm, rowElems(cfg.HiddenSize)},
-		{&p.q, rowElems(cfg.HeadCount * cfg.HeadDim * 2)},
-		{&p.k, rowElems(cfg.KVHeadCount * cfg.HeadDim)},
-		{&p.v, rowElems(cfg.KVHeadCount * cfg.HeadDim)},
-		{&p.attn, rowElems(cfg.HeadCount * cfg.HeadDim)},
-		{&p.tmp, rowElems(cfg.HiddenSize)},
-		{&p.qkv, rowElems(2*cfg.SSMGroupCount*cfg.SSMStateSize + cfg.SSMInnerSize)},
-		{&p.z, rowElems(cfg.SSMInnerSize)},
-		{&p.beta, rowElems(cfg.SSMTimeStepRank)},
-		{&p.alpha, rowElems(cfg.SSMTimeStepRank)},
-		{&p.conv, rowElems(2*cfg.SSMGroupCount*cfg.SSMStateSize + cfg.SSMInnerSize)},
-		{&p.gdnNorm, rowElems(cfg.SSMInnerSize)},
-		{&p.ffnGate, rowElems(ffnWidth)},
-		{&p.ffnUp, rowElems(ffnWidth)},
-		{&p.xF16, uint64(rows) * uint64(maxWidth) * 2},
-		{&p.yF16, uint64(rows) * uint64(maxOutWidth) * 2},
-		{&p.tokens, uint64(rows) * 4},
+	entries := []core.BufferSpec{
+		{Target: &p.x, Bytes: rowElems(cfg.HiddenSize)},
+		{Target: &p.norm, Bytes: rowElems(cfg.HiddenSize)},
+		{Target: &p.q, Bytes: rowElems(cfg.HeadCount * cfg.HeadDim * 2)},
+		{Target: &p.k, Bytes: rowElems(cfg.KVHeadCount * cfg.HeadDim)},
+		{Target: &p.v, Bytes: rowElems(cfg.KVHeadCount * cfg.HeadDim)},
+		{Target: &p.attn, Bytes: rowElems(cfg.HeadCount * cfg.HeadDim)},
+		{Target: &p.tmp, Bytes: rowElems(cfg.HiddenSize)},
+		{Target: &p.qkv, Bytes: rowElems(2*cfg.SSMGroupCount*cfg.SSMStateSize + cfg.SSMInnerSize)},
+		{Target: &p.z, Bytes: rowElems(cfg.SSMInnerSize)},
+		{Target: &p.beta, Bytes: rowElems(cfg.SSMTimeStepRank)},
+		{Target: &p.alpha, Bytes: rowElems(cfg.SSMTimeStepRank)},
+		{Target: &p.conv, Bytes: rowElems(2*cfg.SSMGroupCount*cfg.SSMStateSize + cfg.SSMInnerSize)},
+		{Target: &p.gdnNorm, Bytes: rowElems(cfg.SSMInnerSize)},
+		{Target: &p.ffnGate, Bytes: rowElems(ffnWidth)},
+		{Target: &p.ffnUp, Bytes: rowElems(ffnWidth)},
+		{Target: &p.xF16, Bytes: uint64(rows) * uint64(maxWidth) * 2},
+		{Target: &p.yF16, Bytes: uint64(rows) * uint64(maxOutWidth) * 2},
+		{Target: &p.tokens, Bytes: uint64(rows) * 4},
 	}
 	if cfg.IsMoE() {
 		experts := uint64(cfg.ExpertCount)
@@ -660,24 +614,24 @@ func (m *Model) configurePrefill(rows int) error {
 		expertWidth := uint64(cfg.ExpertFFNSize)
 		hiddenWidth := uint64(cfg.HiddenSize)
 		entries = append(entries,
-			bufferSpec{&p.moeLogits, uint64(rows) * experts * 4},
-			bufferSpec{&p.moeIDs, rowSlots * 4},
-			bufferSpec{&p.moeWeights, rowSlots * 4},
-			bufferSpec{&p.moeCounts, experts * 4},
-			bufferSpec{&p.moeAssignRows, experts * rowSlots * 4},
-			bufferSpec{&p.moeAssignSlots, experts * rowSlots * 4},
-			bufferSpec{&p.moeAssignWeights, experts * rowSlots * 4},
-			bufferSpec{&p.moeGate, rowSlots * expertWidth * 4},
-			bufferSpec{&p.moeUp, rowSlots * expertWidth * 4},
-			bufferSpec{&p.moeOut, rowSlots * hiddenWidth * 4},
+			core.BufferSpec{Target: &p.moeLogits, Bytes: uint64(rows) * experts * 4},
+			core.BufferSpec{Target: &p.moeIDs, Bytes: rowSlots * 4},
+			core.BufferSpec{Target: &p.moeWeights, Bytes: rowSlots * 4},
+			core.BufferSpec{Target: &p.moeCounts, Bytes: experts * 4},
+			core.BufferSpec{Target: &p.moeAssignRows, Bytes: experts * rowSlots * 4},
+			core.BufferSpec{Target: &p.moeAssignSlots, Bytes: experts * rowSlots * 4},
+			core.BufferSpec{Target: &p.moeAssignWeights, Bytes: experts * rowSlots * 4},
+			core.BufferSpec{Target: &p.moeGate, Bytes: rowSlots * expertWidth * 4},
+			core.BufferSpec{Target: &p.moeUp, Bytes: rowSlots * expertWidth * 4},
+			core.BufferSpec{Target: &p.moeOut, Bytes: rowSlots * hiddenWidth * 4},
 		)
 		// The Q8_1 expert tile only exists when an expert row holds a whole
 		// 32-value quantization group; the tiny F32 fixture has a shorter
 		// expert width and selects the FP32 grouped route.
 		if expertWidth%32 == 0 {
 			entries = append(entries,
-				bufferSpec{&p.moeQ8, rowSlots * expertWidth},
-				bufferSpec{&p.moeDS, rowSlots * (expertWidth / 32) * 8},
+				core.BufferSpec{Target: &p.moeQ8, Bytes: rowSlots * expertWidth},
+				core.BufferSpec{Target: &p.moeDS, Bytes: rowSlots * (expertWidth / 32) * 8},
 			)
 		}
 	}
@@ -694,7 +648,7 @@ func (m *Model) configurePrefill(rows int) error {
 		!m.forceTiledAttention {
 		values := 4*(cfg.HeadDim+2) + 1
 		bytes := uint64(rows) * uint64(cfg.HeadCount) * uint64(values) * 4
-		entries = append(entries, bufferSpec{&p.attentionSplit, bytes})
+		entries = append(entries, core.BufferSpec{Target: &p.attentionSplit, Bytes: bytes})
 	}
 	nextBlasEnabled := m.attentionBlasCapable
 	if nextBlasEnabled {
@@ -708,32 +662,32 @@ func (m *Model) configurePrefill(rows int) error {
 		if bytes > maxAttentionBlasScratch {
 			nextBlasEnabled = false
 		} else {
-			entries = append(entries, bufferSpec{&p.attentionBlas, bytes})
+			entries = append(entries, core.BufferSpec{Target: &p.attentionBlas, Bytes: bytes})
 		}
 	}
 	// Q8_1 activations for the int8 prefill GEMM: one int8 value per element
 	// and one float2 block scale pair per 32 values.
 	entries = append(entries,
-		bufferSpec{&p.xQ8, uint64(rows) * uint64(maxOutWidth)},
-		bufferSpec{&p.xDS, uint64(rows) * ((uint64(maxOutWidth) + 31) / 32) * 8})
+		core.BufferSpec{Target: &p.xQ8, Bytes: uint64(rows) * uint64(maxOutWidth)},
+		core.BufferSpec{Target: &p.xDS, Bytes: uint64(rows) * ((uint64(maxOutWidth) + 31) / 32) * 8})
 	allocFn := m.allocTransient
 	if m.prefillAllocHook != nil {
 		allocFn = m.prefillAllocHook
 	}
 	nextAll := make([]*hip.Buffer, 0, len(entries))
 	for _, entry := range entries {
-		buf, err := allocFn(entry.bytes)
+		buf, err := allocFn(entry.Bytes)
 		if err != nil {
-			closeErr := closePrefillBufferList(nextAll)
+			closeErr := core.CloseBuffers(nextAll)
 			return fmt.Errorf("allocate prefill chunk buffer: %w", errors.Join(err, closeErr))
 		}
-		*entry.target = buf
+		*entry.Target = buf
 		nextAll = append(nextAll, buf)
 	}
 	// Sync model stream before releasing old buffers (old cached plans are
 	// invalidated by prefillGen only once new workspace is swapped in).
 	if err := m.stream.Synchronize(); err != nil {
-		return errors.Join(err, closePrefillBufferList(nextAll))
+		return errors.Join(err, core.CloseBuffers(nextAll))
 	}
 	oldAll := m.prefillAll
 	m.prefill = next

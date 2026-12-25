@@ -116,7 +116,7 @@ func TestQwen4PrefillLargeChunkAdmissionAndPlanCache(t *testing.T) {
 	usage := r.MemoryUsage()
 	var wantPrefill = r.model.prefillLogitBytes(qwen4MaxPrefillChunk)
 	for _, spec := range r.model.prefillSpecs(qwen4MaxPrefillChunk) {
-		wantPrefill += spec.bytes
+		wantPrefill += spec.Bytes
 	}
 	if usage.PrefillBytes != wantPrefill {
 		t.Fatalf("large prefill admission = %d bytes, want %d", usage.PrefillBytes, wantPrefill)

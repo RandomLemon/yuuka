@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"github.com/yuuka-ai/yuuka/internal/config"
 	"github.com/yuuka-ai/yuuka/memory"
 	"github.com/yuuka-ai/yuuka/model/qwen4exp"
@@ -278,7 +279,7 @@ func OpenQwen4(model *qwen4exp.Model, opts Options, q4 Qwen4ExpOptions) (_ *Qwen
 		packedHCDownBytes = 0
 	}
 	for _, spec := range acts {
-		if err := add(&u.ActivationBytes, spec.bytes); err != nil {
+		if err := add(&u.ActivationBytes, spec.Bytes); err != nil {
 			return nil, err
 		}
 	}
@@ -287,7 +288,7 @@ func OpenQwen4(model *qwen4exp.Model, opts Options, q4 Qwen4ExpOptions) (_ *Qwen
 		if i%3 == 2 {
 			target = &u.IndexerPoolBytes
 		}
-		if err := add(target, spec.bytes); err != nil {
+		if err := add(target, spec.Bytes); err != nil {
 			return nil, err
 		}
 	}
@@ -319,7 +320,7 @@ func OpenQwen4(model *qwen4exp.Model, opts Options, q4 Qwen4ExpOptions) (_ *Qwen
 		return nil, err
 	}
 	for _, spec := range prefill {
-		if err := add(&u.PrefillBytes, spec.bytes); err != nil {
+		if err := add(&u.PrefillBytes, spec.Bytes); err != nil {
 			return nil, err
 		}
 	}
@@ -694,7 +695,7 @@ func (m *Qwen4Model) activationSpecs() []bufferSpec {
 	a, c, w := &m.act, m.config, m.width
 	var out []bufferSpec
 	floats := func(dst **hip.Buffer, count int64) {
-		out = append(out, bufferSpec{dst, uint64(count) * 4})
+		out = append(out, core.BufferSpec{Target: dst, Bytes: uint64(count) * 4})
 	}
 	for _, dst := range []**hip.Buffer{&a.residual, &a.hcNorm, &a.hcGate} {
 		floats(dst, w.hc)
@@ -704,7 +705,7 @@ func (m *Qwen4Model) activationSpecs() []bufferSpec {
 	floats(&a.subIn, c.HiddenSize)
 	floats(&a.subOut, c.HiddenSize)
 	if len(c.PLE.Layers) != 0 {
-		out = append(out, bufferSpec{&a.pleStaged, uint64(c.PLE.HeadCount) * m.pleRowBytes})
+		out = append(out, core.BufferSpec{Target: &a.pleStaged, Bytes: uint64(c.PLE.HeadCount) * m.pleRowBytes})
 		floats(&a.pleEmb, c.HiddenSize)
 		floats(&a.pleValue, c.HiddenSize)
 		for _, dst := range []**hip.Buffer{&a.pleKey, &a.pleQuery, &a.pleGated, &a.pleNormConv} {
@@ -770,20 +771,20 @@ func (m *Qwen4Model) poolSpecs() []bufferSpec {
 	for i, ratio := range ratios {
 		if ratio > 0 {
 			out = append(out,
-				bufferSpec{&m.poolK[i], rows * m.kvRow},
-				bufferSpec{&m.poolV[i], rows * m.kvRow},
-				bufferSpec{&m.poolIdx[i], rows / uint64(ratio) * m.idxRow})
+				core.BufferSpec{Target: &m.poolK[i], Bytes: rows * m.kvRow},
+				core.BufferSpec{Target: &m.poolV[i], Bytes: rows * m.kvRow},
+				core.BufferSpec{Target: &m.poolIdx[i], Bytes: rows / uint64(ratio) * m.idxRow})
 		}
 	}
 	return out
 }
 
 func (m *Qwen4Model) allocSpec(spec bufferSpec, zero bool) error {
-	buf, err := m.device.Alloc(spec.bytes)
+	buf, err := m.device.Alloc(spec.Bytes)
 	if err != nil {
 		return err
 	}
-	*spec.target = buf
+	*spec.Target = buf
 	m.all = append(m.all, buf)
 	if zero {
 		return m.device.Memset(m.stream, buf, 0, buf.Bytes())
@@ -961,14 +962,7 @@ func (m *Qwen4Model) CopyBlock(dst, src int) error {
 
 // synchronizeStreams waits for the main stream and the optional side stream.
 func (m *Qwen4Model) synchronizeStreams() error {
-	var err error
-	if m.stream != nil {
-		err = m.stream.Synchronize()
-	}
-	if m.sideStream != nil {
-		err = errors.Join(err, m.sideStream.Synchronize())
-	}
-	return err
+	return core.SyncStreams(m.stream, m.sideStream)
 }
 
 // Close releases model resources after all sessions have closed.

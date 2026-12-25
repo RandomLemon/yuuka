@@ -1695,13 +1695,13 @@ func TestQwen4QSAPrefillScoreAllocation(t *testing.T) {
 		want = 128 * (65600 / 4) * 4
 	}
 	for _, spec := range m.prefillSpecs(512) {
-		if spec.target != &m.prefill.idxScores {
+		if spec.Target != &m.prefill.idxScores {
 			continue
 		}
-		if spec.bytes != want {
-			t.Fatalf("prefill allocation specifies %d B of score scratch, want %d B", spec.bytes, want)
+		if spec.Bytes != want {
+			t.Fatalf("prefill allocation specifies %d B of score scratch, want %d B", spec.Bytes, want)
 		}
-		buf, err := dev.Alloc(spec.bytes)
+		buf, err := dev.Alloc(spec.Bytes)
 		qwen4OK(t, err)
 		defer func() { qwen4OK(t, buf.Close()) }()
 		if buf.Bytes() != want {

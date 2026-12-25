@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 )
 
 const (
@@ -88,13 +89,8 @@ func (p *qwen4PLEPool) run(items []qwen4PLEWorkItem) {
 }
 
 func (s *Qwen4Session) closePrefillPlans() error {
-	var err error
-	for _, plan := range s.prefillPlans {
-		err = errors.Join(err, plan.Close())
-	}
-	for _, plan := range s.diagPlans {
-		err = errors.Join(err, plan.Close())
-	}
+	err := core.ClosePlans(s.prefillPlans)
+	err = errors.Join(err, core.ClosePlans(s.diagPlans))
 	s.prefillPlans = nil
 	s.diagPlans = nil
 	return err

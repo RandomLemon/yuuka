@@ -5,6 +5,7 @@ package gpu
 import (
 	"fmt"
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"math"
 
 	"github.com/yuuka-ai/yuuka/model/binding"
@@ -137,9 +138,9 @@ func qwen4Weights(model *qwen4exp.Model, blockSize int) ([]qwen4WeightSpec, erro
 			return
 		}
 		if expert {
-			weightErr = validateMoEMatrix(name, matrix)
+			weightErr = core.ValidateMoEMatrix(name, matrix)
 		} else {
-			weightErr = validateMatrix(name, matrix)
+			weightErr = core.ValidateMatrix(name, matrix)
 		}
 		if weightErr != nil {
 			return

@@ -4,34 +4,11 @@ package gpu
 
 import (
 	"fmt"
-	"github.com/yuuka-ai/yuuka/backend/hip"
 
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"github.com/yuuka-ai/yuuka/model/qwen35"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
-
-func validateMatrix(name string, matrix tensor.Matrix) error {
-	if !hip.DTypeTraits(matrix.DType).HIPDense {
-		return fmt.Errorf("tensor %q uses unsupported HIP dtype %s", name, matrix.DType)
-	}
-	if _, err := matrix.DType.RowBytes(matrix.Cols); err != nil {
-		return fmt.Errorf("tensor %q: %w", name, err)
-	}
-	return nil
-}
-
-// validateMoEMatrix validates one routed or shared expert matrix. Expert
-// tensors are the only family whose dtype set includes the IQ2/IQ3 codebooks,
-// so they get the wider predicate instead of validateMatrix.
-func validateMoEMatrix(name string, matrix tensor.Matrix) error {
-	if !hip.DTypeTraits(matrix.DType).HIPMoE {
-		return fmt.Errorf("tensor %q uses unsupported HIP dtype %s", name, matrix.DType)
-	}
-	if _, err := matrix.DType.RowBytes(matrix.Cols); err != nil {
-		return fmt.Errorf("tensor %q: %w", name, err)
-	}
-	return nil
-}
 
 // validateModelSupport rejects unsupported dtypes and row widths before any
 // device allocation. The planner never silently substitutes another path.
@@ -40,10 +17,10 @@ func validateModelSupport(model *qwen35.Model) error {
 		return fmt.Errorf("nil model")
 	}
 	cfg := model.Config
-	if err := validateMatrix("token_embd.weight", model.Embedding); err != nil {
+	if err := core.ValidateMatrix("token_embd.weight", model.Embedding); err != nil {
 		return err
 	}
-	if err := validateMatrix("output.weight", model.Output); err != nil {
+	if err := core.ValidateMatrix("output.weight", model.Output); err != nil {
 		return err
 	}
 	for i := range model.Layers {
@@ -56,7 +33,7 @@ func validateModelSupport(model *qwen35.Model) error {
 				prefix + "attn_v.weight":      layer.Full.V,
 				prefix + "attn_output.weight": layer.Full.O,
 			} {
-				if err := validateMatrix(name, matrix); err != nil {
+				if err := core.ValidateMatrix(name, matrix); err != nil {
 					return err
 				}
 			}
@@ -68,7 +45,7 @@ func validateModelSupport(model *qwen35.Model) error {
 				prefix + "ssm_beta.weight":  layer.Rec.Beta,
 				prefix + "ssm_alpha.weight": layer.Rec.Alpha,
 			} {
-				if err := validateMatrix(name, matrix); err != nil {
+				if err := core.ValidateMatrix(name, matrix); err != nil {
 					return err
 				}
 			}
@@ -84,7 +61,7 @@ func validateModelSupport(model *qwen35.Model) error {
 				prefix + "ffn_down_shexp.weight": moe.SharedDown,
 				prefix + "ffn_gate_inp.weight":   moe.Router,
 			} {
-				if err := validateMatrix(name, matrix); err != nil {
+				if err := core.ValidateMatrix(name, matrix); err != nil {
 					return err
 				}
 			}
@@ -93,7 +70,7 @@ func validateModelSupport(model *qwen35.Model) error {
 				prefix + "ffn_up_exps.weight":   moe.UpExps,
 				prefix + "ffn_down_exps.weight": moe.DownExps,
 			} {
-				if err := validateMoEMatrix(name, matrix); err != nil {
+				if err := core.ValidateMoEMatrix(name, matrix); err != nil {
 					return err
 				}
 			}
@@ -104,7 +81,7 @@ func validateModelSupport(model *qwen35.Model) error {
 			prefix + "ffn_up.weight":   layer.FFN.Up,
 			prefix + "ffn_down.weight": layer.FFN.Down,
 		} {
-			if err := validateMatrix(name, matrix); err != nil {
+			if err := core.ValidateMatrix(name, matrix); err != nil {
 				return err
 			}
 		}

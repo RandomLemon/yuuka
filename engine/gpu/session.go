@@ -7,54 +7,24 @@ import (
 	"fmt"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"github.com/yuuka-ai/yuuka/memory"
 )
 
-// GraphMode is the tri-state per-session HIP Graph capture policy.
-type GraphMode int
+// GraphMode, SessionOptions, and resolveSessionGraphMode are temporary aliases
+// while the core package is extracted ahead of the architecture package split.
+type GraphMode = core.GraphMode
 
 const (
-	// GraphModeInherit resolves EnableGraph || model-level EnableGraph.
-	GraphModeInherit GraphMode = iota
-	// GraphModeForceOn enables graph capture regardless of model/session bools.
-	GraphModeForceOn
-	// GraphModeForceOff disables graph capture even if model EnableGraph is true.
-	GraphModeForceOff
+	GraphModeInherit  = core.GraphModeInherit
+	GraphModeForceOn  = core.GraphModeForceOn
+	GraphModeForceOff = core.GraphModeForceOff
 )
 
-func resolveSessionGraphMode(modelGraph bool, opts SessionOptions) (bool, error) {
-	switch opts.GraphMode {
-	case GraphModeInherit:
-		return opts.EnableGraph || modelGraph, nil
-	case GraphModeForceOn:
-		return true, nil
-	case GraphModeForceOff:
-		return false, nil
-	default:
-		return false, fmt.Errorf("gpu: invalid SessionOptions.GraphMode %d", int(opts.GraphMode))
-	}
-}
+type SessionOptions = core.SessionOptions
 
-// SessionOptions configures one request execution state.
-type SessionOptions struct {
-	// Capacity is the number of token positions reserved by the block table.
-	// Zero uses every position mapped by the table.
-	Capacity int
-	// EnableGraph is the legacy boolean graph request. Prefer GraphMode: when
-	// GraphMode is GraphModeInherit, effective graph is EnableGraph || model
-	// graph option; set GraphModeForceOff to explicitly override a model-wide
-	// EnableGraph=true. Deprecated: use GraphMode for new callers.
-	EnableGraph bool
-	// GraphMode selects inherit / force-on / force-off graph capture for this
-	// session. The zero value GraphModeInherit preserves EnableGraph semantics.
-	GraphMode     GraphMode
-	GraphMinSteps int
-	// Trace allocates per-layer hidden-state buffers for ForwardTrace.
-	Trace bool
-	// TraceQSASelection allocates a per-layer buffer that copies each sparse
-	// layer's selected KV block list, so the four-row union ratio can be
-	// measured. It is a diagnostic switch and is off by default.
-	TraceQSASelection bool
+func resolveSessionGraphMode(modelGraph bool, opts SessionOptions) (bool, error) {
+	return core.ResolveSessionGraphMode(modelGraph, opts)
 }
 
 // Session binds one block table and recurrent state to the shared model.
@@ -428,10 +398,7 @@ func (s *Session) syncPrefillPlans() error {
 	if s.prefillGen == s.model.prefillGen {
 		return nil
 	}
-	var err error
-	for _, plan := range s.prefillPlans {
-		err = errors.Join(err, plan.Close())
-	}
+	err := core.ClosePlans(s.prefillPlans)
 	s.prefillPlans = make(map[int]*hip.Plan)
 	if s.logitsPlan != nil {
 		err = errors.Join(err, s.logitsPlan.Close())
@@ -779,9 +746,7 @@ func (s *Session) release() error {
 		err = errors.Join(err, plan.Close())
 	}
 	s.plan, s.tracePlan, s.logitsPlan = nil, nil, nil
-	for _, plan := range s.prefillPlans {
-		err = errors.Join(err, plan.Close())
-	}
+	err = errors.Join(err, core.ClosePlans(s.prefillPlans))
 	s.prefillPlans = nil
 	for i := len(s.traceBufs) - 1; i >= 0; i-- {
 		if s.traceBufs[i] != nil {
