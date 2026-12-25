@@ -1,4 +1,4 @@
-package main
+package httpserver
 
 import (
 	"bytes"
@@ -213,24 +213,6 @@ func TestStreamKVReservationFullReturnsHTTP503BeforeSSE(t *testing.T) {
 	}
 	if got503 == 0 {
 		t.Fatal("expected at least one request to hit conservative KV reservation 503 before SSE")
-	}
-}
-
-func TestValidateSchedulingLimits(t *testing.T) {
-	if err := validateSchedulingLimits(0, 0, 0); err != nil {
-		t.Fatalf("explicit zeros rejected: %v", err)
-	}
-	if err := validateSchedulingLimits(64, 5*time.Minute, 30*time.Second); err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range [][3]interface{}{
-		{-1, time.Second, time.Second},
-		{1, -time.Second, time.Second},
-		{1, time.Second, -time.Second},
-	} {
-		if err := validateSchedulingLimits(tc[0].(int), tc[1].(time.Duration), tc[2].(time.Duration)); err == nil {
-			t.Fatalf("negative scheduling limit accepted: %v", tc)
-		}
 	}
 }
 

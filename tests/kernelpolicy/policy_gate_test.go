@@ -201,6 +201,13 @@ func TestEngineAndCoreServingLayerImports(t *testing.T) {
 	check(filepath.Join("engine", "gpu"), func(p string) bool {
 		return strings.Contains(p, "yuuka/backend/cpu") || strings.Contains(p, "yuuka/backend/npu")
 	})
+	check(filepath.Join("internal", "httpserver"), func(p string) bool {
+		return strings.Contains(p, "yuuka/backend/") ||
+			strings.Contains(p, "yuuka/gguf") ||
+			strings.Contains(p, "yuuka/model/") ||
+			strings.Contains(p, "yuuka/engine/gpu") ||
+			strings.Contains(p, "yuuka/engine/cpu")
+	})
 }
 
 func TestSingleCgoLinkDirectiveFile(t *testing.T) {

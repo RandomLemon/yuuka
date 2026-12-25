@@ -1,4 +1,4 @@
-package main
+package httpserver
 
 import (
 	"bufio"
@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/yuuka-ai/yuuka/gguf"
+	"github.com/yuuka-ai/yuuka/internal/modelload"
 	"github.com/yuuka-ai/yuuka/memory"
 	"github.com/yuuka-ai/yuuka/scheduler"
 	"github.com/yuuka-ai/yuuka/serving"
@@ -44,7 +45,7 @@ func TestChatMessageTextParts(t *testing.T) {
 	}
 }
 
-func loadTiny(t *testing.T) (*gguf.Reader, *tokenizer.Tokenizer, *loadedServerModel) {
+func loadTiny(t *testing.T) (*gguf.Reader, *tokenizer.Tokenizer, *modelload.Loaded) {
 	t.Helper()
 	// API contract tests use the deterministic tiny fixture so they stay fast
 	// and independent of the optional real-model environment.
@@ -61,14 +62,14 @@ func loadTiny(t *testing.T) (*gguf.Reader, *tokenizer.Tokenizer, *loadedServerMo
 	if err != nil {
 		t.Fatal(err)
 	}
-	model, err := loadServerModel(reader)
+	model, err := modelload.Load(reader)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return reader, tok, model
 }
 
-func newTestServerWith(t *testing.T, backend serving.Backend, tok *tokenizer.Tokenizer, model *loadedServerModel) *server {
+func newTestServerWith(t *testing.T, backend serving.Backend, tok *tokenizer.Tokenizer, model *modelload.Loaded) *Server {
 	t.Helper()
 	return newTestServerWithConfig(t, backend, tok, model, scheduler.Config{
 		MaxActive:       2,
@@ -82,7 +83,7 @@ func newTestServerWith(t *testing.T, backend serving.Backend, tok *tokenizer.Tok
 	})
 }
 
-func newTestServerWithConfig(t *testing.T, backend serving.Backend, tok *tokenizer.Tokenizer, model *loadedServerModel, cfg scheduler.Config) *server {
+func newTestServerWithConfig(t *testing.T, backend serving.Backend, tok *tokenizer.Tokenizer, model *modelload.Loaded, cfg scheduler.Config) *Server {
 	t.Helper()
 	manager, err := serving.NewManager(backend, tok, serving.Options{
 		ContextSize: 128,
@@ -95,10 +96,11 @@ func newTestServerWithConfig(t *testing.T, backend serving.Backend, tok *tokeniz
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = manager.Close() })
-	return &server{
+	return &Server{
 		manager:     manager,
 		tokenizer:   tok,
-		model:       model,
+		modelArch:   model.Arch,
+		vocabSize:   model.VocabSize(),
 		contextSize: 128,
 		modelName:   "yuuka",
 		backend:     "cpu",
@@ -106,7 +108,7 @@ func newTestServerWithConfig(t *testing.T, backend serving.Backend, tok *tokeniz
 	}
 }
 
-func newTestServer(t *testing.T) *server {
+func newTestServer(t *testing.T) *Server {
 	t.Helper()
 	_, tok, model := loadTiny(t)
 	backend, err := servicpu.NewQwen35Backend(model.Qwen35, "tiny-server-test", 64, 8)
@@ -116,7 +118,7 @@ func newTestServer(t *testing.T) *server {
 	return newTestServerWith(t, backend, tok, model)
 }
 
-func testMux(s *server) *http.ServeMux {
+func testMux(s *Server) *http.ServeMux {
 	return s.routes()
 }
 
@@ -464,7 +466,7 @@ func (s *slowSequence) Decode(token int32) ([]float32, error) {
 	return s.Sequence.Decode(token)
 }
 
-func waitForScheduler(t *testing.T, s *server, check func(scheduler.Metrics) bool) {
+func waitForScheduler(t *testing.T, s *Server, check func(scheduler.Metrics) bool) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for {
@@ -659,7 +661,7 @@ func TestQwen4ServerChatCompletionsAndStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = reader.Close() })
-	model, err := loadServerModel(reader)
+	model, err := modelload.Load(reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -667,8 +669,8 @@ func TestQwen4ServerChatCompletionsAndStream(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := backendConfig{Backend: "cpu", ModelKey: "qwen4-server", Blocks: 48, BlockSize: 16, KVFormat: memory.KVF16}
-	backend, err := newBackend(model, cfg)
+	cfg := modelload.ServingBackendConfig{Backend: "cpu", ModelKey: "qwen4-server", Blocks: 48, BlockSize: 16, KVFormat: memory.KVF16}
+	backend, err := modelload.NewServingBackend(model, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

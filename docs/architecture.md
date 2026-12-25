@@ -1075,7 +1075,11 @@ returning `"HIP backend is not built; use 'go build -tags hip'"` (default
 (512) for their default prefill chunk flags and `memory.ParseKVFormat` for KV
 format parsing (so defaults stay unchanged and identical, with existing
 `--chunk-size`/`--prefill-chunk` overrides preserved), and contain no model
-union structs or `switch arch` blocks.
+union structs or `switch arch` blocks. The server HTTP surface lives in
+`internal/httpserver`; it depends on `serving`, `scheduler`, `tokenizer`, and
+the root `engine` package (sampling types) but not on model loaders, GGUF,
+`model/*`, or execution backends, and `cmd/yuuka-server/main.go` remains flag
+parsing, model/backend wiring, pprof, and shutdown lifecycle.
 
 Model-specific default stop tokens are exposed via the optional
 `DefaultStopTokens() []int32` provider interfaces (`engine.DefaultStopTokenProvider`
