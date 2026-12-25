@@ -367,120 +367,83 @@ chunk geometry invalidates the cached plans.
 
 ### 4.3 Runtime environment and option policy
 
-`internal/config` is the single pure-Go (no HIP/cgo) parser for runtime
-`YUUKA_QWEN4_*` environment overrides. `config.ParseRuntimeEnv(getenv)` takes an
-injectable `EnvGetter` (`os.LookupEnv` signature) so tests supply a map lookup
-without mutating process-global state. `OpenQwen4` calls `ParseRuntimeEnv` exactly
-once at model `Open` (before any device allocation) and merges it into
-`Options`/`Qwen4ExpOptions`; both `yuuka` and `yuuka-server` therefore share the
-same parser and fail startup with a named error when an env value is invalid. The
-legacy `cmd/internal/qwen4env` package was removed and its test cases moved into
-`internal/config`. Production `engine/gpu` files never call `os.Getenv` or
-`os.LookupEnv` (asserted by
-`config.TestEnvClassificationConsistencyAndDocsWhitelist`). Planner functions
-read `m.runtimeEnv` fields stored on `Qwen4Model` instead of reading process env
-during plan construction, and the MTP profile flag uses `m.runtimeEnv.MTPProfile`
-instead of `os.Getenv`.
+`internal/config` is the single pure-Go (no HIP/cgo) parser for production
+runtime environment overrides and environment-variable classification.
+`config.ParseRuntimeEnv(getenv)` takes an injectable `EnvGetter`
+(`os.LookupEnv` signature) so tests supply a map lookup without mutating
+process-global state. `OpenQwen4` calls `ParseRuntimeEnv` exactly once at model
+`Open` (before any device allocation) and merges the parsed production override
+into `Qwen4ExpOptions`; both `yuuka` and `yuuka-server` share the same parser.
+Production `engine/gpu` files never call `os.Getenv` or `os.LookupEnv`
+(asserted by `config.TestEnvClassificationConsistencyAndDocsWhitelist`).
 
-Truth and precedence rules:
+`Qwen4ExpOptions` carries the stable production surface (`PackedHCDown`,
+`ReencodePrefillQ8`, `DisablePackedHCDown`, `PrefillFastNumerics`, and
+`MTPAdaptiveDepth`) plus a grouped `Tuning Qwen4TuningOptions` section
+(`Prefill`, `MoE`, `HC`, `Attention`, and `MTP`). Measurement, A/B comparison,
+and diagnostic route overrides live in those tuning groups as programmatic
+options; production `OpenQwen4` does not read them from process environment.
+Benchmark and diagnostic harnesses set tuning fields directly, or read their
+harness-only variables through a test-only helper so production binaries never
+consult those variables. `config.ClassifyEnv(name)` maps each recognized
+variable to exactly one class (`production`, `test-only`, or `c-side`);
+`RuntimeEnvNames`, `TestOnlyEnvNames`, and `CEnvNames` are sorted and disjoint.
 
-- Boolean opt-out switches enable **only** on exact `"1"` (never `!= ""`, `"true"`,
-  or `"2"`). The one default-on flag `YUUKA_QWEN4_HC_RECON` accepts `"0"` (disable),
-  `"1"`/`""` (enable), and returns an error on any other non-empty value.
-- Numeric env values are validated strictly: `PREFILL_ROW_LIMIT` and
-  `REDUCE_COMBINE_BLOCK` require positive integers (`0`, negatives, whitespace,
-  and non-integers are errors — `REDUCE_COMBINE_BLOCK` no longer silently falls
-  back on bad input); `DENSE_TILE` accepts `0`/`128`/`256` and `DENSE_THREADS`
-  accepts `0`/`256`/`512` (`0` = model default).
-- Merge precedence: boolean overrides OR with programmatic options (env never
-  clears a programmatic `true`), numeric overrides apply only when the
-  programmatic field is `0` (explicit programmatic value wins).
+`Qwen4ExpOptions.Validate(opts)` runs after the production env merge and calls
+the per-group `Validate` methods. It rejects conflicting combinations
+explicitly rather than letting one boolean win implicitly: `ExpertRoute`
+non-Auto with `ForceMoEQ8`/`ForceF32Grouped`, `PackedHCDown` with
+`DisablePackedHCDown`, `VerifySelected` with `DisableVerifySelected`, invalid
+`DenseTile`/`DenseThreads` values, negative `RowLimit`, and out-of-range
+router-order, MMQ, or MoE schedule selectors.
 
-`Qwen4ExpOptions.Validate(opts)` runs after the env merge and rejects conflicting
-combinations explicitly rather than letting one boolean win implicitly:
-`PrefillExpertRoute` non-Auto with `ForceMoEQ8`/`ForceMoEF32Grouped`,
-`PackedHCDown` with `DisablePackedHCDown`, `MoEVerifySelected` with
-`DisableMoEVerifySelected`, invalid `PrefillDenseTile`/`PrefillDenseThreads`
-values, and negative `PrefillRowLimit`. Flat `Qwen4ExpOptions` A/B fields are
-retained (rather than mass-renamed into a nested struct) with `Validate` to keep
-reviews readable per the plan's compatibility allowance.
+Truth and merge rules:
 
-`SessionOptions` graph policy is tri-state via `SessionOptions.GraphMode`:
-`GraphModeInherit` (0, default) resolves `EnableGraph || model.EnableGraph`
-(preserving legacy `EnableGraph` callers), `GraphModeForceOn` forces capture on,
-and `GraphModeForceOff` forces capture off even when the model was opened with
-`Options.EnableGraph = true` (previously impossible because `EnableGraph` was
-OR-ed). `NewSession` returns an error on an out-of-range `GraphMode`.
+- The remaining production boolean switch (`YUUKA_QWEN4_MTP_ADAPTIVE`) enables
+  only on exact `"1"` (never `!= ""`, `"true"`, or `"2"`).
+- Merge precedence: production boolean overrides OR with programmatic options
+  (environment never clears a programmatic `true`).
 
-Runtime env whitelist (38 variables, all parsed at `OpenQwen4` and working in
-production `yuuka` and `yuuka-server` binaries, not just test binaries):
+Production runtime env whitelist (1 variable, parsed at `OpenQwen4` and working
+in `yuuka` and `yuuka-server` binaries):
 
 | Env variable | Target setting / meaning |
 | --- | --- |
-| `YUUKA_QWEN4_PREFILL_ROW_LIMIT` | `Qwen4ExpOptions.PrefillRowLimit` (positive int) |
-| `YUUKA_QWEN4_DENSE_TILE` / `YUUKA_QWEN4_DENSE_THREADS` | `PrefillDenseTile` / `PrefillDenseThreads` |
-| `YUUKA_QWEN4_HC_COMBINE_NORM_RESTAGE` / `YUUKA_QWEN4_REDUCE_COMBINE_RESTAGE` | `m.runtimeEnv.HCCombineNormReRead` / `ReduceCombineRestage` (`HCReReadRow` stage mode) |
-| `YUUKA_QWEN4_REDUCE_COMBINE_BLOCK` | `m.runtimeEnv.ReduceCombineBlock` fused reduce/combine row block cap |
-| `YUUKA_QWEN4_HC_RECON` | `m.runtimeEnv.HCRestageRecon` HC norm reconstruction (default on, `"0"` disables) |
-| `YUUKA_QWEN4_MTP_PROFILE` | `m.runtimeEnv.MTPProfile` per-phase MTP profile print (exact `"1"`) |
-| `YUUKA_QWEN4_NO_SHARED_EXPERT_OVERLAP` | `DisablePrefillSharedExpertOverlap` |
-| `YUUKA_QWEN4_NO_PREFILL_PAIR_WIDE` | `DisablePrefillPairWide` |
-| `YUUKA_QWEN4_NO_MOE_OUT_F16` | `DisablePrefillMoEOutF16` |
-| `YUUKA_QWEN4_NO_PREFILL_TAIL_FAST` | `DisablePrefillTailFast` |
-| `YUUKA_QWEN4_NO_QSA_PIPELINE` / `YUUKA_QWEN4_NO_QSA_DENSE_SPLIT` | `DisablePrefillQSAPipeline` / `DisablePrefillQSADenseSplit` |
-| `YUUKA_QWEN4_NO_GDN_ROWSPLIT` | `DisablePrefillGDNRowSplit` |
-| `YUUKA_QWEN4_NO_HC_MIX_RETILE` | `DisablePrefillHCMixRetile` |
-| `YUUKA_QWEN4_NO_DENSE_PREFETCH` | `DisablePrefillDensePrefetch` |
-| `YUUKA_QWEN4_NO_MOE_F16_WIDE` | `DisableMoEF16Wide` |
-| `YUUKA_QWEN4_NO_HC_COMBINE_NORM` | `DisablePrefillHCCombineNorm` |
-| `YUUKA_QWEN4_NO_W8A8` | `DisablePrefillW8A8` |
-| `YUUKA_QWEN4_NO_ATTENTION_FUSION` | `DisablePrefillAttentionFusion` |
-| `YUUKA_QWEN4_NO_SHARED_EXPERT_FUSION` | `DisablePrefillSharedExpertFusion` |
-| `YUUKA_QWEN4_NO_MOE_TILES` | `DisableMoETiles` |
-| `YUUKA_QWEN4_NO_ROUTER_TILE` | `DisableRouterTile` |
-| `YUUKA_QWEN4_DISABLE_HC_Q8` | `DisablePrefillHCQ8` |
-| `YUUKA_QWEN4_DISABLE_DENSE_F16` | `DisablePrefillDenseF16` |
-| `YUUKA_QWEN4_DISABLE_MOE_F16` | `DisableMoEPrefillF16` |
-| `YUUKA_QWEN4_DISABLE_SSM_CONV` | `DisablePrefillSSMConv` |
-| `YUUKA_QWEN4_DISABLE_REDUCE_COMBINE` | `DisablePrefillReduceCombine` |
-| `YUUKA_QWEN4_DISABLE_QSA_PACKED` | `DisableQSAPacked` |
-| `YUUKA_QWEN4_DISABLE_VERIFY_STREAMING` | `DisableVerifyStreaming` |
-| `YUUKA_QWEN4_MOE_F16_REFERENCE` | `MoEF16ReferenceRoute` |
-| `YUUKA_QWEN4_HC_NORM_BF16` | `HCNormBF16` (measurement-only numerics toggle) |
-| `YUUKA_QWEN4_MTP_ADAPTIVE` | `MTPAdaptiveDepth` |
-| `YUUKA_QWEN4_NO_DENSE_LARGE_RASTER` | `DisableDenseLargeRaster` (`n[3]` plain wide F16 raster override) |
-| `YUUKA_GDN_ROW_PAIR` | `DisableGDNRowPair` (`"0"` disables row pair; `RECURRENT_CHUNK` `u[2]`) |
-| `YUUKA_F32_ROUTER_ROWMAJOR` | `F32RouterOrder` (`"1"` row-major `u[2]=1`, `"0"` col-major `u[2]=2`) |
-| `YUUKA_MMQ_DIRECT_J` | `MMQDirectTileJ` (`"32"`/`"64"` direct MMQ tile override `u[2]`) |
+| `YUUKA_QWEN4_MTP_ADAPTIVE` | `Qwen4ExpOptions.MTPAdaptiveDepth` (exact `"1"`) |
 
-Harness-only `YUUKA_QWEN4_*` variables (read ONLY by `_test.go` benchmark/diagnostic
-harnesses, never by model `Open`; catalogued in `config.TestOnlyEnvNames()` and
-disjoint from runtime envs): `YUUKA_QWEN4_MOE_DIAG`, `YUUKA_QWEN4_COUNTS_DIR`,
-`YUUKA_QWEN4_DUMP_DENSE_TENSOR`, `YUUKA_QWEN4_DUMP_DIR`, `YUUKA_QWEN4_DUMP_MOE_LAYER`,
-`YUUKA_QWEN4_HC_DETAIL`, `YUUKA_QWEN4_MOE_VERIFY_SELECTED` (tri-state `"0"`/`"1"` in
-harness), `YUUKA_QWEN4_EXPERT_ROUTE`, `YUUKA_QWEN4_FAST_NUMERICS` (harness
-attribution toggle), `YUUKA_QWEN4_PACKED_HC_DOWN`, `YUUKA_QWEN4_NO_PAIR_FUSION`,
-`YUUKA_QWEN4_ENABLE_GRAPH` (harness struct literal), `YUUKA_QWEN4_PROFILE_PREFIX`,
-`YUUKA_QWEN4_PROFILE_ROWS`, `YUUKA_QWEN4_PROFILE_TOKENS`, `YUUKA_QWEN4_MTP_PROMPT`,
+The former measurement/A-B runtime variables (the previous 38-variable
+whitelist) are retired from production parsing. They are catalogued in
+`config.TestOnlyEnvNames()` and read only by `_test.go` benchmark/diagnostic
+harnesses through test-only helpers. Existing harness-only diagnostic variables
+remain in that test-only catalog (`YUUKA_QWEN4_MOE_DIAG`,
+`YUUKA_QWEN4_COUNTS_DIR`, `YUUKA_QWEN4_DUMP_DENSE_TENSOR`, `YUUKA_QWEN4_DUMP_DIR`,
+`YUUKA_QWEN4_DUMP_MOE_LAYER`, `YUUKA_QWEN4_HC_DETAIL`,
+`YUUKA_QWEN4_MOE_VERIFY_SELECTED`, `YUUKA_QWEN4_EXPERT_ROUTE`,
+`YUUKA_QWEN4_FAST_NUMERICS`, `YUUKA_QWEN4_PACKED_HC_DOWN`,
+`YUUKA_QWEN4_NO_PAIR_FUSION`, `YUUKA_QWEN4_ENABLE_GRAPH`,
+`YUUKA_QWEN4_PROFILE_PREFIX`, `YUUKA_QWEN4_PROFILE_ROWS`,
+`YUUKA_QWEN4_PROFILE_TOKENS`, `YUUKA_QWEN4_MTP_PROMPT`,
 `YUUKA_QWEN4_MTP_TOKENS`, `YUUKA_QWEN4_MTP_CHUNK`, `YUUKA_QWEN4_MTP_DECODE`,
-`YUUKA_QWEN4_MTP_DRAFT`, `YUUKA_QWEN4_SERVING_CONCURRENCY`, `YUUKA_QWEN4_SERVING_DECODE`,
-`YUUKA_QWEN4_SERVING_EXACT`, `YUUKA_QWEN4_SERVING_GRAPH`, `YUUKA_QWEN4_SERVING_MTP`,
-`YUUKA_QWEN4_SERVING_PREFIX`, `YUUKA_QWEN4_SERVING_PROMPT`, `YUUKA_QWEN4_SERVING_REQUESTS`.
-All `YUUKA_TEST_*` variables are test-only by convention
-(`config.IsTestOnlyEnvName`). The meta-test in `internal/config` verifies every
-quoted `YUUKA_QWEN4_*`/`YUUKA_TEST_*` token in `_test.go` and every full token in
-this document, `AGENTS.md`, and kernels/serving/testing docs is classified in
-exactly one of runtime, C-side, or harness-only, and that lists are sorted and
-disjoint. The same test enforces that no production `engine/gpu` file calls
-`os.Getenv`/`os.LookupEnv`.
+`YUUKA_QWEN4_MTP_DRAFT`, `YUUKA_QWEN4_SERVING_CONCURRENCY`,
+`YUUKA_QWEN4_SERVING_DECODE`, `YUUKA_QWEN4_SERVING_EXACT`,
+`YUUKA_QWEN4_SERVING_GRAPH`, `YUUKA_QWEN4_SERVING_MTP`,
+`YUUKA_QWEN4_SERVING_PREFIX`, `YUUKA_QWEN4_SERVING_PROMPT`,
+`YUUKA_QWEN4_SERVING_REQUESTS`). All `YUUKA_TEST_*` variables are test-only by
+convention (`config.IsTestOnlyEnvName`). The meta-test in `internal/config`
+verifies every quoted `YUUKA_QWEN4_*`/`YUUKA_TEST_*` token in `_test.go` and
+every full token in this document, `AGENTS.md`, and kernels/serving/testing
+docs is classified in exactly one class, and that lists are sorted and
+disjoint.
 
-All four former C-side `getenv` variables have been migrated into the Go
-`internal/config` runtime parser (`CEnvNames()` returns empty), and C++/HIP
-kernel and bridge production sources contain **zero** `getenv` calls (enforced
-by `tests/kernelpolicy.TestNoGetenvInKernelOrBridgeProduction`):
-`YUUKA_F32_ROUTER_ROWMAJOR`, `YUUKA_GDN_ROW_PAIR`, `YUUKA_MMQ_DIRECT_J`, and
-`YUUKA_QWEN4_NO_DENSE_LARGE_RASTER` are all parsed once at `OpenQwen4` into
-`Qwen4ExpOptions` and emitted as plan fields.## 5. Execution model
+All four former C-side `getenv` variables are retired from native code
+(`CEnvNames()` returns empty), and C++/HIP kernel and bridge production sources
+contain **zero** `getenv` calls (enforced by
+`tests/kernelpolicy.TestNoGetenvInKernelOrBridgeProduction`). Their override
+values are now `Qwen4TuningOptions` fields: `Prefill.Qwen4ExpOptions.Tuning.Prefill.DisableGDNRowPair`,
+`Prefill.Qwen4ExpOptions.Tuning.Prefill.DisableDenseLargeRaster`, `MoE.RouterOrder`, and
+`Prefill.Qwen4ExpOptions.Tuning.Prefill.MMQDirectTileJ`.
+
+## 5. Execution model
 
 ```text
 Open and validate GGUF
@@ -544,7 +507,7 @@ benchmark. `Qwen4Runtime` implements `engine.MTPRuntime`, so single-request
 and falls back to prompt-lookup drafting only when the block is absent or
 `SpeculativeOptions.DisableMTP` is set. The verify block pairs the shared-expert
 SwiGLU and beta/alpha projections with the packed-span multi-row pair, and
-`Options.MTPAdaptiveDepth` chooses the draft depth from the acceptance history
+`Qwen4ExpOptions.MTPAdaptiveDepth` chooses the draft depth from the acceptance history
 and measured cycle wall time, probing depth 2 at long contexts with low
 depth-3 acceptance. With `Options.EnableGraph`, the draft step is captured as a
 second per-session graph that reads the device token/position slots and runs the
@@ -565,43 +528,40 @@ multi-row routes that the diverse-criteria gate accepts; standalone shorter
 plans, including a standalone short prompt, keep the arithmetic of the 16-row
 submission, whose row cap stays at `qwen4PrefillRowCap` (128). A final tail of
 16..127 rows after a fast prefix takes the lower-row fast tail route unless
-`Options.DisablePrefillTailFast` or `YUUKA_QWEN4_NO_PREFILL_TAIL_FAST=1`
-selects the tier-1 tail. The fast route drifts from
+`Qwen4ExpOptions.Tuning.Prefill.DisableTailFast` (or its test-only harness
+env) selects the tier-1 tail. The fast route drifts from
 the FP32 reference on the checkpoints measured so far, so it is gated on
 numerics rather than on bitwise equality, and `--prefill-exact` (or
-`Options.PrefillFastNumerics` left false) keeps the tier-1 route for A/B and
+`Qwen4ExpOptions.PrefillFastNumerics` left false) keeps the tier-1 route for A/B and
 parity runs. Within the fast route, ABI 42's W8A8 blocked Q8_0 WMMA kernel
 consumes tiled Q8 activations from the HC, SwiGLU, and quantize producers for
 eligible Q8_0 dense projections, with a fused scaled-SiLU F16 epilogue for the
 hyper-connection down projection and an F16-input up/read-mix; the shared Q8_0
 pair keeps the legacy direct tiled down consumer because W8A8 measured slower
-on that shape. `Options.DisablePrefillW8A8` (and `YUUKA_QWEN4_NO_W8A8=1`, parsed at model Open)
-keeps the P2.4 row-major/direct route for A/B
-measurement. `Options.PrefillRowLimit` overrides the cap for measurement, with
-`qwen4MaxPrefillChunk` (16384) as the qwen4exp ceiling; the `yuuka` and
-`yuuka-server` HIP backends read the same override from
-`YUUKA_QWEN4_PREFILL_ROW_LIMIT`. On gfx1151 the fast route also overlaps the
+on that shape. `Qwen4ExpOptions.Tuning.Prefill.DisableW8A8` keeps the P2.4
+row-major/direct route for A/B measurement.
+`Qwen4ExpOptions.Tuning.Prefill.RowLimit` overrides the cap for measurement,
+with `qwen4MaxPrefillChunk` (16384) as the qwen4exp ceiling; measurement plans
+set it programmatically rather than through production env. On gfx1151 the fast route also overlaps the
 Q8_0 shared-expert gate/up and down projections with the routed experts of the
 same layer on a model-owned side stream (ABI 49 plan ranges, joined before the
 reduce), while the subIn quantization stays on the main stream; the schedule
 is bit-identical to the serial plan and
-`Options.DisablePrefillSharedExpertOverlap` /
-`YUUKA_QWEN4_NO_SHARED_EXPERT_OVERLAP=1` restore the serial order. On the
+`Qwen4ExpOptions.Tuning.MoE.DisableSharedExpertOverlap` restores the serial
+order. On the
 gfx1151 fast route the beta/alpha paired projection also defaults to ABI 50's
 `YUUKA_ROUTE_PREFILL_PAIR_WIDE` (route 1): the 64-output wide kernel computes
 32 channels of both matrices per wave, shares one activation operand across
 four WMMA accumulators, keeps panel-local accumulators, and packs generic
 decoded weight spans directly into the WMMA operand layout; route 0 remains
 the short-Q8_0 and A/B arm, and
-`Options.DisablePrefillPairWide` /
-`YUUKA_QWEN4_NO_PREFILL_PAIR_WIDE=1` select it. Both routes are bit-identical.
+`Qwen4ExpOptions.Tuning.Prefill.DisablePairWide` selects it. Both routes are bit-identical.
 When the fused routed-expert reduce is active, the down rows default to F16
 (`YUUKA_OP_FLAG_MOE_OUT_F16`) so the reduce's vectorized half-read path reads
 eight columns per lane through a 16-byte nontemporal load; the F16 rows are
 the round-to-nearest image of the FP32 rows, so this route is not bit-identical
 but repeated prefill is exact and the fast-route numerics gate records the
-rounding; `Options.DisablePrefillMoEOutF16` /
-`YUUKA_QWEN4_NO_MOE_OUT_F16=1` keep FP32 rows for A/B. The
+rounding; `Qwen4ExpOptions.Tuning.MoE.DisableMoEOutF16` keeps FP32 rows for A/B. The
 production prefill row default stays at 2048 because 4096, 8192, and
 14208-row submissions measured slower per token at depth 8192 and 32768.
 Growing a chunk clamps to the ceiling and checks the incremental

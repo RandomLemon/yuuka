@@ -283,7 +283,7 @@ unknown-variant rejection; `gpu.TestQwen4PrefillPairVariant` and
 `TestRealQwen4ExpPrefillPairWideBitwise` requires route-1 and route-0 logits to
 match bit for bit at 128/512/2048 rows and repeated wide prefill, and records
 30 wide and 30 route-0 pair ops per cell. The qwen4 fast route also
-covers the paired beta/alpha decode form behind `Options.PrefillFastNumerics`:
+covers the paired beta/alpha decode form behind `Qwen4ExpOptions.PrefillFastNumerics`:
 `TestQwen4DecodePairAndStreamingRoutes` pins the fast-route gate and the
 descriptor's streaming rule for every decode matvec. The non-Q8_0
 hyper-connection outlier layer is covered by the native `hip_hc_correctness`
@@ -301,17 +301,17 @@ the cosine/top-10/greedy/PPL gate for the fast route; on the GSQ checkpoint the
 with the P6 fast-route defaults) while top-10, greedy-continuation, and
 teacher-forced PPL criteria pass. The P3 bit-exactness
 gate `TestRealQwen4ExpPrefillW8A8Bitwise` compares the default fast route with
-`DisablePrefillW8A8` at 128, 512, and 2048 prompt rows and requires every logit
+`Qwen4ExpOptions.Tuning.Prefill.DisableW8A8` at 128, 512, and 2048 prompt rows and requires every logit
 to match bit for bit. The P4 bit-exactness gate
 `TestRealQwen4ExpPrefillMoEWideBitwise` compares the default fast route with
-`DisableMoEF16Wide` at the same three prompt rows, requires zero differing
+`Qwen4ExpOptions.Tuning.MoE.DisableF16Wide` at the same three prompt rows, requires zero differing
 logits, and requires a repeated default prefill to reproduce every logit. The
 P5.1 bit-exactness gate `TestRealQwen4ExpPrefillDensePrefetchBitwise` compares
-the default wide F16 dense route with `DisablePrefillDensePrefetch` at the same
+the default wide F16 dense route with `Qwen4ExpOptions.Tuning.Prefill.DisableDensePrefetch` at the same
 three prompt rows, requires zero differing logits, and requires a repeated
 default prefill to reproduce every logit. The P5.2 bit-exactness gate
 `TestRealQwen4ExpPrefillHCMixRetileBitwise` compares the default staged HC
-up/read-mix epilogue with `DisablePrefillHCMixRetile` at the same three prompt
+up/read-mix epilogue with `Qwen4ExpOptions.Tuning.HC.DisableMixRetile` at the same three prompt
 rows, requires zero differing logits, and requires a repeated default prefill
 to reproduce every logit; `TestRealQwen4ExpPrefillW8A8Bitwise` also covers the
 folded scaled-SiLU input stage against the split P2.4 arm. The P5.5
@@ -333,14 +333,17 @@ budget after the capped reserve, shrink behavior, and the device-total bound;
 requests, reuses cached slot/tail plans, rebuilds them after resize, keeps the
 workspace and plans when a resize is denied, and releases the multi-row
 workspace at one row; `gpu.TestQwen4PrefillQSADenseSplitPlan`, which pins the
-route-0 default and route-2 opt-out; and `config.TestParseRuntimeEnvRowLimitAndNumericValidation` in `internal/config`, which pins
-the unified runtime `YUUKA_QWEN4_PREFILL_ROW_LIMIT` parser (cases moved from the removed `cmd/internal/qwen4env` package). Natively,
+route-0 default and route-2 opt-out; `config.TestParseProductionRuntimeEnv` and
+`config.TestParseRuntimeEnvIgnoresRetiredMeasurementEnv` in `internal/config`
+pin production env truth rules and retirement, while
+`gpu.TestApplyTuningEnvPrecedenceAndValidate` pins the test-only tuning env
+helper used by harnesses. Natively,
 `hip_qsa_sparse_f16_exact` checks the pre-budget dense split against separate
 dense and sparse launches and repeated launches bit for bit at 64/64 and
 128/64 rows with budgets 16/32, `hip_gemm_f16_tile_invariance` compares the
 6200-row Q5_K large-activation all-channel raster against
-the plain wide F16 `n[3]` raster override (`YUUKA_QWEN4_NO_DENSE_LARGE_RASTER=1`,
-parsed once at `OpenQwen4` into `DisableDenseLargeRaster`) bit for bit, and `hip_plan_validation`
+the plain wide F16 `n[3]` raster override (`Qwen4ExpOptions.Tuning.Prefill.DisableDenseLargeRaster`,
+set directly or through the test-only harness env `YUUKA_QWEN4_NO_DENSE_LARGE_RASTER=1`) bit for bit, and `hip_plan_validation`
 pins ABI 48 route 2 acceptance and unknown-route rejection.
 
 The P5.6 shared-expert side-stream overlap is covered natively by
@@ -362,9 +365,9 @@ repeated overlap prefill, identical 886/924/1617-operation sequences, 39 side
 ranges on the overlap arm (one per full-FFN layer; the cropped last layer has a
 one-row FFN), and zero ranges on the serial arm; the existing P5.1-P5.5
 bitwise gates and the fast-numerics cells are unchanged with overlap enabled.
-`YUUKA_QWEN4_NO_SHARED_EXPERT_OVERLAP=1` (or
-`Options.DisablePrefillSharedExpertOverlap`) selects the serial arm in the
-attribution benchmark, the real-model gate, and the CLI/server HIP backends;
+`Qwen4ExpOptions.Tuning.MoE.DisableSharedExpertOverlap` (or its test-only
+harness env `YUUKA_QWEN4_NO_SHARED_EXPERT_OVERLAP=1`) selects the serial arm in
+the attribution benchmark and the real-model gate;
 the profiled side-stream path times each side operation on its own stream, so
 overlapping side op times sum above the plan wall while the wall measurement
 remains authoritative.
@@ -384,12 +387,13 @@ and 1024 and the BF16 shared gate and K-quant injection cases. Go tests
 `hip.TestPrefillPairVariantPlan`, `gpu.TestQwen4PrefillPairVariant`, and
 `gpu.TestQwen4PrefillMoEOutF16Option` pin plan marshalling, the wide-route
 selector (32-aligned rank, Q8_0 rows below 1024 keep route 0, opt-out), and the
-F16-row selector; `config.TestParseRuntimeEnvDefaultsAndTruthRules` in `internal/config` pins the shared
-`YUUKA_QWEN4_NO_*` opt-out parsers used by both the CLI and server. On the real model,
+F16-row selector; `config.TestParseProductionRuntimeEnv` in `internal/config`
+pins the remaining production env truth rule, and retired measurement envs are
+catalogued test-only and no longer parsed by CLI/server model Open. On the real model,
 `TestRealQwen4ExpPrefillPairWideBitwise` requires eight bit-identical logits at
 128/512/2048 rows and repeated wide prefill with 30 pair ops per cell, and
 `TestRealQwen4ExpPrefillMoEOutF16Numerics` compares the default F16 rows with
-`DisablePrefillMoEOutF16` at 128/512/2048 rows: repeated default prefill has
+`Qwen4ExpOptions.Tuning.MoE.DisableMoEOutF16` at 128/512/2048 rows: repeated default prefill has
 zero differing logits, the default arm records 1/38/152 F16 reduce flags
 against 0 for the opt-out, both arms share argmax and the 16-token greedy
 continuation, top-10 overlap is 10/10, 9/10, and 10/10, and cosine is
@@ -423,7 +427,7 @@ the legacy indexer-query and F16-pool KV epilogue cases, and `hip_plan_validatio
 pins route acceptance on the F16_128 path together with unknown-route and
 non-wide-route rejections. `hip.TestGemmF16ActRoute` checks default vs legacy
 FP32 output bytes, Go plan route recording, and variant rejection;
-`gpu.TestQwen4PrefillSSMConvPlan` checks that `DisablePrefillDensePrefetch`
+`gpu.TestQwen4PrefillSSMConvPlan` checks that `Qwen4ExpOptions.Tuning.Prefill.DisableDensePrefetch`
 records the legacy route. `yuuka_prefill_sweep --wide-f16` compares the
 default, legacy, and 256-thread transpose arms on the GSQ shape table.
 
@@ -503,7 +507,7 @@ non-four-stream shape and an unsupported injection dtype must be rejected by
 plan validation. `YUUKA_QWEN4_DISABLE_REDUCE_COMBINE=1` keeps the three-pass route in
 the model attribution benchmark and in
 `TestRealQwen4ExpGPUPrefillFastNumerics`, and
-`YUUKA_QWEN4_NO_MOE_OUT_F16=1` (or `Options.DisablePrefillMoEOutF16`) keeps
+`YUUKA_QWEN4_NO_MOE_OUT_F16=1` (or `Qwen4ExpOptions.Tuning.MoE.DisableMoEOutF16`) keeps
 FP32 expert rows for the A/B; F16 expert rows are the fast-route default when
 the fused reduce is active.
 
@@ -548,35 +552,35 @@ The Phase 7 plan's bit-exactness gates and the tests that enforce them:
 | Fused HC write/norm/quant | `hip_hc_correctness` | `HC_WRITE_NORM_QUANT_Q8` vs the split `HC_WRITE_COMBINE` + `HC_NORM_QUANT_Q8` pair at 1/64/129/512 rows, row offsets 7/512, stage and restage modes, aliased injection input/output, and Q8_0/Q4_K/Q5_K/Q6_K injection weights; every output bit-identical |
 | Fused attention projection epilogues | `hip_qsa_correctness`, `hip_plan_validation`, `hip.TestAttentionProjectionEpiloguePlan`, `gpu.TestQwen4PrefillAttentionEpilogueEligible/Plan` | query/indexer query norm+RoPE and key/value paged KV epilogues vs the split projection + norm + RoPE + KV write over 128/129 rows and positions 0/37/191/200, F32/F16/Q8_0 pools, descriptor and field rejections, Go plan marshalling, and planner eligibility/A-B switches |
 | Fused shared-expert format output | `hip_prefill_mmq_test`, `hip_prefill_wmma_test`, `hip_plan_validation`, `hip.TestSharedExpertFormatPlan`, `gpu.TestQwen4PrefillSharedExpertEligible/Plan` | fused Q8_0 pair tiled digits/scales and tiled MMQ down output byte-identical to the split route at 64/129/512 rows; F16 SwiGLU/SILU outputs byte-identical to FP32 + `CAST_F16` across all SwiGLU dtypes; descriptor/flag/field/span rejections; planner eligibility, recorded ops, and A/B opt-outs |
-| Tiled Q8 producers and W8A8 GEMM | `hip_prefill_mmq_test`, `hip_hc_correctness`, `hip_plan_validation`, `hip.TestP3TiledFormatPlan`, `gpu.TestQwen4PrefillHCW8A8/GenericW8A8Plan`, `TestRealQwen4ExpPrefillW8A8Bitwise` | tiled quantizer digits/scales and untouched scale buffer; blocked/legacy/direct FP32 outputs byte-identical at 64/95/129/143/512 rows for both output-width routes and 128/512/1152-row F16 HC branches; HC `MMQ_SILU_F16` byte-identical to `HC_SCALE_SILU` + `CAST_F16`; F16 up/read-mix input byte-identical to FP32; tiled HC/MoE producers byte-identical with row offset 7; ABI 42 descriptor/flag/span rejections; Go plan marshalling, planner eligibility/ops, and `DisablePrefillW8A8`; real 128/512/2048 logits bit-identical to the P2.4 arm |
+| Tiled Q8 producers and W8A8 GEMM | `hip_prefill_mmq_test`, `hip_hc_correctness`, `hip_plan_validation`, `hip.TestP3TiledFormatPlan`, `gpu.TestQwen4PrefillHCW8A8/GenericW8A8Plan`, `TestRealQwen4ExpPrefillW8A8Bitwise` | tiled quantizer digits/scales and untouched scale buffer; blocked/legacy/direct FP32 outputs byte-identical at 64/95/129/143/512 rows for both output-width routes and 128/512/1152-row F16 HC branches; HC `MMQ_SILU_F16` byte-identical to `HC_SCALE_SILU` + `CAST_F16`; F16 up/read-mix input byte-identical to FP32; tiled HC/MoE producers byte-identical with row offset 7; ABI 42 descriptor/flag/span rejections; Go plan marshalling, planner eligibility/ops, and `Qwen4ExpOptions.Tuning.Prefill.DisableW8A8`; real 128/512/2048 logits bit-identical to the P2.4 arm |
 | Fused HC plan and admission | `hip_plan_validation`, `hip.TestHCWriteNormQuantPlan` | opcode 78 descriptor/rejection sweep and Go plan marshalling of the nine buffers, offsets, dtype, and stage selector |
 | Dense, QSA, expert, HC, SSM plan admission | `hip_plan_validation` | the Phase 7 flags and their rejected combinations |
 | Quantization descriptor and routes | `tensor.TestQuantTraits*`, `opbindings.TestQuantTraitsMatchNative`, `hip.TestRouteCandidateCoverage` | one descriptor across Go/HIP, every supported `(dtype, class)` has a candidate with fallback, measured tables pin their cells |
 | Load-time Q8 prefill copy | `cpu.TestQuantizeQ8_0Row`, `gpu.TestQwen4PrefillReencode*` | encoder round-trip and rejections, eligibility, admission cost, prefill/decode buffer separation and correctness |
 
-For the P5.1 A/B measurement, `YUUKA_QWEN4_NO_DENSE_PREFETCH=1` selects the
-legacy wide F16 dense route in the attribution benchmark and real-model gates;
-`YUUKA_QWEN4_DENSE_THREADS=256` keeps the 256-thread transpose epilogue for
-the comparison sweep. For P5.2, `YUUKA_QWEN4_NO_HC_MIX_RETILE=1` (or
-`Options.DisablePrefillHCMixRetile`) selects the legacy lane-shuffle epilogue
+For the P5.1 A/B measurement, the test-only harness env
+`YUUKA_QWEN4_NO_DENSE_PREFETCH=1` selects the legacy wide F16 dense route in the
+attribution benchmark and real-model gates; `YUUKA_QWEN4_DENSE_THREADS=256`
+keeps the 256-thread transpose epilogue for the comparison sweep. For P5.2, `YUUKA_QWEN4_NO_HC_MIX_RETILE=1` (or
+`Qwen4ExpOptions.Tuning.HC.DisableMixRetile`) selects the legacy lane-shuffle epilogue
 and standalone scaled-SiLU pass for the same gates; `yuuka_prefill_sweep
 --hc-mix` compares the staged/legacy arms. For P5.4,
-`YUUKA_QWEN4_NO_GDN_ROWSPLIT=1` (or `Options.DisablePrefillGDNRowSplit`)
+`YUUKA_QWEN4_NO_GDN_ROWSPLIT=1` (or `Qwen4ExpOptions.Tuning.Prefill.DisableGDNRowSplit`)
 selects ABI 47 route 0, keeping the prepared split-register recurrence and its
 separate preparation and gated RMSNorm passes for the attribution A/B and the
 bitwise real-model gate; `yuuka_prefill_sweep --gdn` compares the prepared
 legacy, fused row-split default, and chunkwise WY fallback arms at 128, 512,
 and 2048 rows. For P5.5, `YUUKA_QWEN4_NO_QSA_DENSE_SPLIT=1` (or
-`Options.DisablePrefillQSADenseSplit`) selects ABI 48 route 2, keeping the
+`Qwen4ExpOptions.Tuning.Attention.DisableDenseSplit`) selects ABI 48 route 2, keeping the
 whole-window QSA choice for the attribution A/B and the real-model large-chunk
-gate, `Options.DisableDenseLargeRaster` (from `YUUKA_QWEN4_NO_DENSE_LARGE_RASTER=1`
-parsed once at `OpenQwen4`, or plain wide F16 `n[3]` directly in native tests)
+gate, `Qwen4ExpOptions.Tuning.Prefill.DisableDenseLargeRaster` (from the
+test-only harness env `YUUKA_QWEN4_NO_DENSE_LARGE_RASTER=1`, or plain wide F16
+`n[3]` directly in native tests)
 restores the four-block wide dense raster order for A/B comparison,
-`YUUKA_QWEN4_NO_SHARED_EXPERT_OVERLAP=1` (or
-`Options.DisablePrefillSharedExpertOverlap`) keeps the Q8_0 shared expert
-serial on the main stream for the attribution A/B and the bitwise real-model
-gate; the overlap schedule is the gfx1151 fast-route default, and the
-`yuuka`/`yuuka-server` HIP backends read the same opt-out env.
+`Qwen4ExpOptions.Tuning.MoE.DisableSharedExpertOverlap` (or its test-only
+harness env `YUUKA_QWEN4_NO_SHARED_EXPERT_OVERLAP=1`) keeps the Q8_0 shared
+expert serial on the main stream for the attribution A/B and the bitwise
+real-model gate; the overlap schedule is the gfx1151 fast-route default.
 
 The Phase 5 chunk policy adds these gates.
 `hip_gemm_correctness` runs both the wide 104x256 and legacy 64x64 FP32 router
@@ -590,8 +594,9 @@ through `YUUKA_OP_FLAG_F32_ROUTER_LEGACY`, and `hip_plan_validation` plus
 on the 2060-token prompt and keeps the greedy tokens identical to the 256-row
 reference. `TestRealQwen4ExpGPUPrefillFastNumerics` keeps the fast-route
 cosine/top-10/greedy/PPL gate at the raised row cap; the production default
-cap stays 2048, while `Options.PrefillRowLimit` and
-`YUUKA_QWEN4_PREFILL_ROW_LIMIT` admit the 16384-row measurement ceiling.
+cap stays 2048, while `Qwen4ExpOptions.Tuning.Prefill.RowLimit` (or its
+test-only harness env `YUUKA_QWEN4_PREFILL_ROW_LIMIT`) admits the 16384-row
+measurement ceiling.
 `BenchmarkRealQwen4QSAUnion` reports both the two-row and four-row selection
 union ratios at the configured prefix; the four-row ratio is what the packed
 sparse QSA tile consumes. The two-row sparse attention tile it screened was
@@ -773,31 +778,31 @@ gate/up, SwiGLU, and downstream-format passes for the P2.4 attribution A/B, and
 direct Q8_0 tiles instead of the ABI 42 tiled/W8A8 route for the P3 A/B.
 `YUUKA_QWEN4_HC_COMBINE_NORM_RESTAGE=1` selects the re-read operand of the
 fused HC write/norm/quant kernel for the stage A/B measurement.
-`YUUKA_QWEN4_NO_QSA_PIPELINE=1` (or `Options.DisablePrefillQSAPipeline`)
+`YUUKA_QWEN4_NO_QSA_PIPELINE=1` (or `Qwen4ExpOptions.Tuning.Attention.DisablePipeline`)
 selects ABI 46 `YUUKA_ROUTE_QSA_LEGACY`, keeping the pre-P5.3 dense WMMA route
 and four-query sparse tile for the P5.3 attribution A/B, and
 `yuuka_prefill_sweep --qsa-attn` compares the dense 128/512/2048 and sparse
 depth-2048/8192 cells.
-`YUUKA_QWEN4_NO_GDN_ROWSPLIT=1` (or `Options.DisablePrefillGDNRowSplit`)
+`YUUKA_QWEN4_NO_GDN_ROWSPLIT=1` (or `Qwen4ExpOptions.Tuning.Prefill.DisableGDNRowSplit`)
 selects the prepared split-register recurrent route for the P5.4 attribution
 A/B, and `yuuka_prefill_sweep --gdn` compares the prepared, fused row-split,
 and chunkwise WY recurrent arms at 128/512/2048 rows.
-`YUUKA_QWEN4_NO_QSA_DENSE_SPLIT=1` (or `Options.DisablePrefillQSADenseSplit`)
+`YUUKA_QWEN4_NO_QSA_DENSE_SPLIT=1` (or `Qwen4ExpOptions.Tuning.Attention.DisableDenseSplit`)
 selects ABI 48 route 2 for the P5.5 QSA dense-split attribution A/B (or
 `YUUKA_QWEN4_NO_QSA_PIPELINE=1` for the P5.3 legacy route), and
 `YUUKA_QWEN4_NO_SHARED_EXPERT_OVERLAP=1` (or
-`Options.DisablePrefillSharedExpertOverlap`) keeps the P5.6 Q8_0 shared expert
+`Qwen4ExpOptions.Tuning.MoE.DisableSharedExpertOverlap`) keeps the P5.6 Q8_0 shared expert
 serial on the main stream for the attribution A/B; the profiled parallel path
 records each side operation's duration on its own stream, so side op times
 overlap in wall time. For P6,
 `YUUKA_QWEN4_NO_PREFILL_PAIR_WIDE=1` (or
-`Options.DisablePrefillPairWide`) keeps the route-0 16-channel beta/alpha pair
+`Qwen4ExpOptions.Tuning.Prefill.DisablePairWide`) keeps the route-0 16-channel beta/alpha pair
 for the attribution A/B and real-model gate, and
-`YUUKA_QWEN4_NO_MOE_OUT_F16=1` (or `Options.DisablePrefillMoEOutF16`) keeps FP32
+`YUUKA_QWEN4_NO_MOE_OUT_F16=1` (or `Qwen4ExpOptions.Tuning.MoE.DisableMoEOutF16`) keeps FP32
 routed-expert down rows for the attribution A/B, real-model gate, and the
 `yuuka`/`yuuka-server` HIP backends; both wide pair and F16 expert rows are the
 gfx1151 fast-route defaults with those opt-outs. For the fast final tail,
-`YUUKA_QWEN4_NO_PREFILL_TAIL_FAST=1` (or `Options.DisablePrefillTailFast`)
+`YUUKA_QWEN4_NO_PREFILL_TAIL_FAST=1` (or `Qwen4ExpOptions.Tuning.Prefill.DisableTailFast`)
 keeps the tier-1 route for a 16..127-row final tail after a fast prefix, and
 `-no-prefill-tail-fast` selects the same arm in `yuuka-compare`.
 

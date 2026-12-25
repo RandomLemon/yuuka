@@ -4,17 +4,15 @@ package gpu
 
 import (
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
-	"github.com/yuuka-ai/yuuka/internal/config"
 	"github.com/yuuka-ai/yuuka/memory"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
-func TestApplyRuntimeEnvPrecedenceAndValidate(t *testing.T) {
-	env, err := config.ParseRuntimeEnv(func(k string) (string, bool) {
+func TestApplyTuningEnvPrecedenceAndValidate(t *testing.T) {
+	lookup := func(k string) (string, bool) {
 		m := map[string]string{
 			"YUUKA_QWEN4_PREFILL_ROW_LIMIT": "1024",
 			"YUUKA_QWEN4_NO_QSA_PIPELINE":   "1",
@@ -23,32 +21,33 @@ func TestApplyRuntimeEnvPrecedenceAndValidate(t *testing.T) {
 		}
 		v, ok := m[k]
 		return v, ok
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
-
-	// Zero programmatic fields get env numeric values; bool opt-ins apply.
 	opts := Options{}
 	q4 := Qwen4ExpOptions{}
-	applyRuntimeEnv(&opts, &q4, env)
+	if err := applyTuningEnvForTest(&opts, &q4, lookup); err != nil {
+		t.Fatal(err)
+	}
 	if q4.Tuning.Prefill.RowLimit != 1024 || !q4.Tuning.Attention.DisablePipeline ||
 		q4.Tuning.Prefill.DenseTile != 128 || q4.Tuning.Prefill.DenseThreads != 256 {
-		t.Fatalf("env merge on zero opts = %+v", q4)
+		t.Fatalf("tuning env merge on zero opts = %+v", q4)
 	}
 
 	// Explicit programmatic numeric values and true bools are preserved.
 	q4Prog := Qwen4ExpOptions{Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{RowLimit: 2048, DenseTile: 256, DenseThreads: 512}}}
-	applyRuntimeEnv(&opts, &q4Prog, env)
+	if err := applyTuningEnvForTest(&opts, &q4Prog, lookup); err != nil {
+		t.Fatal(err)
+	}
 	if q4Prog.Tuning.Prefill.RowLimit != 2048 || q4Prog.Tuning.Prefill.DenseTile != 256 || q4Prog.Tuning.Prefill.DenseThreads != 512 {
 		t.Fatalf("explicit programmatic numeric options overwritten by env: %+v", q4Prog)
 	}
 	// Env never silently clears programmatic true.
-	envFalse, _ := config.ParseRuntimeEnv(func(string) (string, bool) { return "", false })
+	empty := func(string) (string, bool) { return "", false }
 	q4True := Qwen4ExpOptions{Tuning: Qwen4TuningOptions{Attention: AttentionTuning{DisablePipeline: true}}}
-	applyRuntimeEnv(&opts, &q4True, envFalse)
+	if err := applyTuningEnvForTest(&opts, &q4True, empty); err != nil {
+		t.Fatal(err)
+	}
 	if !q4True.Tuning.Attention.DisablePipeline {
-		t.Fatal("unset env cleared programmatic DisablePrefillQSAPipeline=true")
+		t.Fatal("unset env cleared programmatic DisablePipeline=true")
 	}
 
 	// Validate mutual exclusion and domain checks.
@@ -155,12 +154,13 @@ func TestSessionGraphModeOverridesModelOnDevice(t *testing.T) {
 	}
 }
 
-func TestOpenQwen4ParsesEnvOnceAndReportsEffectiveConfig(t *testing.T) {
+func TestOpenQwen4AppliesProductionEnvAndRetiresMeasurementEnv(t *testing.T) {
 	qwen4RequireHIP(t)
 	_, model := qwen4Fixture(t)
 
+	t.Setenv("YUUKA_QWEN4_MTP_ADAPTIVE", "1")
 	t.Setenv("YUUKA_QWEN4_NO_QSA_PIPELINE", "1")
-	t.Setenv("YUUKA_QWEN4_MTP_PROFILE", "true") // only exact "1" enables profiling
+	t.Setenv("YUUKA_QWEN4_MTP_PROFILE", "1")
 	t.Setenv("YUUKA_QWEN4_REDUCE_COMBINE_BLOCK", "256")
 
 	gpu, err := OpenQwen4(model, Options{
@@ -169,69 +169,61 @@ func TestOpenQwen4ParsesEnvOnceAndReportsEffectiveConfig(t *testing.T) {
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, gpu.Close()) }()
 
-	if !gpu.runtimeEnv.DisablePrefillQSAPipeline || !gpu.opts.Tuning.Attention.DisablePipeline {
-		t.Fatal("promoted YUUKA_QWEN4_NO_QSA_PIPELINE=1 did not reach model options in OpenQwen4")
+	if !gpu.opts.MTPAdaptiveDepth {
+		t.Fatal("YUUKA_QWEN4_MTP_ADAPTIVE=1 did not reach production MTPAdaptiveDepth")
 	}
-	if gpu.runtimeEnv.MTPProfile {
-		t.Fatal("YUUKA_QWEN4_MTP_PROFILE=true (not '1') enabled profiling")
+	if gpu.opts.Tuning.Attention.DisablePipeline || gpu.opts.Tuning.MTP.Profile ||
+		gpu.opts.Tuning.HC.ReduceBlock != 0 {
+		t.Fatalf("retired measurement env reached tuning options: %+v", gpu.opts.Tuning)
 	}
-	block, count := gpu.qwen4ReduceCombineTile(1000)
-	if count != 4 || block != 250 {
-		t.Fatalf("ReduceCombineBlock=256 tile for 1000 rows = block=%d count=%d, want 250/4", block, count)
-	}
-
 	cfgMap := gpu.EffectiveConfig()
 	if cfgMap["abi"] != hip.RequiredABI || cfgMap["kv_format"] != tensor.F32.String() {
 		t.Fatalf("EffectiveConfig abi/kv_format = %+v", cfgMap)
 	}
 	envList, ok := cfgMap["env_overrides"].([]string)
-	if !ok || !slices.Contains(envList, "YUUKA_QWEN4_NO_QSA_PIPELINE") || !slices.Contains(envList, "YUUKA_QWEN4_REDUCE_COMBINE_BLOCK") {
-		t.Fatalf("EffectiveConfig env_overrides = %v", cfgMap["env_overrides"])
-	}
-	// Sensitive values are never in env_overrides (only known uppercase names).
-	for _, name := range envList {
-		if !strings.HasPrefix(name, "YUUKA_QWEN4_") {
-			t.Fatalf("unexpected non-env-name entry in env_overrides: %q", name)
-		}
+	if !ok || !slices.Equal(envList, []string{"YUUKA_QWEN4_MTP_ADAPTIVE"}) {
+		t.Fatalf("EffectiveConfig env_overrides = %v, want only production MTP_ADAPTIVE", cfgMap["env_overrides"])
 	}
 }
 
-func TestOpenQwen4FailsOnInvalidRuntimeEnv(t *testing.T) {
+func TestOpenQwen4IgnoresInvalidRetiredMeasurementEnv(t *testing.T) {
 	qwen4RequireHIP(t)
 	_, model := qwen4Fixture(t)
 	for _, kv := range [][2]string{
-		{"YUUKA_QWEN4_PREFILL_ROW_LIMIT", "0"},
 		{"YUUKA_QWEN4_PREFILL_ROW_LIMIT", "nope"},
 		{"YUUKA_QWEN4_REDUCE_COMBINE_BLOCK", "-16"},
 		{"YUUKA_QWEN4_DENSE_TILE", "77"},
 	} {
 		t.Run(kv[0]+"="+kv[1], func(t *testing.T) {
 			t.Setenv(kv[0], kv[1])
-			m, err := OpenQwen4(model, Options{BlockSize: 16, Blocks: 4}, Qwen4ExpOptions{})
-			if err == nil || m != nil || !strings.Contains(err.Error(), kv[0]) {
-				if m != nil {
-					_ = m.Close()
-				}
-				t.Fatalf("OpenQwen4 with %s=%s returned m=%v err=%v, want named env error", kv[0], kv[1], m != nil, err)
+			gpu, err := OpenQwen4(model, Options{BlockSize: 16, Blocks: 4}, Qwen4ExpOptions{})
+			qwen4OK(t, err)
+			defer func() { qwen4OK(t, gpu.Close()) }()
+			if gpu.opts.Tuning.Prefill != (PrefillTuning{}) {
+				t.Fatalf("retired env changed tuning options: %+v", gpu.opts.Tuning.Prefill)
 			}
 		})
 	}
 }
 
-func TestOpenQwen4AppliesMigratedKernelPolicyEnv(t *testing.T) {
-	qwen4RequireHIP(t)
-	_, model := qwen4Fixture(t)
-	t.Setenv("YUUKA_QWEN4_NO_DENSE_LARGE_RASTER", "1")
-	t.Setenv("YUUKA_GDN_ROW_PAIR", "0")
-	t.Setenv("YUUKA_F32_ROUTER_ROWMAJOR", "1")
-	t.Setenv("YUUKA_MMQ_DIRECT_J", "64")
-	gpu, err := OpenQwen4(model, Options{
-		BlockSize: 16, Blocks: 4, PrefillChunk: 128, KVType: tensor.F32, KVTypeSet: true,
-	}, Qwen4ExpOptions{})
-	qwen4OK(t, err)
-	defer func() { qwen4OK(t, gpu.Close()) }()
-	if !gpu.opts.Tuning.Prefill.DisableDenseLargeRaster || !gpu.opts.Tuning.Prefill.DisableGDNRowPair ||
-		gpu.opts.Tuning.MoE.RouterOrder != 1 || gpu.opts.Tuning.Prefill.MMQDirectTileJ != 64 {
-		t.Fatalf("migrated env not applied at Open: %+v", gpu.opts)
+func TestTuningEnvForTestMapsRetiredKernelPolicyEnv(t *testing.T) {
+	lookup := func(k string) (string, bool) {
+		m := map[string]string{
+			"YUUKA_QWEN4_NO_DENSE_LARGE_RASTER": "1",
+			"YUUKA_GDN_ROW_PAIR":                "0",
+			"YUUKA_F32_ROUTER_ROWMAJOR":         "1",
+			"YUUKA_MMQ_DIRECT_J":                "64",
+		}
+		v, ok := m[k]
+		return v, ok
+	}
+	opts := Options{}
+	q4 := Qwen4ExpOptions{}
+	if err := applyTuningEnvForTest(&opts, &q4, lookup); err != nil {
+		t.Fatal(err)
+	}
+	if !q4.Tuning.Prefill.DisableDenseLargeRaster || !q4.Tuning.Prefill.DisableGDNRowPair ||
+		q4.Tuning.MoE.RouterOrder != 1 || q4.Tuning.Prefill.MMQDirectTileJ != 64 {
+		t.Fatalf("retired tuning env mapping = %+v", q4.Tuning)
 	}
 }

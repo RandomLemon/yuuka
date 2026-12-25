@@ -767,7 +767,7 @@ func TestRealQwen4ExpGPUPrefillFastNumerics(t *testing.T) {
 		// Shared runtime A/B env overrides come from the single config parser.
 		PrefillTuning{RowLimit: chunk}, MoE: MoETuning{ExpertRoute: route}}}
 
-		if err := ApplyRuntimeEnvFromLookup(&opts, &q4, os.LookupEnv); err != nil {
+		if err := applyTuningEnvForTest(&opts, &q4, os.LookupEnv); err != nil {
 			t.Fatal(err)
 		}
 		r, err := NewQwen4RuntimeWithOptions(spec, capacity, opts, q4)

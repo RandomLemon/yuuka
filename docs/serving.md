@@ -167,8 +167,9 @@ plus `server_backend`, `mtp_draft`, and `configured_graph`): `engine_backend`,
 runtime env vars — never values), `context_size`, `block_size`, `kv_blocks`, and
 queue/cache flags. `/metrics` exposes a constant gauge
 `yuuka_effective_config_info{backend=...,graph=...,kv_format=...,prefill_mode=...} 1`
-and startup logs `effective config: ...` once. All runtime qwen4exp env overrides
-are parsed once in `OpenQwen4` via `internal/config` (see `architecture.md` 4.3).
+and startup logs `effective config: ...` once. Only production qwen4exp runtime
+overrides are parsed once in `OpenQwen4` via `internal/config`; measurement/A-B
+variables are test-only harness inputs (see `architecture.md` 4.3).
 CLI and server share `modelload.RecommendedPrefillChunk` for automatic prefill
 chunk choice: both use `512` by default, the CLI applies the measured 1024-row
 `gfx1151` Qwen3.5 `Q4_K_M` F16-KV geometry rule when `--chunk-size` is not
@@ -381,8 +382,8 @@ stops to measure a fixed decode length. All three entry points select the
 plans of at least 128 rows by default, and accept `--prefill-exact` to keep the
 tier-1 bitwise route for A/B and parity runs. Standalone shorter prompts keep
 tier 1; a final tail of 16..127 rows after a fast chunk uses the lower-row fast
-tail route by default, and `YUUKA_QWEN4_NO_PREFILL_TAIL_FAST=1` keeps the
-tier-1 tail for A/B. The fast route accepts up to 2048 rows per submission, while the default
+tail route by default, and `Qwen4ExpOptions.Tuning.Prefill.DisableTailFast`
+(or its test-only harness env) keeps the tier-1 tail for A/B. The fast route accepts up to 2048 rows per submission, while the default
 `--prefill-chunk` of the CLI and server stays 512, so a caller must raise the
 option to use the larger chunk. The flag changes nothing for the other
 architectures, whose prefill planner is unchanged.
@@ -437,16 +438,17 @@ Q8_0/BF16 injection. The rows 2..16 shared-expert gate/up and beta/alpha pairs
 use the multi-row pair form (packed-span for rows 2..5, multi-row streaming
 tile pair for rows 6..16), which is bitwise equal to the separate streaming
 matvecs (the shared pair also fuses the SwiGLU product); `Options.NoPairFusion`
-restores the split launches. `Options.DisableVerifyStreaming`
+restores the split launches. `Qwen4ExpOptions.Tuning.Prefill.DisableVerifyStreaming`
 restores the tier-1 dense routes for A/B measurement. The routed experts take
 the selected-expert multi-row route with a multi-row selected router on the
-production fast route; `Options.DisableMoEVerifySelected` restores the grouped
-work-tile route and `Options.MoEVerifySelected` forces the selected route on
-the tier-1 path. The verify profile (`YUUKA_QWEN4_MTP_PROFILE=1`) reports
+production fast route; `Qwen4ExpOptions.Tuning.MoE.DisableVerifySelected` restores the grouped
+work-tile route and `Qwen4ExpOptions.Tuning.MoE.VerifySelected` forces the selected route on
+the tier-1 path. The verify profile (`Qwen4ExpOptions.Tuning.MTP.Profile`, or its test-only
+harness env) reports
 separate verify, draft, and rebuild timings split by opcode, route, shape, row
 count, and projection.
 
-`Options.MTPAdaptiveDepth` chooses the draft length from the recent
+`Qwen4ExpOptions.MTPAdaptiveDepth` chooses the draft length from the recent
 accepted/drafted ratio and the measured cycle wall time and emitted tokens for
 each depth. The production route starts at depth 4 at every recorded context
 (128..8192 prompt tokens) and backs off to depth 3 when the acceptance gate

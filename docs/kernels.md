@@ -293,7 +293,7 @@ The tier-1 decode path keeps the 512-output floor for F32 and the 256-output
 floor for the other dtypes. A two-to-sixteen-row all-logits speculative-verify
 block on the `qwen4exp` production fast route takes the packed-span multi-row
 matvec for every dense projection whose input width satisfies the streaming
-alignment (`Options.DisableVerifyStreaming` restores the tier-1 routes for A/B
+alignment (`Qwen4ExpOptions.Tuning.Prefill.DisableVerifyStreaming` restores the tier-1 routes for A/B
 measurement). The multi-row kernel accepts any whole number of sixteen-value
 lane spans and clamps a partial final K step, so a 256-value hyper-connection up
 projection and other narrow shapes share the packed-span mapping; the single-row
@@ -379,23 +379,23 @@ WMMA routed-expert route, the Q8_0 hyper-connection up/read-mix and fused
 reduce/combine, the SSM convolution epilogue, the attention projection
 epilogues, the shared-expert side-stream overlap, and the paired beta/alpha WMMA
 route. The fast tail drifts from tier 1 and is accepted by the fast-route
-gates; `Options.DisablePrefillTailFast` (or
-`YUUKA_QWEN4_NO_PREFILL_TAIL_FAST=1` on the CLI and server) keeps the tier-1
-tail for A/B, and `--prefill-exact` keeps tier 1 for the whole prefill. The cap
+gates; `Qwen4ExpOptions.Tuning.Prefill.DisableTailFast` (or its test-only harness
+env) keeps the tier-1 tail for A/B, and `--prefill-exact` keeps tier 1 for the whole prefill. The cap
 was raised from 512 after the 1024-row chunk measured below
 twice the 512-row wall and the 2048-row chunk below four times it, with the
 router's partial 64-row block and the adjacent hyper-connection update/mix
 blocks in place. The P5.5 evaluation kept the default at 2048 because 4096,
 8192, and 14208-row submissions measured slower per token at depth 8192 and
 32768; `qwen4MaxPrefillChunk` (16384) is the measurement ceiling admitted
-through `Options.PrefillRowLimit` and `YUUKA_QWEN4_PREFILL_ROW_LIMIT`. A resize
+through `Qwen4ExpOptions.Tuning.Prefill.RowLimit` (measurement harnesses may
+set the test-only harness env for the same option). A resize
 clamps to that ceiling, charges the incremental prefill workspace against
 available UMA after a reserve capped at 2 GiB, and advances the prefill
 generation so cached slot and tail plans are rebuilt and reused. Two tiers sit
 above the 16-row streaming matvec family:
 
-- **Tier 1** (`Options.PrefillFastNumerics` off, a standalone plan below the
-  row floor, or the `DisablePrefillTailFast` final-tail opt-out) keeps the
+- **Tier 1** (`Qwen4ExpOptions.PrefillFastNumerics` off, a standalone plan below the
+  row floor, or the `Qwen4ExpOptions.Tuning.Prefill.DisableTailFast` final-tail opt-out) keeps the
   arithmetic of the 16-row submission. Dense projections take the
   weight-staged multi-row streaming form (`LM_HEAD` with
   `YUUKA_ROUTE_LM_HEAD_WIDE`, bitwise equal
@@ -431,7 +431,7 @@ above the 16-row streaming matvec family:
   They are accepted only by the diverse-criteria gate, never by the tier-1
   parity gate.
 
-`Options.ReencodePrefillQ8` (`--prefill-reencode-q8` on the CLI and server)
+`Qwen4ExpOptions.ReencodePrefillQ8` (`--prefill-reencode-q8` on the CLI and server)
 opts into a load-time Q8_0 copy of every packed non-Q8_0 dense prefill
 projection and routed-expert matrix, while decode keeps reading the original
 weights. The copy is built row by row through the pure-Go dequantizer and
@@ -463,13 +463,14 @@ weight stage stays resident across the row sweep; narrower outputs keep the
 original weight-fastest order. When the cached F16 activation of a wide
 submission exceeds 24 MiB, the launch groups every channel block so each row
 tile is shared across the full output width instead; this is a launch-order
-change only and `YUUKA_QWEN4_NO_DENSE_LARGE_RASTER=1` (now parsed once in Go at
-`OpenQwen4` into `Options.DisableDenseLargeRaster` and passed in `n[3]`, never
-via a launcher `getenv`) restores the four-block
+change only and `Qwen4ExpOptions.Tuning.Prefill.DisableDenseLargeRaster`
+(test-only harness env `YUUKA_QWEN4_NO_DENSE_LARGE_RASTER=1`, never a launcher
+`getenv`) passed in `n[3]` restores the four-block
 rule for A/B and the bitwise comparison.
 `YUUKA_ROUTE_GEMM_F16_LEGACY` on the F16_128 op
-and `Options.DisablePrefillDensePrefetch` / `YUUKA_QWEN4_NO_DENSE_PREFETCH=1`
-select the pre-P5.1 one-stage blocking kernel and order for A/B measurement.
+and `Qwen4ExpOptions.Tuning.Prefill.DisableDensePrefetch` (or its test-only
+harness env `YUUKA_QWEN4_NO_DENSE_PREFETCH=1`) selects the pre-P5.1 one-stage
+blocking kernel and order for A/B measurement.
 Direct fragment stores write the FP32 output. A 128-channel by 128-token
 reference tile with a 256-thread block and 32 KiB of LDS stays available
 through `u[2] = 128` for the tile-invariance test and the A/B measurement, and
@@ -497,7 +498,7 @@ a rotation dimension of at most 64, and a head layout that tiles the 256-column
 output. It reads the execution position (plus the `f[2]` displacement) and is
 therefore not graph-capturable. The planner fuses the query, indexer query, key,
 and value projections on the fast gfx1151 route from 128 rows;
-`Options.DisablePrefillAttentionFusion` and
+`Qwen4ExpOptions.Tuning.Attention.DisableFusion` and
 `YUUKA_QWEN4_NO_ATTENTION_FUSION=1` keep the split passes for A/B measurement.
 The 128-wide `indexer.k_proj` (rocBLAS BF16) and its `QSA_INDEXER_WRITE` block
 pooling stay split: the pooling combines ratio-4 rows across arbitrary chunk
@@ -540,7 +541,7 @@ separate cast. The FP32 and F16 SwiGLU epilogues call one out-of-line device
 helper so inlined `expf` contraction cannot round the two forms one ULP apart;
 `hip_prefill_wmma_test` compares every F16 byte against the FP32 route plus
 `CAST_F16` for all SwiGLU dtypes and both tile forms, and repeats the
-`SILU_MUL` comparison over 65,537 values. `Options.DisablePrefillSharedExpertFusion`
+`SILU_MUL` comparison over 65,537 values. `Qwen4ExpOptions.Tuning.MoE.DisableSharedExpertFusion`
 and `YUUKA_QWEN4_NO_SHARED_EXPERT_FUSION=1` keep the split shared-expert
 gate/up, SwiGLU, and downstream-format passes for A/B measurement;
 `Options.NoPairFusion` additionally keeps the split Q8 pair/projection pair.
@@ -560,7 +561,7 @@ serial shared-expert cell (`GEMM_SWIGLU_Q8_TILED` plus the shared down Q8_0
 MMQ) is 20.4 ms at 2048 rows and 70.9 ms at 8192 rows; overlap slows the
 concurrent routed gate/up (+17.7 ms at 2048, +64.4 ms at 8192) and the shared
 cells under UMA contention, leaving measured wall gains of about 1-14 ms
-depending on row count. `Options.DisablePrefillSharedExpertOverlap` /
+depending on row count. `Qwen4ExpOptions.Tuning.MoE.DisableSharedExpertOverlap` /
 `YUUKA_QWEN4_NO_SHARED_EXPERT_OVERLAP=1` keep the serial schedule for A/B.
 
 Q8_0 weights are decoded with the 1024 magic construction instead of per-code
@@ -590,7 +591,7 @@ Q8_0, BF16, F16, F32, Q4_K, Q5_K, Q6_K, or IQ4_XS recurrent weights when the
 hidden width meets the dtype's K alignment and the rank is 16-aligned; every
 generic path decodes the same F16 operands and keeps the single-matrix WMMA
 accumulation order. ABI 50 added route 1
-(`YUUKA_ROUTE_PREFILL_PAIR_WIDE`, `Options.DisablePrefillPairWide` /
+(`YUUKA_ROUTE_PREFILL_PAIR_WIDE`, `Qwen4ExpOptions.Tuning.Prefill.DisablePairWide` /
 `YUUKA_QWEN4_NO_PREFILL_PAIR_WIDE=1` opt-out): one warp computes 32 channels of
 both matrices (64 outputs) per 16-row panel, sharing one activation operand
 across four WMMA accumulators and keeping separate accumulator arrays per
@@ -606,7 +607,7 @@ where route 0 is measured faster; route 0 stays the rank-16 and opt-out arm.
 On the GSQ checkpoint at 2048 rows the 30 paired ops move from 14.61-15.67 ms
 to 8.38-8.58 ms (P6 target <= 8-9 ms met). The decode counterpart uses the same
 streaming pair kernel over the 512-value K step for equal-dtype narrow
-beta/alpha matrices and is gated behind `Options.PrefillFastNumerics` (and
+beta/alpha matrices and is gated behind `Qwen4ExpOptions.PrefillFastNumerics` (and
 `NoPairFusion`/`ForceDecodeGemv` for A/B) so the tier-1 exact-output contract
 keeps its per-row matvecs.
 
@@ -646,7 +647,7 @@ block raster order picks which operand stays resident: submissions of up to
 512 rows run the row blocks of one channel block back to back so the 2 MiB
 weight matrix is reused while resident, and larger submissions run the channel
 blocks of one row block together so the multi-megabyte activation is. The order
-changes only the block schedule, not any output value. `Options.DisableRouterTile`
+changes only the block schedule, not any output value. `Qwen4ExpOptions.Tuning.MoE.DisableRouterTile`
 (and the `YUUKA_OP_FLAG_F32_ROUTER_LEGACY` op flag) restores the legacy 64x64
 tile at every row count for A/B measurement.
 
@@ -763,15 +764,15 @@ Both input layouts use the same device buffers and scratch reservation.
 on a native gfx1151 build, its prefill capacity is at least 32 rows, and the
 UMA admission budget fits one packed copy of every eligible down weight plus
 the upload staging span. The row cap keeps the capacity below that minimum, so
-the route is currently never selected and `Options.PackedHCDown` fails with the
+the route is currently never selected and `Qwen4ExpOptions.PackedHCDown` fails with the
 missing-capacity diagnostic instead of enabling it. If the packed budget fails,
 the default selection checks admission with the original weights. Allocation
 and transfer errors are returned. The packing layout is
 `[output/64][input/16][2][64][8]` in little-endian BF16. The original weights
 serve decode, prefill below 32 rows, and projections outside the packed shape.
 
-`Options.DisablePackedHCDown` keeps the original layout at model open.
-`Options.PackedHCDown` requires the packed route and errors if eligibility or
+`Qwen4ExpOptions.DisablePackedHCDown` keeps the original layout at model open.
+`Qwen4ExpOptions.PackedHCDown` requires the packed route and errors if eligibility or
 admission fails. `SetPackedHCDown` switches subsequent prefill plans when both
 layouts are resident, and is a benchmark-only model-global override rejected
 with an error while more than one session is active on the shared model
@@ -839,8 +840,8 @@ selected gate/up kernel keeps one output row per warp; the down kernel tiles
 four output rows per warp and shares each activation span across them (a
 two-row/one-row comparison is in the mixed-quantization benchmark record). The
 grouped work-tile prefill route remains available through
-`Options.DisableMoEVerifySelected` for A/B measurement, and
-`Options.MoEVerifySelected` forces the selected route on the tier-1 path.
+`Qwen4ExpOptions.Tuning.MoE.DisableVerifySelected` for A/B measurement, and
+`Qwen4ExpOptions.Tuning.MoE.VerifySelected` forces the selected route on the tier-1 path.
 
 One-token decode takes the compile-time typed span decoder for Q4_K, Q5_K, and
 Q6_K experts. It restates the per-value arithmetic of the generic
@@ -887,10 +888,10 @@ dtypes whose selected route is WMMA and now has an F16 output mode for wide
 F16 shared down projections. Details and measurements are in the
 [GSQ-RCO benchmark](benchmarks/qwen4_35b_a3b_gsq_rco_iq3_xxs.md).
 
-The `qwen4exp` planner also exposes `Options.PrefillExpertRoute` for
+The `qwen4exp` planner also exposes `Qwen4ExpOptions.Tuning.MoE.ExpertRoute` for
 measurement: `Auto` keeps the measured dispatch, while `MMQ`, `Q8`, `F32`, and
 `F16` force one route and fail plan construction when the dtype or shape does
-not support it. `Options.DisableMoEPrefillF16` keeps the int8 route where the
+not support it. `Qwen4ExpOptions.Tuning.MoE.DisablePrefillF16` keeps the int8 route where the
 F16 route would otherwise be selected, so the two routes can be compared on
 identical plan inputs. The F16 route needs both the gate/up and down matrices
 to be dtypes it decodes, because the gate/up kernel writes the F16 SwiGLU tile
@@ -952,7 +953,7 @@ sigmoid output gate through the standalone, token, and chunk plan operators.
   `hip_ssm_conv_f16_exact` test compares the two arms over two chunks and
   full/partial row tiles. The fused route is selected on gfx1151 for the fast
   route's wide F16 shape table when the prepared 128-state, four-tap geometry
-  holds; `Options.DisablePrefillSSMConv` and the channel-tile/thread-layout
+  holds; `Qwen4ExpOptions.Tuning.Prefill.DisableSSMConv` and the channel-tile/thread-layout
   measurement overrides keep the split route.
 - **Fused row-split prefill.** On the fast gfx1151 qwen4exp route, `RECURRENT_CHUNK`
   route `YUUKA_ROUTE_GDN_ROWSPLIT` (ABI 47) runs the fused per-value-head
@@ -970,7 +971,7 @@ sigmoid output gate through the standalone, token, and chunk plan operators.
   window. The route uses 172 VGPR, 54 SGPR, 24,128 B static LDS, zero spills,
   and is bit-identical to the prepared route on full and partial windows, both
   gate modes, and the real model. It is selected for fast plans at the fast row
-  floor; `Options.DisablePrefillGDNRowSplit` / `YUUKA_QWEN4_NO_GDN_ROWSPLIT=1`
+  floor; `Qwen4ExpOptions.Tuning.Prefill.DisableGDNRowSplit` / `YUUKA_QWEN4_NO_GDN_ROWSPLIT=1`
   keep route 0. Route 1 requires state=128, an 8-byte aligned state offset, and
   no chunk/prepared scratch slots; unknown routes and a non-128 state are
   rejected at plan-add time.
@@ -1080,12 +1081,12 @@ barrier prevents the compiler from contracting a stream product into the
 reduction add. The ABI 45 `YUUKA_ROUTE_HC_MIX_LEGACY` route keeps the pre-P5.2
 lane-shuffle epilogue, where two half-wave shuffles reduce the four stream lanes
 and only the first lane writes the averaged row. The two routes are
-bit-identical; `Options.DisablePrefillHCMixRetile` /
+bit-identical; `Qwen4ExpOptions.Tuning.HC.DisableMixRetile` /
 `YUUKA_QWEN4_NO_HC_MIX_RETILE=1` select the legacy route for A/B. The FP32 input
 stage accepts `u[1]=YUUKA_HC_MIX_INPUT_SCALED_SILU` with `f[0]` as the scale
 and applies `hc_scaled_silu` to each raw row before the F16 conversion, removing
 the standalone `HC_SCALE_SILU` pass on the non-tiled path; the planner uses it
-for the K-quant/outlier path and `DisablePrefillW8A8`, while the W8A8 route
+for the K-quant/outlier path and `Qwen4ExpOptions.Tuning.Prefill.DisableW8A8`, while the W8A8 route
 stays fused in the MMQ F16 down epilogue. This supersedes the earlier rejected
 `HC_UP_MIX_Q8` prototype, which kept four separate accumulator sets and extra
 stage buffers; the current kernel keeps one accumulator set and one decoded
@@ -1095,8 +1096,8 @@ Q6_K and the widths meet the 32- or 256-value block alignment; the Q4_K
 outlier layer uses the same fused norm/quant, up/read-mix, and reduce/combine
 path as Q8_0. On the residual update that precedes the next mixer, the planner
 pairs `HC_NORM_QUANT_Q8` with `HC_WRITE_COMBINE` through the ABI 39
-`HC_WRITE_NORM_QUANT_Q8` op; `Options.DisablePrefillHCCombineNorm` keeps the
-split pair. `Options.DisablePrefillHCQ8` and
+`HC_WRITE_NORM_QUANT_Q8` op; `Qwen4ExpOptions.Tuning.HC.DisableCombineNorm` keeps the
+split pair. `Qwen4ExpOptions.Tuning.HC.DisableQ8` and
 `--prefill-exact` keep the split route, and other dtypes or shapes fall back
 to the split projection and read-mix.
 
@@ -1112,7 +1113,7 @@ read before the new injection is written. Every output (updated residual,
 scales, Q8_1 digits and block scales, injection) is bit-identical to the split
 sequence. The planner uses it for the attention residual update and the next
 FFN mixer when the fused Q8 hyper-connection route applies; the single-block
-and 512-row-block loops both take it. `Options.DisablePrefillHCCombineNorm` and
+and 512-row-block loops both take it. `Qwen4ExpOptions.Tuning.HC.DisableCombineNorm` and
 `YUUKA_QWEN4_NO_HC_COMBINE_NORM=1` keep the split ops for A/B measurement, and
 `YUUKA_QWEN4_HC_COMBINE_NORM_RESTAGE=1` selects the re-read operand for the
 norm stage. `hip_hc_correctness` compares the fused and split routes at
@@ -1130,7 +1131,7 @@ F16, so the final sublayer output is bit-identical to the P2.4 route.
 `qwen4PrefillHCW8A8Eligible` requires Q8_0 down/up/inject weights, 128-aligned
 width and rank, at least the fast row floor, and sufficient tiled Q8 and
 low-rank scratch at the block row offset; the 512-row block loop is unchanged.
-K-quant outlier layers, short plans, and `Options.DisablePrefillW8A8` /
+K-quant outlier layers, short plans, and `Qwen4ExpOptions.Tuning.Prefill.DisableW8A8` /
 `YUUKA_QWEN4_NO_W8A8=1` keep the P2.4 FP32 low-rank path and row-major
 producers. Native `hip_prefill_mmq_test` compares the fused F16 down output
 and F16-input up/read-mix bit for bit with the split route, and
@@ -1166,7 +1167,7 @@ term, residual update, and per-column arithmetic as the four-column path and
 the split sequence, so the native F16 cases remain byte-identical; an
 8-byte-aligned F16 base exercises the four-column fallback in the same test. On the
 gfx1151 fast route the planner now defaults to F16 expert rows when the fused
-reduce is active (`Options.DisablePrefillMoEOutF16` /
+reduce is active (`Qwen4ExpOptions.Tuning.MoE.DisableMoEOutF16` /
 `YUUKA_QWEN4_NO_MOE_OUT_F16=1` keep FP32 rows for A/B) because the vectorized
 half-read reduce moved the 2048-row median down 72.16 -> 65.01 ms, reduce
 64.22 -> 52.36 ms, and whole-plan wall -18.04 ms (median pairwise); the fast-route
@@ -1185,7 +1186,7 @@ Q6_K, and IQ4_XS, including partial tiles; `hip_plan_validation` pins the route,
 rank, and dtype rejections, and `hip.TestPrefillPairVariantPlan` pins the Go
 variant wrapper. The same release defaults the fast-route fused-reduce F16
 expert rows to `YUUKA_OP_FLAG_MOE_OUT_F16` with the vectorized half-read reduce
-described above; `Options.DisablePrefillMoEOutF16` /
+described above; `Qwen4ExpOptions.Tuning.MoE.DisableMoEOutF16` /
 `YUUKA_QWEN4_NO_MOE_OUT_F16=1` keep FP32 rows.
 
 ABI 49 adds optional side-stream plan ranges:
@@ -1207,7 +1208,7 @@ or null side streams; `hip.TestPlanParallelSchedule` pins the Go wrapper. On
 the qwen4exp fast gfx1151 route, one side range per layer overlaps the Q8_0
 shared-expert gate/up and down projections with the routed experts; the subIn
 quantization stays on the main stream so routed int8 plans reuse its staging,
-and the reduce waits on the join. `Options.DisablePrefillSharedExpertOverlap` /
+and the reduce waits on the join. `Qwen4ExpOptions.Tuning.MoE.DisableSharedExpertOverlap` /
 `YUUKA_QWEN4_NO_SHARED_EXPERT_OVERLAP=1` restore the serial schedule for A/B;
 both schedules are bit-identical.
 
@@ -1217,7 +1218,7 @@ window that crosses the selection budget through one whole-window dense or
 sparse choice. Route 0 splits the pre-budget rows of such a window, when both
 sides have at least 64 rows, into a dense pipeline launch and a sparse packed
 launch; the split output matches separate dense and sparse launches bit for
-bit. `Options.DisablePrefillQSADenseSplit` /
+bit. `Qwen4ExpOptions.Tuning.Attention.DisableDenseSplit` /
 `YUUKA_QWEN4_NO_QSA_DENSE_SPLIT=1` select route 2 for A/B.
 `hip_qsa_sparse_f16_exact` covers the split at 64/64 and 128/64 rows with
 budgets 16/32 against separate launches and repeated launches;
@@ -1235,7 +1236,7 @@ split-register selection. Route 1 is the fused per-value-head row-split kernel
 and is bit-identical to the prepared route. It requires a 128-wide state, an
 8-byte aligned state offset, and rejects the buf12/buf13 chunk and prepared
 slots; unknown routes and a non-128 state are rejected at plan-add time.
-`Options.DisablePrefillGDNRowSplit` / `YUUKA_QWEN4_NO_GDN_ROWSPLIT=1` keep
+`Qwen4ExpOptions.Tuning.Prefill.DisableGDNRowSplit` / `YUUKA_QWEN4_NO_GDN_ROWSPLIT=1` keep
 route 0 for A/B. `hip_prefill_attention_recurrent` compares row-split against
 prepared bit for bit on output, convolution scratch, and both carried states
 over rows 1/2/3/4/5/7/13/37/128 with both gate modes and 32/48 heads, plus
@@ -1249,7 +1250,7 @@ ABI 46 adds `YUUKA_ROUTE_QSA_LEGACY` (route 1) on
 F16 route, and route 1 keeps the pre-P5.3 dense WMMA route and four-query sparse
 tile for A/B measurement. Unknown QSA routes and a nonzero route on the selector
 or indexer ops are rejected at plan-add time; the fast-route variants have
-different rounding. `Options.DisablePrefillQSAPipeline` /
+different rounding. `Qwen4ExpOptions.Tuning.Attention.DisablePipeline` /
 `YUUKA_QWEN4_NO_QSA_PIPELINE=1` select the legacy route. `hip_qsa_sparse_f16_exact`
 covers the dense pipeline at 64/79 rows and positions 0/1920/1985 and the sparse
 pipeline at 2/3/4/5/64 rows and budget 16/32 against the legacy routes and the
@@ -1267,7 +1268,7 @@ the input stage before F16 conversion (`u[1]=1` and `HC_INPUT_F16` are mutually
 exclusive). Unknown routes, unknown input modes, and non-finite scales are
 rejected at plan-add time; the two routes and input modes are bit-identical.
 The staged route needs 16-byte-aligned scales rows and falls back to the legacy
-epilogue for a misaligned pointer. `Options.DisablePrefillHCMixRetile` /
+epilogue for a misaligned pointer. `Qwen4ExpOptions.Tuning.HC.DisableMixRetile` /
 `YUUKA_QWEN4_NO_HC_MIX_RETILE=1` select the legacy route and the standalone
 `HC_SCALE_SILU` pass for A/B. `hip_hc_correctness` compares both routes, F16
 and FP32 inputs, partial row tiles, and the scaled-SiLU input mode against the
@@ -1298,7 +1299,7 @@ tiled route. The wide production path keeps each lane's packed IQ metadata
 prefetched one K64 stage ahead, hoists the 256-value block scale, stages the
 IQ codebook grid and sign-mask tables in LDS for the five IQ2/IQ3 codebooks,
 and decodes 16 values per block with word-wise byte negation before one
-round-to-nearest F16 pack. `Options.DisableMoEF16Wide` /
+round-to-nearest F16 pack. `Qwen4ExpOptions.Tuning.MoE.DisableF16Wide` /
 `YUUKA_QWEN4_NO_MOE_F16_WIDE=1` restores the 256-thread tiled route for A/B;
 `YUUKA_OP_FLAG_MOE_F16_REFERENCE` remains the unpadded bit-exactness oracle.
 `hip_moe_f16_tile_invariance` now also runs the wide flag over its dtype and
@@ -1325,7 +1326,7 @@ W8A8, tiled-producer, and F16 consumer output is bit-identical to the split
 route (`hip_prefill_mmq_test`, `hip_hc_correctness`); `hip_plan_validation`
 sweeps the descriptor, field, alignment, and flag rejections; Go tests pin the
 plan marshalling, planner eligibility, and opt-outs; and real 128/512/2048-token
-fast logits match the P2.4 A/B arm. `Options.DisablePrefillW8A8` /
+fast logits match the P2.4 A/B arm. `Qwen4ExpOptions.Tuning.Prefill.DisableW8A8` /
 `YUUKA_QWEN4_NO_W8A8=1` restores the P2.4 route.
 
 ABI 41 adds `GEMM_SWIGLU_Q8_TILED` (opcode 79),
@@ -1459,7 +1460,7 @@ assignments and other formats retain their existing schedules. The sweep
 is recorded in the
 [Qwen3.8-Flash-Next benchmark](benchmarks/qwen3.8_flash_next_iq3_s.md#assignment-tile).
 The compact int8 work-tile descriptors are the selected schedule;
-`Options.DisableMoETiles` builds the legacy flat int8 schedule for A/B
+`Qwen4ExpOptions.Tuning.MoE.DisableTiles` builds the legacy flat int8 schedule for A/B
 measurement, and the qwen4 512-row attribution measured both at the same wall
 time. The F16 expert schedule on the same switch is covered in the next
 paragraph.
@@ -1481,9 +1482,9 @@ L2; no workgroup loops over the expert's tiles and padding rows are masked
 through their -1 entries. The per-row decode arithmetic and ascending-K WMMA
 chain are unchanged, so the tiled route is bit-identical to the unpadded route
 on every dtype and bucket shape covered by `hip_moe_f16_tile_invariance`.
-`Options.DisableMoETiles` (and `YUUKA_QWEN4_NO_MOE_TILES=1` in the attribution
+`Qwen4ExpOptions.Tuning.MoE.DisableTiles` (and `YUUKA_QWEN4_NO_MOE_TILES=1` in the attribution
 benchmark) restores the legacy scatter and the unpadded F16 loop for A/B
-measurement; `MoEF16ReferenceRoute` keeps the LDS weight-block reference oracle.
+measurement; `Qwen4ExpOptions.Tuning.MoE.F16ReferenceRoute` keeps the LDS weight-block reference oracle.
 On the tiled route the 512-thread wide output tile is the measured default:
 `YUUKA_OP_FLAG_MOE_F16_WIDE` (ABI 43) assigns 16 waves to one expert token
 tile, covering 128 gate plus 128 up channels or 256 down channels per CTA. It
@@ -1499,7 +1500,7 @@ decode sixteen values at a time with the int8 route's word-wise byte negation
 before widening the signed bytes to F32, multiplying by the block scale, and
 packing F16 once. This matches the reference per-value decode bit for bit
 because IEEE negation commutes with multiplication; IQ1_M, IQ4, Q2_0, and the
-K-quants keep the existing decoders. `Options.DisableMoEF16Wide` and
+K-quants keep the existing decoders. `Qwen4ExpOptions.Tuning.MoE.DisableF16Wide` and
 `YUUKA_QWEN4_NO_MOE_F16_WIDE=1` select the 256-thread narrow tiled arm for A/B.
 The wide path was measured with `rocprofv3` counters: its remaining time is
 dominated by memory-unit occupancy (about 58-62% `MemUnitBusy`, 64-69% L2 hit
@@ -1588,7 +1589,7 @@ calls produce the same logits. Three flags expose the alternatives:
 - `YUUKA_OP_FLAG_MOE_OUT_F16` writes the down rows as F16, which is the
   round-to-nearest image of the FP32 rows. It feeds the fused reduce; on the
   gfx1151 fast route the vectorized half-read reduce is the measured default
-  (`Options.DisablePrefillMoEOutF16` / `YUUKA_QWEN4_NO_MOE_OUT_F16=1` keep FP32
+  (`Qwen4ExpOptions.Tuning.MoE.DisableMoEOutF16` / `YUUKA_QWEN4_NO_MOE_OUT_F16=1` keep FP32
   rows for A/B), moving the 2048-row median down 72.16 -> 65.01 ms, reduce
   64.22 -> 52.36 ms, and wall -18.04 ms (median pairwise) while the fast-route top-10, greedy,
   and PPL gates pass and the cosine range stays recorded as 0.988-0.997.
@@ -1689,10 +1690,10 @@ pipeline tile and the remaining rows run through the sparse packed tile when
 both sides have at least 64 rows. The split is bit-identical to the separate
 dense and sparse launches and keeps each row's rounding independent of the
 chunk boundaries; route 2 (`YUUKA_ROUTE_QSA_PIPE_UNSPLIT`,
-`Options.DisablePrefillQSADenseSplit`, `YUUKA_QWEN4_NO_QSA_DENSE_SPLIT=1`)
+`Qwen4ExpOptions.Tuning.Attention.DisableDenseSplit`, `YUUKA_QWEN4_NO_QSA_DENSE_SPLIT=1`)
 keeps the P5.3 whole-window choice for A/B. The pre-P5.3 route (ABI 46
 route `YUUKA_ROUTE_QSA_LEGACY`,
-`Options.DisablePrefillQSAPipeline`, `YUUKA_QWEN4_NO_QSA_PIPELINE=1`) keeps the
+`Qwen4ExpOptions.Tuning.Attention.DisablePipeline`, `YUUKA_QWEN4_NO_QSA_PIPELINE=1`) keeps the
 dense 16-query by four-head rocWMMA tile and the four-query sparse packed tile.
 The sparse legacy tile packs four consecutive query rows into one workgroup with
 four waves covering each panel's 64-value QK quarter and 64-wide PV strip; its
@@ -1700,7 +1701,7 @@ four-partial softmax keeps the single-row tile's arithmetic, uses 198 VGPRs and
 30,152 B of LDS, and stays the legacy A/B arm. The dense legacy tile keeps the
 16-query by four-head rocWMMA kernel (251 VGPRs, 51,200 B dynamic LDS). The
 single-row tile remains the fallback for every shape outside the packed contract
-and the A/B arm (`Options.DisableQSAPacked`, `-qsa-single-row`). On a dense
+and the A/B arm (`Qwen4ExpOptions.Tuning.Attention.DisablePacked`, `-qsa-single-row`). On a dense
 window the legacy packed and single-row outputs agree bit for bit at one query
 row and within 8e-9 at 64/65 rows; the P5.3 dense pipeline matches the legacy
 dense route within 1.8e-8 and the host reference within 6.9e-6 over full and
@@ -1857,7 +1858,7 @@ Rules that apply to every stage:
   Qwen4 checkpoint; the measured cells are 0.990-0.997. The top-10, greedy, and
   teacher-forced PPL gates pass, so the route stays the default under the
   diverse-criteria precedent. The Qwen4 report owns the per-cell record.
-- The load-time re-encode path is opt-in (`Options.ReencodePrefillQ8`) and
+- The load-time re-encode path is opt-in (`Qwen4ExpOptions.ReencodePrefillQ8`) and
   targets packed non-Q8_0 dense prefill and routed-expert matrices with a HIP
   execution route; it does not make an otherwise unsupported decode dtype
   loadable, and Q6_K and the IQ codebooks already decode directly such that the
@@ -1950,9 +1951,11 @@ depends on BLAS library capture support.
 
 Kernel and bridge launchers read no environment variables (ABI 53). All former
 C-side A/B variables (`YUUKA_F32_ROUTER_ROWMAJOR`, `YUUKA_GDN_ROW_PAIR`,
-`YUUKA_MMQ_DIRECT_J`, `YUUKA_QWEN4_NO_DENSE_LARGE_RASTER`) are parsed once by
-Go `internal/config` at `OpenQwen4` and passed as explicit plan fields (`u[2]`,
-`u[3]`, `n[3]` documented in `architecture.md` ABI 53). Launchers in `.hip`
+`YUUKA_MMQ_DIRECT_J`, `YUUKA_QWEN4_NO_DENSE_LARGE_RASTER`) are retired to
+test-only harness inputs that populate grouped `Qwen4TuningOptions` fields
+(production `OpenQwen4` does not read them from env); the resolved values are
+passed as explicit plan fields (`u[2]`, `u[3]`, `n[3]` documented in
+`architecture.md` ABI 53). Launchers in `.hip`
 files contain no model-coordinate special cases: MoE MMQ direct-all schedule is
 selected by Go `SelectMoEMMQDirectAll` (`backend/hip/route_policy.go`) and passed
 in `MOE_GATE_UP` `u[2]`; direct MMQ swizzle is selected by `mmq_direct_swizzle`

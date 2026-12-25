@@ -610,7 +610,7 @@ func BenchmarkRealQwen4GPUAttribution(b *testing.B) {
 
 	q4.PrefillFastNumerics = os.Getenv("YUUKA_QWEN4_FAST_NUMERICS") == "1"
 	q4.Tuning.MoE.ExpertRoute = qwen4ExpertRouteEnv(b)
-	if err := ApplyRuntimeEnvFromLookup(&opts, &q4, os.LookupEnv); err != nil {
+	if err := applyTuningEnvForTest(&opts, &q4, os.LookupEnv); err != nil {
 		b.Fatal(err)
 	}
 	fmt.Printf("expert_route %s\n", q4.Tuning.MoE.ExpertRoute)
