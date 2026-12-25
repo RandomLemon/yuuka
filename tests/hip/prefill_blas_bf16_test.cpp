@@ -336,8 +336,11 @@ bool test_silu_mul_quant_q8_1(yuuka_device * device, yuuka_stream * stream,
         down.n[0] = width;
         down.n[1] = channels;
         down.n[2] = rows;
+        down.n[3] = 0;
         down.u[0] = YUUKA_DTYPE_Q4_K;
         down.u[1] = YUUKA_GEMM_PATH_MMQ;
+        down.u[2] = 64;
+        down.u[3] = 0;
         success = success && check_status(yuuka_plan_add(plan, &quantize), "add SwiGLU Q8_1 quantizer") &&
             check_status(yuuka_plan_add(plan, &down), "add down MMQ") && execute(plan, stream, event, 0);
         yuuka_plan_destroy(plan);
@@ -1113,13 +1116,13 @@ int main() {
     ok = test_bf16_cast(device, stream, event) && ok;
     std::mt19937 iq4_rng(9758);
     ok = test_gemm_mmq(device, stream, event, YUUKA_DTYPE_IQ4_NL, "MMQ IQ4_NL shared down",
-                       640, 2560, 512, iq4_rng) && ok;
+                       640, 2560, 512, iq4_rng, true) && ok;
     ok = test_gemm_mmq(device, stream, event, YUUKA_DTYPE_IQ4_NL, "MMQ IQ4_NL tail",
                        640, 192, 129, iq4_rng) && ok;
     ok = test_gemm_mmq(device, stream, event, YUUKA_DTYPE_IQ4_XS, "MMQ IQ4_XS qwen4exp gate",
-                       2560, 6144, 512, iq4_rng) && ok;
+                       2560, 6144, 512, iq4_rng, true) && ok;
     ok = test_gemm_mmq(device, stream, event, YUUKA_DTYPE_IQ4_XS, "MMQ IQ4_XS qwen4exp tail",
-                       2560, 640, 347, iq4_rng) && ok;
+                       2560, 640, 347, iq4_rng, true) && ok;
     ok = test_gemm_blas_bf16(device, stream, event, 10240, 320, 512, true) && ok;
     ok = test_gemm_blas_bf16(device, stream, event, 10240, 320, 347) && ok;
     ok = test_gemm_blas_bf16(device, stream, event, 10240, 320, 512, false, 8) && ok;

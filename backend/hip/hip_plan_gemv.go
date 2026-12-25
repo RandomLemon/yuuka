@@ -53,9 +53,9 @@ func (p *Plan) AddGemvAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, out *Bu
 	op.buf[0] = w.ptr
 	op.buf[1] = x.ptr
 	op.buf[2] = out.ptr
-	op.n[0] = C.uint64_t(nIn)
-	op.n[1] = C.uint64_t(nOut)
-	op.u[0] = C.uint32_t(dtype)
+	op.n[OpGemvNIn] = C.uint64_t(nIn)
+	op.n[OpGemvNOut] = C.uint64_t(nOut)
+	op.u[OpGemvDtype] = C.uint32_t(dtype)
 	return p.add(op)
 }
 
@@ -86,10 +86,10 @@ func (p *Plan) AddGemvBatchAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, ou
 	op.buf[0] = w.ptr
 	op.buf[1] = x.ptr
 	op.buf[2] = out.ptr
-	op.n[0] = C.uint64_t(nIn)
-	op.n[1] = C.uint64_t(nOut)
+	op.n[OpGemvNIn] = C.uint64_t(nIn)
+	op.n[OpGemvNOut] = C.uint64_t(nOut)
 	op.n[2] = C.uint64_t(batch)
-	op.u[0] = C.uint32_t(dtype)
+	op.u[OpGemvDtype] = C.uint32_t(dtype)
 	return p.add(op)
 }
 
@@ -117,10 +117,10 @@ func (p *Plan) AddGemmAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, out *Bu
 	op.buf[0] = w.ptr
 	op.buf[1] = x.ptr
 	op.buf[2] = out.ptr
-	op.n[0] = C.uint64_t(nIn)
-	op.n[1] = C.uint64_t(nOut)
-	op.n[2] = C.uint64_t(batch)
-	op.u[0] = C.uint32_t(dtype)
+	op.n[OpGemmNIn] = C.uint64_t(nIn)
+	op.n[OpGemmNOut] = C.uint64_t(nOut)
+	op.n[OpGemmRows] = C.uint64_t(batch)
+	op.u[OpGemmDtype] = C.uint32_t(dtype)
 	return p.add(op)
 }
 
@@ -311,12 +311,12 @@ func (p *Plan) AddGemmPathFlagsOrderAt(w *Buffer, wOff uint64, x *Buffer, xOff u
 	op.buf[0] = w.ptr
 	op.buf[1] = x.ptr
 	op.buf[2] = out.ptr
-	op.n[0] = C.uint64_t(nIn)
-	op.n[1] = C.uint64_t(nOut)
-	op.n[2] = C.uint64_t(batch)
-	op.u[0] = C.uint32_t(dtype)
-	op.u[1] = C.uint32_t(path)
-	op.u[2] = C.uint32_t(routerOrder)
+	op.n[OpGemmNIn] = C.uint64_t(nIn)
+	op.n[OpGemmNOut] = C.uint64_t(nOut)
+	op.n[OpGemmRows] = C.uint64_t(batch)
+	op.u[OpGemmDtype] = C.uint32_t(dtype)
+	op.u[OpGemmPath] = C.uint32_t(path)
+	op.u[OpGemmTileOrSchedule] = C.uint32_t(routerOrder)
 	return p.add(op)
 }
 
@@ -980,27 +980,31 @@ func (p *Plan) AddGemmMmqOffAt(w *Buffer, wOff uint64, qs *Buffer, qsOff uint64,
 		nIn, nOut, batch, dtype, 0, 0)
 }
 
-// AddGemmMmqOffPolicyAt is AddGemmMmqOffAt with explicit MMQ direct-policy fields
-// in u[2] (tile J override: 0 auto measured table, 32 or 64) and u[3] (swizzle
-// override: 0 auto measured policy table, 1 force on, 2 force off). Both are
-// validated here and again by yuuka_plan_add.
-func (p *Plan) AddGemmMmqOffPolicyAt(w *Buffer, wOff uint64, qs *Buffer, qsOff uint64, ds *Buffer, dsOff uint64, out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType, directJ, swizzle uint32) error {
-	if !(directJ == 0 || directJ == 32 || directJ == 64) || swizzle > 2 {
-		return fmt.Errorf("hip: invalid MMQ policy overrides directJ=%d swizzle=%d", directJ, swizzle)
-	}
+// AddGemmMmqOffPolicyAt is AddGemmMmqOffAt with explicit MMQ tuning selectors:
+// tileJOverride 0 selects the measured direct tile policy and 32 or 64 forces
+// that tile; swizzleOverride 0 selects the measured swizzle policy, 1 forces
+// swizzle on, and 2 forces it off. The planner resolves both selectors together
+// with the measured direct-shape policy into the concrete ABI fields
+// n[3]=direct, u[2]=tile_j, and u[3]=swizzle before yuuka_plan_add.
+func (p *Plan) AddGemmMmqOffPolicyAt(w *Buffer, wOff uint64, qs *Buffer, qsOff uint64, ds *Buffer, dsOff uint64, out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType, tileJOverride, swizzleOverride uint32) error {
 	if nIn <= 0 || nOut <= 0 || batch <= 0 {
 		return errors.New("hip: GEMM dimensions must be positive")
 	}
-	widthMultiple := int64(256)
-	switch dtype {
-	case tensor.Q4_K, tensor.Q5_K, tensor.Q6_K, tensor.IQ4XS:
-	case tensor.Q8_0, tensor.IQ4NL:
-		widthMultiple = 128
-	default:
+	traits := DTypeTraits(dtype)
+	if !traits.Int8Digits || traits.MMQKAlign <= 0 || traits.MMQNAlign <= 0 {
 		return fmt.Errorf("%w: hip: int8 GEMM supports K-quants, Q8_0, IQ4_NL, and IQ4_XS, got %s", ErrUnsupported, dtype)
 	}
-	if nIn%widthMultiple != 0 {
-		return fmt.Errorf("hip: int8 GEMM input width %d is not a multiple of %d", nIn, widthMultiple)
+	if nIn%traits.MMQKAlign != 0 || nOut%traits.MMQNAlign != 0 {
+		return fmt.Errorf("hip: int8 GEMM shape %d->%d violates K%%%d and N%%%d alignment",
+			nIn, nOut, traits.MMQKAlign, traits.MMQNAlign)
+	}
+	decision, err := ResolveMMQDirectDecision(dtype, nIn, nOut, batch, tileJOverride, swizzleOverride)
+	if err != nil {
+		return err
+	}
+	if dtype == tensor.Q8_0 && !decision.Direct {
+		return fmt.Errorf("%w: hip: Q8_0 MMQ requires the direct layout (rows >= 64, K%%128 and N%%128 == 0), got %d->%d at %d rows",
+			ErrUnsupported, nIn, nOut, batch)
 	}
 	if err := p.check(w, qs, ds, out); err != nil {
 		return err
@@ -1034,13 +1038,14 @@ func (p *Plan) AddGemmMmqOffPolicyAt(w *Buffer, wOff uint64, qs *Buffer, qsOff u
 	op.buf[1] = qs.ptr
 	op.buf[2] = out.ptr
 	op.buf[3] = ds.ptr
-	op.n[0] = C.uint64_t(nIn)
-	op.n[1] = C.uint64_t(nOut)
-	op.n[2] = C.uint64_t(batch)
-	op.u[0] = C.uint32_t(dtype)
-	op.u[1] = C.uint32_t(GemmMMQ)
-	op.u[2] = C.uint32_t(directJ)
-	op.u[3] = C.uint32_t(swizzle)
+	op.n[OpGemmNIn] = C.uint64_t(nIn)
+	op.n[OpGemmNOut] = C.uint64_t(nOut)
+	op.n[OpGemmRows] = C.uint64_t(batch)
+	op.n[OpGemmLayoutOrScratch] = C.uint64_t(boolU64(decision.Direct))
+	op.u[OpGemmDtype] = C.uint32_t(dtype)
+	op.u[OpGemmPath] = C.uint32_t(GemmMMQ)
+	op.u[OpGemmTileOrSchedule] = C.uint32_t(decision.TileJ)
+	op.u[OpGemmThreadsOrPool] = C.uint32_t(boolU32(decision.Swizzle))
 	return p.add(op)
 }
 
@@ -1119,13 +1124,25 @@ func (p *Plan) addGemmMmqTiled(w *Buffer, wOff uint64, xTiled *Buffer, xTiledOff
 		return fmt.Errorf("hip: tiled Q8 GEMM output buffer holds %d bytes, want %d",
 			out.bytes-outOff, outBytes)
 	}
+	decision, err := ResolveMMQDirectDecision(dtype, nIn, nOut, batch, 0, 0)
+	if err != nil {
+		return err
+	}
+	if !decision.Direct {
+		return fmt.Errorf("%w: hip: tiled Q8 GEMM requires the direct layout, got %d->%d at %d rows",
+			ErrUnsupported, nIn, nOut, batch)
+	}
 	op := C.yuuka_op{code: C.YUUKA_OP_GEMM, flags: C.uint32_t(flags)}
 	op.buf[0], op.off[0] = w.ptr, C.uint64_t(wOff)
 	op.buf[1], op.off[1] = xTiled.ptr, C.uint64_t(xTiledOff)
 	op.buf[2], op.off[2] = out.ptr, C.uint64_t(outOff)
-	op.n[0], op.n[1], op.n[2] = C.uint64_t(nIn), C.uint64_t(nOut), C.uint64_t(batch)
-	op.u[0] = C.uint32_t(dtype)
-	op.u[1] = C.uint32_t(GemmMMQ)
+	op.n[OpGemmNIn], op.n[OpGemmNOut], op.n[OpGemmRows] =
+		C.uint64_t(nIn), C.uint64_t(nOut), C.uint64_t(batch)
+	op.n[OpGemmLayoutOrScratch] = C.uint64_t(boolU64(decision.Direct))
+	op.u[OpGemmDtype] = C.uint32_t(dtype)
+	op.u[OpGemmPath] = C.uint32_t(GemmMMQ)
+	op.u[OpGemmTileOrSchedule] = C.uint32_t(decision.TileJ)
+	op.u[OpGemmThreadsOrPool] = C.uint32_t(boolU32(decision.Swizzle))
 	if flags&GemmFlagMMQSiluF16 != 0 {
 		op.f[0] = C.float(scale)
 	}

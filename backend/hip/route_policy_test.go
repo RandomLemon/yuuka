@@ -152,3 +152,140 @@ func TestDenseF16ShapeTable(t *testing.T) {
 		}
 	}
 }
+
+// TestMMQDirectPolicyTableAndOverrides pins the measured direct int8 MMQ
+// policy moved out of the former native mmq_policy.cpp table.
+func TestMMQDirectPolicyTableAndOverrides(t *testing.T) {
+	tileCases := []struct {
+		nIn, nOut int64
+		override  uint32
+		want      uint32
+	}{
+		{8192, 256, 0, 32},
+		{8192, 512, 0, 64},
+		{4096, 256, 0, 64},
+		{8192, 512, 32, 32},
+		{8192, 256, 64, 64},
+	}
+	for _, tc := range tileCases {
+		got, err := SelectMMQDirectTileJ(tc.nIn, tc.nOut, tc.override)
+		if err != nil || got != tc.want {
+			t.Errorf("SelectMMQDirectTileJ(%d,%d,%d)=%d,%v want %d,nil",
+				tc.nIn, tc.nOut, tc.override, got, err, tc.want)
+		}
+	}
+	if _, err := SelectMMQDirectTileJ(2560, 256, 16); err == nil {
+		t.Fatal("SelectMMQDirectTileJ accepted override 16")
+	}
+
+	swizzleCases := []struct {
+		dtype    tensor.DType
+		nIn      int64
+		nOut     int64
+		rows     int64
+		override uint32
+		want     bool
+	}{
+		{tensor.Q4_K, 2048, 8192, 512, 0, true},
+		{tensor.Q5_K, 2048, 8192, 4096, 0, true},
+		{tensor.Q4_K, 2048, 8192, 4097, 0, false},
+		{tensor.Q4_K, 2048, 8192 - 128, 512, 0, false},
+		{tensor.Q4_K, 2048, 9000, 512, 0, false},
+		{tensor.Q6_K, 2048, 8192, 512, 0, false},
+		{tensor.Q6_K, 2560, 10240, 512, 0, true},
+		{tensor.Q6_K, 2560, 12288, 512, 0, true},
+		{tensor.Q6_K, 2560, 8192, 512, 0, false},
+		{tensor.Q4_K, 2048, 4096, 512, 1, true},
+		{tensor.Q6_K, 2560, 10240, 512, 2, false},
+	}
+	for _, tc := range swizzleCases {
+		got, err := SelectMMQDirectSwizzle(tc.dtype, tc.nIn, tc.nOut, tc.rows, tc.override)
+		if err != nil || got != tc.want {
+			t.Errorf("SelectMMQDirectSwizzle(%s,%d,%d,%d,%d)=%v,%v want %v,nil",
+				tc.dtype, tc.nIn, tc.nOut, tc.rows, tc.override, got, err, tc.want)
+		}
+	}
+	if _, err := SelectMMQDirectSwizzle(tensor.Q4_K, 2048, 8192, 512, 3); err == nil {
+		t.Fatal("SelectMMQDirectSwizzle accepted override 3")
+	}
+
+	shapeCases := []struct {
+		dtype           tensor.DType
+		nIn, nOut, rows int64
+		want            bool
+	}{
+		{tensor.Q4_K, 2560, 6144, 64, true},
+		{tensor.Q4_K, 2560, 6144, 1024, true},
+		{tensor.Q4_K, 2560, 6144, 63, false},
+		{tensor.Q4_K, 2560, 6144, 1025, false},
+		{tensor.Q5_K, 2048, 8192, 512, true},
+		{tensor.Q5_K, 2048, 8192, 511, false},
+		{tensor.IQ4NL, 640, 2560, 64, true},
+		{tensor.IQ4XS, 2560, 12288, 128, true},
+		{tensor.Q8_0, 128, 128, 64, true},
+		{tensor.Q8_0, 128, 128, 63, false},
+		{tensor.Q8_0, 64, 128, 64, false},
+		{tensor.Q8_0, 128, 64, 64, false},
+	}
+	for _, tc := range shapeCases {
+		if got := MMQDirectShape(tc.dtype, tc.nIn, tc.nOut, tc.rows); got != tc.want {
+			t.Errorf("MMQDirectShape(%s,%d,%d,%d)=%v want %v",
+				tc.dtype, tc.nIn, tc.nOut, tc.rows, got, tc.want)
+		}
+	}
+
+	decision, err := ResolveMMQDirectDecision(tensor.Q5_K, 2048, 8192, 512, 0, 0)
+	if err != nil || !decision.Direct || decision.TileJ != 64 || !decision.Swizzle {
+		t.Fatalf("ResolveMMQDirectDecision measured cell = %+v, %v", decision, err)
+	}
+	decision, err = ResolveMMQDirectDecision(tensor.Q8_0, 8192, 256, 128, 0, 0)
+	if err != nil || !decision.Direct || decision.TileJ != 32 || decision.Swizzle {
+		t.Fatalf("ResolveMMQDirectDecision Q8_0 cell = %+v, %v", decision, err)
+	}
+}
+
+// TestAttentionPrefillSplitPolicy pins the measured split thresholds moved out
+// of the native bridge dispatch.
+func TestAttentionPrefillSplitPolicy(t *testing.T) {
+	cases := []struct {
+		rows       int64
+		dtype      tensor.DType
+		first      int64
+		hasScratch bool
+		want       int
+	}{
+		{512, tensor.F32, 6143, true, 0},
+		{512, tensor.F32, 6144, true, 4},
+		{512, tensor.F32, 14336, true, 4},
+		{512, tensor.F32, 14337, true, 0},
+		{64, tensor.F16, 7679, true, 0},
+		{64, tensor.F16, 7680, true, 4},
+		{513, tensor.F16, 7680, true, 4},
+		{1024, tensor.F16, 6144, true, 4},
+		{2048, tensor.F16, 14336, true, 4},
+		{1024, tensor.F32, 6144, true, 0},
+		{512, tensor.Q8_0, 8191, true, 0},
+		{512, tensor.Q8_0, 8192, true, 4},
+		{512, tensor.F16, 6144, false, 0},
+		{511, tensor.F16, 14336, true, 0},
+		{64, tensor.F32, 7680, true, 0},
+		{64, tensor.Q8_0, 8192, true, 0},
+		{17, tensor.F16, 6144, true, 0},
+	}
+	for _, tc := range cases {
+		got := AttentionPrefillSplitCount(tc.rows, tc.dtype, tc.first, tc.hasScratch)
+		if got != tc.want {
+			t.Errorf("AttentionPrefillSplitCount(rows=%d,dtype=%s,first=%d,scratch=%v)=%d want %d",
+				tc.rows, tc.dtype, tc.first, tc.hasScratch, got, tc.want)
+		}
+	}
+	for splits, want := range map[int]uint32{0: 0, 1: 0x08, 2: 0x10, 4: 0x18} {
+		got, err := attentionPrefillSplitFlag(splits)
+		if err != nil || got != want {
+			t.Errorf("attentionPrefillSplitFlag(%d)=0x%x,%v want 0x%x,nil", splits, got, err, want)
+		}
+	}
+	if _, err := attentionPrefillSplitFlag(3); err == nil {
+		t.Fatal("attentionPrefillSplitFlag accepted split count 3")
+	}
+}

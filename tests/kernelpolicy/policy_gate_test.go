@@ -252,3 +252,46 @@ func TestHIPWorkflowForkSafety(t *testing.T) {
 		}
 	}
 }
+
+// TestNoMeasuredPolicyTablesInNativeDispatch asserts ABI 54 planner ownership:
+// measured route/tile/split tables live only in Go, so C++ bridge production
+// sources must not mention or call the former native policy helpers.
+func TestNoMeasuredPolicyTablesInNativeDispatch(t *testing.T) {
+	repoRoot := filepath.Join("..", "..")
+	dir := filepath.Join(repoRoot, "backend", "hip", "bridge")
+	forbidden := []string{
+		"mmq_policy.h",
+		"mmq_measured_direct_shape",
+		"mmq_direct_q8_tile_j",
+		"mmq_direct_swizzle",
+		"mmq_direct_serves",
+		"attention_prefill_measured_splits",
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if name == "mmq_policy.cpp" || name == "mmq_policy.h" {
+			t.Errorf("native measured policy file %s must stay removed", name)
+			continue
+		}
+		if filepath.Ext(name) != ".cpp" && filepath.Ext(name) != ".h" {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(data)
+		for _, needle := range forbidden {
+			if strings.Contains(text, needle) {
+				t.Errorf("native bridge source %s still references measured policy helper %q", name, needle)
+			}
+		}
+	}
+}

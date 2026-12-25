@@ -375,6 +375,11 @@ bool run_wide_f16(yuuka_device * device, yuuka_stream * stream, yuuka_event * ev
         op.n[0] = uint64_t(n_in);
         op.n[1] = uint64_t(n_out);
         op.n[2] = uint64_t(rows);
+        if (path == YUUKA_GEMM_PATH_MMQ) {
+            op.n[3] = 1;
+            op.u[2] = 64;
+            op.u[3] = 0;
+        }
         op.u[0] = YUUKA_DTYPE_Q8_0;
         op.u[1] = path;
         const bool added = check_status(yuuka_plan_add(plan, &op), name);

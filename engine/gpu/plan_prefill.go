@@ -239,10 +239,11 @@ func (m *Model) addPrefillFullAttention(plan *hip.Plan, s *Session, layerIndex i
 		}
 	} else if p.attentionSplit != nil && (queryRows == 512 ||
 		(m.kvType == tensor.F16 && (queryRows == 64 || queryRows == 513 || queryRows == 1024 || queryRows == 2048))) {
-		if err := plan.AddAttentionPrefillPagedSplitTypedAt(p.q, m.poolK[layerIndex],
-			m.poolV[layerIndex], p.attn, s.tableBuf, p.attentionSplit,
+		if err := plan.AddAttentionPrefillPagedSplitTypedAt(p.q, 0, m.poolK[layerIndex],
+			m.poolV[layerIndex], p.attn, 0, s.tableBuf, p.attentionSplit,
 			cfg.KVHeadCount, cfg.HeadCount, int(headDim), int(kvDim), int(queryRows),
-			s.capacity, m.blockSize, scale, m.kvType); err != nil {
+			s.capacity, m.blockSize, scale, m.kvType,
+			int64(s.position), displacement); err != nil {
 			return err
 		}
 	} else if err := plan.AddAttentionPrefillPagedOffsetFormatAt(p.q, 0, m.poolK[layerIndex],

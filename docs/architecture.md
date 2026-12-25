@@ -80,8 +80,8 @@ Execution Planner / Operator Dispatch / Allocation (Go)
 | Model and tokenizer | GGUF metadata interpretation, tokenizer, chat template, sampling policy | HIP calls, request scheduling |
 | Scheduler | Admission, batching, token/KV budgets, cancellation | Kernel selection, weight layout |
 | Executor | Prefill/decode orchestration, KV block tables, sampling loop | Format parsing, transport concerns |
-| Planner | Planned operator sequence, operator selection, scratch sizing, kernel signatures | Device-specific kernel internals |
-| Backend | Device allocation, streams, events, kernel launch, graph capture | GGUF parsing, model architecture decisions |
+| Planner | Planned operator sequence, all measured route, tile, split, and order selection, scratch sizing, concrete plan fields and kernel signatures | Device-specific kernel internals |
+| Backend | Device allocation, streams, events, structural plan validation, explicit-parameter kernel launch, graph capture | GGUF parsing, model architecture decisions, measured route-policy tables consulted during dispatch |
 | Kernels | Device-side computation | Model metadata, request lifecycle |
 
 **Dependency rule:** higher layers depend on interfaces, not on HIP. A
@@ -592,7 +592,7 @@ Event -> Go completion -> sampling/streaming
 
 ### 6.1 ABI rules
 
-Current ABI version is **53** (`YUUKA_HIP_ABI_VERSION` in
+Current ABI version is **54** (`YUUKA_HIP_ABI_VERSION` in
 `backend/hip/bridge/yuuka_hip.h`). Historical ABI changes from earlier
 versions (including the retired ABI 51 variant opcodes and per-version feature
 introductions) are archived in [abi-changelog.md](abi-changelog.md); the rules
@@ -623,16 +623,25 @@ and table below describe only the current contract.
   `constexpr OpDesc kOpDesc[]` (`bridge.cpp`), which carries `code` and is
   checked at compile time by `static_assert` (slot index == `code` for every
   row, null `validate`/`dispatch` pairs for unassigned slot 0 and retired holes,
-  paired non-null pointers for active rows). Go constants, route constants,
-  `opFlagTail`, name tables, and role tables are generated into
-  `backend/hip/opinfo_gen.go` by `scripts/gen_opinfo.py` (`go generate` in
-  `backend/hip` or direct; `--check` verifies freshness) with `Op*`/`Route*`/
-  `opFlagTail` bound directly to `C.YUUKA_*` constants and retired holes mapped
-  to `unknown` with zero roles. Quantization route traits live separately in
-  `quant_traits.def` -> `backend/hip/quant_traits_gen.go` (`gen_quant_traits.py`).
-  The pure-Go `tests/opbindings` parity tests cross-check `ops.def`,
-  `quant_traits.def`, header enums, generated Go tables, and C++ static
-  assertions without requiring cgo.
+  paired non-null pointers for active rows). Per-op parameter schemas are
+  declared in the same file with `YUUKA_OP_FIELDS` and `YUUKA_ROUTE_FIELDS`
+  (named `n[]`/`u[]`/`f[]` descriptors and route overrides); `ops.def` is the
+  single source for opcode numbers, roles, capture policies, and field
+  schemas. Go constants, route constants, `opFlagTail`, name tables, role
+  tables, field-index constants, and base/route parameter schema tables are
+  generated into `backend/hip/opinfo_gen.go` by `scripts/gen_opinfo.py`
+  (`go generate` in `backend/hip` or direct; `--check` verifies freshness) with
+  `Op*`/`Route*`/`opFlagTail` bound directly to `C.YUUKA_*` constants and
+  retired holes mapped to `unknown` with zero roles. The same generator writes
+  `backend/hip/bridge/op_schema_gen.h`; `bridge.cpp` includes it and runs
+  compile-time `op_field_schema_checks` (slot bounds, schema counts, active-row
+  coverage, unique route overrides) beside the `kOpDesc` assertions.
+  Quantization route traits live separately in `quant_traits.def` ->
+  `backend/hip/quant_traits_gen.go` (`gen_quant_traits.py`). The pure-Go
+  `tests/opbindings` parity tests cross-check `ops.def`, `quant_traits.def`,
+  header enums, generated Go tables and schema constants, and C++ static
+  assertions without requiring cgo; `backend/hip` tests exercise the compiled
+  Go schema metadata against the active opcode set.
 
 **Plan construction and validation contract (`yuuka_plan_add`):**
 
@@ -674,18 +683,19 @@ and table below describe only the current contract.
   F32 `GEMM` `u[2]` router grid order (`0` measured row/column cutoff at 512
   rows, `1` force row-major, `2` force column-major; `u[3]=0`); plain
   non-epilogue wide F16 `GEMM` `n[3]` dense large-raster opt-out (`0` or `1`,
-  and `0` on fused SSM conv and other paths); MMQ `GEMM` `u[2]` direct Q8
-  tile-J override (`0`/`32`/`64`) and `u[3]` swizzle override (`0` auto policy
-  table, `1` force on, `2` force off); `RECURRENT_CHUNK` `u[2]` GDN K4 row-pair
-  opt-out (`0` allow, `1` disable; `u[3]=0`); non-fused MMQ `MOE_GATE_UP` `u[2]`
-  direct-all schedule (`0` flat, `1` direct-all; `u[3]=0`, ignored on fused
-  `SWIGLU_Q8` which always passes `0`).
-  Measured shape tables live in Go `SelectMoEMMQDirectAll`
-  (`backend/hip/route_policy.go`) and host `mmq_policy.cpp`
-  (`mmq_direct_q8_tile_j`/`mmq_direct_swizzle`); paged prefill attention split
-  counts come from host `attention_prefill_measured_splits` (or explicit
-  `PREFILL_SPLIT_*` flags). `position` in the `.hip` attention launcher is
-  used only for KV window addressing, never for kernel variant choice.
+  and `0` on fused SSM conv and other paths); MMQ `GEMM` `n[3]` explicit direct
+  layout (`0` or `1`), `u[2]` explicit direct tile-J (`32` or `64`), and `u[3]`
+  explicit channel-group swizzle (`0` or `1`); `RECURRENT_CHUNK` `u[2]` GDN K4
+  row-pair opt-out (`0` allow, `1` disable; `u[3]=0`); non-fused MMQ
+  `MOE_GATE_UP` `u[2]` direct-all schedule (`0` flat, `1` direct-all; `u[3]=0`,
+  ignored on fused `SWIGLU_Q8` which always passes `0`). Paged prefill
+  attention split counts are written as explicit `PREFILL_SPLIT_*` flags where
+  flag value `0` is the single-pass route, not an automatic policy lookup.
+  Measured shape tables live only in Go `backend/hip/route_policy.go`:
+  `SelectMoEMMQDirectAll`, `MMQDirectShape`, `SelectMMQDirectTileJ`,
+  `SelectMMQDirectSwizzle`, and `AttentionPrefillSplitCount`. C++ dispatch
+  never evaluates a measured table. `position` in the `.hip` attention launcher
+  is used only for KV window addressing, never for kernel variant choice.
 
 **Graph capture eligibility (evaluated by `op_is_graph_capturable` in `bridge.cpp`):**
 
@@ -766,6 +776,92 @@ constant names (`YUUKA_ROUTE_*`) are defined in `yuuka_hip.h` and mirrored as
 | 77 | `"dynamic_advance"` (`YUUKA_OP_DYNAMIC_ADVANCE`) | — (route 0 only) | `Replay` | none, none, none |
 | 78 | `"hc_write_norm_quant_q8"` (`YUUKA_OP_HC_WRITE_NORM_QUANT_Q8`) | — (route 0 only) | `Replay` | accumulator, activation, activation |
 | 79 | `"gemm_swiglu_q8_tiled"` (`YUUKA_OP_GEMM_SWIGLU_Q8_TILED`) | — (route 0 only) | `Replay` | weight, weight, activation |
+
+**Op parameter schema (generated from `ops.def`; verified by
+`scripts/check_doc_consistency.py`):**
+
+Base schema rows list the used `n[]`, `u[]`, and `f[]` positions in order as
+`name:type` descriptors. Route overrides replace the base row for that
+`(opcode, route)` pair; routes without an override use the base schema.
+
+| Code | Base opcode | `n[]` fields | `u[]` fields | `f[]` fields |
+| ---: | --- | --- | --- | --- |
+| 1 | `gemv` | `n_in:u64`, `n_out:u64` | `dtype:dtype` | — |
+| 2 | `rmsnorm` | `cols:u64` | — | `eps:f32` |
+| 3 | `l2norm` | `heads:u64`, `size:u64`, `stride:u64` | — | `eps:f32`, `extra_scale:f32` |
+| 4 | `gated_rmsnorm` | `size:u64`, `heads:u64`, `stride:u64` | `gate_mode:u32` | `eps:f32` |
+| 5 | `rope` | `heads:u64`, `stride:u64`, `head_dim:u64`, `rot_dim:u64` | — | `rope_base:f32` |
+| 6 | `attention` | `kv_heads:u64`, `heads:u64`, `head_dim:u64`, `kv_dim:u64` | `capacity:u32` | `scale:f32` |
+| 7 | `conv1d` | `channels:u64`, `kernel:u64` | — | — |
+| 8 | `gdn` | `groups:u64`, `heads:u64`, `state_size:u64` | — | — |
+| 9 | `silu_mul` | `elements:u64` | — | — |
+| 10 | `add` | `elements:u64` | — | — |
+| 11 | `copy` | `elements:u64` | — | — |
+| 12 | `scale` | `elements:u64` | — | `scale:f32` |
+| 13 | `embedding` | `cols:u64`, `row_bytes:u64` | `dtype:dtype` | — |
+| 14 | `kv_write` | `kv_dim:u64` | — | — |
+| 15 | `rmsnorm_heads` | `size:u64`, `heads:u64`, `stride:u64` | — | `eps:f32` |
+| 16 | `gemm` | `n_in:u64`, `n_out:u64`, `rows:u64`, `layout_or_scratch:u64`, `head_stride:u64`, `rot_dim_or_block:u64` | `dtype:dtype`, `path:u32`, `tile_or_schedule:u32`, `threads_or_pool:u32` | `scale_or_eps:f32`, `rope_base:f32`, `token_displacement:f32` |
+| 22 | `attention_prefill` | `kv_heads:u64`, `heads:u64`, `head_dim:u64`, `kv_dim:u64`, `rows:u64` | `capacity:u32` | — |
+| 23 | `recurrent_chunk` | `rows:u64`, `groups:u64`, `heads:u64`, `state_size:u64`, `conv_dim:u64`, `inner:u64` | `kernel_size:u32`, `gate_mode:u32`, `disable_row_pair:bool`, `reserved:u32` | `eps:f32`, `q_scale:f32` |
+| 25 | `cast_f16` | `elements:u64` | — | — |
+| 30 | `moe_route` | `rows:u64`, `experts:u64`, `used:u64` | — | — |
+| 31 | `moe_gate_up` | `hidden:u64`, `ffn:u64`, `rows:u64`, `experts:u64`, `used:u64` | `dtype:dtype` | — |
+| 32 | `moe_down` | `ffn:u64`, `hidden:u64`, `rows:u64`, `experts:u64`, `used:u64` | `dtype:dtype` | — |
+| 33 | `moe_reduce_add` | `hidden:u64`, `rows:u64`, `used:u64` | `mode:u32`, `shared_gate_dtype:dtype` | — |
+| 34 | `gemm_swiglu` | `n_in:u64`, `n_out:u64`, `rows:u64` | `dtype:dtype` | — |
+| 35 | `dequant_f16` | `n_in:u64`, `n_out:u64` | `dtype:dtype` | — |
+| 36 | `quant_q8_1` | `width:u64`, `rows:u64` | — | — |
+| 37 | `lm_head` | `n_in:u64`, `n_out:u64`, `rows:u64` | `dtype:dtype` | — |
+| 38 | `gemv_q8_1` | `n_in:u64`, `n_out:u64` | `dtype:dtype`, `activation_source:u32` | — |
+| 39 | `recurrent_token` | `groups:u64`, `heads:u64`, `state_size:u64` | `gate_mode:u32` | `eps:f32` |
+| 40 | `conv_l2norm` | `channels:u64`, `kernel:u64`, `qk_channels:u64`, `q_channels:u64`, `state_size:u64` | — | `eps:f32`, `q_scale:f32` |
+| 41 | `gemv_residual` | `n_in:u64`, `n_out:u64`, `rows:u64` | `dtype:dtype` | — |
+| 42 | `gemv_pair` | `n_in:u64`, `n_out_a:u64`, `n_out_b:u64`, `rows:u64` | `dtype:dtype`, `dtype_b:dtype`, `epilogue:u32` | — |
+| 43 | `silu_mul_quant_q8_1` | `width:u64`, `rows:u64` | — | — |
+| 46 | `moe_shared_add` | `hidden:u64`, `rows:u64` | `gate_dtype:dtype` | — |
+| 52 | `prefill_q8_0_pair` | `n_in:u64`, `n_out:u64`, `rows:u64` | `dtype_a:dtype`, `dtype_b:dtype` | — |
+| 53 | `hc_replicate` | `hidden:u64`, `streams:u64`, `rows:u64` | — | — |
+| 54 | `hc_norm` | `hidden:u64`, `streams:u64`, `rows:u64` | — | `eps:f32` |
+| 55 | `hc_scale_silu` | `hidden:u64` | — | `scale:f32` |
+| 56 | `hc_read_mix` | `hidden:u64`, `streams:u64`, `rows:u64` | — | — |
+| 57 | `hc_write_combine` | `hidden:u64`, `streams:u64`, `rows:u64` | — | — |
+| 58 | `ple_dequant` | `cols:u64`, `rows:u64` | `dtype:dtype` | — |
+| 59 | `ple_gate_mul` | `hidden:u64`, `streams:u64`, `rows:u64` | — | — |
+| 60 | `ple_conv_add` | `width:u64`, `rows:u64`, `kernel:u64`, `dilation:u64` | `weight_dtype:dtype` | — |
+| 61 | `qsa_indexer_write` | `idx_dim:u64`, `rot_dim:u64`, `ratio:u64`, `rows:u64`, `displacement:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype` | `eps:f32`, `rope_base:f32` |
+| 62 | `qsa_select` | `idx_heads:u64`, `idx_dim:u64`, `ratio:u64`, `budget:u64`, `rows:u64`, `displacement:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype`, `strip_rows:u32` | — |
+| 63 | `qsa_attention` | `kv_heads:u64`, `heads:u64`, `head_dim:u64`, `ratio:u64`, `budget:u64`, `rows:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype`, `displacement:u32` | `scale:f32`, `fast_flag:f32` |
+| 64 | `cast_bf16` | `elements:u64` | — | — |
+| 65 | `hc_write_norm` | `hidden:u64`, `streams:u64`, `rows:u64` | — | `eps:f32` |
+| 66 | `hc_up_read_mix` | `rank:u64`, `width:u64`, `mixes:u64`, `rows:u64` | — | — |
+| 70 | `argmax` | `rows:u64`, `vocab:u64` | — | — |
+| 73 | `hc_up_read_mix_q8` | `rank:u64`, `width:u64`, `mixes:u64`, `rows:u64` | `weight_dtype:dtype`, `input_mode:u32` | `scale:f32` |
+| 74 | `hc_norm_quant_q8` | `hidden:u64`, `streams:u64`, `rows:u64` | `inject_dtype:dtype` | `eps:f32` |
+| 75 | `moe_reduce_hc_combine_q8` | `hidden:u64`, `streams:u64`, `rows:u64`, `used:u64` | `shared_gate_dtype:dtype`, `restage_mode:u32`, `inject_dtype:dtype` | `eps:f32` |
+| 76 | `hc_concat` | `hidden:u64`, `streams:u64`, `rows:u64` | — | — |
+| 77 | `dynamic_advance` | `delta:u64` | — | — |
+| 78 | `hc_write_norm_quant_q8` | `hidden:u64`, `streams:u64`, `rows:u64` | `inject_dtype:dtype`, `restage_mode:u32` | `eps:f32` |
+| 79 | `gemm_swiglu_q8_tiled` | `n_in:u64`, `n_out:u64`, `rows:u64` | `dtype:dtype` | — |
+
+Route-specific overrides:
+
+| Code | Route | Short name | `n[]` fields | `u[]` fields | `f[]` fields |
+| ---: | ---: | --- | --- | --- | --- |
+| 1 | 1 | `gemv_batch` | `n_in:u64`, `n_out:u64`, `batch:u64` | `dtype:dtype` | — |
+| 2 | 1 | `rmsnorm_batch` | `cols:u64`, `rows:u64`, `src_stride:u64`, `dst_stride:u64` | — | `eps:f32` |
+| 5 | 1 | `rope_batch` | `heads:u64`, `stride:u64`, `head_dim:u64`, `rot_dim:u64`, `rows:u64`, `row_stride:u64` | `displacement:u32` | `rope_base:f32` |
+| 6 | 1 | `attention_paged` | `kv_heads:u64`, `heads:u64`, `head_dim:u64`, `kv_dim:u64`, `score_stride:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype`, `dense_layout:bool` | `scale:f32` |
+| 13 | 1 | `embedding_batch` | `cols:u64`, `rows:u64`, `row_bytes:u64`, `vocab:u64` | `dtype:dtype` | — |
+| 14 | 1 | `kv_write_batch` | `kv_dim:u64`, `rows:u64` | `capacity:u32` | — |
+| 14 | 2 | `kv_write_paged` | `kv_dim:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype` | — |
+| 14 | 3 | `kv_write_batch_paged` | `kv_dim:u64`, `rows:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype` | — |
+| 15 | 1 | `rmsnorm_heads_batch` | `size:u64`, `heads:u64`, `stride:u64`, `rows:u64` | — | `eps:f32` |
+| 22 | 1 | `attention_prefill_paged` | `kv_heads:u64`, `heads:u64`, `head_dim:u64`, `kv_dim:u64`, `rows:u64`, `displacement:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype`, `dense_layout:bool` | `scale:f32` |
+| 31 | 3 | `moe_gate_up_mmq` | `hidden:u64`, `ffn:u64`, `rows:u64`, `experts:u64`, `used:u64`, `tile_j:u64` | `dtype:dtype`, `gate_up_mode:u32`, `direct_all:bool` | — |
+| 31 | 5 | `moe_gate_up_selected` | `hidden:u64`, `ffn:u64`, `rows:u64`, `used:u64`, `experts:u64` | `dtype:dtype` | — |
+| 32 | 3 | `moe_down_mmq` | `ffn:u64`, `hidden:u64`, `rows:u64`, `experts:u64`, `used:u64`, `tile_j:u64` | `dtype:dtype` | — |
+| 32 | 5 | `moe_down_selected` | `ffn:u64`, `hidden:u64`, `rows:u64`, `used:u64`, `experts:u64` | `dtype:dtype` | — |
 
 Per-kernel dtype support, alignment floors, route-specific flags, and fusion
 contracts are owned by [kernels.md](kernels.md) and must not be duplicated as

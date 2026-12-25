@@ -1,5 +1,7 @@
 #include "bridge_internal.h"
 
+#include "op_schema_gen.h"
+
 #include "yuuka_kernels.h"
 
 #include <cstddef>
@@ -239,11 +241,15 @@ constexpr OpDesc kOpDesc[YUUKA_OP_GEMM_SWIGLU_Q8_TILED + 1] = {
     {uint32_t(NUM), VALIDATE, DISPATCH, CapturePolicy::CAPTURE},
 #define YUUKA_ROUTE_CONST(C_ENUM, GO_NAME)
 #define YUUKA_ROUTE_OP(...)
+#define YUUKA_OP_FIELDS(...)
+#define YUUKA_ROUTE_FIELDS(...)
 #include "ops.def"
 #undef YUUKA_OP_HOLE
 #undef YUUKA_OP_DESC
 #undef YUUKA_ROUTE_CONST
 #undef YUUKA_ROUTE_OP
+#undef YUUKA_OP_FIELDS
+#undef YUUKA_ROUTE_FIELDS
 };
 
 constexpr bool op_desc_index_and_pointer_checks() {
@@ -263,6 +269,63 @@ constexpr bool op_desc_index_and_pointer_checks() {
 }
 static_assert(op_desc_index_and_pointer_checks(),
               "kOpDesc entries must match ops.def slot indices and carry paired validate/dispatch");
+
+// op_field_schema_checks verifies the generated field-schema descriptors that
+// scripts/gen_opinfo.py emits from ops.def. Every active opcode has exactly one
+// base schema, retired holes have none, route overrides are unique, and every
+// count fits the yuuka_op n[]/u[]/f[] storage.
+constexpr uint8_t schema_field_count(const char * spec) {
+    if (spec == nullptr || *spec == '\0') {
+        return 0;
+    }
+    uint8_t count = 1;
+    for (const char * p = spec; *p != '\0'; ++p) {
+        if (*p == ';') {
+            ++count;
+        }
+    }
+    return count;
+}
+
+constexpr bool op_field_schema_checks() {
+    uint8_t base_seen[YUUKA_OP_GEMM_SWIGLU_Q8_TILED + 1] = {};
+    for (size_t i = 0; i < yuuka::kOpFieldSchemaCount; ++i) {
+        const yuuka::OpFieldSchemaDesc & schema = yuuka::kOpFieldSchemas[i];
+        if (schema.code == 0 || schema.code > YUUKA_OP_GEMM_SWIGLU_Q8_TILED) {
+            return false;
+        }
+        if (schema.n_count > 6 || schema.u_count > 4 || schema.f_count > 4) {
+            return false;
+        }
+        if (schema.n_count != schema_field_count(schema.n_spec) ||
+            schema.u_count != schema_field_count(schema.u_spec) ||
+            schema.f_count != schema_field_count(schema.f_spec)) {
+            return false;
+        }
+        if (schema.route == 0) {
+            if (base_seen[schema.code] != 0) {
+                return false;
+            }
+            base_seen[schema.code] = 1;
+            continue;
+        }
+        for (size_t j = 0; j < i; ++j) {
+            const yuuka::OpFieldSchemaDesc & prev = yuuka::kOpFieldSchemas[j];
+            if (prev.code == schema.code && prev.route == schema.route) {
+                return false;
+            }
+        }
+    }
+    for (uint32_t code = 0; code <= YUUKA_OP_GEMM_SWIGLU_Q8_TILED; ++code) {
+        const bool active = kOpDesc[code].validate != nullptr;
+        if (active != (base_seen[code] == 1)) {
+            return false;
+        }
+    }
+    return true;
+}
+static_assert(op_field_schema_checks(),
+              "generated op field schemas must cover ops.def active rows and fit yuuka_op slots");
 
 // op_is_graph_capturable consults the per-opcode capture policy. Ops whose
 // kernel reads the position from device parameters can be replayed; the rest
@@ -1556,8 +1619,14 @@ YUUKA_API yuuka_status yuuka_gemm_mmq(yuuka_stream * stream, yuuka_buffer * out,
         op.n[0] = n_in;
         op.n[1] = n_out;
         op.n[2] = batch;
+        // The direct entry point has no policy fields: Q8_0 uses the direct
+        // layout with the default 64-token tile, while other dtypes use the
+        // portable generic tile. Measured direct routes require a plan op.
+        op.n[3] = dtype == YUUKA_DTYPE_Q8_0 ? 1u : 0u;
         op.u[0] = dtype;
         op.u[1] = YUUKA_GEMM_PATH_MMQ;
+        op.u[2] = 64;
+        op.u[3] = 0;
         return submit_direct(op, stream, completion);
     });
 }

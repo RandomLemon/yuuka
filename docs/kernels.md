@@ -347,15 +347,17 @@ launcher may then upgrade a generic decision to a device-specific tile.
 | 8 | `M < 4`, or `K > N` with a very small row block | batched matvec |
 | 9 | otherwise | rocWMMA |
 
-The native launcher may select a wider device-specific tile for aligned K-quant
+The Go planner may select a wider device-specific tile for aligned K-quant
 shapes on gfx1151, including a Direct FP16 form for short chunks and a Direct
 MMQ form for measured cells. Every other cell keeps the generic tile. The
-measured cell set is recorded in the model reports and encoded in
-`backend/hip/bridge/mmq_policy.cpp`, a host dispatch translation unit: the
-kernel TU keeps only the generic tile selection and receives the direct flag and
-the Q8_0 token tile as launcher arguments. The table was measured on gfx1151
-(Radeon 8060S) with ROCm 10.1.0 / HIP 7.16.26385; changing it is a dispatch
-change and needs fresh measurements with that environment recorded.
+measured cell set is recorded in the model reports and encoded in Go
+`backend/hip/route_policy.go` (`MMQDirectShape`,
+`SelectMMQDirectTileJ`, `SelectMMQDirectSwizzle`): the kernel TU keeps only the
+generic tile selection and receives the resolved direct flag, Q8_0 token tile,
+and swizzle as explicit launcher arguments written into the plan op. The table
+was measured on gfx1151 (Radeon 8060S) with ROCm 10.1.0 / HIP 7.16.26385;
+changing it is a dispatch change and needs fresh measurements with that
+environment recorded.
 
 On gfx1151, Q4_K, Q5_K, and Q6_K use Direct MMQ for the measured attention
 and recurrent projections `2560 → 6144/10240/12288` and `6144 → 2560`
@@ -787,8 +789,8 @@ width predicate hold, and one per-row matvec per row otherwise.
 The selector mirrors the native kernel choice:
 
 1. **Split-key MMA** for long prefixes on covered KV formats, head width, and
-   query-head geometry, when the plan binds the split scratch and the position
-   falls in a measured range.
+   query-head geometry, when the plan binds the split scratch and the Go
+   planner resolves the position range into the explicit split-count flag.
 2. **Unsplit FP16 MMA** when the query heads are a multiple of the KV heads for
    any supported pool format, or the 8:1 grouped-head geometry on an `F16` pool
    at the supported width; head width is 64, 128, or 256, and either the chunk is
@@ -1932,7 +1934,7 @@ made while more than one session is active on the model (`m.active > 1`) so
 concurrent multi-session serving never races model-global route switches.
 
 
-Current ABI version is **53** (`YUUKA_HIP_ABI_VERSION`): the authoritative
+Current ABI version is **54** (`YUUKA_HIP_ABI_VERSION`): the authoritative
 current opcode/route/validation table is in `architecture.md` §6.1 and
 `ops.def`, and historical per-ABI notes are archived in `abi-changelog.md`.
 
@@ -1947,28 +1949,31 @@ stream destruction. The rocBLAS `GEMM` route (`op.u[1] == YUUKA_GEMM_PATH_BLAS`)
 is excluded from graph capture by `op_is_graph_capturable`, so replay never
 depends on BLAS library capture support.
 
-### Kernel policy boundaries (ABI 53)
+### Kernel policy boundaries (ABI 54)
 
-Kernel and bridge launchers read no environment variables (ABI 53). All former
+Kernel and bridge launchers read no environment variables (ABI 54). All former
 C-side A/B variables (`YUUKA_F32_ROUTER_ROWMAJOR`, `YUUKA_GDN_ROW_PAIR`,
 `YUUKA_MMQ_DIRECT_J`, `YUUKA_QWEN4_NO_DENSE_LARGE_RASTER`) are retired to
 test-only harness inputs that populate grouped `Qwen4TuningOptions` fields
 (production `OpenQwen4` does not read them from env); the resolved values are
 passed as explicit plan fields (`u[2]`, `u[3]`, `n[3]` documented in
-`architecture.md` ABI 53). Launchers in `.hip`
-files contain no model-coordinate special cases: MoE MMQ direct-all schedule is
-selected by Go `SelectMoEMMQDirectAll` (`backend/hip/route_policy.go`) and passed
-in `MOE_GATE_UP` `u[2]`; direct MMQ swizzle is selected by `mmq_direct_swizzle`
-in `mmq_policy.cpp` with explicit `u[3]` override, and every direct launcher
-branch in `mmq_gemm.hip` (including the fixed-shape Q4_K 2560->9216 M=512 cell)
-passes that host `swizzle` flag to its `FixedShape=true` instantiation. Paged prefill attention split
-counts come from host dispatch policy `attention_prefill_measured_splits` (same
-measured thresholds as before: 4 splits for rows 512 or F16 1024/2048 and F16
-64/513 tail at `position >= 7680`, within `[min_position, 14336]` where
-`min_position` is 8192 for Q8_0 and 6144 otherwise, and only when split scratch
-`buf[6]` is present; explicit `PREFILL_SPLIT_*` flags still win). `position` in
-the `.hip` attention launcher is used only for KV window addressing, never for
-kernel variant choice, and `ATTENTION_PREFILL` is never HIP-Graph captured.
+`architecture.md` ABI 54). Launchers in `.hip` files contain no
+model-coordinate special cases: MoE MMQ direct-all schedule is selected by Go
+`SelectMoEMMQDirectAll` (`backend/hip/route_policy.go`) and passed in
+`MOE_GATE_UP` `u[2]`; the direct MMQ shape, tile, and swizzle values are
+resolved by Go `ResolveMMQDirectDecision` and written as `n[3]`/`u[2]`/`u[3]`,
+and every direct launcher branch in `mmq_gemm.hip` (including the fixed-shape
+Q4_K 2560->9216 M=512 cell) passes that explicit `swizzle` flag to its
+`FixedShape=true` instantiation. Paged prefill attention split counts are
+resolved by Go `AttentionPrefillSplitCount` (same measured thresholds as before:
+4 splits for rows 512 or F16 1024/2048 and F16 64/513 tail at `position >=
+7680`, within `[min_position, 14336]` where `min_position` is 8192 for Q8_0 and
+6144 otherwise, and only when split scratch `buf[6]` is present) and written as
+the explicit `PREFILL_SPLIT_*` flag word; flag value `0` is the explicit
+single-pass route. The native dispatch executes only those concrete values.
+`position` in the `.hip` attention launcher is used only for KV window
+addressing, never for kernel variant choice, and `ATTENTION_PREFILL` is never
+HIP-Graph captured.
 
 Measured value of the relocated MoE MMQ direct-all schedule (gfx1151, AMD
 Radeon 8060S / Ryzen AI Max+ 395 UMA, ROCm 10.1 / HIP 7.16, random synthetic

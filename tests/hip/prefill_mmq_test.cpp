@@ -32,13 +32,31 @@ bool test_gemm_mmq_direct_control(yuuka_device * device, yuuka_stream * stream,
               alloc(device, ocb, size_t(n_out * control_rows) * 4) &&
               upload(wb, packed.data(), packed.size()) && upload_vec(xb, x);
     if (ok) {
+        yuuka_plan * direct_plan = nullptr;
         ok = check_status(yuuka_quantize_q8_1(stream, qsb.buf, dsb.buf, xb.buf, n_in, rows,
                                        event), "control q8_1 direct") &&
              check_status(yuuka_event_wait(event), "control quantize direct wait") &&
-             check_status(yuuka_gemm_mmq(stream, ob.buf, qsb.buf, dsb.buf, wb.buf, n_in,
-                                  n_out, rows, dtype, event), "control mmq direct") &&
-             check_status(yuuka_event_wait(event), "control direct wait") &&
-             check_status(yuuka_quantize_q8_1(stream, qsb.buf, dsb.buf, xb.buf, n_in,
+             check_status(yuuka_plan_create(device, &direct_plan), "control direct plan");
+        if (ok) {
+            yuuka_op direct{};
+            direct.code = YUUKA_OP_GEMM;
+            direct.buf[0] = wb.buf;
+            direct.buf[1] = qsb.buf;
+            direct.buf[2] = ob.buf;
+            direct.buf[3] = dsb.buf;
+            direct.n[0] = n_in;
+            direct.n[1] = n_out;
+            direct.n[2] = rows;
+            direct.n[3] = 1;
+            direct.u[0] = dtype;
+            direct.u[1] = YUUKA_GEMM_PATH_MMQ;
+            direct.u[2] = 64;
+            direct.u[3] = 0;
+            ok = check_status(yuuka_plan_add(direct_plan, &direct), "control add direct") &&
+                 execute(direct_plan, stream, event, 0);
+        }
+        if (direct_plan != nullptr) yuuka_plan_destroy(direct_plan);
+        ok = ok && check_status(yuuka_quantize_q8_1(stream, qsb.buf, dsb.buf, xb.buf, n_in,
                                        control_rows, event), "control q8_1 generic") &&
              check_status(yuuka_event_wait(event), "control quantize generic wait") &&
              check_status(yuuka_gemm_mmq(stream, ocb.buf, qsb.buf, dsb.buf, wb.buf, n_in,
@@ -85,7 +103,8 @@ bool test_gemm_mmq_direct_control(yuuka_device * device, yuuka_stream * stream,
 bool test_gemm_mmq_row_tail(yuuka_device * device, yuuka_stream * stream,
                             yuuka_event * event, yuuka_dtype dtype, int64_t channels,
                             int64_t full_rows, std::mt19937 & rng, int64_t width = 2560,
-                            int64_t irregular_rows = 129) {
+                            int64_t irregular_rows = 129, bool direct = false,
+                            uint32_t tile_j = 64, bool swizzle = false) {
     constexpr float sentinel = -12345.0f;
     std::uniform_real_distribution<float> dist(-0.5f, 0.5f);
     std::vector<float> x(width * full_rows);
@@ -98,8 +117,24 @@ bool test_gemm_mmq_row_tail(yuuka_device * device, yuuka_stream * stream,
               alloc(device, out, initial.size() * 4) &&
               upload(wb, packed.data(), packed.size()) && upload_vec(xb, x);
     const auto run = [&](int64_t rows, std::vector<float> & output) {
-        return upload_vec(out, initial) &&
-               check_status(yuuka_gemm_mmq(stream, out.buf, qs.buf, ds.buf, wb.buf, width,
+        if (!upload_vec(out, initial)) return false;
+        if (direct || dtype == YUUKA_DTYPE_Q8_0) {
+            yuuka_plan * plan = nullptr;
+            bool ran = check_status(yuuka_plan_create(device, &plan), "mmq tail plan");
+            if (ran) {
+                yuuka_op op{};
+                op.code = YUUKA_OP_GEMM;
+                op.buf[0] = wb.buf; op.buf[1] = qs.buf; op.buf[2] = out.buf; op.buf[3] = ds.buf;
+                op.n[0] = width; op.n[1] = channels; op.n[2] = rows; op.n[3] = 1;
+                op.u[0] = dtype; op.u[1] = YUUKA_GEMM_PATH_MMQ;
+                op.u[2] = tile_j; op.u[3] = swizzle ? 1 : 0;
+                ran = check_status(yuuka_plan_add(plan, &op), "mmq tail plan add") &&
+                      execute(plan, stream, event, 0);
+            }
+            if (plan != nullptr) yuuka_plan_destroy(plan);
+            return ran && download_vec(out, output);
+        }
+        return check_status(yuuka_gemm_mmq(stream, out.buf, qs.buf, ds.buf, wb.buf, width,
                                     channels, rows, dtype, event), "mmq tail gemm") &&
                check_status(yuuka_event_wait(event), "mmq tail wait") && download_vec(out, output);
     };
@@ -222,10 +257,29 @@ bool test_direct_q6_mmq(yuuka_device * device, yuuka_stream * stream, yuuka_even
     };
     for (int64_t rows : {127, 128, 129, 192, 511, 512}) {
         if (!ok) break;
-        ok = verify(rows, "aligned", [&]() {
-            return check_status(yuuka_gemm_mmq(stream, out.buf, qs.buf, ds.buf, wb.buf, width,
-                                        channels, rows, YUUKA_DTYPE_Q6_K, event), "Q6_K MMQ") &&
-                   check_status(yuuka_event_wait(event), "Q6_K MMQ wait");
+        ok = verify(rows, "direct", [&]() {
+            yuuka_plan * plan = nullptr;
+            bool launched = check_status(yuuka_plan_create(device, &plan), "Q6_K direct plan");
+            if (launched) {
+                yuuka_op op{};
+                op.code = YUUKA_OP_GEMM;
+                op.buf[0] = wb.buf;
+                op.buf[1] = qs.buf;
+                op.buf[2] = out.buf;
+                op.buf[3] = ds.buf;
+                op.n[0] = width;
+                op.n[1] = channels;
+                op.n[2] = rows;
+                op.n[3] = 1;
+                op.u[0] = YUUKA_DTYPE_Q6_K;
+                op.u[1] = YUUKA_GEMM_PATH_MMQ;
+                op.u[2] = 64;
+                op.u[3] = 0;
+                launched = check_status(yuuka_plan_add(plan, &op), "Q6_K direct add") &&
+                           execute(plan, stream, event, 0);
+            }
+            if (plan != nullptr) yuuka_plan_destroy(plan);
+            return launched;
         });
     }
     if (ok) {
@@ -248,8 +302,11 @@ bool test_direct_q6_mmq(yuuka_device * device, yuuka_stream * stream, yuuka_even
             op.n[0] = width;
             op.n[1] = channels;
             op.n[2] = 129;
+            op.n[3] = 0;
             op.u[0] = YUUKA_DTYPE_Q6_K;
             op.u[1] = YUUKA_GEMM_PATH_MMQ;
+            op.u[2] = 64;
+            op.u[3] = 0;
             ok = check_status(yuuka_plan_add(plan, &op), "add Q6_K alignment op") &&
                  verify(129, "weight offset 2", [&]() { return execute(plan, stream, event, 0); });
         }
@@ -324,7 +381,8 @@ bool test_gemm_swiglu_q8_tiled(yuuka_device * device, yuuka_stream * stream,
         op.code = YUUKA_OP_GEMM;
         op.buf[0] = w.buf; op.buf[1] = q.buf; op.buf[2] = o.buf; op.buf[3] = s.buf;
         op.n[0] = uint64_t(in); op.n[1] = uint64_t(out); op.n[2] = uint64_t(rows);
-        op.u[0] = YUUKA_DTYPE_Q8_0; op.u[1] = YUUKA_GEMM_PATH_MMQ;
+        op.n[3] = 1; op.u[0] = YUUKA_DTYPE_Q8_0; op.u[1] = YUUKA_GEMM_PATH_MMQ;
+        op.u[2] = 64; op.u[3] = 0;
         return add(plan, op, what);
     };
     if (ok) {
@@ -361,7 +419,8 @@ bool test_gemm_swiglu_q8_tiled(yuuka_device * device, yuuka_stream * stream,
         op.flags = YUUKA_OP_FLAG_MMQ_TILED_ACT;
         op.buf[0] = down_w.buf; op.buf[1] = tiled.buf; op.buf[2] = fused_out.buf;
         op.n[0] = uint64_t(n_out); op.n[1] = uint64_t(hidden); op.n[2] = uint64_t(rows);
-        op.u[0] = YUUKA_DTYPE_Q8_0; op.u[1] = YUUKA_GEMM_PATH_MMQ;
+        op.n[3] = 1; op.u[0] = YUUKA_DTYPE_Q8_0; op.u[1] = YUUKA_GEMM_PATH_MMQ;
+        op.u[2] = 64; op.u[3] = 0;
         ok = add(fused, op, "fused down tiled mmq");
     }
     if (ok) ok = execute(split, stream, event, 0) && execute(fused, stream, event, 0);
@@ -490,7 +549,8 @@ bool test_gemm_w8a8_q8_tiled(yuuka_device * device, yuuka_stream * stream,
             g.code = YUUKA_OP_GEMM;
             g.buf[0] = wb.buf; g.buf[1] = qs.buf; g.buf[2] = direct_out.buf; g.buf[3] = ds_direct.buf;
             g.n[0] = uint64_t(n_in); g.n[1] = uint64_t(n_out); g.n[2] = uint64_t(rows);
-            g.u[0] = YUUKA_DTYPE_Q8_0; g.u[1] = YUUKA_GEMM_PATH_MMQ;
+            g.n[3] = 1; g.u[0] = YUUKA_DTYPE_Q8_0; g.u[1] = YUUKA_GEMM_PATH_MMQ;
+            g.u[2] = 64; g.u[3] = 0;
             case_ok = add(direct, g, "direct mmq");
             yuuka_op gt = g;
             gt.flags = YUUKA_OP_FLAG_MMQ_TILED_ACT;
@@ -591,7 +651,8 @@ bool test_gemm_w8a8_q8_tiled(yuuka_device * device, yuuka_stream * stream,
             g.code = YUUKA_OP_GEMM;
             g.buf[0] = wb.buf; g.buf[1] = qs.buf; g.buf[2] = low_f.buf; g.buf[3] = ds.buf;
             g.n[0] = uint64_t(n_in); g.n[1] = uint64_t(n_out); g.n[2] = uint64_t(rows);
-            g.u[0] = YUUKA_DTYPE_Q8_0; g.u[1] = YUUKA_GEMM_PATH_MMQ;
+            g.n[3] = 1; g.u[0] = YUUKA_DTYPE_Q8_0; g.u[1] = YUUKA_GEMM_PATH_MMQ;
+            g.u[2] = 64; g.u[3] = 0;
             case_ok = add(split, g, "hc split down");
             yuuka_op s{};
             s.code = YUUKA_OP_HC_SCALE_SILU;
@@ -609,7 +670,8 @@ bool test_gemm_w8a8_q8_tiled(yuuka_device * device, yuuka_stream * stream,
             g.flags = YUUKA_OP_FLAG_MMQ_TILED_ACT | YUUKA_OP_FLAG_MMQ_SILU_F16;
             g.buf[0] = wb.buf; g.buf[1] = tiled.buf; g.buf[2] = new_h.buf;
             g.n[0] = uint64_t(n_in); g.n[1] = uint64_t(n_out); g.n[2] = uint64_t(rows);
-            g.u[0] = YUUKA_DTYPE_Q8_0; g.u[1] = YUUKA_GEMM_PATH_MMQ;
+            g.n[3] = 1; g.u[0] = YUUKA_DTYPE_Q8_0; g.u[1] = YUUKA_GEMM_PATH_MMQ;
+            g.u[2] = 64; g.u[3] = 0;
             g.f[0] = 0.25f;
             case_ok = add(fused, g, "hc fused silu f16");
         }
@@ -746,16 +808,16 @@ int main() {
         }
     }
     ok = test_gemm_mmq(device, stream, event, YUUKA_DTYPE_Q4_K, "mmq Q4_K FFN",
-                       2560, 9216, 512, rng) && ok;
+                       2560, 9216, 512, rng, true, 64, true) && ok;
     ok = test_gemm_mmq(device, stream, event, YUUKA_DTYPE_Q4_K, "mmq Q4_K direct K",
-                       2560, 1024, 128, rng) && ok;
+                       2560, 1024, 128, rng, true) && ok;
     ok = test_gemm_mmq(device, stream, event, YUUKA_DTYPE_Q5_K, "mmq Q5_K direct SSM out",
-                       4096, 2560, 128, rng) && ok;
+                       4096, 2560, 128, rng, true) && ok;
     // The qwen35moe dense Q5_K cells selected at the release chunk. The first
     // call is the CPU/Q8_1 oracle for one selected cell; the rest compare the
     // complete 512-row matrix against the generic tile on 513 rows.
     ok = test_gemm_mmq(device, stream, event, YUUKA_DTYPE_Q5_K,
-                       "mmq Q5_K MoE QKV", 2048, 8192, 512, rng) && ok;
+                       "mmq Q5_K MoE QKV", 2048, 8192, 512, rng, true, 64, true) && ok;
     const struct {
         const char * name;
         int64_t n_in;
@@ -773,18 +835,18 @@ int main() {
     // Dense IQ4 projections take the native direct WMMA route from 64 rows.
     for (int64_t rows : {64, 73, 96, 512}) {
         ok = test_gemm_mmq(device, stream, event, YUUKA_DTYPE_IQ4_NL,
-                           "mmq IQ4_NL down", 640, 2560, rows, rng) && ok;
+                           "mmq IQ4_NL down", 640, 2560, rows, rng, true) && ok;
     }
     for (int64_t rows : {64, 73, 512}) {
         ok = test_gemm_mmq(device, stream, event, YUUKA_DTYPE_IQ4_XS,
-                           "mmq IQ4_XS FFN", 2560, 6144, rows, rng) && ok;
+                           "mmq IQ4_XS FFN", 2560, 6144, rows, rng, true) && ok;
     }
     // Short 64..127-row chunks must fill the masked direct tile exactly.
     for (int64_t rows : {64, 73, 96}) {
         ok = test_gemm_mmq(device, stream, event, YUUKA_DTYPE_Q4_K,
-                           "mmq Q4_K short tail", 2560, 9216, rows, rng) && ok;
+                           "mmq Q4_K short tail", 2560, 9216, rows, rng, true, 64, true) && ok;
         ok = test_gemm_mmq(device, stream, event, YUUKA_DTYPE_Q6_K,
-                           "mmq Q6_K short tail", 9216, 2560, rows, rng) && ok;
+                           "mmq Q6_K short tail", 9216, 2560, rows, rng, true) && ok;
     }
     // Q8_0 has no generic tile: every cell here is the direct int8 route,
     // and the 128-aligned widths fill the channel tile. Rows 73 and 129
@@ -797,7 +859,7 @@ int main() {
     // The 8192->256 cell is the hyper-connection down projection and takes
     // the measured 32-token direct tile.
     ok = test_gemm_mmq(device, stream, event, YUUKA_DTYPE_Q8_0,
-                       "mmq Q8_0 hc down", 8192, 256, 512, q8_rng) && ok;
+                       "mmq Q8_0 hc down", 8192, 256, 512, q8_rng, true, 32) && ok;
     for (int64_t rows : {73, 129}) {
         ok = test_gemm_mmq(device, stream, event, YUUKA_DTYPE_Q8_0,
                            "mmq Q8_0 masked rows", 2048, 512, rows, q8_rng) && ok;
@@ -805,15 +867,18 @@ int main() {
     std::mt19937 tail_rng(137);
     for (int64_t rows : {129, 192, 511}) {
         ok = test_gemm_mmq(device, stream, event, YUUKA_DTYPE_Q4_K, "mmq Q4_K partial K",
-                           2560, 1024, rows, tail_rng) && ok;
+                           2560, 1024, rows, tail_rng, true) && ok;
     }
     ok = test_gemm_mmq(device, stream, event, YUUKA_DTYPE_Q4_K, "mmq Q4_K partial gate",
-                       2560, 4096, 129, tail_rng) && ok;
+                       2560, 4096, 129, tail_rng, true) && ok;
     ok = test_gemm_mmq(device, stream, event, YUUKA_DTYPE_Q5_K, "mmq Q5_K partial SSM out",
-                       4096, 2560, 140, tail_rng) && ok;
-    ok = test_gemm_mmq_row_tail(device, stream, event, YUUKA_DTYPE_Q4_K, 1024, 256, tail_rng) && ok;
-    ok = test_gemm_mmq_row_tail(device, stream, event, YUUKA_DTYPE_Q4_K, 9216, 512, tail_rng) && ok;
-    ok = test_gemm_mmq_row_tail(device, stream, event, YUUKA_DTYPE_Q5_K, 8192, 512, tail_rng) && ok;
+                       4096, 2560, 140, tail_rng, true) && ok;
+    ok = test_gemm_mmq_row_tail(device, stream, event, YUUKA_DTYPE_Q4_K, 1024, 256, tail_rng,
+                                2560, 129, true) && ok;
+    ok = test_gemm_mmq_row_tail(device, stream, event, YUUKA_DTYPE_Q4_K, 9216, 512, tail_rng,
+                                2560, 129, true, 64, true) && ok;
+    ok = test_gemm_mmq_row_tail(device, stream, event, YUUKA_DTYPE_Q5_K, 8192, 512, tail_rng,
+                                2048, 129, true, 64, true) && ok;
     std::mt19937 shared_rng(5151);
     ok = test_gemm_swiglu_q8_tiled(device, stream, event, 256, 128, 256, 64, shared_rng) && ok;
     ok = test_gemm_swiglu_q8_tiled(device, stream, event, 256, 128, 256, 129, shared_rng) && ok;
@@ -834,17 +899,20 @@ int main() {
     std::mt19937 qwen4_direct_rng(1501);
     for (auto dtype : {YUUKA_DTYPE_Q4_K, YUUKA_DTYPE_Q5_K, YUUKA_DTYPE_Q6_K}) {
         for (const auto & shape : qwen4_direct_shapes) {
+            const bool swizzle = (dtype == YUUKA_DTYPE_Q4_K || dtype == YUUKA_DTYPE_Q5_K
+                                  ? shape[1] >= 8192 && shape[1] % 1024 == 0
+                                  : shape[0] == 2560 && (shape[1] == 10240 || shape[1] == 12288));
             ok = test_gemm_mmq_row_tail(device, stream, event, dtype, shape[1], 512,
-                                       qwen4_direct_rng, shape[0], 347) && ok;
+                                       qwen4_direct_rng, shape[0], 347, true, 64, swizzle) && ok;
         }
     }
     for (int64_t rows : {347, 512}) {
         ok = test_gemm_mmq(device, stream, event, YUUKA_DTYPE_Q4_K, "Qwen4 direct Q4_K gate",
-                           2560, 6144, rows, qwen4_direct_rng) && ok;
+                           2560, 6144, rows, qwen4_direct_rng, true) && ok;
         ok = test_gemm_mmq(device, stream, event, YUUKA_DTYPE_Q5_K, "Qwen4 direct Q5_K output",
-                           6144, 2560, rows, qwen4_direct_rng) && ok;
+                           6144, 2560, rows, qwen4_direct_rng, true) && ok;
         ok = test_gemm_mmq(device, stream, event, YUUKA_DTYPE_Q6_K, "Qwen4 swizzled Q6_K QKV",
-                           2560, 10240, rows, qwen4_direct_rng) && ok;
+                           2560, 10240, rows, qwen4_direct_rng, true, 64, true) && ok;
     }
     yuuka_event_destroy(event);
     yuuka_stream_destroy(stream);

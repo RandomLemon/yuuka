@@ -300,5 +300,21 @@ dispatch details are described in the
   model-coordinate / position variant branches, moving overrides to validated
   plan fields (`u[2]`/`u[3]`/`n[3]`) and measured host policy tables
   (`SelectMoEMMQDirectAll` in Go, `mmq_policy.cpp`, bridge
-  `attention_prefill_measured_splits`). Current field contracts are stated in
-  `architecture.md` §6.1 and `docs/kernels.md`.
+  `attention_prefill_measured_splits`).
+
+- ABI 54 made planner ownership complete: the measured MMQ direct-shape,
+  tile-J, and swizzle tables moved to Go `backend/hip/route_policy.go`, and
+  paged prefill attention split selection moved there as
+  `AttentionPrefillSplitCount`. C++ dispatch no longer consults policy tables.
+  MMQ `GEMM` now requires explicit `n[3]` direct (0/1), `u[2]` tile-J (32/64),
+  and `u[3]` swizzle (0/1); the former `0 = automatic policy` and `u[3] = 2`
+  override encodings are rejected. Paged prefill attention requires the
+  concrete `PREFILL_SPLIT_*` flag word, with `0` meaning the explicit
+  single-pass route rather than an automatic lookup. The direct
+  `yuuka_gemm_mmq` entry point uses the 64-token direct Q8_0 layout and the
+  portable generic tile for other dtypes; measured direct routes require a
+  plan op. `ops.def` now carries per-op field schema declarations
+  (`YUUKA_OP_FIELDS`/`YUUKA_ROUTE_FIELDS`) that generate Go field-index/schema
+  metadata and the native `op_schema_gen.h` descriptor checked by static
+  assertions. Current field contracts are stated in `architecture.md` §6.1
+  and `docs/kernels.md`.

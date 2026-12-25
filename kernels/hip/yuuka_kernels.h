@@ -187,8 +187,8 @@ void launch_cast_bf16_to_f32(float * dst, const void * src, uint64_t n, hipStrea
  * the Q8_1 activations above, int8-decoded Q4_K/Q5_K/Q6_K/Q8_0 weights, exact
  * int32 WMMA accumulation, and FP32 scale application. n_in must be a multiple
  * of 256 for the K-quant row layouts and of 128 for Q8_0. Q8_0 has no generic
- * tile; its admission rule and the measured direct-shape table live in
- * bridge/mmq_policy.h (host dispatch), and the bridge passes direct/tile_j. */
+ * tile; the Go planner resolves the measured direct-shape policy and passes
+ * explicit direct/tile_j/swizzle parameters through the plan op. */
 void launch_quantize_q8_1(void * qs, void * ds, const float * x, uint64_t n,
                           uint64_t batch, hipStream_t stream);
 void launch_silu_mul_quantize_q8_1(void * qs, void * ds, const float * gate,

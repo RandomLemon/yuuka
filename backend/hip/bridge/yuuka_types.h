@@ -59,7 +59,8 @@ typedef enum yuuka_dtype {
 // Forces the tiled paged prefill attention kernel where the FP16 MMA kernel
 // would otherwise be selected. Validation and measurement only.
 #define YUUKA_OP_FLAG_PREFILL_ATTENTION_TILED 0x4u
-// These values are mutually exclusive choices in the split-count field.
+// Explicit split-count field written by the Go planner; zero is the
+// single-pass route (not an automatic policy lookup).
 #define YUUKA_OP_FLAG_PREFILL_SPLIT_MASK 0x18u
 #define YUUKA_OP_FLAG_PREFILL_SPLIT_1 0x08u
 #define YUUKA_OP_FLAG_PREFILL_SPLIT_2 0x10u
