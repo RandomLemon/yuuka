@@ -12,7 +12,7 @@ type Matrix struct {
 }
 
 // Validate checks block layout and byte length only. Execution capability is
-// backend-specific: query cpu.Supported(dtype) or HIP traits separately.
+// backend-specific: query quant.Supported(dtype) or HIP traits separately.
 func (m Matrix) Validate() error {
 	block, err := m.DType.BlockLayout()
 	if err != nil {

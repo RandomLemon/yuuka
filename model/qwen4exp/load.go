@@ -2,7 +2,7 @@ package qwen4exp
 
 import (
 	"fmt"
-	"github.com/yuuka-ai/yuuka/backend/cpu"
+	"github.com/yuuka-ai/yuuka/tensor/quant"
 	"strconv"
 	"strings"
 
@@ -405,7 +405,7 @@ func (l *tensorLoader) lookup(name string, dims ...int64) tensor.Matrix {
 	if info == nil {
 		return tensor.Matrix{}
 	}
-	if !cpu.Supported(info.DType) {
+	if !quant.Supported(info.DType) {
 		l.err = fmt.Errorf("tensor %q lookup: %w: %s", info.Name, tensor.ErrUnsupportedDType, info.DType)
 		return tensor.Matrix{}
 	}
@@ -415,7 +415,7 @@ func (l *tensorLoader) lookup(name string, dims ...int64) tensor.Matrix {
 func (l *tensorLoader) packedMatrix(info *gguf.Tensor) tensor.Matrix {
 	m, err := info.Matrix()
 	if err == nil {
-		if !cpu.Supported(m.DType) {
+		if !quant.Supported(m.DType) {
 			err = fmt.Errorf("%w: %s", tensor.ErrUnsupportedDType, m.DType)
 		} else {
 			err = m.Validate()
@@ -444,7 +444,7 @@ func (l *tensorLoader) floats(name string, dims ...int64) []float32 {
 		return nil
 	}
 	values := make([]float32, info.Elements())
-	if err := cpu.DequantizeRow(values, info.DType, data); err != nil {
+	if err := quant.DequantizeRow(values, info.DType, data); err != nil {
 		l.err = fmt.Errorf("tensor %q: %w", info.Name, err)
 		return nil
 	}

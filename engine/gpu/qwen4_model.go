@@ -5,7 +5,7 @@ package gpu
 import (
 	"errors"
 	"fmt"
-	"github.com/yuuka-ai/yuuka/backend/cpu"
+	"github.com/yuuka-ai/yuuka/tensor/quant"
 	"math"
 	"os"
 	"strings"
@@ -538,11 +538,11 @@ func (m *Qwen4Model) uploadReencodedQ8(w qwen4WeightSpec, stage *hip.Buffer, hos
 		dst := host[:int(n)*int(q8RowBytes)]
 		for i := int64(0); i < n; i++ {
 			srcOff := uint64(row+i) * srcRowBytes
-			if err := cpu.DequantizeRow(rowF32, w.dtype, w.packed[srcOff:srcOff+srcRowBytes]); err != nil {
+			if err := quant.DequantizeRow(rowF32, w.dtype, w.packed[srcOff:srcOff+srcRowBytes]); err != nil {
 				return nil, fmt.Errorf("row %d: %w", row+i, err)
 			}
 			rowDst := dst[int(i)*int(q8RowBytes) : int(i+1)*int(q8RowBytes)]
-			if err := cpu.QuantizeQ8_0Row(rowDst, rowF32); err != nil {
+			if err := quant.QuantizeQ8_0Row(rowDst, rowF32); err != nil {
 				return nil, fmt.Errorf("row %d: %w", row+i, err)
 			}
 		}

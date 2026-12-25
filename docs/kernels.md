@@ -81,12 +81,12 @@ entry, `AllQuantTraits`). Their single source of truth is the native
 `python3 scripts/gen_quant_traits.py` generates
 `backend/hip/quant_traits_gen.go` from it (and `--check` verifies freshness).
 Pure GGML block layouts remain in `tensor` (`BlockLayout`/`RowBytes`) and CPU
-decoder support in `backend/cpu` (`cpu.Supported`). The Go and native
+scalar decoder support in `tensor/quant` (`quant.Supported`). The Go and native
 validators, the expert-route policy, and the prefill/decode selectors read
 those descriptors instead of repeating dtype switches. Pure-Go
 `tests/opbindings.TestQuantTraitsMatchNativeAndGenerated` checks the `.def`
 rows field for field against the generated Go literals, `tensor.BlockLayout`,
-and `cpu.Supported` without requiring cgo, and the route-policy tests assert
+and `quant.Supported` without requiring cgo, and the route-policy tests assert
 that every supported `(dtype, operator class)` has at least one candidate route
 with an explicit portable fallback. The measured wide F16 dense cells and the int8 MMQ
 direct-shape cells are route tables keyed by device, dtype, shape, and row
@@ -435,7 +435,7 @@ above the 16-row streaming matvec family:
 opts into a load-time Q8_0 copy of every packed non-Q8_0 dense prefill
 projection and routed-expert matrix, while decode keeps reading the original
 weights. The copy is built row by row through the pure-Go dequantizer and
-`backend/cpu.QuantizeQ8_0Row` (`cpu.QuantizeQ8_0Row`) into a resident device buffer; hyper-connection
+`tensor/quant.QuantizeQ8_0Row` (`quant.QuantizeQ8_0Row`) into a resident device buffer; hyper-connection
 weights, the router, embeddings, and the output head keep their original
 layouts. Prefill planners resolve the copy through `prefillWeight` and select
 their routes with the Q8_0 dtype, so a future codebook with a decode kernel but

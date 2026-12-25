@@ -5,13 +5,13 @@ package hip
 import (
 	"testing"
 
-	"github.com/yuuka-ai/yuuka/backend/cpu"
 	"github.com/yuuka-ai/yuuka/tensor"
+	"github.com/yuuka-ai/yuuka/tensor/quant"
 )
 
 func TestIQDTypeCapabilities(t *testing.T) {
 	for _, dtype := range []tensor.DType{tensor.IQ2XXS, tensor.IQ2XS, tensor.IQ2S, tensor.IQ3S, tensor.IQ1M} {
-		if !cpu.Supported(dtype) {
+		if !quant.Supported(dtype) {
 			t.Fatalf("%s has no CPU decoder", dtype)
 		}
 		if DTypeTraits(dtype).HIPDense {
@@ -42,16 +42,16 @@ func TestIQDTypeCapabilities(t *testing.T) {
 func TestFlashNextDTypeCapabilities(t *testing.T) {
 	for _, dtype := range []tensor.DType{tensor.BF16, tensor.Q2_0, tensor.IQ4NL, tensor.IQ4XS, tensor.IQ3XXS} {
 		wantDense := dtype != tensor.Q2_0 && dtype != tensor.IQ3XXS
-		if !cpu.Supported(dtype) || DTypeTraits(dtype).HIPDense != wantDense || !DTypeTraits(dtype).HIPMoE {
+		if !quant.Supported(dtype) || DTypeTraits(dtype).HIPDense != wantDense || !DTypeTraits(dtype).HIPMoE {
 			t.Errorf("%s has incorrect CPU, HIP dense, or HIP expert capabilities", dtype)
 		}
 	}
 	for _, dtype := range []tensor.DType{tensor.IQ2XXS, tensor.IQ2XS, tensor.IQ2S, tensor.IQ3S, tensor.IQ1M} {
-		if !cpu.Supported(dtype) || DTypeTraits(dtype).HIPDense || !DTypeTraits(dtype).HIPMoE {
+		if !quant.Supported(dtype) || DTypeTraits(dtype).HIPDense || !DTypeTraits(dtype).HIPMoE {
 			t.Errorf("%s has incorrect CPU, HIP dense, or HIP expert capabilities", dtype)
 		}
 	}
-	if cpu.Supported(tensor.Q2_K) {
+	if quant.Supported(tensor.Q2_K) {
 		t.Error("known layout without a decoder must not support lookup")
 	}
 }

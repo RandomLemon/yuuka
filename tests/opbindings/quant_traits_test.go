@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/yuuka-ai/yuuka/backend/cpu"
 	"github.com/yuuka-ai/yuuka/tensor"
+	"github.com/yuuka-ai/yuuka/tensor/quant"
 )
 
 var goConstByDefName = map[string]string{
@@ -121,7 +121,7 @@ func literalKey(t *testing.T, lit quantTraitsLiteral) string {
 
 // TestQuantTraitsMatchNativeAndGenerated checks the single-source native
 // quant_traits.def against the Go hip trait map (parsed from generated source
-// without cgo), the pure tensor block layout table, and cpu.Supported.
+// without cgo), the pure tensor block layout table, and quant.Supported.
 func TestQuantTraitsMatchNativeAndGenerated(t *testing.T) {
 	root := filepath.Join("..", "..")
 	defData, err := os.ReadFile(filepath.Join(root, "backend", "hip", "bridge", "quant_traits.def"))
@@ -193,8 +193,8 @@ func TestQuantTraitsMatchNativeAndGenerated(t *testing.T) {
 			t.Errorf("%s hip trait block {%d %d} != native {%d %d}", defName, lit.blockElems, lit.blockBytes, belem, bbytes)
 		}
 		wantCPU := record[1] == "1"
-		if cpu.Supported(dtype) != wantCPU {
-			t.Errorf("%s cpu.Supported=%v, native CPU=%v", defName, cpu.Supported(dtype), wantCPU)
+		if quant.Supported(dtype) != wantCPU {
+			t.Errorf("%s quant.Supported=%v, native CPU=%v", defName, quant.Supported(dtype), wantCPU)
 		}
 		// HIP fields parity.
 		boolOK := func(field string, want bool) bool {

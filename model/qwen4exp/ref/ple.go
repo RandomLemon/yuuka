@@ -7,6 +7,7 @@ import (
 	"math"
 
 	"github.com/yuuka-ai/yuuka/tensor"
+	"github.com/yuuka-ai/yuuka/tensor/quant"
 )
 
 type pleScratch struct {
@@ -29,7 +30,7 @@ func newPLEScratch(c *qwen4exp.Config) pleScratch {
 
 func lookupRow(dst []float32, m tensor.Matrix, token uint64, stride uint64) error {
 	start := token * stride
-	return cpu.DequantizeRow(dst, m.DType, m.Data[start:start+stride])
+	return quant.DequantizeRow(dst, m.DType, m.Data[start:start+stride])
 }
 
 func applyPLE(m *qwen4exp.Model, w *qwen4exp.PLE, history *pleState, s *scratch, token int32) error {

@@ -122,12 +122,15 @@ func TestTensorAndCPUBackendImportBoundaries(t *testing.T) {
 	parseImports("tensor", func(p string) bool {
 		return strings.Contains(p, "/backend/") || strings.Contains(p, "/model/")
 	})
+	parseImports(filepath.Join("tensor", "quant"), func(p string) bool {
+		return strings.Contains(p, "/backend/") || strings.Contains(p, "/model/")
+	})
 	parseImports(filepath.Join("backend", "cpu"), func(p string) bool {
 		return strings.Contains(p, "/backend/hip") || strings.Contains(p, "/model/") || strings.Contains(p, "yuuka/gguf")
 	})
 }
 
-func TestRootModelPackagesDoNotImportRuntimeOrRef(t *testing.T) {
+func TestRootModelPackageImportBoundaries(t *testing.T) {
 	root := filepath.Join("..", "..")
 	for _, rel := range []string{"model/qwen35", "model/qwen4exp"} {
 		files, err := filepath.Glob(filepath.Join(root, rel, "*.go"))
@@ -143,13 +146,16 @@ func TestRootModelPackagesDoNotImportRuntimeOrRef(t *testing.T) {
 				t.Fatal(err)
 			}
 			fset := token.NewFileSet()
-			af, err := parser.ParseFile(fset, f, src, parser.ImportsOnly)
+			af, err := parser.ParseFile(fset, rel+"/"+filepath.Base(f), src, parser.ImportsOnly)
 			if err != nil {
 				t.Fatalf("%s: %v", f, err)
 			}
 			for _, imp := range af.Imports {
 				p := strings.Trim(imp.Path.Value, `"`)
-				if strings.HasSuffix(p, "/ref") || strings.HasSuffix(p, "/engine/cpu") || strings.HasSuffix(p, "/serving") {
+				if strings.HasSuffix(p, "/ref") ||
+					strings.Contains(p, "yuuka/backend/") ||
+					strings.HasSuffix(p, "/engine/cpu") ||
+					strings.HasSuffix(p, "/serving") {
 					t.Errorf("root model file %s imports forbidden package %q", f, p)
 				}
 			}
@@ -191,6 +197,9 @@ func TestEngineAndCoreServingLayerImports(t *testing.T) {
 	})
 	check("serving", func(p string) bool {
 		return strings.Contains(p, "yuuka/gguf") || strings.Contains(p, "yuuka/model/") || strings.Contains(p, "yuuka/tensor") || strings.Contains(p, "yuuka/engine/gpu") || strings.Contains(p, "yuuka/engine/cpu")
+	})
+	check(filepath.Join("engine", "gpu"), func(p string) bool {
+		return strings.Contains(p, "yuuka/backend/cpu") || strings.Contains(p, "yuuka/backend/npu")
 	})
 }
 

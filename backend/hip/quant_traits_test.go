@@ -5,8 +5,8 @@ package hip
 import (
 	"testing"
 
-	"github.com/yuuka-ai/yuuka/backend/cpu"
 	"github.com/yuuka-ai/yuuka/tensor"
+	"github.com/yuuka-ai/yuuka/tensor/quant"
 )
 
 func TestQuantTraitsMatchBlockLayouts(t *testing.T) {
@@ -30,7 +30,7 @@ func TestQuantTraitsMatchBlockLayouts(t *testing.T) {
 
 func TestQuantTraitsCapabilityContracts(t *testing.T) {
 	for _, traits := range AllQuantTraits() {
-		if cpu.Supported(traits.DType) && traits.Decode == DecodeUnsupported {
+		if quant.Supported(traits.DType) && traits.Decode == DecodeUnsupported {
 			t.Errorf("%s: CPU decoder without a decode kind", traits.DType)
 		}
 		if traits.HIPDense {

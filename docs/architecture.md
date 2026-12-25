@@ -1110,17 +1110,20 @@ Package responsibilities for tensor formats and backend kernels are strictly
 layered: `tensor` holds backend-independent GGUF dtype and block-layout
 descriptors (`BlockLayout`/`RowBytes`), `Matrix` byte views (`Validate()` checks
 block layout and byte length only), half/BF16 bit conversions, and I-quant
-codebook tables. CPU decoding, Q8_0 encoding, reference matrix multiplication,
-and `Supported(dtype)` live in `backend/cpu` (`cpu.DequantizeRow`,
-`cpu.QuantizeQ8_0Row`, `cpu.MatVec(m, dst, x)`, `cpu.MatMul(m, dst, x, batch)`);
-model CPU forward and loader code call `backend/cpu` directly with no
-deprecated forwarders on `tensor` (Go forbids the import cycle
-`tensor -> backend/cpu -> tensor`). HIP quantization traits (`QuantTraits`,
+codebook tables. `tensor/quant` holds the pure-Go scalar dtype codecs
+(`quant.Supported`, `quant.DequantizeRow`, `quant.DequantizeBlock`,
+`quant.QuantizeQ8_0Row`) and imports no backend or model package. `backend/cpu`
+holds reference matrix multiplication and numeric operators (`cpu.MatVec(m,
+dst, x)`, `cpu.MatMul(m, dst, x, batch)`) and uses `tensor/quant` for packed
+block decoding. Model loaders, `engine/gpu`, and the root model packages use
+`tensor/quant` directly for dtype capability and scalar encoding, so the model
+layer has no dependency on `backend/cpu`. HIP quantization traits (`QuantTraits`,
 `DecodeKind`, `DTypeTraits`, `AllQuantTraits`) live in `backend/hip` and are
 generated into `backend/hip/quant_traits_gen.go` by
 `python3 scripts/gen_quant_traits.py` from the single native
 `quant_traits.def` table (CPU column excluded from HIP traits). Static gates in
-`tests/kernelpolicy` pin `tensor` importing no backend/model packages and
+`tests/kernelpolicy` pin `tensor` and `tensor/quant` importing no backend/model
+packages, root `model/*` production files importing no backend packages, and
 `backend/cpu` importing neither HIP nor model/GGUF packages.
 
 - **New architecture:** add a metadata adapter and a model builder. Do not add

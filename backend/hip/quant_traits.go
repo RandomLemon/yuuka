@@ -37,7 +37,7 @@ const (
 
 // QuantTraits is the HIP quantization route descriptor consumed by the Go
 // planners and route policy and generated from the single native
-// quant_traits.def table. CPU decoding support is separate (cpu.Supported).
+// quant_traits.def table. CPU decoding support is separate (quant.Supported).
 type QuantTraits struct {
 	DType tensor.DType
 	// Block is the GGML packed storage block of one row.

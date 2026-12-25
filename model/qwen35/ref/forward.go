@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"github.com/yuuka-ai/yuuka/backend/cpu"
 	qwen35 "github.com/yuuka-ai/yuuka/model/qwen35"
+	"github.com/yuuka-ai/yuuka/tensor/quant"
 	"math"
 )
 
@@ -109,7 +110,7 @@ func forwardOne(m *qwen35.Model, token int32, st *State, wantLogits bool, trace 
 	if start < 0 || end > int64(len(data)) {
 		return fmt.Errorf("embedding row for token %d is out of range", token)
 	}
-	if err := cpu.DequantizeRow(st.scratch.x, m.Embedding.DType, data[start:end]); err != nil {
+	if err := quant.DequantizeRow(st.scratch.x, m.Embedding.DType, data[start:end]); err != nil {
 		return fmt.Errorf("embedding token %d: %w", token, err)
 	}
 
