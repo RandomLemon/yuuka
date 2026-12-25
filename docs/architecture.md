@@ -374,8 +374,9 @@ runtime environment overrides and environment-variable classification.
 process-global state. `OpenQwen4` calls `ParseRuntimeEnv` exactly once at model
 `Open` (before any device allocation) and merges the parsed production override
 into `Qwen4ExpOptions`; both `yuuka` and `yuuka-server` share the same parser.
-Production `engine/gpu` files never call `os.Getenv` or `os.LookupEnv`
-(asserted by `config.TestEnvClassificationConsistencyAndDocsWhitelist`).
+Production files under `engine/gpu/core`, `engine/gpu/qwen35`, and
+`engine/gpu/qwen4exp` never call `os.Getenv` or `os.LookupEnv` (asserted by
+`config.TestEnvClassificationConsistencyAndDocsWhitelist`).
 
 `Qwen4ExpOptions` carries the stable production surface (`PackedHCDown`,
 `ReencodePrefillQ8`, `DisablePackedHCDown`, `PrefillFastNumerics`, and
@@ -983,8 +984,10 @@ open. Keep the reader open through model close.
 
 Model-owned weight bindings (`Model.Bindings()`, elements of
 `model/binding.Binding`) are built at `Load` and are the only weight source for
-`engine/gpu.Open(model, opts, route)` and `engine/gpu.OpenQwen4(model, opts, q4)`
-(and their `New*`/`NewQwen4Runtime*` helpers). Those constructors take no
+`engine/gpu/qwen35.Open(model, opts, route)` and
+`engine/gpu/qwen4exp.OpenQwen4(model, opts, q4)` (and their
+`New*`/`NewQwen4Runtime*` helpers), where `opts` is the shared `core.Options`
+value. Those constructors take no
 `*gguf.Reader` parameter: `qwen35` populates `m.weights` from the binding list
 (keys are the GGUF names referenced during `Load`, so unreferenced GGUF tensors
 are never uploaded), and `qwen4exp` derives `qwen4WeightSpec` entries by
@@ -993,9 +996,9 @@ decoded `Floats` slice against `model.Bindings()` (fused parents contribute
 explicit logical view names such as `blk.0.attn_qkv.weight` backed by their view
 byte slices). Vector bindings retain both raw `Packed`/`DType` GGUF bytes and the
 CPU-decoded `Floats` values; GPU kernels that consume packed vectors use `Packed`
-while F32-vector kernels use `Floats`. `engine/gpu` production sources import
-neither `gguf` nor `reader`. Models without bindings or with tampered byte views
-fail explicitly. `qwen35` GPU `Model.outputName` is set at `Open` from
+while F32-vector kernels use `Floats`. Production sources in `engine/gpu/core`
+and both architecture packages import neither `gguf` nor `reader`. Models
+without bindings or with tampered byte views fail explicitly. `qwen35` GPU `Model.outputName` is set at `Open` from
 `model.OutputTied()` and used by decode and prefill plan builders
 (`lmHeadWeightName`) rather than probing `m.weights["output.weight"]`; `qwen4exp`
 likewise sets `outputName` from `model.OutputTied()`. For MoE prefill tile
@@ -1108,6 +1111,20 @@ dependency under `-tags hip` (enforced by static gates and `go list`). Root
 `engine` similarly imports no backend or model packages. Both directions are
 pinned by `tests/kernelpolicy`.
 
+The HIP Go engine is split into `engine/gpu/core`, `engine/gpu/qwen35`, and
+`engine/gpu/qwen4exp`, all constrained to `//go:build hip && linux`. `core`
+owns the shared `Options`, `SessionOptions`, graph-mode policy, prefill and
+speculative row constants, `BufferSpec`, buffer/plan cleanup and stream
+synchronization helpers, and dense/MoE matrix capability checks. `qwen35` owns
+`Model`, `Session`, `Runtime`, `Qwen35Options`, and the dense/hybrid plan
+builders. `qwen4exp` owns `Qwen4Model`, `Qwen4Session`, `Qwen4Runtime`,
+`Qwen4ExpOptions`, MTP/snapshot policy, and the qwen4exp plan builders. The
+dependency direction is architecture package -> `core` -> `backend/hip`; the
+architecture packages do not import each other, `serving`, `internal/modelload`,
+`gguf`, `backend/cpu`, `backend/npu`, or the other architecture's root model
+package. `tests/kernelpolicy` pins these imports, the build constraints, and the
+no-`Getenv` rule across all three packages.
+
 The root `engine` package depends only on stdlib, `tokenizer`, and stop/sampling
 types — `go list -deps ./engine` contains no `model/*`, `engine/cpu`, or
 `backend/*` packages. It keeps the `Runtime`/`SpeculativeRuntime`/`MTPRuntime`
@@ -1178,9 +1195,9 @@ codebook tables. `tensor/quant` holds the pure-Go scalar dtype codecs
 `quant.QuantizeQ8_0Row`) and imports no backend or model package. `backend/cpu`
 holds reference matrix multiplication and numeric operators (`cpu.MatVec(m,
 dst, x)`, `cpu.MatMul(m, dst, x, batch)`) and uses `tensor/quant` for packed
-block decoding. Model loaders, `engine/gpu`, and the root model packages use
-`tensor/quant` directly for dtype capability and scalar encoding, so the model
-layer has no dependency on `backend/cpu`. HIP quantization traits (`QuantTraits`,
+block decoding. Model loaders, the `engine/gpu` packages, and the root model
+packages use `tensor/quant` directly for dtype capability and scalar encoding,
+so the model layer has no dependency on `backend/cpu`. HIP quantization traits (`QuantTraits`,
 `DecodeKind`, `DTypeTraits`, `AllQuantTraits`) live in `backend/hip` and are
 generated into `backend/hip/quant_traits_gen.go` by
 `python3 scripts/gen_quant_traits.py` from the single native

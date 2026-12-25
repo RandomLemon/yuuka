@@ -89,7 +89,7 @@ const (
 	// 14208-row submissions were slower per token on the GSQ-RCO checkpoint
 	// (see docs/benchmarks/qwen4_35b_a3b_gsq_rco_iq3_xxs.md), so the default
 	// stays at 2048. qwen4MaxPrefillChunk is the wider ceiling admitted through
-	// core.Options.PrefillRowLimit for long-context measurement.
+	// core.Qwen4ExpOptions.Tuning.Prefill.RowLimit for long-context measurement.
 	qwen4FastPrefillRowCap  = 2048
 	qwen4FastPrefillMinRows = 128
 	// qwen4FastTailMinRows is the smallest final-tail row count that takes the
@@ -100,7 +100,7 @@ const (
 )
 
 // prefillRowLimit returns the largest prefill submission this model admits.
-// It is the production row cap unless core.Options.PrefillRowLimit overrides it.
+// It is the production row cap unless Qwen4ExpOptions.Tuning.Prefill.RowLimit overrides it.
 func (m *Qwen4Model) prefillRowLimit() int { return m.rowLimit }
 
 type qwen4Widths struct {

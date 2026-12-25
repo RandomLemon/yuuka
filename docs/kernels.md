@@ -1225,7 +1225,7 @@ bit. `Qwen4ExpOptions.Tuning.Attention.DisableDenseSplit` /
 `hip_qsa_sparse_f16_exact` covers the split at 64/64 and 128/64 rows with
 budgets 16/32 against separate launches and repeated launches;
 `hip_plan_validation` and `hip.TestQSAVariantPlan` pin route 2;
-`gpu.TestQwen4PrefillQSADenseSplitPlan` pins planner wiring; and
+`qwen4exp.TestQwen4PrefillQSADenseSplitPlan` pins planner wiring; and
 `TestRealQwen4ExpPrefillLargeChunk` records bit-identical split and unsplit
 logits at a 4096-row prompt. The same ABI raises the wide F16 mixed-quant
 dense table and the router, GDN row-pair, and packed HC GEMM row ceilings to
@@ -1243,7 +1243,7 @@ route 0 for A/B. `hip_prefill_attention_recurrent` compares row-split against
 prepared bit for bit on output, convolution scratch, and both carried states
 over rows 1/2/3/4/5/7/13/37/128 with both gate modes and 32/48 heads, plus
 repeated-row determinism; `hip_plan_validation` and `hip.TestGDNRowSplitPlan`
-pin the route and rejections; `gpu.TestQwen4PrefillGDNRowSplit` pins the planner
+pin the route and rejections; `qwen4exp.TestQwen4PrefillGDNRowSplit` pins the planner
 admission; and `TestRealQwen4ExpPrefillGDNRowSplitBitwise` records the
 bit-identical real-model 128/512/2048 and depth-2048 chunk-512 gate.
 
@@ -1275,7 +1275,7 @@ epilogue for a misaligned pointer. `Qwen4ExpOptions.Tuning.HC.DisableMixRetile` 
 `HC_SCALE_SILU` pass for A/B. `hip_hc_correctness` compares both routes, F16
 and FP32 inputs, partial row tiles, and the scaled-SiLU input mode against the
 split reference bit for bit across Q8_0/Q4_K/Q5_K/Q6_K; `hip_plan_validation`
-pins route/mode/scale/flag rejections; `gpu.TestQwen4PrefillHCW8A8` and
+pins route/mode/scale/flag rejections; `qwen4exp.TestQwen4PrefillHCW8A8` and
 `hip.TestHCMixRetilePlan` pin planner eligibility and plan fields; and
 `TestRealQwen4ExpPrefillHCMixRetileBitwise` requires zero differing logits at
 128/512/2048 rows and repeated-prefill determinism (the W8A8 gate also covers

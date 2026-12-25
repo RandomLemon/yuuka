@@ -160,7 +160,7 @@ func qwen4MoEPrefillTile(rows int64) int64 {
 // Tier 1 keeps the arithmetic of the 16-row submission: above 16 rows it takes
 // the weight-staged streaming form, which is bitwise equal to it, or the
 // row-blocked GEMV for the shapes that form does not serve. The fast route
-// (core.Options.PrefillFastNumerics above qwen4FastPrefillMinRows) takes the
+// (Qwen4ExpOptions.PrefillFastNumerics above qwen4FastPrefillMinRows) takes the
 // quantized multi-row routes, which are faster but only meet the
 // diverse-criteria gate.
 func (m *Qwen4Model) selectQwen4PrefillPath(bc *qwen4PlanBuildContext, dtype tensor.DType, rows, nIn, nOut int64) hip.PrefillPath {
@@ -654,7 +654,7 @@ func (m *Qwen4Model) buildPrefillPlan(bc *qwen4PlanBuildContext, s *Qwen4Session
 // epilogue. The fused form is the production 256-channel, 512-thread tile with
 // the F16 activation copy, so it needs the measured dense shape table's
 // PrefillF16 route, the prepared 128-state recurrence, and a four-tap kernel.
-// core.Options.DisablePrefillSSMConv and the channel-tile or thread-layout
+// Qwen4ExpOptions.Tuning.Prefill.DisableSSMConv and the channel-tile or thread-layout
 // measurement overrides keep the split projection and convolution.
 func (m *Qwen4Model) qwen4PrefillSSMConvEligible(bc *qwen4PlanBuildContext, rows int64, dtype tensor.DType, nIn, nOut int64) bool {
 	c := m.config
@@ -677,7 +677,7 @@ func (m *Qwen4Model) qwen4PrefillSSMConvEligible(bc *qwen4PlanBuildContext, rows
 // qwen4PrefillAttnProjectionBase reports whether one QSA projection may take
 // the fused wide F16 attention epilogue. It needs the production 256-channel
 // tile, the fast route's wide F16 selection, and no measurement override of the
-// channel tile or wave layout; core.Options.DisablePrefillAttentionFusion keeps the
+// channel tile or wave layout; Qwen4ExpOptions.Tuning.Attention.DisableFusion keeps the
 // split operators for A/B measurement.
 func (m *Qwen4Model) qwen4PrefillAttnProjectionBase(bc *qwen4PlanBuildContext, weightName string, rows, nIn, nOut int64) bool {
 	if m.opts.Tuning.Attention.DisableFusion || m.prefill.xF16 == nil ||

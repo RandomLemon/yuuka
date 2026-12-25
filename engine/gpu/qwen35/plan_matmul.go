@@ -43,7 +43,7 @@ func (m *Model) prefillMatmulPath(plan *hip.Plan, w weight, x *hip.Buffer, xOff 
 // shape the decode graph dispatches except the shapes below its output-width
 // crossover (the 32-output recurrent projections and the MoE router), which keep
 // the per-row GEMV. The FP32 streaming kernel is the selected route; the int8
-// variant runs only when core.Options.Int8Matvec is set (docs/kernels.md section 5.1).
+// variant runs only when Qwen35Options.Int8Matvec is set (docs/kernels.md section 5.1).
 //
 // The int8 route reads digits that decodeActGroup quantized for this group of
 // matvecs, so a matvec on a row that was not prepared is a planning error and

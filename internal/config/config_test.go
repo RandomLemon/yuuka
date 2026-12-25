@@ -207,24 +207,29 @@ func TestEnvClassificationConsistencyAndDocsWhitelist(t *testing.T) {
 		}
 	}
 
-	// Production engine/gpu files must never call os.Getenv/os.LookupEnv.
+	// Production engine/gpu files (core and the architecture packages) must
+	// never call os.Getenv/os.LookupEnv.
 	reGetenv := regexp.MustCompile(`os\.(Getenv|LookupEnv)\s*\(`)
-	entries, rerr := os.ReadDir(filepath.Join(repoRoot, "engine", "gpu"))
-	if rerr != nil {
-		t.Fatal(rerr)
-	}
-	for _, e := range entries {
-		name := e.Name()
-		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
+	gpuRoot := filepath.Join(repoRoot, "engine", "gpu")
+	walkErr := filepath.WalkDir(gpuRoot, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
 		}
-		data, rerr := os.ReadFile(filepath.Join(repoRoot, "engine", "gpu", name))
-		if rerr != nil {
-			t.Fatal(rerr)
+		if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
 		}
 		if reGetenv.Match(data) {
-			t.Errorf("engine/gpu production file %s still calls os.Getenv/os.LookupEnv directly", name)
+			rel, _ := filepath.Rel(repoRoot, path)
+			t.Errorf("engine/gpu production file %s still calls os.Getenv/os.LookupEnv directly", rel)
 		}
+		return nil
+	})
+	if walkErr != nil {
+		t.Fatal(walkErr)
 	}
 }
 

@@ -353,7 +353,7 @@ type qwen4HCUpdate struct {
 // quantization, and injection may run as one fused pass. The route is
 // prefill-only, gfx1151-only, and requires the fused hyper-connection kernels on
 // both sides of the update; the next mixer's injection weights may be Q8_0 or
-// a K-quant. core.Options.DisablePrefillReduceCombine keeps the three separate passes
+// a K-quant. Qwen4ExpOptions.Tuning.HC.DisableReduceCombine keeps the three separate passes
 // for A/B measurement.
 func (m *Qwen4Model) usePrefillReduceCombine(ffnPrefix, nextPrefix string, rows int64) bool {
 	if m.opts.Tuning.HC.DisableReduceCombine || nextPrefix == "" || ffnPrefix == "" {

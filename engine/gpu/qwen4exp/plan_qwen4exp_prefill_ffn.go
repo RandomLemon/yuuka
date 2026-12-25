@@ -398,7 +398,7 @@ func (m *Qwen4Model) addQwen4PrefillMoE(bc *qwen4PlanBuildContext, p *hip.Plan, 
 	}
 	// The typed grouped kernels decode the same digits as the grouped kernels
 	// and are bitwise equal to them at every row count, so tier 1 takes them
-	// wherever the grouped route is selected. core.Options.ForceMoEF32Grouped keeps
+	// wherever the grouped route is selected. Qwen4ExpOptions.Tuning.MoE.ForceF32Grouped keeps
 	// the untyped kernels for A/B measurement.
 	useWS := !m.opts.Tuning.MoE.ForceF32Grouped && !m.fastPrefillOrTail(bc, rows)
 	dumpThis := bc.Diag.isDumpLayer(layer)
@@ -507,7 +507,7 @@ func (m *Qwen4Model) addQwen4PrefillMoE(bc *qwen4PlanBuildContext, p *hip.Plan, 
 		if pf.moeF16 == nil || pf.xF16 == nil || offsets == nil {
 			return false, fmt.Errorf("gpu: %s F16 expert route is missing its staging buffers", prefix)
 		}
-		// core.Options.MoEF16ReferenceRoute keeps the LDS weight-block kernels for the
+		// Qwen4ExpOptions.Tuning.MoE.F16ReferenceRoute keeps the LDS weight-block kernels for the
 		// Phase 1 A/B measurement; production sessions leave it false.
 		var expertFlags uint32
 		if m.opts.Tuning.MoE.F16ReferenceRoute {

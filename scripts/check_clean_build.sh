@@ -93,7 +93,7 @@ if [ "$hip" -eq 1 ]; then
     if [ "$quick" -eq 1 ]; then
         echo "--quick set: skipping the real-model GPU run"
     elif [ -n "${YUUKA_TEST_QWEN4_MODEL:-}" ]; then
-        go test -race -tags hip -v ./engine/gpu -run 'TestRealQwen4ExpGPU'
+        go test -race -tags hip -v ./engine/gpu/qwen4exp -run 'TestRealQwen4ExpGPU'
     else
         echo "YUUKA_TEST_QWEN4_MODEL is unset: skipping the real-model GPU run"
     fi

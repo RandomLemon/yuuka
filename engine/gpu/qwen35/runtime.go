@@ -37,7 +37,7 @@ func (r *Runtime) isClosed() bool {
 }
 
 // New uploads model weights and builds a single-request session with a
-// core.DefaultKVType pool and a contiguous block table covering capacity positions.
+// default KV pool and a contiguous block table covering capacity positions.
 func New(model *modelqwen35.Model, capacity int) (*Runtime, error) {
 	return NewWithKVType(model, capacity, core.DefaultKVType)
 }
