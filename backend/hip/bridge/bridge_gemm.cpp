@@ -288,6 +288,21 @@ yuuka_status validate_gemm_plan_op(const yuuka_op & op) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT,
                         "mmq route requires the Q8_1 scale buffer");
         }
+        if (!mmq_tiled && op.n[3] != 0) {
+            // The direct layout reads its weight and activation spans with
+            // 16-byte vector loads. The planner requests it only for aligned
+            // spans; reject anything else here instead of letting the launcher
+            // fall back to the generic tile behind the plan's back.
+            for (int slot : {0, 1}) {
+                const void * address = op_ptr<const void>(op, slot);
+                if (address == nullptr ||
+                    reinterpret_cast<uintptr_t>(address) % 16 != 0) {
+                    return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                                "mmq direct route requires a 16-byte aligned buffer %d address",
+                                slot);
+                }
+            }
+        }
     }
     if (input_16bit) {
         if (dtype != YUUKA_DTYPE_F16 && dtype != YUUKA_DTYPE_BF16) {

@@ -154,6 +154,12 @@ type mmqDirectCell struct {
 	maxRows int64
 }
 
+// MMQDirectAlign is the address alignment the direct int8 tile requires for
+// its weight and activation spans: it reads them with 16-byte vector loads.
+// Device allocations are 16-byte aligned, so a byte offset that is not a
+// multiple of 16 rules the route out.
+const MMQDirectAlign = 16
+
 var mmqDirectCells = [...]mmqDirectCell{
 	// Qwen4 attention and GDN projections at 64..1024 rows. All three K-quant
 	// types fill the channel tiles.

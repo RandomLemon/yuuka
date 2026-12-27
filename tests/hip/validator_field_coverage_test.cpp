@@ -167,6 +167,47 @@ bool scale_field(yuuka_plan * plan, yuuka_buffer * roomy) {
     return ok;
 }
 
+// mmq_direct_alignment covers the direct int8 layout, which reads its weight
+// and activation spans with 16-byte vector loads. The planner resolves the
+// route for aligned spans only; the validator makes that a precondition.
+bool mmq_direct_alignment(yuuka_plan * plan, yuuka_buffer * roomy) {
+    bool ok = true;
+    yuuka_op op{};
+    op.code = YUUKA_OP_GEMM;
+    op.buf[0] = roomy;
+    op.buf[1] = roomy;
+    op.buf[2] = roomy;
+    op.buf[3] = roomy;
+    // 256 -> 256 at 64 rows keeps every span inside the shared 8 MiB buffer;
+    // the alignment precondition does not depend on the measured shape table.
+    op.n[0] = 256;
+    op.n[1] = 256;
+    op.n[2] = 64;
+    op.n[3] = 1;
+    op.u[0] = YUUKA_DTYPE_Q4_K;
+    op.u[1] = YUUKA_GEMM_PATH_MMQ;
+    op.u[2] = 32;
+    op.u[3] = 0;
+    ok = expect(yuuka_plan_add(plan, &op), YUUKA_OK, "mmq direct aligned spans") && ok;
+
+    yuuka_op unaligned_weight = op;
+    unaligned_weight.off[0] = 4;
+    ok = expect(yuuka_plan_add(plan, &unaligned_weight), YUUKA_ERR_INVALID_ARGUMENT,
+                "mmq direct unaligned weight span") && ok;
+
+    yuuka_op unaligned_activation = op;
+    unaligned_activation.off[1] = 8;
+    ok = expect(yuuka_plan_add(plan, &unaligned_activation), YUUKA_ERR_INVALID_ARGUMENT,
+                "mmq direct unaligned activation span") && ok;
+
+    yuuka_op generic = op;
+    generic.n[3] = 0;
+    generic.off[1] = 8;
+    ok = expect(yuuka_plan_add(plan, &generic), YUUKA_OK,
+                "mmq generic tile with an unaligned activation span") && ok;
+    return ok;
+}
+
 } // namespace
 
 int main() {
@@ -190,6 +231,7 @@ int main() {
     ok = rope_base(plan, roomy) && ok;
     ok = attention_scale(plan, roomy) && ok;
     ok = scale_field(plan, roomy) && ok;
+    ok = mmq_direct_alignment(plan, roomy) && ok;
 
     yuuka_plan_destroy(plan);
     yuuka_buffer_free(roomy);

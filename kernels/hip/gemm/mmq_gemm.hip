@@ -1818,9 +1818,10 @@ void launch_gemm_mmq_f32out(float * out, const void * qs, const void * ds,
     const int64_t in = static_cast<int64_t>(n_in);
     const int64_t on = static_cast<int64_t>(n_out);
     const int64_t m = static_cast<int64_t>(batch);
-    const bool use_direct = direct &&
-                            reinterpret_cast<uintptr_t>(qs) % alignof(uint4) == 0 &&
-                            reinterpret_cast<uintptr_t>(w) % alignof(uint4) == 0;
+    // The planner requests the direct layout only for 16-byte aligned weight
+    // and activation spans, and yuuka_plan_add enforces that precondition, so
+    // the plan field decides the route here.
+    const bool use_direct = direct;
     (void)tiled_act;
     switch (dtype) {
         case YUUKA_DTYPE_Q4_K:

@@ -1002,6 +1002,13 @@ func (p *Plan) AddGemmMmqOffPolicyAt(w *Buffer, wOff uint64, qs *Buffer, qsOff u
 	if err != nil {
 		return err
 	}
+	// The direct layout reads its weight and activation spans with 16-byte
+	// vector loads, so an unaligned byte offset rules the route out. The
+	// native validator enforces the same precondition and the launcher no
+	// longer falls back silently.
+	if decision.Direct && (wOff%MMQDirectAlign != 0 || qsOff%MMQDirectAlign != 0) {
+		decision.Direct = false
+	}
 	if dtype == tensor.Q8_0 && !decision.Direct {
 		return fmt.Errorf("%w: hip: Q8_0 MMQ requires the direct layout (rows >= 64, K%%128 and N%%128 == 0), got %d->%d at %d rows",
 			ErrUnsupported, nIn, nOut, batch)
