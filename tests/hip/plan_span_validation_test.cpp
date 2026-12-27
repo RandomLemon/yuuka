@@ -172,7 +172,9 @@ int test_paged_and_batch(context & ctx) {
     yuuka_op bl{};
     bl.code = YUUKA_OP_ATTENTION_PREFILL;
     bl.route = YUUKA_ROUTE_ATTENTION_PREFILL_PAGED;
-    bl.flags = YUUKA_OP_FLAG_PREFILL_BLAS;
+    // The plan declares the tiled route for the case the prefix threshold in
+    // f[2] is not met, which the validator requires for a BLAS plan.
+    bl.flags = YUUKA_OP_FLAG_PREFILL_BLAS | YUUKA_OP_FLAG_PREFILL_ATTENTION_TILED;
     bl.buf[0] = q;
     bl.buf[1] = pool;
     bl.buf[2] = pool; // F16 KV read-only pools: overlap of two read-only spans allowed
@@ -188,6 +190,7 @@ int test_paged_and_batch(context & ctx) {
     bl.u[2] = YUUKA_DTYPE_F16;
     bl.u[3] = 0;      // gated query stride 2*head_dim
     bl.f[0] = 0.125f;
+    bl.f[2] = 2048.0f; // prefix threshold the dispatch compares against
     // BLAS requires u[3] == 0 per validator check ("BLAS attention requires gated F16 KV").
     // scratchBytes = (6*qElems + 4*kvElems + 6*scoreElems) elements: qElems =
     // heads*rows*head_dim = 2048 -> ~49 KiB FP16 element bytes, allocate 128 KiB.

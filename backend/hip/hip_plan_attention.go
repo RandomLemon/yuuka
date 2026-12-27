@@ -309,7 +309,11 @@ func (p *Plan) AddAttentionPrefillPagedBlasOffsetFormatAt(q *Buffer, qOff uint64
 	if scratch.bytes < want {
 		return fmt.Errorf("hip: BLAS attention scratch %d < %d", scratch.bytes, want)
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_ATTENTION_PREFILL, route: C.uint32_t(RouteAttentionPrefillPaged), flags: C.YUUKA_OP_FLAG_PREFILL_BLAS}
+	// The plan declares both routes: rocBLAS when the prefix threshold in f[2]
+	// is met, and the tiled route otherwise. Declaring the fallback keeps the
+	// dispatch from choosing a route the plan never asked for.
+	op := C.yuuka_op{code: C.YUUKA_OP_ATTENTION_PREFILL, route: C.uint32_t(RouteAttentionPrefillPaged),
+		flags: C.YUUKA_OP_FLAG_PREFILL_BLAS | C.YUUKA_OP_FLAG_PREFILL_ATTENTION_TILED}
 	op.buf[0], op.buf[1], op.buf[2], op.buf[3], op.buf[4], op.buf[5] =
 		q.ptr, kPool.ptr, vPool.ptr, out.ptr, table.ptr, scratch.ptr
 	op.off[0], op.off[3] = C.uint64_t(qOff), C.uint64_t(outOff)
@@ -318,6 +322,7 @@ func (p *Plan) AddAttentionPrefillPagedBlasOffsetFormatAt(q *Buffer, qOff uint64
 	op.n[5] = C.uint64_t(displacement)
 	op.u[0], op.u[1], op.u[2] = C.uint32_t(blockSize), C.uint32_t(capacity), C.uint32_t(tensor.F16)
 	op.f[0] = C.float(scale)
+	op.f[2] = C.float(AttentionPrefillBLASMinPrefix)
 	return p.add(op)
 }
 

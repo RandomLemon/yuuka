@@ -118,3 +118,52 @@ func TestAttentionPrefillPagedRoutePlanAccepted(t *testing.T) {
 		})
 	}
 }
+
+// TestAttentionPrefillBLASRoute pins the planner-owned prefix threshold and the
+// route a BLAS plan declares: rocBLAS when the chunk reaches the threshold and
+// the tiled route otherwise, so the dispatch never selects a route the plan did
+// not ask for.
+func TestAttentionPrefillBLASRoute(t *testing.T) {
+	for _, tc := range []struct {
+		name                         string
+		position, rows, displacement int64
+		want                         bool
+	}{
+		{"short prefix", 0, 64, 0, false},
+		{"threshold not reached", 1024, 512, 0, false},
+		{"threshold reached", 1024, 1024, 0, true},
+		{"displacement reaches it", 0, 64, 1984, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := AttentionPrefillBLASPreferred(AttentionPrefillBLASMinPrefix,
+				tc.position, tc.rows, tc.displacement)
+			if got != tc.want {
+				t.Fatalf("blas preferred = %t, want %t", got, tc.want)
+			}
+		})
+	}
+
+	dev := openTestDevice(t)
+	bufs := make([]*Buffer, 6)
+	for i := range bufs {
+		buf, err := dev.Alloc(32 << 20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bufs[i] = buf
+		t.Cleanup(func() { _ = buf.Close() })
+	}
+	p, err := dev.NewPlan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if err := p.AddAttentionPrefillPagedBlasOffsetFormatAt(bufs[0], 0, bufs[1], bufs[2],
+		bufs[3], 0, bufs[4], bufs[5], 4, 16, 64, 256, 64, 256, 16, 0.125, 0); err != nil {
+		t.Fatalf("blas plan rejected: %v", err)
+	}
+	op := p.Ops()[len(p.Ops())-1]
+	if op.Flags&PrefillFlagAttentionTiled == 0 {
+		t.Fatal("blas plan does not declare the tiled fallback route")
+	}
+}

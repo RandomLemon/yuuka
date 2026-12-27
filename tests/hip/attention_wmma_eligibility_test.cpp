@@ -62,8 +62,12 @@ int main() {
         return 77;
     }
     yuuka_buffer * roomy = nullptr;
+    yuuka_buffer * out_buf = nullptr;
+    yuuka_buffer * scratch_buf = nullptr;
     yuuka_plan * plan = nullptr;
     if (yuuka_buffer_alloc(device, 32u << 20, &roomy) != YUUKA_OK ||
+        yuuka_buffer_alloc(device, 32u << 20, &out_buf) != YUUKA_OK ||
+        yuuka_buffer_alloc(device, 32u << 20, &scratch_buf) != YUUKA_OK ||
         yuuka_plan_create(device, &plan) != YUUKA_OK) {
         std::fprintf(stderr, "setup failed: %s\n", yuuka_last_error());
         return 1;
@@ -90,6 +94,28 @@ int main() {
         ok = expect(yuuka_plan_add(plan, &tiled), YUUKA_OK, "tiled route") && ok;
     }
 
+    // A BLAS plan declares both routes: rocBLAS when the prefix threshold in
+    // f[2] is met and the tiled route otherwise.
+    yuuka_op blas = make_op(roomy, table[0]);
+    blas.buf[3] = out_buf;      // writable output
+    blas.buf[5] = scratch_buf;  // writable BLAS scratch
+    blas.u[2] = YUUKA_DTYPE_F16;
+    blas.u[3] = 0;
+    blas.flags = YUUKA_OP_FLAG_PREFILL_BLAS;
+    ok = expect(yuuka_plan_add(plan, &blas), YUUKA_ERR_INVALID_ARGUMENT,
+                "blas plan without the declared tiled fallback") && ok;
+
+    yuuka_op blas_declared = blas;
+    blas_declared.flags = YUUKA_OP_FLAG_PREFILL_BLAS | YUUKA_OP_FLAG_PREFILL_ATTENTION_TILED;
+    blas_declared.f[2] = 2048.0f;
+    ok = expect(yuuka_plan_add(plan, &blas_declared), YUUKA_OK,
+                "blas plan with the declared fallback and threshold") && ok;
+
+    yuuka_op blas_fractional = blas_declared;
+    blas_fractional.f[2] = 2048.5f;
+    ok = expect(yuuka_plan_add(plan, &blas_fractional), YUUKA_ERR_INVALID_ARGUMENT,
+                "blas plan with a fractional prefix threshold") && ok;
+
     yuuka_op fractional = make_op(roomy, table[0]);
     fractional.f[1] = 1.5f;
     ok = expect(yuuka_plan_add(plan, &fractional), YUUKA_ERR_INVALID_ARGUMENT,
@@ -101,6 +127,8 @@ int main() {
                 "negative prefix threshold") && ok;
 
     yuuka_plan_destroy(plan);
+    yuuka_buffer_free(scratch_buf);
+    yuuka_buffer_free(out_buf);
     yuuka_buffer_free(roomy);
     yuuka_device_close(device);
     if (ok) {

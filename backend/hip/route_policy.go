@@ -400,3 +400,18 @@ func AttentionPrefillWMMAPreferred(dtype tensor.DType, rows, position int64) boo
 	}
 	return rows >= minRows || position+rows >= minPrefix
 }
+
+// AttentionPrefillBLASMinPrefix is the prefix length from which the rocBLAS
+// paged prefill attention route is selected. The native dispatch used this
+// value as a constant; the planner owns it now, and changing it requires a
+// measurement recorded in docs/kernels.md.
+const AttentionPrefillBLASMinPrefix = 2048
+
+// AttentionPrefillBLASPreferred reports whether a chunk of rows query rows at
+// displacement reaches the prefix length the rocBLAS route requires when it
+// starts at position. The dispatch evaluates the same comparison against the
+// plan's threshold field, so a planner that knows the position can avoid
+// requesting a route the dispatch will not take.
+func AttentionPrefillBLASPreferred(minPrefix, position, rows, displacement int64) bool {
+	return position+displacement+rows >= minPrefix
+}

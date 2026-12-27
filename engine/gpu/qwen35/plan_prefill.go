@@ -228,7 +228,12 @@ func (m *Model) addPrefillFullAttention(plan *hip.Plan, s *Session, layerIndex i
 	wmmaRoute := hip.AttentionPrefillWMMAEligible(int64(cfg.HeadCount), int64(cfg.KVHeadCount),
 		int64(headDim), int64(m.blockSize), m.kvType, false) &&
 		hip.AttentionPrefillWMMAPreferred(m.kvType, int64(rows), int64(s.position))
-	useBlas := m.attentionBlasEnabled && !m.forceTiledAttention && !wmmaRoute
+	// The dispatch selects rocBLAS only when the chunk reaches the prefix
+	// threshold, so a planner that knows the position does not request a route
+	// the dispatch will not take.
+	useBlas := m.attentionBlasEnabled && !m.forceTiledAttention && !wmmaRoute &&
+		hip.AttentionPrefillBLASPreferred(hip.AttentionPrefillBLASMinPrefix,
+			int64(s.position), int64(queryRows), int64(displacement))
 	if useBlas {
 		if err := plan.AddAttentionPrefillPagedBlasOffsetFormatAt(p.q, 0, m.poolK[layerIndex],
 			m.poolV[layerIndex], p.attn, 0, s.tableBuf, p.attentionBlas,

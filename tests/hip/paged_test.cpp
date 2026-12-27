@@ -171,7 +171,7 @@ int test_gqa_attention_group4(context & ctx, int head_dim, int position, int row
         // route explicitly; head_dim 64 at ratio 4 keeps the WMMA request.
         // The thresholds are the ones the planner writes into the plan.
         const bool wmma_geometry = head_dim == 64 || head_dim == 128 || head_dim == 256;
-        op.flags = blas ? YUUKA_OP_FLAG_PREFILL_BLAS
+        op.flags = blas ? (YUUKA_OP_FLAG_PREFILL_BLAS | YUUKA_OP_FLAG_PREFILL_ATTENTION_TILED)
                         : (wmma_geometry ? 0u : YUUKA_OP_FLAG_PREFILL_ATTENTION_TILED);
         op.n[0] = kv_heads;
         op.n[1] = heads;
@@ -184,7 +184,7 @@ int test_gqa_attention_group4(context & ctx, int head_dim, int position, int row
         op.u[2] = blas ? YUUKA_DTYPE_F16 : YUUKA_DTYPE_F32;
         op.f[0] = 1.0f / std::sqrt(float(head_dim));
         op.f[1] = 64.0f;
-        op.f[2] = 256.0f;
+        op.f[2] = blas ? 2048.0f : 256.0f;
         op.f[3] = 512.0f;
         if (displacement > 0) {
             yuuka_op invalid = op;

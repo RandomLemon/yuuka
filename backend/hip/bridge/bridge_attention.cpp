@@ -233,8 +233,17 @@ yuuka_status validate_attention_prefill_paged_plan_op(const yuuka_op & op) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT, "forced split attention requires scratch");
     }
     if ((op.flags & YUUKA_OP_FLAG_PREFILL_BLAS) != 0) {
-        if (dtype != YUUKA_DTYPE_F16 || op.u[3] != 0 || (op.flags & ~(YUUKA_OP_FLAG_TAIL | YUUKA_OP_FLAG_PREFILL_BLAS)) != 0) {
+        if (dtype != YUUKA_DTYPE_F16 || op.u[3] != 0 ||
+            (op.flags & ~(YUUKA_OP_FLAG_TAIL | YUUKA_OP_FLAG_PREFILL_BLAS |
+                          YUUKA_OP_FLAG_PREFILL_ATTENTION_TILED)) != 0) {
             return fail(YUUKA_ERR_UNSUPPORTED, "BLAS attention requires gated F16 KV");
+        }
+        // The plan declares the tiled route for the case the prefix threshold in
+        // f[2] is not met, so a BLAS plan without it would leave the fallback
+        // route undeclared.
+        if ((op.flags & YUUKA_OP_FLAG_PREFILL_ATTENTION_TILED) == 0) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                        "BLAS attention must declare the tiled fallback route");
         }
         uint64_t qElems = 0, kvElems = 0, scoreElems = 0, total = 0, scratchBytes = 0;
         if (__builtin_mul_overflow(heads, rows, &qElems) ||
@@ -704,7 +713,15 @@ yuuka_status dispatch_attention_prefill_paged(const yuuka_op & op, const OpConte
                     static_cast<unsigned long long>(rows),
                     static_cast<unsigned long long>(capacity));
     }
-    if ((op.flags & YUUKA_OP_FLAG_PREFILL_BLAS) != 0 && first + rows >= 2048) {
+    // The plan carries the prefix threshold in f[2]; the comparison against the
+    // execution position is arithmetic on that explicit field.
+    uint64_t blas_min_prefix = 0;
+    if ((op.flags & YUUKA_OP_FLAG_PREFILL_BLAS) != 0 &&
+        !float_exact_uint(op.f[2], &blas_min_prefix)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "BLAS attention prefix threshold must be an exact non-negative integer");
+    }
+    if ((op.flags & YUUKA_OP_FLAG_PREFILL_BLAS) != 0 && first + rows >= blas_min_prefix) {
         yuuka_stream * owner = ctx.owner;
         const std::lock_guard<std::mutex> lock(owner->attn_blas_mutex);
         if (owner->attn_blas == nullptr) {
