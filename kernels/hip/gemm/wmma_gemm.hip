@@ -125,7 +125,7 @@ __device__ __forceinline__ void decode_span(const uint8_t * row, int64_t k,
                                             int valid, __half * out) {
     if constexpr (DType == YUUKA_DTYPE_IQ4_NL || DType == YUUKA_DTYPE_IQ4_XS) {
         for (int j = 0; j < valid; ++j) {
-            out[j] = __float2half(packed_value(DType, row, k + j));
+            out[j] = __float2half(packed_value_ct<DType>(row, k + j));
         }
         return;
     }
@@ -328,7 +328,7 @@ __device__ __forceinline__ void load_b_tile(__half * tile, const uint8_t * w,
                 if (DType == YUUKA_DTYPE_F32) {
                     value = reinterpret_cast<const float *>(row)[gk];
                 } else {
-                    value = packed_value(DType, row, gk);
+                    value = packed_value_ct<DType>(row, gk);
                 }
             }
             tile[s * BlockK + c] = __float2half(value);

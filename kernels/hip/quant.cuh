@@ -318,6 +318,23 @@ __device__ __forceinline__ void hc_inject4(const uint8_t * row, uint64_t col,
 
 // packed_value decodes element index of one packed GGUF weight row. The caller
 // selects dtype at runtime; the switch mirrors the host capability checks.
+// packed_value_supported and decode_span4_i8_supported name the dtypes each
+// decoder covers. A template instantiation outside the set fails the build
+// instead of decoding zeros, and a runtime dtype outside the set traps, so a
+// decoder can never silently substitute a zero for a value it cannot decode.
+template <uint32_t DType>
+inline constexpr bool packed_value_supported =
+    DType == YUUKA_DTYPE_F32 || DType == YUUKA_DTYPE_F16 || DType == YUUKA_DTYPE_BF16 ||
+    DType == YUUKA_DTYPE_IQ4_NL || DType == YUUKA_DTYPE_IQ4_XS ||
+    DType == YUUKA_DTYPE_Q4_0 || DType == YUUKA_DTYPE_Q5_0 ||
+    DType == YUUKA_DTYPE_Q8_0 || DType == YUUKA_DTYPE_Q4_K ||
+    DType == YUUKA_DTYPE_Q5_K || DType == YUUKA_DTYPE_Q6_K;
+
+template <uint32_t DType>
+inline constexpr bool decode_span4_i8_supported =
+    DType == YUUKA_DTYPE_Q4_K || DType == YUUKA_DTYPE_Q5_K ||
+    DType == YUUKA_DTYPE_Q6_K || DType == YUUKA_DTYPE_Q8_0;
+
 __device__ __forceinline__ float packed_value(uint32_t dtype, const uint8_t * row,
                                               int64_t index) {
     switch (dtype) {
@@ -361,8 +378,22 @@ __device__ __forceinline__ float packed_value(uint32_t dtype, const uint8_t * ro
         case YUUKA_DTYPE_Q6_K:
             return q6k_value(row + (index / 256) * 210, static_cast<int>(index % 256));
         default:
+            // The bridge closes the accepted dtype set from the quantization
+            // traits, so reaching this branch means the host gate and this
+            // decoder disagree. Trap instead of substituting zeros: the failure
+            // surfaces at synchronization rather than as a plausible number.
+            __builtin_trap();
             return 0.0f;
     }
+}
+
+// packed_value_ct decodes a value for a compile-time dtype. It refuses to
+// instantiate for a dtype the decoder does not cover, so a new instantiation
+// with an unsupported dtype fails the build.
+template <uint32_t DType>
+__device__ __forceinline__ float packed_value_ct(const uint8_t * row, int64_t index) {
+    static_assert(packed_value_supported<DType>, "packed_value does not cover this dtype");
+    return packed_value(DType, row, index);
 }
 
 // pack4_i8 packs four values in -128..127 into one 32-bit word in little-endian
@@ -497,6 +528,8 @@ __device__ __forceinline__ void decode_span4_i8(const uint8_t * row, int64_t k,
         scale = load_f16_device(blk);
         bias = 0.0f;
     } else {
+        static_assert(decode_span4_i8_supported<DType>,
+                      "decode_span4_i8 does not cover this dtype");
         q = 0;
         scale = 0.0f;
         bias = 0.0f;
