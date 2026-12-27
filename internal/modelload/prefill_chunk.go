@@ -72,3 +72,27 @@ func RecommendedPrefillChunk(arch string, cfg *qwen35.Config, quantization strin
 	}
 	return fallback
 }
+
+// RecommendedQwen4ExpPrefillChunk returns the measured prefill chunk for the
+// qwen4exp architecture. On gfx1151 a 2048-row submission is faster than the
+// 512-row default at every prompt length that reaches it: 11.8 % at 2048 tokens
+// and 11.0 % at 8192 tokens on the Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS checkpoint,
+// measured with the protocol in docs/benchmarks/qwen4_35b_a3b_gsq_rco_iq3_xxs.md.
+// The recommendation is therefore 2048 from 1024 prompt tokens upward.
+//
+// Below 1024 tokens the returned value only sets the workspace size, because a
+// submission is min(chunk, remaining prompt); the fallback is kept there so a
+// short prompt does not reserve a 2048-row workspace. A caller that does not
+// know the prompt length passes 0 and keeps the fallback: the server resolves
+// its chunk before any request arrives, so it keeps 512 until a serving
+// measurement justifies a different default.
+func RecommendedQwen4ExpPrefillChunk(arch string, promptTokens, fallback int) int {
+	if fallback <= 0 {
+		fallback = DefaultPrefillChunk
+	}
+	baseArch, _, _ := strings.Cut(arch, ":")
+	if baseArch == "gfx1151" && promptTokens >= 1024 {
+		return 2048
+	}
+	return fallback
+}

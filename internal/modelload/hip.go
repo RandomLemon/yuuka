@@ -30,6 +30,15 @@ func NewHIPRuntime(l *Loaded, capacity int, cfg HIPRuntimeConfig) (engine.Runtim
 		if err != nil {
 			return nil, fmt.Errorf("HIP runtime: %w", err)
 		}
+		rows := cfg.PrefillChunkRows
+		if !cfg.ChunkExplicit {
+			rows = RecommendedQwen4ExpPrefillChunk(runtime.DeviceArchitecture(), cfg.ChunkPromptTokens, cfg.PrefillChunkRows)
+		}
+		if rows != cfg.PrefillChunkRows {
+			if err := runtime.SetPrefillChunk(rows); err != nil {
+				return nil, errors.Join(err, runtime.Close())
+			}
+		}
 		return runtime, nil
 	}
 	runtime, err := gpuqwen35.NewWithOptions(l.Qwen35, capacity, opts, gpuqwen35.Qwen35Options{})

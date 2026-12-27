@@ -176,6 +176,24 @@ chunk choice: both use `512` by default, the CLI applies the measured 1024-row
 explicitly set, and an explicit positive `--prefill-chunk` (server) or
 `--chunk-size` (CLI) always overrides auto selection.
 
+`modelload.NewHIPRuntime` applies `modelload.RecommendedQwen4ExpPrefillChunk` to
+the `qwen4exp` HIP runtime, using `runtime.DeviceArchitecture()` for the `gfx1151`
+test and the caller's prompt length. From 1024 prompt tokens upward it selects a
+2048-row submission. Measured on `Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS` with one warmup
+and three timed repetitions, a 2048-row submission is 11.8 % faster at 2048
+tokens (`0.811 s` against `0.7155 s`) and 11.0 % faster at 8192 tokens
+(`3.533 s` against `3.144 s`); below 1024 tokens a submission is
+`min(chunk, remaining prompt)`, so the fallback keeps a short prompt from
+reserving a 2048-row workspace. The server resolves its chunk before any request
+arrives and therefore keeps 512.
+
+Known defect: the `qwen35` branch of `NewHIPRuntime` passes `l.Arch`, which is
+the GGUF `general.architecture` string, to `RecommendedPrefillChunk`, whose
+`gfx1151` test therefore never matches on that path. The measured 1024-row
+`qwen35` rule is consequently inert in the CLI. The `qwen4exp` branch uses the
+device architecture and is unaffected. Correcting the `qwen35` branch changes
+that model's default chunk and needs its own measurement first.
+
 ## 5. Scheduling modes
 
 | Mode | Goal | Batch policy |
