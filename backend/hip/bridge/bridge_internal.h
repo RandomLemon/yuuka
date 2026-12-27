@@ -210,6 +210,9 @@ yuuka_status check_q8_1_layout(uint64_t n, uint64_t batch, const yuuka_buffer * 
                                uint64_t ds_offset);
 bool range_elements(const yuuka_buffer * buf, uint64_t offset, uint64_t rows,
                     uint64_t stride, uint64_t width);
+// float_exact_uint reads a non-negative integer stored in an FP32 op field, the
+// form the ABI uses for integer parameters that have no integer slot left.
+bool float_exact_uint(float value, uint64_t * out);
 // float_finite reports whether a float op field is finite, the precondition for
 // a field whose sign and magnitude are both meaningful, such as a scale.
 bool float_finite(float value);

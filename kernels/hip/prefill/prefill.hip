@@ -825,8 +825,9 @@ hipError_t launch_attention_prefill_paged_f32(float * out, const float * q,
             out, q, k_pool, v_pool, block_table, block_size, kv_heads, heads,
             kv_dim, rows, position, scale, partial, forced_splits, dtype, stream);
     }
-    if (prefer_wmma &&
-        attention_wmma_supported(heads, kv_heads, head_dim, block_size, dtype)) {
+    // The plan requested the WMMA route and the bridge validated the geometry,
+    // so this launcher executes the request instead of falling back silently.
+    if (prefer_wmma) {
         return launch_attention_prefill_paged_wmma_f32(
             out, q, k_pool, v_pool, block_table, block_size, kv_heads, heads,
             head_dim, kv_dim, rows, position, scale, dtype, dense, stream);

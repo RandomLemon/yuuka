@@ -321,11 +321,16 @@ Work items:
    trap. Close the accepted dtype set on the host from `quant_traits.def` in
    `yuuka_plan_add`. Add a native test that an unsupported dtype fails instead
    of producing zeros.
-4. **A4, attention variant.** Move the paged-prefill WMMA-versus-scalar
-   decision into `backend/hip/route_policy.go` as an explicit plan field or
-   flag, write it from the planner, and delete the duplicated Go predicate
-   (`dispatch.go`) or make it the single source that writes the field. Keep the
-   decision identical for every shape the current rule accepts.
+4. **A4, attention variant.** The planner resolves the paged-prefill WMMA
+   route in `backend/hip/route_policy.go`: the geometry gate becomes the
+   existing tiled flag, and the measured position thresholds travel in `f[1..3]`
+   because the choice depends on the execution position while prefill plans are
+   cached per chunk geometry. The validator reads the thresholds and requires a
+   geometry the kernel covers whenever the flag is clear, dispatch compares the
+   explicit fields against the execution position, and the launcher no longer
+   falls back silently. Delete the duplicated Go predicate in `dispatch.go` and
+   keep the route-policy helpers as the single Go source. Keep the decision
+   identical for every shape the current rule accepts.
 5. **A5, validator completeness.** Fix `L2NORM` to validate the stride it
    dispatches and to size the span the kernel actually addresses, and add a
    mechanical check that every `n[]`, `u[]`, and `f[]` slot a dispatcher reads

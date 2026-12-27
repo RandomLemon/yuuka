@@ -326,9 +326,9 @@ func TestSelectMoEPrefillPathForced(t *testing.T) {
 	}
 }
 
-func TestPrefillAttentionMMAQ8Prefix(t *testing.T) {
+func TestAttentionPrefillWMMAPreferredQ8Prefix(t *testing.T) {
 	for _, tc := range []struct {
-		rows, position int
+		rows, position int64
 		want           bool
 	}{
 		{512, 511, false},
@@ -337,9 +337,24 @@ func TestPrefillAttentionMMAQ8Prefix(t *testing.T) {
 		{1024, 2048, true},
 		{2048, 512, true},
 	} {
-		got := PrefillAttentionMMA(16, 4, 256, tc.rows, tc.position, tensor.Q8_0, false)
+		got := AttentionPrefillWMMAPreferred(tensor.Q8_0, tc.rows, tc.position)
 		if got != tc.want {
 			t.Errorf("rows=%d position=%d: chose WMMA=%t, want %t", tc.rows, tc.position, got, tc.want)
+		}
+	}
+	// The shared crossover applies to the other formats.
+	for _, tc := range []struct {
+		rows, position int64
+		want           bool
+	}{
+		{63, 0, false},
+		{64, 0, true},
+		{16, 239, false},
+		{16, 240, true},
+	} {
+		got := AttentionPrefillWMMAPreferred(tensor.F16, tc.rows, tc.position)
+		if got != tc.want {
+			t.Errorf("F16 rows=%d position=%d: chose WMMA=%t, want %t", tc.rows, tc.position, got, tc.want)
 		}
 	}
 }

@@ -579,38 +579,3 @@ func SelectDecodeGemvPathWithFloor(dtype tensor.DType, nIn, nOut int64, int8Matv
 func SelectDecodeGemvPath(dtype tensor.DType, nIn, nOut int64, int8Matvec bool) DecodeGemvPath {
 	return SelectDecodeGemvPathWithFloor(dtype, nIn, nOut, int8Matvec, 0)
 }
-
-// PrefillAttentionMMA reports whether the FP16 MMA paged prefill attention
-// kernel is selected for a shape. It mirrors the C++ rule in
-// kernels/hip/prefill/attention_wmma.hip: the kernel serves the four query
-// heads that share a KV head, or the grouped-head geometry on an F16 pool at
-// width 256 when the planner allows it, and reads F32, F16 or Q8_0 KV at head
-// widths 64, 128 or 256. The short-prefix policy keeps Q8_0 tiled until
-// position 512, or 2048 for a 1024-row parent. Other formats use the shared
-// crossover.
-func PrefillAttentionMMA(heads, kvHeads, headDim, rows, position int, dtype tensor.DType, allowRatio8 bool) bool {
-	if kvHeads <= 0 || headDim <= 0 || rows <= 0 {
-		return false
-	}
-	if dtype != tensor.F32 && dtype != tensor.F16 && dtype != tensor.Q8_0 {
-		return false
-	}
-	ratio4 := heads == 4*kvHeads
-	// The 8:1 GQA geometry is supported only with F16 KV and width 256; its
-	// two workgroups per KV head are wired in the native grouped-head kernel.
-	// The planner enables it for the model layouts that use this route.
-	ratio8 := allowRatio8 && dtype == tensor.F16 && headDim == 256 && heads == 8*kvHeads
-	if !ratio4 && !ratio8 {
-		return false
-	}
-	if headDim != 64 && headDim != 128 && headDim != 256 {
-		return false
-	}
-	if dtype == tensor.Q8_0 {
-		if rows == 1024 {
-			return position >= 2048
-		}
-		return position >= 512
-	}
-	return rows >= 64 || position+rows >= 256
-}

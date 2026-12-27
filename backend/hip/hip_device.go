@@ -594,4 +594,9 @@ const (
 	QuantFlagQ8TiledOut uint32 = C.YUUKA_OP_FLAG_Q8_TILED_OUT
 	// HCFlagInputF16 makes HC_UP_READ_MIX_Q8 read its low-rank input as F16.
 	HCFlagInputF16 uint32 = C.YUUKA_OP_FLAG_HC_INPUT_F16
+	// PrefillFlagAttentionTiled selects the tiled paged prefill attention route.
+	// The planner sets it when the FP16 MMA kernel does not cover the geometry
+	// or a caller forces the tiled route; the native validator then requires no
+	// WMMA geometry.
+	PrefillFlagAttentionTiled uint32 = C.YUUKA_OP_FLAG_PREFILL_ATTENTION_TILED
 )

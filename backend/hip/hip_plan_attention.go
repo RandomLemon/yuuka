@@ -419,10 +419,20 @@ func (p *Plan) addAttentionPrefillPagedFlag(q *Buffer, qOff uint64, kPool, vPool
 	if dense {
 		op.u[3] = 1
 	}
-	if tiled {
+	// The planner resolves the WMMA route: a caller-forced tiled route, or a
+	// geometry the FP16 MMA kernel does not cover, sets the tiled flag. The
+	// position thresholds the dispatch compares against the execution position
+	// travel in f[1..3], so no measured constant stays in native code.
+	if tiled || !AttentionPrefillWMMAEligible(int64(heads), int64(kvHeads), int64(headDim),
+		int64(blockSize), dtype, false) {
 		op.flags |= C.YUUKA_OP_FLAG_PREFILL_ATTENTION_TILED
 	}
+	minRows, minPrefix, q8MinPosition := AttentionPrefillWMMAThresholds(dtype,
+		int64(rows)+int64(displacement))
 	op.f[0] = C.float(scale)
+	op.f[1] = C.float(minRows)
+	op.f[2] = C.float(minPrefix)
+	op.f[3] = C.float(q8MinPosition)
 	return p.add(op)
 }
 

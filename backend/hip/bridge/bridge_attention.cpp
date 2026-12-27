@@ -183,12 +183,29 @@ yuuka_status validate_attention_prefill_paged_plan_op(const yuuka_op & op) {
     if (!kv_pool_bytes(dtype, paged_blocks(capacity, block_size), block_size, kv_dim, &pool_bytes)) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT, "paged prefill pool dimensions overflow");
     }
-    const bool wmma_shape = heads / kv_heads == 4 &&
-        (head_dim == 64 || head_dim == 128 || head_dim == 256) &&
-        (op.flags & YUUKA_OP_FLAG_PREFILL_ATTENTION_TILED) == 0;
+    uint64_t min_rows = 0;
+    uint64_t min_prefix = 0;
+    uint64_t q8_min_position = 0;
+    if (!float_exact_uint(op.f[1], &min_rows) ||
+        !float_exact_uint(op.f[2], &min_prefix) ||
+        !float_exact_uint(op.f[3], &q8_min_position)) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "paged prefill attention thresholds must be exact non-negative integers");
+    }
+    // A plan that leaves the tiled flag clear requests the WMMA route, so the
+    // geometry must be one the kernel covers; otherwise the route the plan asks
+    // for is not the route that would run.
+    const bool wmma_requested =
+        (op.flags & (YUUKA_OP_FLAG_PREFILL_BLAS | YUUKA_OP_FLAG_PREFILL_ATTENTION_TILED)) == 0;
+    if (wmma_requested &&
+        !yuuka::attention_wmma_supported(int(heads), int(kv_heads), int(head_dim),
+                                         int(block_size), dtype)) {
+        return fail(YUUKA_ERR_UNSUPPORTED,
+                    "paged prefill attention requests the WMMA route for a geometry the kernel does not cover");
+    }
     uint64_t pool_alignment = 2;
-    if (dtype == YUUKA_DTYPE_F32) pool_alignment = wmma_shape ? 16 : 4;
-    if (dtype == YUUKA_DTYPE_F16 && wmma_shape) pool_alignment = 8;
+    if (dtype == YUUKA_DTYPE_F32) pool_alignment = wmma_requested ? 16 : 4;
+    if (dtype == YUUKA_DTYPE_F16 && wmma_requested) pool_alignment = 8;
     if (op.off[1] % pool_alignment != 0 || op.off[2] % pool_alignment != 0 ||
         !buffer_range_ok(op.buf[1], op.off[1], pool_bytes) ||
         !buffer_range_ok(op.buf[2], op.off[2], pool_bytes)) {
@@ -706,10 +723,25 @@ yuuka_status dispatch_attention_prefill_paged(const yuuka_op & op, const OpConte
             op.f[0], op_ptr<void>(op, 5), stream);
         if (rc != 0) return fail(YUUKA_ERR_DEVICE, "BLAS attention failed: %d", rc);
     } else {
-        // The displacement omits leading query rows without changing
-        // the parent chunk's WMMA preference.
-        const bool prefer_wmma = (op.flags & YUUKA_OP_FLAG_PREFILL_ATTENTION_TILED) == 0 &&
-            yuuka::attention_wmma_preferred(int(rows + op.n[5]), int(position), op.u[2]);
+        // The planner resolved the geometry into the tiled flag and wrote the
+        // measured position thresholds into f[1..3]; the comparison against the
+        // execution position is arithmetic on those explicit fields.
+        bool prefer_wmma = (op.flags & YUUKA_OP_FLAG_PREFILL_ATTENTION_TILED) == 0;
+        if (prefer_wmma) {
+            uint64_t min_rows = 0;
+            uint64_t min_prefix = 0;
+            uint64_t q8_min_position = 0;
+            if (!float_exact_uint(op.f[1], &min_rows) ||
+                !float_exact_uint(op.f[2], &min_prefix) ||
+                !float_exact_uint(op.f[3], &q8_min_position)) {
+                return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                            "paged prefill attention thresholds must be exact non-negative integers");
+            }
+            const uint64_t wmma_rows = rows + op.n[5];
+            prefer_wmma = op.u[2] == YUUKA_DTYPE_Q8_0
+                ? uint64_t(position) >= q8_min_position
+                : (wmma_rows >= min_rows || uint64_t(position) + wmma_rows >= min_prefix);
+        }
         // The Go planner writes the concrete split count into the PREFILL_SPLIT_*
         // flag bits. Zero is an explicit single-pass request, not an automatic
         // policy lookup; the launcher receives the resolved count unchanged.

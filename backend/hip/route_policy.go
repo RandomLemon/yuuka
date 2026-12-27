@@ -309,3 +309,94 @@ func AttentionPrefillSplitCount(rows int64, dtype tensor.DType, first int64, has
 	}
 	return 0
 }
+
+// The FP16 MMA paged prefill attention kernel tiles a 16-row query block
+// against 16-key KV tiles, with four waves per workgroup and one wave per query
+// head of the group that shares a KV head. The geometry gates below mirror
+// kernels/hip/prefill/attention_wmma.hip. They are a capability, not a measured
+// policy: the native validator enforces the same gates, so a plan that requests
+// the route for a geometry the kernel does not cover is rejected instead of
+// falling back silently.
+const (
+	attentionWMMAHeads          = 4
+	attentionWMMAQTile          = 16
+	attentionWMMAKTile          = 16
+	attentionWMMAMaxSharedBytes = 64 * 1024
+)
+
+// AttentionPrefillWMMAGroups reports the workgroup layout the FP16 MMA paged
+// prefill attention kernel uses for a geometry, or 0 when it covers none.
+func AttentionPrefillWMMAGroups(heads, kvHeads, headDim int64, dtype tensor.DType, allowRatio12 bool) int {
+	if kvHeads <= 0 || heads%kvHeads != 0 {
+		return 0
+	}
+	ratio := heads / kvHeads
+	if ratio == attentionWMMAHeads {
+		return 1
+	}
+	if headDim == 256 && ratio == 2*attentionWMMAHeads && dtype == tensor.F16 {
+		return 2
+	}
+	if headDim == 256 && ratio == 3*attentionWMMAHeads && allowRatio12 {
+		return 3
+	}
+	return 0
+}
+
+// AttentionPrefillWMMASharedBytes reports the dynamic shared memory the kernel
+// stages for one workgroup at a head width.
+func AttentionPrefillWMMASharedBytes(headDim int64) int64 {
+	return (attentionWMMAHeads*attentionWMMAQTile*headDim+2*attentionWMMAKTile*headDim)*2 +
+		attentionWMMAHeads*attentionWMMAQTile*attentionWMMAKTile*2
+}
+
+// AttentionPrefillWMMAEligible reports whether the FP16 MMA paged prefill
+// attention kernel covers a geometry and KV format.
+func AttentionPrefillWMMAEligible(heads, kvHeads, headDim, blockSize int64, dtype tensor.DType, allowRatio12 bool) bool {
+	if blockSize <= 0 {
+		return false
+	}
+	if dtype != tensor.F32 && dtype != tensor.F16 && dtype != tensor.Q8_0 {
+		return false
+	}
+	if headDim != 64 && headDim != 128 && headDim != 256 {
+		return false
+	}
+	return AttentionPrefillWMMAGroups(heads, kvHeads, headDim, dtype, allowRatio12) != 0 &&
+		AttentionPrefillWMMASharedBytes(headDim) <= attentionWMMAMaxSharedBytes
+}
+
+// AttentionPrefillWMMAThresholds returns the measured position thresholds the
+// paged prefill attention dispatch compares against the execution position. The
+// planner writes them into the plan, so the dispatch evaluates explicit fields
+// instead of a measured table. rows is the chunk's row count including its
+// displacement, which is what the kernel's row argument carries.
+func AttentionPrefillWMMAThresholds(dtype tensor.DType, rows int64) (minRows, minPrefix, q8MinPosition int64) {
+	// A short chunk leaves too few 16-row query tiles to fill the device, so
+	// the tiled kernel wins below these crossovers; the measurements are
+	// recorded in docs/kernels.md.
+	const (
+		measuredMinRows       = 64
+		measuredMinPrefix     = 256
+		measuredQ8MinPosition = 512
+		measuredQ8Rows1024Pos = 2048
+	)
+	minRows, minPrefix, q8MinPosition = measuredMinRows, measuredMinPrefix, measuredQ8MinPosition
+	if dtype == tensor.Q8_0 && rows == 1024 {
+		// Two tiled chunks are needed for the measured 1024-row Q8_0 route.
+		q8MinPosition = measuredQ8Rows1024Pos
+	}
+	return minRows, minPrefix, q8MinPosition
+}
+
+// AttentionPrefillWMMAPreferred reports whether the WMMA route runs for a chunk
+// of rows that starts at position. It is the single Go source for the decision
+// the planner needs when it chooses between the WMMA route and a different
+// attention route for the same chunk.
+func AttentionPrefillWMMAPreferred(dtype tensor.DType, rows, position int64) bool {
+	minRows, minPrefix, q8MinPosition := AttentionPrefillWMMAThresholds(dtype, rows)
+	if dtype == tensor.Q8_0 {
+		return position >= q8MinPosition
+	}
+	return rows >= minRows || position+rows >= minPrefix
+}

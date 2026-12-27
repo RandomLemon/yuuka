@@ -167,7 +167,12 @@ int test_gqa_attention_group4(context & ctx, int head_dim, int position, int row
         op.buf[3] = out;
         op.buf[4] = table_buf;
         op.buf[5] = scratch;
-        op.flags = blas ? YUUKA_OP_FLAG_PREFILL_BLAS : 0u;
+        // head_dim 4 has no FP16 MMA kernel, so the plan requests the tiled
+        // route explicitly; head_dim 64 at ratio 4 keeps the WMMA request.
+        // The thresholds are the ones the planner writes into the plan.
+        const bool wmma_geometry = head_dim == 64 || head_dim == 128 || head_dim == 256;
+        op.flags = blas ? YUUKA_OP_FLAG_PREFILL_BLAS
+                        : (wmma_geometry ? 0u : YUUKA_OP_FLAG_PREFILL_ATTENTION_TILED);
         op.n[0] = kv_heads;
         op.n[1] = heads;
         op.n[2] = head_dim;
@@ -178,6 +183,9 @@ int test_gqa_attention_group4(context & ctx, int head_dim, int position, int row
         op.u[1] = capacity;
         op.u[2] = blas ? YUUKA_DTYPE_F16 : YUUKA_DTYPE_F32;
         op.f[0] = 1.0f / std::sqrt(float(head_dim));
+        op.f[1] = 64.0f;
+        op.f[2] = 256.0f;
+        op.f[3] = 512.0f;
         if (displacement > 0) {
             yuuka_op invalid = op;
             invalid.n[5] = capacity;
@@ -405,6 +413,9 @@ int main() {
         op.u[0] = kBlockSize;
         op.u[1] = kCapacity;
         op.f[0] = 1.0f / std::sqrt(float(kHeadDim));
+        // The fixture geometry has no FP16 MMA kernel, so the plan requests the
+        // tiled route explicitly instead of relying on a silent fallback.
+        op.flags = YUUKA_OP_FLAG_PREFILL_ATTENTION_TILED;
         CHECK_STATUS(yuuka_plan_add(prefill, &op));
     }
     CHECK_STATUS(yuuka_plan_execute(prefill, ctx.stream, 0, 0, 1, ctx.event));
