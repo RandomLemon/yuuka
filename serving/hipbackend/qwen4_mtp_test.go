@@ -49,12 +49,19 @@ func qwen4MTPFixture(t *testing.T) (*gguf.Reader, *qwen4exp.Model, *tokenizer.To
 
 func qwen4MTPBackend(t *testing.T, reader *gguf.Reader, model *qwen4exp.Model) *Qwen4ExpGPUBackend {
 	t.Helper()
+	// Only a device-open failure may skip: a backend construction failure is a
+	// model open, weight upload, or allocation failure and must fail the test.
+	if dev, err := hip.Open(0); err != nil {
+		t.Skipf("no HIP device: %v", err)
+	} else if err := dev.Close(); err != nil {
+		t.Fatalf("close probe device: %v", err)
+	}
 	backend, err := NewQwen4ExpGPUBackendWithOptions(model, "qwen4-mtp-serving", core.Options{
 		Blocks: 48, BlockSize: 16, PrefillChunk: 3,
 		KVType: tensor.F32, KVTypeSet: true,
 	}, gpuqwen4.Qwen4ExpOptions{})
 	if err != nil {
-		t.Skipf("HIP qwen4exp backend unavailable: %v", err)
+		t.Fatalf("HIP qwen4exp backend: %v", err)
 	}
 	return backend
 }

@@ -8,6 +8,7 @@ import (
 
 	"context"
 	"errors"
+	"github.com/yuuka-ai/yuuka/backend/hip"
 	"github.com/yuuka-ai/yuuka/gguf"
 	"github.com/yuuka-ai/yuuka/model/qwen35"
 	"github.com/yuuka-ai/yuuka/tests/fixture"
@@ -68,9 +69,16 @@ func (h *gpuTinyHarness) newGPUManager(t *testing.T, blocks, blockSize, contextS
 
 func (h *gpuTinyHarness) newStoppedGPUManager(t *testing.T, blocks, blockSize, contextSize int, cache, graph bool, cfg scheduler.Config) *serving.Manager {
 	t.Helper()
+	// Only a device-open failure may skip: a backend construction failure is a
+	// model open, weight upload, or allocation failure and must fail the test.
+	if dev, err := hip.Open(0); err != nil {
+		t.Skipf("no HIP device: %v", err)
+	} else if err := dev.Close(); err != nil {
+		t.Fatalf("close probe device: %v", err)
+	}
 	backend, err := NewQwen35GPUBackend(h.model, "tiny-qwen35-gpu-test", blocks, blockSize, 32, graph)
 	if err != nil {
-		t.Skipf("HIP backend unavailable: %v", err)
+		t.Fatalf("HIP backend: %v", err)
 	}
 	opts := serving.Options{
 		ContextSize:   contextSize,
