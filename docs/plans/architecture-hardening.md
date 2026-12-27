@@ -305,20 +305,22 @@ default or any numeric result on the supported paths.
 
 Work items:
 
-1. **A1, MMQ direct alignment.** Choose one behavior in section 16 (Q1) and
-   implement it: either the validator rejects a `direct` MMQ op whose
-   activation or weight offset is not 16-byte aligned, or the launcher stops
-   testing alignment and the direct templates handle unaligned pointers. Add a
-   plan-validation test for the chosen behavior and a parity test that the
-   planner's decision is what executes.
-2. **A2, prefill BLAS flag.** Either reject `YUUKA_OP_FLAG_PREFILL_BLAS` when
-   the chunk cannot satisfy the route's precondition, or move the threshold
-   into an explicit plan field resolved in Go (section 16, Q2). No accepted
-   flag may be ignored.
-3. **A3, zero fallbacks.** Replace the zero-returning default branches with an
-   explicit failure: a device-side trap plus a launcher status, or a closed
-   dtype set enforced by a compile-time check (section 16, Q3). Add a native
-   test that an unsupported dtype fails instead of producing zeros.
+1. **A1, MMQ direct alignment (Q1 decided).** Include the actual activation and
+   weight offsets in the Go `direct` decision so the planner never requests
+   `direct` for an unaligned span, make 16-byte alignment a precondition of
+   `direct` in `yuuka_plan_add`, and delete the launcher's runtime alignment
+   test so the plan field decides the route. Add a plan-validation test for the
+   precondition and a parity test that the planner's decision is what executes.
+2. **A2, prefill BLAS flag (Q2 decided).** Write the prefix threshold that
+   selects the BLAS route into an explicit plan field from Go, compare against
+   that field in the dispatcher instead of the hard-coded 2048, and expose the
+   route a submission actually took through the existing diagnostics. No
+   accepted flag may be ignored without the plan declaring the condition.
+3. **A3, zero fallbacks (Q3 decided).** Close the templated decode paths with
+   `static_assert` and replace the runtime-dtype default branches with a device
+   trap. Close the accepted dtype set on the host from `quant_traits.def` in
+   `yuuka_plan_add`. Add a native test that an unsupported dtype fails instead
+   of producing zeros.
 4. **A4, attention variant.** Move the paged-prefill WMMA-versus-scalar
    decision into `backend/hip/route_policy.go` as an explicit plan field or
    flag, write it from the planner, and delete the duplicated Go predicate
@@ -354,11 +356,11 @@ Work items:
     side stream, migrate all 88 sites, and normalize the guard messages. Add a
     test that a failure with side-stream work in flight leaves no in-flight
     work before the error returns.
-11. **A12, one configuration truth.** Make the HTTP layer read context size,
-    vocabulary size, backend, and graph mode from the manager, and make
-    `NewManager` reject a context size the pool cannot map instead of clamping
-    it silently (section 16, Q4). Add a test with a pool smaller than the
-    requested context.
+11. **A12, one configuration truth (Q4 decided).** Make the HTTP layer read
+    context size, vocabulary size, backend, and graph mode from the manager,
+    and make `NewManager` return an error when an explicitly requested context
+    size exceeds the pool capacity while keeping `<= 0` as "use the pool
+    capacity". Add a test with a pool smaller than the requested context.
 12. **A13, device architecture.** Pass the opened runtime's device architecture
     to the `qwen35` recommendation helper, and have the server resolve the
     architecture from the backend instead of a literal. Add a test that the
@@ -818,26 +820,47 @@ Risks: low.
 - No kernel, launch-decision, or numerical change is combined with a pure
   package move.
 
-## 16. Open questions requiring an owner decision
+## 16. Decisions and open questions
 
-These block the named work item until decided. Record the decision in the
-owning document and in this section.
+A decision is recorded here and in the owning document with the change it
+unblocks. Questions 1 to 4 are decided; the rest remain open and block the
+named work item until decided.
 
-1. **Q1 (phase 1, item 1): MMQ direct alignment.** Reject a non-aligned
-   `direct` op in `yuuka_plan_add`, or remove the runtime alignment test and
-   let the direct templates handle unaligned pointers? The first is explicit
-   and keeps performance predictable; the second keeps the planner's decision
-   authoritative without a new precondition.
-2. **Q2 (phase 1, item 2): prefill BLAS.** Reject the flag below its
-   precondition, or move the threshold into an explicit plan field? The second
-   keeps the route available for short chunks if a future kernel supports it.
-3. **Q3 (phase 1, item 3): unsupported dtype in device decode.** Device-side
-   trap plus a launcher status, or a closed dtype set enforced at compile time?
-   The first keeps a single generic path; the second removes the runtime branch
-   entirely for the templated families.
-4. **Q4 (phase 1, item 11): context size.** Should `NewManager` reject a
-   context size the pool cannot map, or clamp it and report the effective
-   value? Rejecting is explicit; clamping is convenient for the CLI.
+### Decided
+
+1. **Q1 (phase 1, item 1): MMQ direct alignment — planner owns the condition.**
+   The Go planner includes the actual buffer offsets in the `direct` decision
+   and does not request `direct` when they are not 16-byte aligned;
+   `yuuka_plan_add` makes 16-byte alignment a precondition of `direct`; the
+   launcher drops its runtime alignment test. Recorded because the measured
+   direct cells include dtypes whose row bytes are not multiples of 16 (Q6_K
+   at 210 bytes per 256 values, IQ4_NL at 18 bytes per 32 values), so a plain
+   rejection without the planner-side predicate could fail plans that run
+   today.
+2. **Q2 (phase 1, item 2): prefill BLAS — threshold in the plan, route
+   observable.** The plan carries the prefix threshold that selects the BLAS
+   route, the dispatcher compares against that field instead of the hard-coded
+   2048, and the route a submission actually took is visible through the
+   existing diagnostics. The eligibility still depends on the execution
+   position, so "requested but not taken this time" becomes a declared,
+   observable outcome instead of a silent substitution.
+3. **Q3 (phase 1, item 3): unsupported dtype in device decode — compile-time
+   closure plus device trap.** The templated decode paths (`decode_span4_i8`,
+   `packed_value<DType>`) close their dtype set with `static_assert`; the
+   runtime-dtype paths (PLE, embedding, dequant, and the generic MoE paths)
+   trap instead of returning zeros. The host side closes the accepted dtype
+   set from `quant_traits.def` in `yuuka_plan_add`, and phase 1 item 5 adds the
+   mechanical check that a validator reads every field its dispatcher reads.
+4. **Q4 (phase 1, item 11): context size — reject an oversized explicit
+   request.** `NewManager` returns an error when an explicitly requested
+   context size exceeds the pool capacity and keeps `<= 0` as "use the pool
+   capacity". The HTTP layer stops carrying its own context, vocabulary,
+   backend, and graph values and reads them from the manager. The default
+   server configuration derives the pool from the context, so only an
+   explicitly under-provisioned pool is affected.
+
+### Open
+
 5. **Q5 (phase 3, item 2): fixed-shape direct cell.** Move the predicate into a
    plan field, or delete the instantiation if the generic direct tile measures
    the same? Deleting requires a measurement on gfx1151 before the decision.
