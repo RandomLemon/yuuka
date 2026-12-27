@@ -25,10 +25,9 @@ import (
 // reassociation and nothing else.
 func TestGPUStreamingDecodeMatchesGemv(t *testing.T) {
 	_, _, model, prompt := goldenPrompt(t)
+	qwen35RequireHIP(t)
 	streaming, err := newRuntime(model, 64, core.Options{}, Qwen35Options{})
-	if err != nil {
-		t.Skipf("HIP runtime unavailable: %v", err)
-	}
+	qwen35OK(t, err)
 	defer streaming.Close()
 	perRow, err := newRuntime(model, 64, core.Options{ForceDecodeGemv: true}, Qwen35Options{})
 	if err != nil {
@@ -197,10 +196,9 @@ func opDType(op hip.OpInfo) tensor.DType { return tensor.DType(op.U[0]) }
 // block's amax, which is the error the prefill int8 route already carries.
 func TestGPUInt8MatvecMatchesFp32(t *testing.T) {
 	_, _, model, prompt := goldenPrompt(t)
+	qwen35RequireHIP(t)
 	fp32RT, err := New(model, 64)
-	if err != nil {
-		t.Skipf("HIP runtime unavailable: %v", err)
-	}
+	qwen35OK(t, err)
 	defer fp32RT.Close()
 	if counts := countMatvec(fp32RT.session.plan.Ops()); counts.int8 != 0 {
 		t.Fatalf("the fp32 reference plan runs %d int8 matvecs", counts.int8)

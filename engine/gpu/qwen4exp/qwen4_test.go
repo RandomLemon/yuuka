@@ -1681,10 +1681,9 @@ func TestQwen4QSAWideScoreShape(t *testing.T) {
 }
 
 func TestQwen4QSAPrefillScoreAllocation(t *testing.T) {
+	qwen4RequireHIP(t)
 	dev, err := hip.Open(0)
-	if err != nil {
-		t.Skipf("HIP device unavailable: %v", err)
-	}
+	qwen4OK(t, err)
 	defer func() { qwen4OK(t, dev.Close()) }()
 	m := &Qwen4Model{
 		device: dev, idxType: tensor.F16, blocks: 4100, blockSize: 16,

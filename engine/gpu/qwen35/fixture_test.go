@@ -47,10 +47,9 @@ func TestTinyGPUMatchesCPU(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	qwen35RequireHIP(t)
 	rt, err := New(model, 16)
-	if err != nil {
-		t.Skipf("HIP runtime unavailable: %v", err)
-	}
+	qwen35OK(t, err)
 	defer rt.Close()
 	gpuLogits, err := rt.Forward(ids)
 	if err != nil {
@@ -106,10 +105,9 @@ func TestTinyGPUKVFormats(t *testing.T) {
 		t.Fatal(err)
 	}
 	run := func(format tensor.DType) ([]int32, []float32) {
+		qwen35RequireHIP(t)
 		rt, err := NewWithKVType(model, 16, format)
-		if err != nil {
-			t.Skipf("HIP runtime unavailable: %v", err)
-		}
+		qwen35OK(t, err)
 		defer rt.Close()
 		logits, err := rt.Forward(ids)
 		if err != nil {
@@ -189,10 +187,9 @@ func TestTinyGPULayerTrace(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	qwen35RequireHIP(t)
 	rt, err := New(model, 16)
-	if err != nil {
-		t.Skipf("HIP runtime unavailable: %v", err)
-	}
+	qwen35OK(t, err)
 	defer rt.Close()
 	_, gpuTraces, err := rt.ForwardTrace(ids)
 	if err != nil {

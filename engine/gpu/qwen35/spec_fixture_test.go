@@ -35,10 +35,9 @@ func TestTinyGPUPrefillLogits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	qwen35RequireHIP(t)
 	rt, err := New(model, 32)
-	if err != nil {
-		t.Skipf("HIP runtime unavailable: %v", err)
-	}
+	qwen35OK(t, err)
 	defer rt.Close()
 	ids, err := tok.Encode("Hello")
 	if err != nil {
@@ -92,10 +91,9 @@ func TestTinyGPUSpeculativeMatchesGreedy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	qwen35RequireHIP(t)
 	rt, err := New(model, 64)
-	if err != nil {
-		t.Skipf("HIP runtime unavailable: %v", err)
-	}
+	qwen35OK(t, err)
 	defer rt.Close()
 	runner, err := engine.NewWithRuntime(rt, tok, nil)
 	if err != nil {

@@ -30,10 +30,9 @@ func openTinySessionRuntime(t *testing.T) *Runtime {
 	if err != nil {
 		t.Fatal(err)
 	}
+	qwen35RequireHIP(t)
 	rt, err := New(model, 16)
-	if err != nil {
-		t.Skipf("HIP runtime unavailable: %v", err)
-	}
+	qwen35OK(t, err)
 	t.Cleanup(func() { _ = rt.Close() })
 	return rt
 }
@@ -166,10 +165,9 @@ func TestSessionCloseSyncsBeforeFreeingState(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Small pool with 4-token blocks so fresh tables recycle released KV blocks.
+	qwen35RequireHIP(t)
 	m, err := Open(qmodel, core.Options{Blocks: 8, BlockSize: 4, PrefillChunk: 16}, Qwen35Options{})
-	if err != nil {
-		t.Skipf("HIP model unavailable: %v", err)
-	}
+	qwen35OK(t, err)
 	defer m.Close()
 
 	newTableSession := func() (*memory.Table, *Session) {

@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yuuka-ai/yuuka/backend/hip"
 	modelqwen35 "github.com/yuuka-ai/yuuka/model/qwen35"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
@@ -25,10 +24,9 @@ func TestGPUGraphReplayMatchesAndTimes(t *testing.T) {
 	_, _, model, prompt := goldenPrompt(t)
 	const steps = 32
 	run := func(opts core.Options) ([]int32, float64) {
+		qwen35RequireHIP(t)
 		rt, err := newRuntime(model, 64, opts, Qwen35Options{})
-		if err != nil {
-			t.Skipf("HIP runtime unavailable: %v", err)
-		}
+		qwen35OK(t, err)
 		defer rt.Close()
 		logits, err := rt.Forward(prompt)
 		if err != nil {
@@ -82,13 +80,7 @@ func TestGPUGraphReplayMatchesAndTimes(t *testing.T) {
 }
 
 func TestTinyGPUGraphLaunchFallbackAndStreamCompletion(t *testing.T) {
-	device, err := hip.Open(0)
-	if err != nil {
-		t.Skipf("HIP device unavailable: %v", err)
-	}
-	if err := device.Close(); err != nil {
-		t.Fatal(err)
-	}
+	qwen35RequireHIP(t)
 	for _, arch := range []string{"qwen35", "qwen35moe"} {
 		t.Run(arch, func(t *testing.T) {
 			var model *modelqwen35.Model

@@ -18,10 +18,9 @@ import (
 // because each dot is still a single wave reduction over the same K order.
 func TestGPUDecodeFusionsMatchUnfused(t *testing.T) {
 	_, _, model, prompt := goldenPrompt(t)
+	qwen35RequireHIP(t)
 	fused, err := newRuntime(model, 64, core.Options{}, Qwen35Options{})
-	if err != nil {
-		t.Skipf("HIP runtime unavailable: %v", err)
-	}
+	qwen35OK(t, err)
 	defer fused.Close()
 	plain, err := newRuntime(model, 64, core.Options{NoPairFusion: true}, Qwen35Options{NoResidualFusion: true})
 	if err != nil {

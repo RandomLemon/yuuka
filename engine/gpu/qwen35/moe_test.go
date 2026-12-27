@@ -59,10 +59,9 @@ func TestTinyGPUMoEMatchesCPU(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	qwen35RequireHIP(t)
 	rt, err := New(model, capacity)
-	if err != nil {
-		t.Skipf("HIP runtime unavailable: %v", err)
-	}
+	qwen35OK(t, err)
 	defer rt.Close()
 
 	for pass := range 2 {
@@ -151,10 +150,9 @@ func TestTinyGPUChunkedPrefillMoEMatchesCPU(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	qwen35RequireHIP(t)
 	rt, err := New(model, capacity)
-	if err != nil {
-		t.Skipf("HIP runtime unavailable: %v", err)
-	}
+	qwen35OK(t, err)
 	defer rt.Close()
 	for _, chunk := range []int{3, 8} {
 		if err := rt.SetPrefillChunk(chunk); err != nil {

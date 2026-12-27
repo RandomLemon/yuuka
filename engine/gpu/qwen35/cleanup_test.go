@@ -17,10 +17,9 @@ import (
 func TestModelCloseRejectsOpenSessions(t *testing.T) {
 	const capacity = 64
 	_, model, _, _ := tinyPrefillFixture(t, capacity)
+	qwen35RequireHIP(t)
 	m, err := Open(model, core.Options{Blocks: 16, BlockSize: 8, PrefillChunk: 16}, Qwen35Options{})
-	if err != nil {
-		t.Skipf("HIP runtime unavailable: %v", err)
-	}
+	qwen35OK(t, err)
 	closed := false
 	t.Cleanup(func() {
 		if !closed {
@@ -57,10 +56,9 @@ func TestModelCloseRejectsOpenSessions(t *testing.T) {
 func TestModelCloseJoinsCleanupErrors(t *testing.T) {
 	const capacity = 64
 	_, model, _, _ := tinyPrefillFixture(t, capacity)
+	qwen35RequireHIP(t)
 	m, err := Open(model, core.Options{Blocks: 16, BlockSize: 8, PrefillChunk: 16}, Qwen35Options{})
-	if err != nil {
-		t.Skipf("HIP runtime unavailable: %v", err)
-	}
+	qwen35OK(t, err)
 	if err := m.stream.Close(); err != nil {
 		t.Fatal(err)
 	}

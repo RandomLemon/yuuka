@@ -84,10 +84,9 @@ func TestTinyGPUChunkedPrefillMatchesCPU(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	qwen35RequireHIP(t)
 	rt, err := New(model, capacity)
-	if err != nil {
-		t.Skipf("HIP runtime unavailable: %v", err)
-	}
+	qwen35OK(t, err)
 	defer rt.Close()
 
 	for _, chunk := range []int{1, 3, 7, 16, 17, 33, 64} {
@@ -131,10 +130,9 @@ func TestTinyGPUChunkedDecodeMatchesCPU(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	qwen35RequireHIP(t)
 	rt, err := New(model, capacity)
-	if err != nil {
-		t.Skipf("HIP runtime unavailable: %v", err)
-	}
+	qwen35OK(t, err)
 	defer rt.Close()
 	for _, chunk := range []int{5, 16, 33} {
 		if err := rt.SetPrefillChunk(chunk); err != nil {
@@ -165,10 +163,9 @@ func TestTinyGPUChunkedDecodeMatchesCPU(t *testing.T) {
 func TestPrefillChunkValidation(t *testing.T) {
 	const capacity = 8
 	_, model, _, _ := tinyPrefillFixture(t, capacity)
+	qwen35RequireHIP(t)
 	rt, err := New(model, capacity)
-	if err != nil {
-		t.Skipf("HIP runtime unavailable: %v", err)
-	}
+	qwen35OK(t, err)
 	defer rt.Close()
 	if err := rt.SetPrefillChunk(0); err == nil {
 		t.Fatal("expected an error for chunk size 0")

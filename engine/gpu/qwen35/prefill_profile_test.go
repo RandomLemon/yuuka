@@ -66,10 +66,9 @@ func TestGPUProfilePrefill(t *testing.T) {
 		t.Fatal(err)
 	}
 	const capacity = 8192 + 16
+	qwen35RequireHIP(t)
 	rt, err := NewWithKVType(model, capacity, kvType)
-	if err != nil {
-		t.Skipf("HIP runtime unavailable: %v", err)
-	}
+	qwen35OK(t, err)
 	defer rt.Close()
 	for _, rows := range rowCounts {
 		if rows > len(ids) {

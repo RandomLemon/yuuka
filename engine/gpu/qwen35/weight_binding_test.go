@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/yuuka-ai/yuuka/backend/hip"
 	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"github.com/yuuka-ai/yuuka/gguf"
 	modelqwen35 "github.com/yuuka-ai/yuuka/model/qwen35"
@@ -15,11 +14,7 @@ import (
 )
 
 func TestQwen35OpenUploadsOnlyBoundWeights(t *testing.T) {
-	dev, err := hip.Open(0)
-	if err != nil {
-		t.Skipf("HIP device unavailable: %v", err)
-	}
-	dev.Close()
+	qwen35RequireHIP(t)
 
 	path := filepath.Join(t.TempDir(), "tiny-extra.gguf")
 	if err := fixture.WriteTinyQwen35WithExtra(path); err != nil {
@@ -62,11 +57,7 @@ func TestQwen35OpenUploadsOnlyBoundWeights(t *testing.T) {
 }
 
 func TestQwen35LMHeadNameFromBindingMetadata(t *testing.T) {
-	dev, err := hip.Open(0)
-	if err != nil {
-		t.Skipf("HIP device unavailable: %v", err)
-	}
-	dev.Close()
+	qwen35RequireHIP(t)
 
 	openModel := func(t *testing.T, path string) (*modelqwen35.Model, *Model) {
 		r, err := gguf.Open(path)

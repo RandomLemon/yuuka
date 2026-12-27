@@ -108,10 +108,9 @@ func TestGPUProfileDecode(t *testing.T) {
 	default:
 		t.Fatalf("YUUKA_TEST_DECODE_INT8=%q is not 'fused' or 'prequantized'", route8)
 	}
+	qwen35RequireHIP(t)
 	rt, err := newRuntime(model, context+64, opts, routeOpts)
-	if err != nil {
-		t.Skipf("HIP runtime unavailable: %v", err)
-	}
+	qwen35OK(t, err)
 	t.Logf("decode matvec route: %s, decode context %d", route, context)
 	defer rt.Close()
 	logits, err := rt.Forward(prompt)

@@ -69,10 +69,9 @@ func TestGPUMoEGoldenGeneration(t *testing.T) {
 	opts := moERouteOptions(t)
 	opts.KVType = tensor.F32
 	opts.KVTypeSet = true
+	qwen35RequireHIP(t)
 	rt, err := newRuntime(model, capacity, opts, Qwen35Options{})
-	if err != nil {
-		t.Skipf("HIP runtime unavailable: %v", err)
-	}
+	qwen35OK(t, err)
 	defer rt.Close()
 	t.Logf("routed-expert route: %s", moERouteName(opts))
 	gpuLogits, err := rt.Forward(ids)
@@ -171,10 +170,9 @@ func TestGPUMoEChunkedPrefill(t *testing.T) {
 	opts := moERouteOptions(t)
 	opts.KVType = tensor.F32
 	opts.KVTypeSet = true
+	qwen35RequireHIP(t)
 	rt, err := newRuntime(model, capacity, opts, Qwen35Options{})
-	if err != nil {
-		t.Skipf("HIP runtime unavailable: %v", err)
-	}
+	qwen35OK(t, err)
 	defer rt.Close()
 	t.Logf("routed-expert route: %s", moERouteName(opts))
 	var gpuLogits []float32

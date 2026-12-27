@@ -12,6 +12,7 @@ import (
 func TestGraphFallbackOnDynamicFailure(t *testing.T) {
 	const capacity = 64
 	_, model, _, ids := tinyPrefillFixture(t, capacity)
+	qwen35RequireHIP(t)
 	m, err := Open(model, core.Options{
 		Blocks:        16,
 		BlockSize:     8,
@@ -19,9 +20,7 @@ func TestGraphFallbackOnDynamicFailure(t *testing.T) {
 		EnableGraph:   true,
 		GraphMinSteps: 1,
 	}, Qwen35Options{})
-	if err != nil {
-		t.Skipf("HIP runtime unavailable: %v", err)
-	}
+	qwen35OK(t, err)
 	defer m.Close()
 
 	newSession := func(graph bool) (*Session, *memory.Table, []float32) {
@@ -107,6 +106,7 @@ func TestGraphFallbackOnDynamicFailure(t *testing.T) {
 func TestSessionBuffersAreNotRetainedByModel(t *testing.T) {
 	const capacity = 48
 	_, model, _, ids := tinyPrefillFixture(t, capacity)
+	qwen35RequireHIP(t)
 	m, err := Open(model, core.Options{
 		Blocks:        8,
 		BlockSize:     8,
@@ -114,9 +114,7 @@ func TestSessionBuffersAreNotRetainedByModel(t *testing.T) {
 		EnableGraph:   false,
 		GraphMinSteps: 1,
 	}, Qwen35Options{})
-	if err != nil {
-		t.Skipf("HIP runtime unavailable: %v", err)
-	}
+	qwen35OK(t, err)
 	defer m.Close()
 	before := m.Allocations()
 	for cycle := range 3 {

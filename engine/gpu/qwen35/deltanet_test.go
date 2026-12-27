@@ -23,10 +23,9 @@ import (
 // factor cannot hide.
 func TestGPUFusedDeltaNetMatchesLegacy(t *testing.T) {
 	_, _, model, prompt := goldenPrompt(t)
+	qwen35RequireHIP(t)
 	fused, err := newRuntime(model, 64, core.Options{}, Qwen35Options{})
-	if err != nil {
-		t.Skipf("HIP runtime unavailable: %v", err)
-	}
+	qwen35OK(t, err)
 	defer fused.Close()
 	legacy, err := newRuntime(model, 64, core.Options{LegacyDeltaNet: true}, Qwen35Options{})
 	if err != nil {

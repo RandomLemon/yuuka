@@ -45,10 +45,9 @@ func goldenPrompt(t *testing.T) (*gguf.Reader, *tokenizer.Tokenizer, *modelqwen3
 
 func TestGPUMatchesCPU(t *testing.T) {
 	_, _, model, prompt := goldenPrompt(t)
+	qwen35RequireHIP(t)
 	rt, err := New(model, 64)
-	if err != nil {
-		t.Skipf("HIP runtime unavailable: %v", err)
-	}
+	qwen35OK(t, err)
 	defer rt.Close()
 
 	// CPU reference logits.
@@ -115,10 +114,9 @@ func TestGPUMatchesCPU(t *testing.T) {
 // This is the path behind the recorded 4.58e-5 first-step logit difference.
 func TestGPUDecodePathMatchesCPU(t *testing.T) {
 	_, _, model, prompt := goldenPrompt(t)
+	qwen35RequireHIP(t)
 	rt, err := New(model, 64)
-	if err != nil {
-		t.Skipf("HIP runtime unavailable: %v", err)
-	}
+	qwen35OK(t, err)
 	defer rt.Close()
 	cpuState, err := qwen35ref.NewState(model.Config, 64)
 	if err != nil {
@@ -153,10 +151,9 @@ func TestGPUDecodePathMatchesCPU(t *testing.T) {
 
 func TestGPUReset(t *testing.T) {
 	_, _, model, prompt := goldenPrompt(t)
+	qwen35RequireHIP(t)
 	rt, err := New(model, 32)
-	if err != nil {
-		t.Skipf("HIP runtime unavailable: %v", err)
-	}
+	qwen35OK(t, err)
 	defer rt.Close()
 	first, err := rt.Forward(prompt)
 	if err != nil {
@@ -180,10 +177,9 @@ func argmax(values []float32) int32 { return engine.Argmax(values) }
 
 func TestGPUGoldenPrompts(t *testing.T) {
 	_, tok, model, _ := goldenPrompt(t)
+	qwen35RequireHIP(t)
 	rt, err := New(model, 64)
-	if err != nil {
-		t.Skipf("HIP runtime unavailable: %v", err)
-	}
+	qwen35OK(t, err)
 	defer rt.Close()
 	cases := []struct {
 		prompt string
@@ -224,10 +220,9 @@ func TestGPUGoldenPrompts(t *testing.T) {
 
 func TestGPULayerTraceMatchesCPU(t *testing.T) {
 	_, _, model, prompt := goldenPrompt(t)
+	qwen35RequireHIP(t)
 	rt, err := New(model, 64)
-	if err != nil {
-		t.Skipf("HIP runtime unavailable: %v", err)
-	}
+	qwen35OK(t, err)
 	defer rt.Close()
 	cpuState, err := qwen35ref.NewState(model.Config, 64)
 	if err != nil {
@@ -269,10 +264,9 @@ func TestGPULayerTraceMatchesCPU(t *testing.T) {
 func TestGPURealModelKVFormats(t *testing.T) {
 	_, _, model, prompt := goldenPrompt(t)
 	run := func(kvType tensor.DType) ([]int32, []float32) {
+		qwen35RequireHIP(t)
 		rt, err := NewWithKVType(model, 64, kvType)
-		if err != nil {
-			t.Skipf("HIP runtime unavailable: %v", err)
-		}
+		qwen35OK(t, err)
 		defer rt.Close()
 		logits, err := rt.Forward(prompt)
 		if err != nil {
@@ -320,10 +314,9 @@ func TestGPURealModelKVFormats(t *testing.T) {
 
 func TestGPURealModelSpeculativeMatchesGreedy(t *testing.T) {
 	_, tok, model, _ := goldenPrompt(t)
+	qwen35RequireHIP(t)
 	rt, err := New(model, 128)
-	if err != nil {
-		t.Skipf("HIP runtime unavailable: %v", err)
-	}
+	qwen35OK(t, err)
 	defer rt.Close()
 	runner, err := engine.NewWithRuntime(rt, tok, nil)
 	if err != nil {

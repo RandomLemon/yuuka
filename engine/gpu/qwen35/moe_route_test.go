@@ -66,10 +66,9 @@ func TestGPUMoEMmqMatchesQ8(t *testing.T) {
 		opts := moERouteOptions(t)
 		opts.KVType = tensor.F32
 		opts.KVTypeSet = true
+		qwen35RequireHIP(t)
 		rt, err := newRuntime(model, capacity, opts, Qwen35Options{})
-		if err != nil {
-			t.Skipf("HIP runtime unavailable: %v", err)
-		}
+		qwen35OK(t, err)
 		logits, err := rt.Forward(ids)
 		if err != nil {
 			rt.Close()

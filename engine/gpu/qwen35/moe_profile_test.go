@@ -40,10 +40,9 @@ func TestGPUProfileMoE(t *testing.T) {
 	opts := moERouteOptions(t)
 	opts.KVType = tensor.F16
 	opts.KVTypeSet = true
+	qwen35RequireHIP(t)
 	rt, err := newRuntime(model, capacity, opts, Qwen35Options{})
-	if err != nil {
-		t.Skipf("HIP runtime unavailable: %v", err)
-	}
+	qwen35OK(t, err)
 	defer rt.Close()
 	t.Logf("routed-expert route: %s", moERouteName(opts))
 	s := rt.session
@@ -131,10 +130,9 @@ func TestGPUProfileMoEPrefillLong(t *testing.T) {
 	if os.Getenv("YUUKA_TEST_MOE_FORCE_TILED") != "" {
 		route.ForceTiledAttention = true
 	}
+	qwen35RequireHIP(t)
 	rt, err := newRuntime(model, capacity, opts, route)
-	if err != nil {
-		t.Skipf("HIP runtime unavailable: %v", err)
-	}
+	qwen35OK(t, err)
 	defer rt.Close()
 	t.Logf("routed-expert route: %s", moERouteName(opts))
 	if err := rt.SetPrefillChunk(chunk); err != nil {
