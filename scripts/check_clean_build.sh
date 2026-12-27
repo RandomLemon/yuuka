@@ -79,7 +79,11 @@ if [ "$quick" -eq 1 ] && [ "$hip" -eq 0 ]; then
     exit 2
 fi
 if [ "$hip" -eq 1 ]; then
-    cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+    # The HIP tier pins the reference architecture: the measured feature paths
+    # are gfx1151-only, and a portable build would compile them out and still
+    # pass every native test. A portable build is an explicit opt-out in
+    # CMakeLists.txt, not something the gate may fall into.
+    cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_HIP_ARCHITECTURES=gfx1151
     cmake --build build -j"$(nproc)"
     if [ "$quick" -eq 1 ]; then
         ctest --test-dir build -j4 --output-on-failure -LE slow

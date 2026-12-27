@@ -74,11 +74,21 @@ if(YUUKA_ENABLE_HIP)
     if("${_yuuka_arch_list}" MATCHES "(^|;)gfx1151(;|$)")
         set(_yuuka_gfx1151 ON)
     endif()
+    # A portable HIP build is an explicit opt-out. Without gfx1151 the measured
+    # feature paths below are compiled out, and the native suite then validates
+    # the portable kernels instead of the ones the reference part ships, so a
+    # build that is not the reference part has to say so instead of warning.
+    option(YUUKA_ALLOW_PORTABLE_HIP
+           "Build HIP without the gfx1151 measured feature paths" OFF)
     if(NOT _yuuka_gfx1151)
-        message(WARNING "yuuka: gfx1151 is not in resolved HIP architectures '${_yuuka_arch_list}' "
-                        "(CMAKE_HIP_ARCHITECTURES='${CMAKE_HIP_ARCHITECTURES}'); "
-                        "compiled out: packed HC down, direct FP16 WMMA, direct BF16 WMMA, "
-                        "the QSA packed tile, the GDN K4 row tile, and the MoE J16 split waves")
+        set(_yuuka_missing_gfx1151
+            "yuuka: gfx1151 is not in resolved HIP architectures '${_yuuka_arch_list}' (CMAKE_HIP_ARCHITECTURES='${CMAKE_HIP_ARCHITECTURES}'); compiled out: packed HC down, direct FP16 WMMA, direct BF16 WMMA, the QSA packed tile, the GDN K4 row tile, and the MoE J16 split waves")
+        if(YUUKA_ALLOW_PORTABLE_HIP)
+            message(WARNING "${_yuuka_missing_gfx1151}")
+        else()
+            message(FATAL_ERROR
+                    "${_yuuka_missing_gfx1151}. Configure with -DCMAKE_HIP_ARCHITECTURES=gfx1151, or -DYUUKA_ALLOW_PORTABLE_HIP=ON to accept a portable build.")
+        endif()
     endif()
     # Target-scoped interface definition set shared by the library and any
     # target that compiles the same kernel sources directly, avoiding
@@ -249,9 +259,6 @@ if(YUUKA_ENABLE_HIP)
 
 
         yuuka_add_hip_test(yuuka_hip_abi_test hip_abi_smoke tests/hip/abi_smoke.cpp)
-        if(_yuuka_gfx1151)
-            target_compile_definitions(yuuka_hip_abi_test PRIVATE YUUKA_TEST_PACKED_HC_DOWN)
-        endif()
 
         yuuka_add_hip_test(yuuka_hip_gemv_test hip_gemv_correctness tests/hip/gemv_test.cpp)
 

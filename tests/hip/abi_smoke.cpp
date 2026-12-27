@@ -39,14 +39,18 @@ int main() {
                 static_cast<unsigned long long>(info.total_memory / (1024 * 1024)),
                 info.hip_version);
 
-    uint32_t packed_hc_down = 0;
-#if defined(YUUKA_TEST_PACKED_HC_DOWN)
-    packed_hc_down = std::strncmp(info.gcn_arch, "gfx1151", 7) == 0 &&
-                     (info.gcn_arch[7] == '\0' || info.gcn_arch[7] == ':');
-#endif
+    // The expectation comes from the architecture the library reports for the
+    // opened device, not from a build definition: a gfx1151 device must have
+    // the measured feature paths compiled in, otherwise the native suite
+    // validates the portable kernels instead of the ones the reference part
+    // ships and still reports a pass.
+    const bool on_gfx1151 = std::strncmp(info.gcn_arch, "gfx1151", 7) == 0 &&
+                            (info.gcn_arch[7] == '\0' || info.gcn_arch[7] == ':');
+    const uint32_t packed_hc_down = on_gfx1151 ? 1u : 0u;
     if (info.packed_hc_down_bf16 != packed_hc_down) {
-        std::fprintf(stderr, "packed HC down capability: got %u, expected %u\n",
-                     info.packed_hc_down_bf16, packed_hc_down);
+        std::fprintf(stderr,
+                     "packed HC down capability: got %u, expected %u on %s\n",
+                     info.packed_hc_down_bf16, packed_hc_down, info.gcn_arch);
         yuuka_device_close(device);
         return 1;
     }

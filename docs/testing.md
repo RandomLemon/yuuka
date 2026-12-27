@@ -1056,9 +1056,21 @@ after editing C++ code, use one of these supported flows:
 such as `gfx1151;...`. For `native`/unset the feature gate resolves host agents
 with `rocm_agent_enumerator` so gfx1151-only feature macros are enabled iff a
 gfx1151 agent is present (the list string `gfx1151` works identically); those
-five feature macros live on the `yuuka_gfx1151_features` interface target via
+feature macros live on the `yuuka_gfx1151_features` interface target via
 `target_compile_definitions` linked by the library and any direct-source
 targets (no source-file `COMPILE_DEFINITIONS` overwrites).
+
+Configuring a HIP build whose resolved architectures do not contain `gfx1151`
+fails, because the measured feature paths would be compiled out and the native
+suite would then validate the portable kernels instead of the ones the
+reference part ships. `-DYUUKA_ALLOW_PORTABLE_HIP=ON` is the explicit opt-out
+and downgrades that failure to a warning.
+`scripts/check_clean_build.sh --hip` passes
+`-DCMAKE_HIP_ARCHITECTURES=gfx1151`, so the gate always builds the reference
+part. The native ABI smoke test derives its capability expectation from the
+architecture the library reports for the opened device rather than from a build
+definition, so a build that compiled the measured paths out cannot pass on a
+gfx1151 device.
 
 Verified locally on gfx1151 (ROCm 10.1 / HIP 7.16): source `build/` default
 link; custom build dir with `CMAKE_HIP_ARCHITECTURES=native` (gfx1151 features
