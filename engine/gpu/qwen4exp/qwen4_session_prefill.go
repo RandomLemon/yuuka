@@ -366,7 +366,7 @@ func (s *Qwen4Session) submitChunk(n int, mode prefillOutput, final, profile boo
 func (s *Qwen4Session) finishChunk(slot, n int, prev []int32) error {
 	m := s.model
 	if err := m.prefillEvents[slot].Wait(); err != nil {
-		s.failed = errors.Join(err, m.synchronizeStreams())
+		s.failed = s.failLocked(err)
 		return s.failed
 	}
 	s.position += n
@@ -390,7 +390,7 @@ func (s *Qwen4Session) runChunk(tokens []int32, mode prefillOutput, final, profi
 		err = s.finishChunk(slot, len(tokens), prev)
 	}
 	if err != nil {
-		s.failed = errors.Join(err, s.model.synchronizeStreams())
+		s.failed = s.failLocked(err)
 		return nil, s.failed
 	}
 	return times, nil
@@ -499,7 +499,7 @@ func (s *Qwen4Session) Prefill(tokens []int32, final bool) ([]float32, error) {
 			mode = prefillTailLogit
 		}
 		if _, err := s.submitChunk(n, mode, last, false, slot); err != nil {
-			s.failed = errors.Join(err, m.synchronizeStreams())
+			s.failed = s.failLocked(err)
 			m.stepMu.Unlock()
 			return nil, s.failed
 		}
@@ -509,7 +509,7 @@ func (s *Qwen4Session) Prefill(tokens []int32, final bool) ([]float32, error) {
 		}
 		if last {
 			if err := m.device.DownloadFloats(s.logits, m.act.logits); err != nil {
-				s.failed = err
+				s.failed = s.failLocked(err)
 				m.stepMu.Unlock()
 				return nil, err
 			}
@@ -551,7 +551,7 @@ func (s *Qwen4Session) PrefillLogits(tokens []int32) ([][]float32, error) {
 			for j := range n {
 				row := make([]float32, width)
 				if err := m.device.DownloadFloatsAt(row, m.specLogits, uint64(j*width)*4); err != nil {
-					s.failed = err
+					s.failed = s.failLocked(err)
 					return nil, err
 				}
 				result[i+j] = row

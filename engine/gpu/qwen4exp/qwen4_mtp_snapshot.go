@@ -4,7 +4,6 @@ package qwen4exp
 
 import (
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"math"
 )
@@ -173,41 +172,41 @@ func (s *Qwen4Session) resumeMTPPrefixLocked() error {
 		return fmt.Errorf("gpu: MTP prefix resume needs a multi-row prefill allocation")
 	}
 	if err := s.ensureMTPBuffersLocked(); err != nil {
-		s.failed = err
+		s.failed = s.failLocked(err)
 		return err
 	}
 	if err := m.device.UploadFloats(s.mtpPendingDev, s.mtpPending); err != nil {
-		s.failed = err
+		s.failed = s.failLocked(err)
 		return err
 	}
 	if err := m.device.UploadFloats(s.mtpTargetDev, s.mtpTargetPending); err != nil {
-		s.failed = err
+		s.failed = s.failLocked(err)
 		return err
 	}
 	rowBytes := uint64(m.width.hc) * 4
 	if err := m.device.CopyBuffer(m.stream, m.prefill.mtpSource, 0, s.mtpPendingDev, 0, rowBytes, nil); err != nil {
-		s.failed = errors.Join(err, m.stream.Synchronize())
+		s.failed = s.failLocked(err)
 		return s.failed
 	}
 	if err := m.device.UploadInt32(m.prefill.tokens, []int32{s.mtpLastToken}); err != nil {
-		s.failed = err
+		s.failed = s.failLocked(err)
 		return err
 	}
 	plan, err := s.mtpPrefillPlan(1)
 	if err != nil {
-		s.failed = err
+		s.failed = s.failLocked(err)
 		return err
 	}
 	if err := plan.Execute(m.stream, 0, uint32(s.mtpPos), false, m.event); err != nil {
-		s.failed = errors.Join(err, m.stream.Synchronize())
+		s.failed = s.failLocked(err)
 		return s.failed
 	}
 	if err := m.event.Wait(); err != nil {
-		s.failed = err
+		s.failed = s.failLocked(err)
 		return err
 	}
 	if err := m.device.CopyBuffer(m.stream, s.mtpPrevDev, 0, s.mtpTargetDev, 0, rowBytes, nil); err != nil {
-		s.failed = errors.Join(err, m.stream.Synchronize())
+		s.failed = s.failLocked(err)
 		return s.failed
 	}
 	s.mtpPos = s.position
