@@ -29,14 +29,14 @@ func TestEffectiveConfigHealthAndMetrics(t *testing.T) {
 	if !ok {
 		t.Fatalf("healthz effective_config missing or wrong type: %T", health["effective_config"])
 	}
-	if ec["engine_backend"] != "cpu" || ec["server_backend"] != "cpu" {
-		t.Fatalf("effective_config engine/server backend = %v / %v, want cpu", ec["engine_backend"], ec["server_backend"])
+	if ec["engine_backend"] != "cpu" {
+		t.Fatalf("effective_config engine backend = %v, want cpu", ec["engine_backend"])
 	}
 	if ec["kv_format"] != qwen35.KVF16.DType().String() {
 		t.Fatalf("effective_config kv_format = %v", ec["kv_format"])
 	}
-	if ec["graph"] != false || ec["configured_graph"] != false {
-		t.Fatalf("graph flags unexpected: %v", ec)
+	if ec["graph"] != false {
+		t.Fatalf("graph flag unexpected: %v", ec)
 	}
 	if ec["context_size"] != float64(128) || ec["max_active"] != float64(2) {
 		t.Fatalf("effective_config limits mismatch: %+v", ec)

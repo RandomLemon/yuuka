@@ -81,8 +81,11 @@ func NewManager(backend Backend, tok *tokenizer.Tokenizer, opts Options) (*Manag
 		return nil, fmt.Errorf("serving: backend block size must be positive")
 	}
 	capacity := backend.Allocator().Blocks() * bs
-	if opts.ContextSize <= 0 || opts.ContextSize > capacity {
+	if opts.ContextSize <= 0 {
 		opts.ContextSize = capacity
+	} else if opts.ContextSize > capacity {
+		return nil, fmt.Errorf("%w: context size %d exceeds the %d positions the KV pool maps",
+			ErrContextLength, opts.ContextSize, capacity)
 	}
 	grace := opts.CancelGrace
 	if grace <= 0 {

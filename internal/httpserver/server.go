@@ -25,15 +25,14 @@ import (
 const maxRequestBody = 8 << 20
 
 // Config configures an HTTP API server over one prepared serving manager.
+// Context size, vocabulary size, backend, and graph mode are not configured
+// here: the server reports the values the manager enforces, so /healthz cannot
+// disagree with the manager that admits the request.
 type Config struct {
 	Manager            *serving.Manager
 	Tokenizer          *tokenizer.Tokenizer
 	ModelArch          string
-	VocabSize          int
-	ContextSize        int
 	ModelName          string
-	Backend            string
-	Graph              bool
 	MTPDraft           int
 	Started            time.Time
 	StreamWriteTimeout time.Duration
@@ -41,31 +40,27 @@ type Config struct {
 
 // Server serves the OpenAI-compatible API for one loaded model.
 type Server struct {
-	manager     *serving.Manager
-	tokenizer   *tokenizer.Tokenizer
-	modelArch   string
-	vocabSize   int
-	contextSize int
-	modelName   string
-	backend     string
-	graph       bool
-	mtpDraft    int
-	started     time.Time
-	requestSeq  atomic.Int64
+	manager    *serving.Manager
+	tokenizer  *tokenizer.Tokenizer
+	modelArch  string
+	modelName  string
+	mtpDraft   int
+	started    time.Time
+	requestSeq atomic.Int64
 
 	streamWriteTimeout time.Duration
 	newStreamWriter    func(http.ResponseWriter, time.Duration) streamWriter
 }
 
-// New creates an HTTP API server. It requires a running manager, tokenizer,
-// and a positive context size; an empty model name defaults to "yuuka" and a
-// zero start time is set to now.
+// New creates an HTTP API server. It requires a running manager and tokenizer
+// whose manager enforces a positive context size; an empty model name defaults
+// to "yuuka" and a zero start time is set to now.
 func New(cfg Config) (*Server, error) {
 	if cfg.Manager == nil || cfg.Tokenizer == nil {
 		return nil, fmt.Errorf("httpserver: manager and tokenizer are required")
 	}
-	if cfg.ContextSize <= 0 {
-		return nil, fmt.Errorf("httpserver: context size %d must be positive", cfg.ContextSize)
+	if contextSize := cfg.Manager.Limits().ContextSize; contextSize <= 0 {
+		return nil, fmt.Errorf("httpserver: manager context size %d must be positive", contextSize)
 	}
 	if cfg.ModelName == "" {
 		cfg.ModelName = "yuuka"
@@ -78,15 +73,30 @@ func New(cfg Config) (*Server, error) {
 		manager:            cfg.Manager,
 		tokenizer:          cfg.Tokenizer,
 		modelArch:          cfg.ModelArch,
-		vocabSize:          cfg.VocabSize,
-		contextSize:        cfg.ContextSize,
 		modelName:          cfg.ModelName,
-		backend:            cfg.Backend,
-		graph:              cfg.Graph,
 		mtpDraft:           cfg.MTPDraft,
 		started:            started,
 		streamWriteTimeout: cfg.StreamWriteTimeout,
 	}, nil
+}
+
+// contextSize reports the context the manager enforces.
+func (s *Server) contextSize() int { return s.manager.Limits().ContextSize }
+
+// vocabSize reports the vocabulary the manager's backend serves.
+func (s *Server) vocabSize() int { return s.manager.VocabSize() }
+
+// backendName and graphEnabled report the backend the manager runs, read from
+// its effective configuration so the API cannot report a different backend than
+// the one that admits the request.
+func (s *Server) backendName() string {
+	name, _ := s.manager.EffectiveConfig()["engine_backend"].(string)
+	return name
+}
+
+func (s *Server) graphEnabled() bool {
+	graph, _ := s.manager.EffectiveConfig()["graph"].(bool)
+	return graph
 }
 
 // Routes returns the business API mux. Profiling endpoints are never mounted
@@ -109,9 +119,7 @@ func prefillModeLabel(ec map[string]any) string {
 
 func (s *Server) effectiveConfigSummary() map[string]any {
 	out := s.manager.EffectiveConfig()
-	out["server_backend"] = s.backend
 	out["mtp_draft"] = s.mtpDraft
-	out["configured_graph"] = s.graph
 	return out
 }
 
@@ -137,10 +145,10 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"status":           "ok",
 		"model":            s.modelName,
 		"architecture":     s.modelArch,
-		"context":          s.contextSize,
-		"vocab_size":       s.vocabSize,
-		"backend":          s.backend,
-		"graph":            s.graph,
+		"context":          s.contextSize(),
+		"vocab_size":       s.vocabSize(),
+		"backend":          s.backendName(),
+		"graph":            s.graphEnabled(),
 		"prefix_cache":     metrics.Prefix.MaxEntries > 0,
 		"uptime_s":         time.Since(s.started).Seconds(),
 		"queue_depth":      metrics.Scheduler.QueueDepth,
@@ -217,7 +225,7 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, "# TYPE yuuka_prefix_inserts_total counter\nyuuka_prefix_inserts_total %d\n", prefix.Inserts)
 	fmt.Fprintf(w, "# TYPE yuuka_prefix_evictions_total counter\nyuuka_prefix_evictions_total %d\n", prefix.Evictions)
 	fmt.Fprintf(w, "# TYPE yuuka_model_loaded gauge\nyuuka_model_loaded 1\n")
-	fmt.Fprintf(w, "# TYPE yuuka_context_size gauge\nyuuka_context_size %d\n", s.contextSize)
+	fmt.Fprintf(w, "# TYPE yuuka_context_size gauge\nyuuka_context_size %d\n", s.contextSize())
 	fmt.Fprintf(w, "# TYPE yuuka_max_concurrency gauge\nyuuka_max_concurrency %d\n", limits.MaxActive)
 	fmt.Fprintf(w, "# TYPE yuuka_max_queue gauge\nyuuka_max_queue %d\n", limits.MaxQueue)
 	fmt.Fprintf(w, "# TYPE yuuka_max_batch gauge\nyuuka_max_batch %d\n", limits.MaxBatch)
@@ -245,10 +253,10 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 			"owned_by": "yuuka",
 			"meta": map[string]any{
 				"architecture": s.modelArch,
-				"context":      s.contextSize,
-				"vocab_size":   s.vocabSize,
-				"backend":      s.backend,
-				"graph":        s.graph,
+				"context":      s.contextSize(),
+				"vocab_size":   s.vocabSize(),
+				"backend":      s.backendName(),
+				"graph":        s.graphEnabled(),
 				"block_size":   s.manager.BlockSize(),
 			},
 		}},
@@ -411,9 +419,9 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "tokenizer_error", err.Error(), id)
 		return
 	}
-	if len(ids) >= s.contextSize {
+	if len(ids) >= s.contextSize() {
 		writeError(w, http.StatusBadRequest, "context_length_exceeded",
-			fmt.Sprintf("prompt uses %d of %d context positions", len(ids), s.contextSize), id)
+			fmt.Sprintf("prompt uses %d of %d context positions", len(ids), s.contextSize()), id)
 		return
 	}
 	maxTokens := 256
@@ -426,8 +434,8 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "max_tokens must be positive", id)
 		return
 	}
-	if maxTokens > s.contextSize-len(ids) {
-		maxTokens = s.contextSize - len(ids)
+	if maxTokens > s.contextSize()-len(ids) {
+		maxTokens = s.contextSize() - len(ids)
 	}
 	temperature := 0.0
 	if req.Temperature != nil {
@@ -450,7 +458,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		TopK:        topK,
 		TopP:        float32(topP),
 		Seed:        seed,
-	}, s.vocabSize)
+	}, s.vocabSize())
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error(), id)
 		return
@@ -509,7 +517,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 			"sampling_ms":   result.SamplingTime.Seconds() * 1000,
 			"prefix_hit":    result.PrefixCacheHit,
 			"prefix_tokens": result.PrefixTokens,
-			"backend":       s.backend,
+			"backend":       s.backendName(),
 		},
 	})
 }

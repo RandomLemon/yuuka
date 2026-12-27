@@ -96,16 +96,17 @@ func newTestServerWithConfig(t *testing.T, backend serving.Backend, tok *tokeniz
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = manager.Close() })
-	return &Server{
-		manager:     manager,
-		tokenizer:   tok,
-		modelArch:   model.Arch,
-		vocabSize:   model.VocabSize(),
-		contextSize: 128,
-		modelName:   "yuuka",
-		backend:     "cpu",
-		started:     time.Now(),
+	server, err := New(Config{
+		Manager:   manager,
+		Tokenizer: tok,
+		ModelArch: model.Arch,
+		ModelName: "yuuka",
+		Started:   time.Now(),
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
+	return server
 }
 
 func newTestServer(t *testing.T) *Server {
@@ -686,7 +687,7 @@ func TestQwen4ServerChatCompletionsAndStream(t *testing.T) {
 	}
 	assertMeta := func(meta map[string]any) {
 		t.Helper()
-		if meta["architecture"] != "qwen4exp" || meta["context"] != float64(s.contextSize) ||
+		if meta["architecture"] != "qwen4exp" || meta["context"] != float64(s.contextSize()) ||
 			meta["vocab_size"] != float64(tok.VocabSize()) {
 			t.Fatalf("unexpected model metadata %+v", meta)
 		}
@@ -771,7 +772,7 @@ func TestQwen4ServerChatCompletionsAndStream(t *testing.T) {
 		row := weights[int64(stop)*h*4:]
 		binary.LittleEndian.PutUint32(row, math.Float32bits(1))
 		m.Output = tensor.Matrix{Rows: v, Cols: h, DType: tensor.F32, Data: weights}
-		state, err := qwen4ref.NewState(m.Config, s.contextSize)
+		state, err := qwen4ref.NewState(m.Config, s.contextSize())
 		if err != nil {
 			t.Fatal(err)
 		}
