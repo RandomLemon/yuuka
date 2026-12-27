@@ -236,9 +236,9 @@ static_assert(sizeof(yuuka_device_info) == 416 &&
 // opinfo_gen.go via scripts/gen_opinfo.py). Retired holes expand to
 // YUUKA_OP_HOLE rows with null validate/dispatch and are never renumbered.
 constexpr OpDesc kOpDesc[YUUKA_OP_GEMM_SWIGLU_Q8_TILED + 1] = {
-#define YUUKA_OP_HOLE(NUM) {uint32_t(NUM), nullptr, nullptr, CapturePolicy::Replay},
+#define YUUKA_OP_HOLE(NUM) {uint32_t(NUM), "hole", nullptr, nullptr, CapturePolicy::Replay},
 #define YUUKA_OP_DESC(NUM, C_ENUM, GO_NAME, BASE_NAME, VALIDATE, DISPATCH, CAPTURE, ...) \
-    {uint32_t(NUM), VALIDATE, DISPATCH, CapturePolicy::CAPTURE},
+    {uint32_t(NUM), BASE_NAME, VALIDATE, DISPATCH, CapturePolicy::CAPTURE},
 #define YUUKA_ROUTE_CONST(C_ENUM, GO_NAME)
 #define YUUKA_ROUTE_OP(...)
 #define YUUKA_OP_FIELDS(...)
@@ -381,7 +381,21 @@ yuuka_status execute_op(yuuka_op const & op, int32_t token, uint32_t position,
         return fail(YUUKA_ERR_UNSUPPORTED, "unknown plan op %u", op.code);
     }
     const OpContext ctx{token, position, owner, dynamic};
-    return desc.dispatch(op, ctx);
+    const yuuka_status status = desc.dispatch(op, ctx);
+    if (status != YUUKA_OK) {
+        return status;
+    }
+    // A void launcher reports a launch-configuration failure only through the
+    // sticky HIP error, so observe it here, per operation: the failure names
+    // the operation that could not launch, the caller stops instead of
+    // submitting the remaining operations against an invalid state, and a
+    // stale error from an earlier call cannot be attributed to a later one.
+    const hipError_t launch_error = hipGetLastError();
+    if (launch_error != hipSuccess) {
+        return fail(YUUKA_ERR_DEVICE, "%s (op %u route %u) launch failed: %s",
+                    desc.name, op.code, op.route, hip_error(launch_error));
+    }
+    return YUUKA_OK;
 }
 
 // Direct entry points build one plan operation, run the same validator and

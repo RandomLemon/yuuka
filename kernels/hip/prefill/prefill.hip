@@ -845,7 +845,9 @@ hipError_t launch_attention_prefill_paged_f32(float * out, const float * q,
             out, q, k_pool, v_pool, block_table, block_size, kv_heads, heads,
             head_dim, kv_dim, rows, position, scale, dtype);
     }
-    return hipSuccess;
+    // The caller inspects this status, so a launch-configuration failure must
+    // reach it instead of a constant success.
+    return hipGetLastError();
 }
 
 void launch_recurrent_chunk_f32(float * conv_state, float * rec_state,

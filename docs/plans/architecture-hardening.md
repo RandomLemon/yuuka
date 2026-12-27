@@ -336,11 +336,20 @@ Work items:
    check on a derived scale would preempt the more specific validation a caller
    needs to see. Existing native tests that built an op without a stride are
    updated to build a valid op.
-6. **A6, launch status.** Make launch-error checking uniform: either a
-   `checked_launch` helper that names the opcode and route, or launchers that
-   return `hipError_t`. Remove the two discarded `hipFuncSetAttribute` results
-   and the unconditional success return in the prefill launcher. Preserve the
-   existing failure-closure behavior for parallel ranges and graph capture.
+6. **A6, launch status.** Observe the launch status once per operation, in the
+   single place every execution path dispatches through, and name the failing
+   operation from the `ops.def` base name plus its code and route. That covers
+   the serial, parallel, profiled, graph-capture, and direct entry paths and
+   stops the plan at the operation that could not launch instead of submitting
+   the rest against an invalid state. Fix the prefill launcher that launched a
+   kernel and then returned a constant success. Add
+   `scripts/check_launch_status.py`, which reports a `hipError_t` launcher that
+   returns success after a launch without observing `hipGetLastError()`. The
+   discarded `hipFuncSetAttribute` results stay: a rejected attribute makes the
+   following launch fail, and that failure is now attributed to its operation;
+   converting those launchers to a status return is a separate refactor.
+   Preserve the existing failure-closure behavior for parallel ranges and graph
+   capture.
 7. **A8, GPU test integrity.** Replace every skip-on-error site in
    `engine/gpu/qwen35` with a device probe before the call and a fatal
    assertion after it, matching the `qwen4exp` pattern. Add a static gate that

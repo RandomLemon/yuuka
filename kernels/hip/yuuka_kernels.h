@@ -9,7 +9,8 @@
 // A launcher that returns void has already had its shape, dtype and buffer
 // spans validated by the bridge; its only remaining failure is a
 // launch-configuration error, which the bridge observes with hipGetLastError()
-// right after the dispatch. Do not add a silent early return to a void
+// right after the dispatch, once per operation, so the failure names the
+// operation that could not launch. Do not add a silent early return to a void
 // launcher: reject the shape in the bridge, where the caller can act on it.
 //
 // A launcher that returns hipError_t (the QSA, hyper-connection, PLE and
@@ -17,7 +18,9 @@
 // the rocBLAS routes return the rocBLAS status) selects its tile or handle
 // inside the launcher, so the caller inspects the return code. Those codes are
 // reported in their own status domain and are not interchangeable with
-// hipError_t.
+// hipError_t. A hipError_t launcher that launches a kernel must observe
+// hipGetLastError() before it returns success; scripts/check_launch_status.py
+// enforces that.
 //
 // bool launchers are queries: they report whether a device or shape path is
 // available and perform no device work.

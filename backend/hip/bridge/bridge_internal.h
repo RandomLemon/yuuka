@@ -173,6 +173,9 @@ enum class CapturePolicy { Replay, Never, QSARow1, Route };
 
 struct OpDesc {
     uint32_t code; // numeric opcode for static index parity checks
+    // name is the ops.def base short name, used to attribute a launch failure
+    // to the operation that could not launch.
+    const char * name;
     yuuka_status (*validate)(const yuuka_op *, bool gfx1151);
     yuuka_status (*dispatch)(const yuuka_op &, const OpContext &);
     CapturePolicy capture;
