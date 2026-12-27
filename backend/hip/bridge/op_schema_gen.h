@@ -88,7 +88,7 @@ inline constexpr OpFieldSchemaDesc kOpFieldSchemas[] = {
     {14u, 2u, 1, 3, 0, "kv_dim:u64", "block_size:u32;capacity:u32;pool_dtype:dtype", ""},
     {14u, 3u, 2, 3, 0, "kv_dim:u64;rows:u64", "block_size:u32;capacity:u32;pool_dtype:dtype", ""},
     {15u, 1u, 4, 0, 1, "size:u64;heads:u64;stride:u64;rows:u64", "", "eps:f32"},
-    {22u, 1u, 6, 4, 1, "kv_heads:u64;heads:u64;head_dim:u64;kv_dim:u64;rows:u64;displacement:u64", "block_size:u32;capacity:u32;pool_dtype:dtype;dense_layout:bool", "scale:f32"},
+    {22u, 1u, 6, 4, 4, "kv_heads:u64;heads:u64;head_dim:u64;kv_dim:u64;rows:u64;displacement:u64", "block_size:u32;capacity:u32;pool_dtype:dtype;dense_layout:bool", "scale:f32;wmma_min_rows:f32;route_min_prefix:f32;wmma_q8_min_position:f32"},
     {31u, 3u, 6, 3, 0, "hidden:u64;ffn:u64;rows:u64;experts:u64;used:u64;tile_j:u64", "dtype:dtype;gate_up_mode:u32;direct_all:bool", ""},
     {31u, 5u, 5, 1, 0, "hidden:u64;ffn:u64;rows:u64;used:u64;experts:u64", "dtype:dtype", ""},
     {32u, 3u, 6, 1, 0, "ffn:u64;hidden:u64;rows:u64;experts:u64;used:u64;tile_j:u64", "dtype:dtype", ""},

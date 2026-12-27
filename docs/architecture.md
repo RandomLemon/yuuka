@@ -858,7 +858,7 @@ Route-specific overrides:
 | 14 | 2 | `kv_write_paged` | `kv_dim:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype` | — |
 | 14 | 3 | `kv_write_batch_paged` | `kv_dim:u64`, `rows:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype` | — |
 | 15 | 1 | `rmsnorm_heads_batch` | `size:u64`, `heads:u64`, `stride:u64`, `rows:u64` | — | `eps:f32` |
-| 22 | 1 | `attention_prefill_paged` | `kv_heads:u64`, `heads:u64`, `head_dim:u64`, `kv_dim:u64`, `rows:u64`, `displacement:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype`, `dense_layout:bool` | `scale:f32` |
+| 22 | 1 | `attention_prefill_paged` | `kv_heads:u64`, `heads:u64`, `head_dim:u64`, `kv_dim:u64`, `rows:u64`, `displacement:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype`, `dense_layout:bool` | `scale:f32`, `wmma_min_rows:f32`, `route_min_prefix:f32`, `wmma_q8_min_position:f32` |
 | 31 | 3 | `moe_gate_up_mmq` | `hidden:u64`, `ffn:u64`, `rows:u64`, `experts:u64`, `used:u64`, `tile_j:u64` | `dtype:dtype`, `gate_up_mode:u32`, `direct_all:bool` | — |
 | 31 | 5 | `moe_gate_up_selected` | `hidden:u64`, `ffn:u64`, `rows:u64`, `used:u64`, `experts:u64` | `dtype:dtype` | — |
 | 32 | 3 | `moe_down_mmq` | `ffn:u64`, `hidden:u64`, `rows:u64`, `experts:u64`, `used:u64`, `tile_j:u64` | `dtype:dtype` | — |

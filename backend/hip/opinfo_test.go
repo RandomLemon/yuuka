@@ -297,7 +297,9 @@ func TestOpParamSchemaCoverage(t *testing.T) {
 	}
 	if schema.NCount != 6 || schema.N[5].Name != "displacement" ||
 		schema.UCount != 4 || schema.U[3].Name != "dense_layout" ||
-		schema.FCount != 1 || schema.F[0].Name != "scale" {
+		schema.FCount != 4 || schema.F[0].Name != "scale" ||
+		schema.F[1].Name != "wmma_min_rows" || schema.F[2].Name != "route_min_prefix" ||
+		schema.F[3].Name != "wmma_q8_min_position" {
 		t.Fatalf("paged prefill attention schema = %+v", schema)
 	}
 	schema, ok = OpParamSchemaFor(OpMoEGateUp, RouteMoEMMQ)

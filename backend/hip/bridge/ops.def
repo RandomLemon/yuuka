@@ -196,7 +196,7 @@ YUUKA_ROUTE_FIELDS(14, 1, YUUKA_OP_KV_WRITE, YUUKA_ROUTE_KV_WRITE_BATCH, "kv_dim
 YUUKA_ROUTE_FIELDS(14, 2, YUUKA_OP_KV_WRITE, YUUKA_ROUTE_KV_WRITE_PAGED, "kv_dim:u64", "block_size:u32;capacity:u32;pool_dtype:dtype", "")
 YUUKA_ROUTE_FIELDS(14, 3, YUUKA_OP_KV_WRITE, YUUKA_ROUTE_KV_WRITE_PAGED_BATCH, "kv_dim:u64;rows:u64", "block_size:u32;capacity:u32;pool_dtype:dtype", "")
 YUUKA_ROUTE_FIELDS(15, 1, YUUKA_OP_RMSNORM_HEADS, YUUKA_ROUTE_RMSNORM_HEADS_BATCH, "size:u64;heads:u64;stride:u64;rows:u64", "", "eps:f32")
-YUUKA_ROUTE_FIELDS(22, 1, YUUKA_OP_ATTENTION_PREFILL, YUUKA_ROUTE_ATTENTION_PREFILL_PAGED, "kv_heads:u64;heads:u64;head_dim:u64;kv_dim:u64;rows:u64;displacement:u64", "block_size:u32;capacity:u32;pool_dtype:dtype;dense_layout:bool", "scale:f32")
+YUUKA_ROUTE_FIELDS(22, 1, YUUKA_OP_ATTENTION_PREFILL, YUUKA_ROUTE_ATTENTION_PREFILL_PAGED, "kv_heads:u64;heads:u64;head_dim:u64;kv_dim:u64;rows:u64;displacement:u64", "block_size:u32;capacity:u32;pool_dtype:dtype;dense_layout:bool", "scale:f32;wmma_min_rows:f32;route_min_prefix:f32;wmma_q8_min_position:f32")
 YUUKA_ROUTE_FIELDS(31, 3, YUUKA_OP_MOE_GATE_UP, YUUKA_ROUTE_MOE_MMQ, "hidden:u64;ffn:u64;rows:u64;experts:u64;used:u64;tile_j:u64", "dtype:dtype;gate_up_mode:u32;direct_all:bool", "")
 YUUKA_ROUTE_FIELDS(31, 5, YUUKA_OP_MOE_GATE_UP, YUUKA_ROUTE_MOE_SELECTED, "hidden:u64;ffn:u64;rows:u64;used:u64;experts:u64", "dtype:dtype", "")
 YUUKA_ROUTE_FIELDS(32, 3, YUUKA_OP_MOE_DOWN, YUUKA_ROUTE_MOE_MMQ, "ffn:u64;hidden:u64;rows:u64;experts:u64;used:u64;tile_j:u64", "dtype:dtype", "")
