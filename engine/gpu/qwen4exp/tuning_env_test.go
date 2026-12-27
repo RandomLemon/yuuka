@@ -69,6 +69,11 @@ func applyTuningEnvForTest(opts *core.Options, q4 *Qwen4ExpOptions, lookup confi
 			return fmt.Errorf("YUUKA_QWEN4_DENSE_THREADS=%q: must be 0, 256, or 512", v)
 		}
 	}
+	if n, ok, err := positiveInt("YUUKA_QWEN4_HC_MIX_TILE_ROWS"); err != nil {
+		return err
+	} else if ok && tuning.HC.MixTileRows == 0 {
+		tuning.HC.MixTileRows = n
+	}
 	if n, ok, err := positiveInt("YUUKA_QWEN4_REDUCE_COMBINE_BLOCK"); err != nil {
 		return err
 	} else if ok && tuning.HC.ReduceBlock == 0 {

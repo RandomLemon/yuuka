@@ -329,11 +329,26 @@ func (m *Qwen4Model) addQwen4HCMixQ8RowsUpdate(bc *qwen4PlanBuildContext, p *hip
 const qwen4HCMixTileMaxRows = 512
 
 func qwen4HCMixTile(rows int64) (block int64, count int) {
-	if rows <= qwen4HCMixTileMaxRows {
+	return qwen4HCMixTileRows(rows, qwen4HCMixTileMaxRows)
+}
+
+// qwen4HCMixTileRows splits rows into at most `limit`-row blocks, balancing the
+// block size so the last block is not a small remainder.
+func qwen4HCMixTileRows(rows, limit int64) (block int64, count int) {
+	if rows <= limit {
 		return rows, 1
 	}
-	count = int((rows + qwen4HCMixTileMaxRows - 1) / qwen4HCMixTileMaxRows)
+	count = int((rows + limit - 1) / limit)
 	return (rows + int64(count) - 1) / int64(count), count
+}
+
+// qwen4MixTile returns the mix row block for this model, honouring the
+// measurement-only override.
+func (m *Qwen4Model) qwen4MixTile(rows int64) (block int64, count int) {
+	if limit := int64(m.opts.Tuning.HC.MixTileRows); limit > 0 {
+		return qwen4HCMixTileRows(rows, limit)
+	}
+	return qwen4HCMixTile(rows)
 }
 
 // qwen4HCUpdate is a sublayer residual update waiting for the mix that consumes
@@ -388,7 +403,7 @@ func (m *Qwen4Model) qwen4ReduceCombineTile(rows int64) (block int64, count int)
 		count = int((rows + limit - 1) / limit)
 		return (rows + int64(count) - 1) / int64(count), count
 	}
-	return qwen4HCMixTile(rows)
+	return m.qwen4MixTile(rows)
 }
 
 // addQwen4ReduceCombineRows submits the fused reduce/combine pass for rows rows
@@ -497,7 +512,7 @@ func (m *Qwen4Model) addQwen4PrefillHCMixAfterUpdate(bc *qwen4PlanBuildContext, 
 		}
 		return m.addPrefillHCMix(bc, p, prefix, rows, normReady, readyInject, recon)
 	}
-	blockRows, blocks := qwen4HCMixTile(rows)
+	blockRows, blocks := m.qwen4MixTile(rows)
 	for i := range blocks {
 		row := int64(i) * blockRows
 		n := min(blockRows, rows-row)

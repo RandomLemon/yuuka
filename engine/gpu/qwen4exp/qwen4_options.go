@@ -289,6 +289,12 @@ type HCTuning struct {
 	// default tile.
 	ReduceBlock int
 
+	// MixTileRows caps the hyper-connection mix row block; zero uses the
+	// default tile. It is a measurement-only override of the cache-residency
+	// bound that the default tile encodes, and it exists because that bound has
+	// no recorded A/B measurement.
+	MixTileRows int
+
 	// DisableRecon disables HC norm reconstruction. The default false keeps
 	// reconstruction enabled.
 	DisableRecon bool
@@ -296,6 +302,9 @@ type HCTuning struct {
 
 // Validate checks hyper-connection tuning domains.
 func (h HCTuning) Validate() error {
+	if h.MixTileRows < 0 {
+		return fmt.Errorf("gpu: HCMixTileRows must not be negative, got %d", h.MixTileRows)
+	}
 	if h.ReduceBlock < 0 {
 		return fmt.Errorf("gpu: ReduceCombineBlock must not be negative, got %d", h.ReduceBlock)
 	}
