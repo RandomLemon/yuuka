@@ -363,9 +363,10 @@ Work items:
     capacity". Add a test with a pool smaller than the requested context.
 12. **A13, device architecture.** Pass the opened runtime's device architecture
     to the `qwen35` recommendation helper, and have the server resolve the
-    architecture from the backend instead of a literal. Add a test that the
-    recommendation applies on a `gfx1151` string and not on a GGUF
-    architecture name.
+    architecture from the device the backend will open (a probe before backend
+    construction, because the chunk must be known before the backend exists)
+    instead of a literal. Add a test that the recommendation applies on a
+    `gfx1151` string and not on a GGUF architecture name.
 13. **B7, interface assertion.** Add the missing compile-time
     `engine.SpeculativeRuntime` assertion to the `qwen35` runtime.
 

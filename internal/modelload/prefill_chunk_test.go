@@ -41,6 +41,25 @@ func TestRecommendedPrefillChunkSharedRules(t *testing.T) {
 	}
 }
 
+// TestRecommendedPrefillChunkIgnoresGGUFArchitecture pins that the measured
+// rule keys on the device architecture, not on the GGUF general.architecture
+// value: passing a model architecture name must fall back instead of selecting
+// the measured chunk.
+func TestRecommendedPrefillChunkIgnoresGGUFArchitecture(t *testing.T) {
+	cfg := &qwen35.Config{
+		Architecture: qwen35.Architecture, BlockCount: 32, HiddenSize: 2560, FFNSize: 9216,
+		HeadCount: 16, KVHeadCount: 4, HeadDim: 256,
+	}
+	for _, arch := range []string{"qwen35", qwen35.Architecture, qwen35.MoEArchitecture} {
+		if got := RecommendedPrefillChunk(arch, cfg, "Q4_K_M", qwen35.KVF16, 2048, 512); got != 512 {
+			t.Fatalf("GGUF architecture %q got %d, want fallback 512", arch, got)
+		}
+	}
+	if got := RecommendedPrefillChunk("gfx1151", cfg, "Q4_K_M", qwen35.KVF16, 2048, 512); got != 1024 {
+		t.Fatalf("device architecture got %d, want 1024", got)
+	}
+}
+
 func TestQuantizationLabelFromFixture(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "tiny.gguf")

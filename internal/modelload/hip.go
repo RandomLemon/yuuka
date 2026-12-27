@@ -47,7 +47,7 @@ func NewHIPRuntime(l *Loaded, capacity int, cfg HIPRuntimeConfig) (engine.Runtim
 	}
 	rows := cfg.PrefillChunkRows
 	if !cfg.ChunkExplicit {
-		rows = RecommendedPrefillChunk(l.Arch, l.Qwen35.Config, l.QuantizationLabel(), cfg.Format, cfg.ChunkPromptTokens, cfg.PrefillChunkRows)
+		rows = RecommendedPrefillChunk(runtime.DeviceArchitecture(), l.Qwen35.Config, l.QuantizationLabel(), cfg.Format, cfg.ChunkPromptTokens, cfg.PrefillChunkRows)
 	}
 	if rows != cfg.PrefillChunkRows {
 		if err := runtime.SetPrefillChunk(rows); err != nil {

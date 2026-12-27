@@ -17,3 +17,8 @@ func NewHIPRuntime(l *Loaded, capacity int, cfg HIPRuntimeConfig) (engine.Runtim
 func newHIPServingBackend(l *Loaded, cfg ServingBackendConfig) (serving.Backend, error) {
 	return nil, fmt.Errorf("HIP backend is not built; use 'go build -tags hip'")
 }
+
+// HIPDeviceArchitecture reports that the binary was built without HIP support.
+func HIPDeviceArchitecture() (string, error) {
+	return "", fmt.Errorf("HIP backend is not built; use 'go build -tags hip'")
+}

@@ -163,7 +163,13 @@ func main() {
 	if prefillChunkRows == 0 {
 		arch := "cpu"
 		if *backendName == "hip" {
-			arch = "gfx1151"
+			// Resolve the measured geometry from the device the backend will
+			// open instead of assuming the reference part.
+			deviceArch, err := modelload.HIPDeviceArchitecture()
+			if err != nil {
+				log.Fatal(err)
+			}
+			arch = deviceArch
 		}
 		var cfg *qwen35.Config
 		if model.Qwen35 != nil {
