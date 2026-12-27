@@ -64,8 +64,8 @@ func TestModelOptionPartition(t *testing.T) {
 		}},
 		{"HC", gpuqwen4.HCTuning{}, []string{
 			"CombineNormReRead", "DisableCombineNorm", "DisableMixRetile",
-			"DisableQ8", "DisableRecon", "DisableReduceCombine", "NormBF16",
-			"ReduceBlock", "ReduceRestage",
+			"DisableQ8", "DisableRecon", "DisableReduceCombine", "MixTileRows",
+			"NormBF16", "ReduceBlock", "ReduceRestage",
 		}},
 		{"Attention", gpuqwen4.AttentionTuning{}, []string{
 			"DisableDenseSplit", "DisableFusion", "DisablePacked",
