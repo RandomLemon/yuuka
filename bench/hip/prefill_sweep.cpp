@@ -762,10 +762,15 @@ int run_wide_f16_sweep(yuuka_device * device, yuuka_stream * stream,
         const char * name;
         uint32_t route;
         uint32_t threads;
+        uint32_t tile;
     } arms[] = {
-        {"default", YUUKA_ROUTE_DEFAULT, 0},
-        {"legacy", YUUKA_ROUTE_GEMM_F16_LEGACY, 0},
-        {"transpose", YUUKA_ROUTE_DEFAULT, 256},
+        {"default", YUUKA_ROUTE_DEFAULT, 0, 0},
+        {"legacy", YUUKA_ROUTE_GEMM_F16_LEGACY, 0, 0},
+        {"transpose", YUUKA_ROUTE_DEFAULT, 256, 0},
+        // The 128-channel tile keeps 32,768 B of LDS and 136 VGPR, which the
+        // compiler reports as 10 waves per SIMD against the 256-channel tile's
+        // 8. It measures the occupancy-versus-tile trade directly.
+        {"tile128", YUUKA_ROUTE_DEFAULT, 0, 128},
     };
     std::mt19937 rng(24680);
     bool ok = true;
@@ -804,7 +809,7 @@ int run_wide_f16_sweep(yuuka_device * device, yuuka_stream * stream,
             op.n[2] = uint64_t(rows);
             op.u[0] = uint32_t(cell.dtype);
             op.u[1] = YUUKA_GEMM_PATH_F16_128;
-            op.u[2] = 0;
+            op.u[2] = arm.tile;
             op.u[3] = arm.threads;
             if (ok) ok = check_status(yuuka_plan_add(plan, &op), "wide sweep plan add");
             std::vector<double> samples;
