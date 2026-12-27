@@ -236,3 +236,9 @@ func (r *Runtime) Close() error {
 }
 
 var _ engine.Runtime = (*Runtime)(nil)
+
+// The runtime implements the speculative surface (per-position logits plus
+// snapshot and restore), and engine.Generate selects it with a runtime type
+// assertion. Pin it here so a signature drift fails the build instead of
+// silently degrading to prompt-lookup drafting.
+var _ engine.SpeculativeRuntime = (*Runtime)(nil)
