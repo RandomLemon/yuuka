@@ -114,6 +114,7 @@ bool test_norms(Context & ctx, std::mt19937 & rng) {
     op.buf[2] = dst_buf;
     op.n[0] = 1;
     op.n[1] = n;
+    op.n[2] = n; // stride; the Go planner pins it to the row width
     op.f[0] = eps;
     op.f[1] = extra;
     yuuka_plan * plan2 = nullptr;

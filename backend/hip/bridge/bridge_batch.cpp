@@ -5,6 +5,10 @@
 #include "yuuka_kernels.h"
 
 yuuka_status validate_batch_norm_plan_op(const yuuka_op & op) {
+    if (!float_finite(op.f[0])) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "batch RMSNorm epsilon must be finite");
+    }
     const uint64_t cols = op.n[0];
     const uint64_t rows = op.n[1];
     const uint64_t src_stride = op.n[2];
@@ -29,6 +33,10 @@ yuuka_status validate_batch_norm_plan_op(const yuuka_op & op) {
 }
 
 yuuka_status validate_batch_heads_plan_op(const yuuka_op & op) {
+    if (!float_finite(op.f[0])) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "batch head RMSNorm epsilon must be finite");
+    }
     const uint64_t size = op.n[0];
     const uint64_t heads = op.n[1];
     const uint64_t stride = op.n[2];
@@ -55,6 +63,10 @@ yuuka_status validate_batch_heads_plan_op(const yuuka_op & op) {
 }
 
 yuuka_status validate_rope_batch_plan_op(const yuuka_op & op) {
+    if (!float_finite(op.f[0])) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "batch RoPE base must be finite");
+    }
     const uint64_t heads = op.n[0];
     const uint64_t stride = op.n[1];
     const uint64_t head_dim = op.n[2];
@@ -104,6 +116,10 @@ yuuka_status validate_kv_write_batch_plan_op(const yuuka_op & op) {
 }
 
 yuuka_status validate_attention_prefill_plan_op(const yuuka_op & op) {
+    if (!float_finite(op.f[0])) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "prefill attention scale must be finite");
+    }
     const uint64_t kv_heads = op.n[0];
     const uint64_t heads = op.n[1];
     const uint64_t head_dim = op.n[2];
@@ -138,6 +154,14 @@ yuuka_status validate_attention_prefill_plan_op(const yuuka_op & op) {
 }
 
 yuuka_status validate_recurrent_chunk_plan_op(const yuuka_op & op) {
+    if (!float_finite(op.f[0])) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "recurrent chunk epsilon must be finite");
+    }
+    if (!float_finite(op.f[1])) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "recurrent chunk q scale must be finite");
+    }
     if (op.route != YUUKA_ROUTE_DEFAULT && op.route != YUUKA_ROUTE_GDN_ROWSPLIT) {
         return fail(YUUKA_ERR_UNSUPPORTED, "unknown recurrent chunk route %u", op.route);
     }

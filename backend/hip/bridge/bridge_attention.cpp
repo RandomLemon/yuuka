@@ -73,6 +73,10 @@ yuuka_status validate_kv_write_paged_plan_op(const yuuka_op & op, bool batched) 
 }
 
 yuuka_status validate_attention_paged_plan_op(const yuuka_op & op) {
+    if (!float_finite(op.f[0])) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "paged attention scale must be finite");
+    }
     const uint64_t kv_heads = op.n[0];
     const uint64_t heads = op.n[1];
     const uint64_t head_dim = op.n[2];
@@ -133,6 +137,10 @@ yuuka_status validate_attention_paged_plan_op(const yuuka_op & op) {
 }
 
 yuuka_status validate_attention_prefill_paged_plan_op(const yuuka_op & op) {
+    if (!float_finite(op.f[0])) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "paged prefill attention scale must be finite");
+    }
     const uint64_t kv_heads = op.n[0];
     const uint64_t heads = op.n[1];
     const uint64_t head_dim = op.n[2];
@@ -252,6 +260,10 @@ yuuka_status validate_attention_prefill_paged_plan_op(const yuuka_op & op) {
 }
 
 yuuka_status validate_attention_plan_op(const yuuka_op & op) {
+    if (!float_finite(op.f[0])) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "attention scale must be finite");
+    }
     const uint64_t kv_heads = op.n[0];
     const uint64_t heads = op.n[1];
     const uint64_t head_dim = op.n[2];
@@ -374,6 +386,10 @@ yuuka_status validate_gdn_plan_op(const yuuka_op & op) {
 // operator. The register-resident kernel is compiled for a 128-wide state, so
 // any other width is unsupported rather than silently routed elsewhere.
 yuuka_status validate_recurrent_token_plan_op(const yuuka_op & op) {
+    if (!float_finite(op.f[0])) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "recurrent token epsilon must be finite");
+    }
     if (op.u[0] > YUUKA_GATE_SIGMOID) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid recurrent token gate mode");
     }
@@ -429,6 +445,14 @@ yuuka_status validate_recurrent_token_plan_op(const yuuka_op & op) {
 // kernel normalizes whole 128-value groups inside a 256-channel block, so a
 // shape whose groups would cross a block boundary is unsupported.
 yuuka_status validate_conv_l2norm_plan_op(const yuuka_op & op) {
+    if (!float_finite(op.f[0])) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "conv L2Norm epsilon must be finite");
+    }
+    if (!float_finite(op.f[1])) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "conv L2Norm q scale must be finite");
+    }
     const uint64_t channels = op.n[0];
     const uint64_t kernel = op.n[1];
     const uint64_t qk_channels = op.n[2];

@@ -207,6 +207,9 @@ yuuka_status check_q8_1_layout(uint64_t n, uint64_t batch, const yuuka_buffer * 
                                uint64_t ds_offset);
 bool range_elements(const yuuka_buffer * buf, uint64_t offset, uint64_t rows,
                     uint64_t stride, uint64_t width);
+// float_finite reports whether a float op field is finite, the precondition for
+// a field whose sign and magnitude are both meaningful, such as a scale.
+bool float_finite(float value);
 uint64_t paged_blocks(uint64_t capacity, uint64_t block_size);
 yuuka_status validate_plan_spans(const yuuka_op & op, std::initializer_list<plan_span> spans);
 yuuka_status validate_op_spans(const yuuka_op & op, const span_spec * specs, size_t count,

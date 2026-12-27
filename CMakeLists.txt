@@ -267,6 +267,10 @@ if(YUUKA_ENABLE_HIP)
         yuuka_add_hip_test(yuuka_hip_dequant_f16_plan_test hip_dequant_f16_plan
                            tests/hip/dequant_f16_plan_test.cpp)
 
+        yuuka_add_hip_test(yuuka_hip_validator_field_coverage_test
+                           hip_validator_field_coverage
+                           tests/hip/validator_field_coverage_test.cpp)
+
         yuuka_add_hip_test(yuuka_hip_argmax_test hip_argmax_correctness tests/hip/argmax_test.cpp)
 
         yuuka_add_hip_test(yuuka_hip_gemm_test hip_gemm_correctness tests/hip/gemm_test.cpp)

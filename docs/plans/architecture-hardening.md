@@ -327,10 +327,15 @@ Work items:
    (`dispatch.go`) or make it the single source that writes the field. Keep the
    decision identical for every shape the current rule accepts.
 5. **A5, validator completeness.** Fix `L2NORM` to validate the stride it
-   dispatches, and add a mechanical check that every `n[]`, `u[]`, and `f[]`
-   slot a dispatcher reads is read by the validator for the same opcode and
-   route. Apply a shared positive-finite check to every `f[]` slot a dispatcher
-   passes to a kernel (A7).
+   dispatches and to size the span the kernel actually addresses, and add a
+   mechanical check that every `n[]`, `u[]`, and `f[]` slot a dispatcher reads
+   is read by the validator for the same opcode and route. Apply a shared
+   finiteness check to every `f[]` slot a dispatcher passes to a kernel (A7).
+   The check deliberately does not constrain a value's range: epsilons and RoPE
+   bases come from model metadata and may legitimately be zero, and a range
+   check on a derived scale would preempt the more specific validation a caller
+   needs to see. Existing native tests that built an op without a stride are
+   updated to build a valid op.
 6. **A6, launch status.** Make launch-error checking uniform: either a
    `checked_launch` helper that names the opcode and route, or launchers that
    return `hipError_t`. Remove the two discarded `hipFuncSetAttribute` results

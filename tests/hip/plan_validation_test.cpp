@@ -1472,6 +1472,7 @@ int main() {
         yuuka_op op = make_op(YUUKA_OP_L2NORM, tiny);
         op.n[0] = 1;
         op.n[1] = 8;
+        op.n[2] = 8;
         ok = expect(yuuka_plan_add(plan, &op), YUUKA_ERR_INVALID_ARGUMENT, "L2NORM") && ok;
     }
     {
@@ -1811,6 +1812,7 @@ int main() {
         yuuka_op op = make_op(YUUKA_OP_L2NORM, roomy);
         op.n[0] = 1;
         op.n[1] = 8;
+        op.n[2] = 8;
         ok = expect(yuuka_plan_add(plan, &op), YUUKA_OK, "L2NORM valid") && ok;
     }
     {

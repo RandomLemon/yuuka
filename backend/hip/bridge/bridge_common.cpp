@@ -7,6 +7,8 @@
 
 #include "quant_traits.h"
 
+#include <cmath>
+
 thread_local std::string g_last_error;
 
 namespace {
@@ -321,6 +323,16 @@ bool range_elements(const yuuka_buffer * buf, uint64_t offset, uint64_t rows,
         return false;
     }
     return buffer_range_ok(buf, offset, bytes);
+}
+
+// float_finite is the shared precondition for the float op fields a kernel
+// consumes. Validators apply it to every f[] slot their dispatcher reads, so a
+// NaN or an infinity fails at yuuka_plan_add instead of inside a kernel. The
+// value's range is deliberately not constrained: epsilons and RoPE bases come
+// from model metadata and may legitimately be zero, and a range check here
+// would preempt the more specific validation a caller needs to see.
+bool float_finite(float value) {
+    return std::isfinite(value);
 }
 
 uint64_t paged_blocks(uint64_t capacity, uint64_t block_size) {

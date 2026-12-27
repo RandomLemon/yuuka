@@ -98,6 +98,9 @@ yuuka_status validate_dequant_plan_op(const yuuka_op & op) {
 // families. Validate their dimensions and buffer ranges before append so an
 // undersized plan cannot reach execution.
 yuuka_status validate_rmsnorm_plan_op(const yuuka_op & op) {
+    if (!float_finite(op.f[0])) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "RMSNorm epsilon must be finite");
+    }
     const uint64_t count = op.n[0];
     if (count == 0 || count > uint64_t(INT64_MAX)) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid RMSNorm size");
@@ -128,24 +131,39 @@ yuuka_status validate_rmsnorm_plan_op(const yuuka_op & op) {
 yuuka_status validate_l2norm_plan_op(const yuuka_op & op) {
     const uint64_t heads = op.n[0];
     const uint64_t size = op.n[1];
-    if (heads == 0 || size == 0) {
+    const uint64_t stride = op.n[2];
+    if (heads == 0 || size == 0 || stride < size) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid L2Norm dimensions");
+    }
+    if (!float_finite(op.f[0])) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "L2Norm epsilon must be finite");
+    }
+    if (!float_finite(op.f[1])) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "L2Norm extra scale must be finite");
     }
     if (op.buf[0] == nullptr || op.buf[2] == nullptr) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT, "L2Norm buffer is null");
     }
-    uint64_t elements = 0;
-    uint64_t bytes = 0;
-    if (__builtin_mul_overflow(heads, size, &elements) ||
-        !checked_float_bytes(elements, &bytes) ||
-        !buffer_range_ok(op.buf[0], op.off[0], bytes) ||
-        !buffer_range_ok(op.buf[2], op.off[2], bytes)) {
-        return fail(YUUKA_ERR_INVALID_ARGUMENT, "L2Norm buffer is too small");
+    // The kernel addresses src + head*stride and dst + head*stride, so the
+    // span a head touches is (heads-1)*stride + size, not heads*size. Sizing
+    // the span as heads*size accepted a stride the kernel then walked past.
+    for (int slot : {0, 2}) {
+        if (!range_elements(op.buf[slot], op.off[slot], heads, stride, size)) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                        "L2Norm buffer %d does not cover %llu heads of %llu at stride %llu",
+                        slot, static_cast<unsigned long long>(heads),
+                        static_cast<unsigned long long>(size),
+                        static_cast<unsigned long long>(stride));
+        }
     }
     return YUUKA_OK;
 }
 
 yuuka_status validate_gated_rmsnorm_plan_op(const yuuka_op & op) {
+    if (!float_finite(op.f[0])) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "gated RMSNorm epsilon must be finite");
+    }
     if (op.u[0] > YUUKA_GATE_SIGMOID) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid gated rmsnorm gate mode");
     }
@@ -170,6 +188,10 @@ yuuka_status validate_gated_rmsnorm_plan_op(const yuuka_op & op) {
 }
 
 yuuka_status validate_rmsnorm_heads_plan_op(const yuuka_op & op) {
+    if (!float_finite(op.f[0])) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "head RMSNorm epsilon must be finite");
+    }
     const uint64_t size = op.n[0];
     const uint64_t heads = op.n[1];
     const uint64_t stride = op.n[2];
@@ -196,6 +218,9 @@ yuuka_status validate_rmsnorm_heads_plan_op(const yuuka_op & op) {
 }
 
 yuuka_status validate_rope_plan_op(const yuuka_op & op) {
+    if (!float_finite(op.f[0])) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "RoPE base must be finite");
+    }
     const uint64_t heads = op.n[0];
     const uint64_t stride = op.n[1];
     const uint64_t head_dim = op.n[2];
@@ -517,6 +542,11 @@ yuuka_status validate_add(const yuuka_op * op, bool /*gfx1151*/) {
 }
 
 yuuka_status validate_scale(const yuuka_op * op, bool /*gfx1151*/) {
+    // The scale multiplies an accumulator, so any finite value is meaningful;
+    // a NaN or an infinity is not.
+    if (!float_finite(op->f[0])) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "scale must be finite");
+    }
     return validate_elementwise_plan_op(*op, 1);
 }
 
