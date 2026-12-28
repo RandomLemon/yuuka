@@ -61,7 +61,7 @@ inline constexpr OpFieldSchemaDesc kOpFieldSchemas[] = {
     {52u, 0u, 3, 2, 0, "n_in:u64;n_out:u64;rows:u64", "dtype_a:dtype;dtype_b:dtype", ""},
     {53u, 0u, 3, 0, 0, "hidden:u64;streams:u64;rows:u64", "", ""},
     {54u, 0u, 3, 0, 1, "hidden:u64;streams:u64;rows:u64", "", "eps:f32"},
-    {55u, 0u, 1, 0, 1, "hidden:u64", "", "scale:f32"},
+    {55u, 0u, 3, 0, 1, "hidden:u64;streams:u64;rows:u64", "", "scale:f32"},
     {56u, 0u, 3, 0, 0, "hidden:u64;streams:u64;rows:u64", "", ""},
     {57u, 0u, 3, 0, 0, "hidden:u64;streams:u64;rows:u64", "", ""},
     {58u, 0u, 2, 1, 0, "cols:u64;rows:u64", "dtype:dtype", ""},

@@ -263,6 +263,8 @@ const (
 	OpHCNormRows                          = 2
 	OpHCNormEps                           = 0
 	OpHCScaleSiLUHidden                   = 0
+	OpHCScaleSiLUStreams                  = 1
+	OpHCScaleSiLURows                     = 2
 	OpHCScaleSiLUScale                    = 0
 	OpHCReadMixHidden                     = 0
 	OpHCReadMixStreams                    = 1
@@ -1732,15 +1734,19 @@ func (s HCNormSpec) opRecord() opRecord {
 // HCScaleSiLUSpec is the generated op spec for hc_scale_silu (code 55).
 // Field names and slot order come from the ops.def schema row.
 type HCScaleSiLUSpec struct {
-	Hidden uint64
-	Scale  float32
-	Slots  [1]BufferSlot
-	Flags  uint32
+	Hidden  uint64
+	Streams uint64
+	Rows    uint64
+	Scale   float32
+	Slots   [1]BufferSlot
+	Flags   uint32
 }
 
 func (s HCScaleSiLUSpec) opRecord() opRecord {
 	rec := opRecord{code: uint32(C.YUUKA_OP_HC_SCALE_SILU), flags: s.Flags}
 	rec.n[0] = s.Hidden
+	rec.n[1] = s.Streams
+	rec.n[2] = s.Rows
 	rec.f[0] = s.Scale
 	copy(rec.slots[:], s.Slots[:])
 	return rec
@@ -2218,7 +2224,7 @@ var opBaseParamSchemas = [MaxOpCode + 1]OpParamSchema{
 	52: {NCount: 3, N: [6]OpField{{Name: "n_in", Type: OpFieldTypeU64}, {Name: "n_out", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}, UCount: 2, U: [4]OpField{{Name: "dtype_a", Type: OpFieldTypeDType}, {Name: "dtype_b", Type: OpFieldTypeDType}}},
 	53: {NCount: 3, N: [6]OpField{{Name: "hidden", Type: OpFieldTypeU64}, {Name: "streams", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}},
 	54: {NCount: 3, N: [6]OpField{{Name: "hidden", Type: OpFieldTypeU64}, {Name: "streams", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}, FCount: 1, F: [4]OpField{{Name: "eps", Type: OpFieldTypeF32}}},
-	55: {NCount: 1, N: [6]OpField{{Name: "hidden", Type: OpFieldTypeU64}}, FCount: 1, F: [4]OpField{{Name: "scale", Type: OpFieldTypeF32}}},
+	55: {NCount: 3, N: [6]OpField{{Name: "hidden", Type: OpFieldTypeU64}, {Name: "streams", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}, FCount: 1, F: [4]OpField{{Name: "scale", Type: OpFieldTypeF32}}},
 	56: {NCount: 3, N: [6]OpField{{Name: "hidden", Type: OpFieldTypeU64}, {Name: "streams", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}},
 	57: {NCount: 3, N: [6]OpField{{Name: "hidden", Type: OpFieldTypeU64}, {Name: "streams", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}},
 	58: {NCount: 2, N: [6]OpField{{Name: "cols", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}, UCount: 1, U: [4]OpField{{Name: "dtype", Type: OpFieldTypeDType}}},

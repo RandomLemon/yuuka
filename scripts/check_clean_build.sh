@@ -75,6 +75,7 @@ python3 scripts/check_doc_consistency.py
 python3 scripts/check_validator_coverage.py
 python3 scripts/check_flag_coverage.py
 python3 scripts/check_slot_coverage.py
+python3 scripts/check_builder_fields.py
 python3 scripts/check_launch_status.py
 go test -run . ./tests/opbindings ./tests/kernelpolicy
 

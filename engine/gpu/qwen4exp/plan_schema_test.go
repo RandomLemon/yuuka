@@ -10,19 +10,6 @@ import (
 	"github.com/yuuka-ai/yuuka/backend/hip"
 )
 
-// knownSchemaGaps pins the slots that a builder writes today while the
-// generated schema does not declare them. Each entry must be deleted together
-// with the fix that removes the drift, and a new entry means a new drift.
-//
-// hc_scale_silu (code 55) declares only n[0] in ops.def, but the shared addHC
-// helper writes the full (hidden, streams, rows) triple for every
-// hyper-connection opcode, so n[1] and n[2] carry a constant 1 that the
-// dispatcher never reads. See docs/plans/architecture-hardening.md finding C10.
-var knownSchemaGaps = map[string]bool{
-	"code=55 route=0 n[1]": true,
-	"code=55 route=0 n[2]": true,
-}
-
 // TestQwen4PlanFieldsStayInsideGeneratedSchema characterizes the plan fields
 // the qwen4exp builders write against the parameter schema generated from
 // ops.def: every non-zero n[] and u[] slot a planned operation carries must be
@@ -65,7 +52,6 @@ func TestQwen4PlanFieldsStayInsideGeneratedSchema(t *testing.T) {
 
 	covered := map[string]int{}
 	inspected := 0
-	observedGaps := map[string]bool{}
 	for label, plan := range plans {
 		if plan == nil {
 			continue
@@ -79,13 +65,6 @@ func TestQwen4PlanFieldsStayInsideGeneratedSchema(t *testing.T) {
 				continue
 			}
 			report := func(slot string, index, declared, value int) {
-				key := fmt.Sprintf("code=%d route=%d %s[%d]", op.Code, op.Route, slot, index)
-				if knownSchemaGaps[key] {
-					observedGaps[key] = true
-					t.Logf("%s op %d (%s): known gap %s=%d is outside the %d declared %s slots",
-						label, i, op.Name(), slot+"["+fmt.Sprint(index)+"]", value, declared, slot)
-					return
-				}
 				t.Errorf("%s op %d (%s): %s[%d]=%d is outside the %d declared %s slots",
 					label, i, op.Name(), slot, index, value, declared, slot)
 			}
@@ -105,12 +84,6 @@ func TestQwen4PlanFieldsStayInsideGeneratedSchema(t *testing.T) {
 	if inspected == 0 {
 		t.Fatal("no planned operations were inspected")
 	}
-	for key := range knownSchemaGaps {
-		if !observedGaps[key] {
-			t.Errorf("known schema gap %s no longer reproduces; delete it from knownSchemaGaps", key)
-		}
-	}
-
 	names := make([]string, 0, len(covered))
 	for name := range covered {
 		names = append(names, name)

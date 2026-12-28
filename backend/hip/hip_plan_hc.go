@@ -25,7 +25,7 @@ const MaxHCNormQuantStageBytes = 56 * 1024
 
 // AddHCReplicateAt copies each FP32 source row into every residual stream.
 func (p *Plan) AddHCReplicateAt(src, dst *Buffer, srcOff, dstOff uint64, hidden, streams, rows int64) error {
-	return p.addHC(C.YUUKA_OP_HC_REPLICATE, hidden, streams, rows, 0,
+	return p.addHCNoValue(C.YUUKA_OP_HC_REPLICATE, hidden, streams, rows,
 		[]uint64{srcOff, dstOff}, src, dst)
 }
 
@@ -440,13 +440,13 @@ func (p *Plan) AddHCScaleSiLUAt(x *Buffer, offset uint64, elements int64, scale 
 
 // AddHCReadMixAt gates the normalized streams and averages them into one row.
 func (p *Plan) AddHCReadMixAt(norm, gate, out *Buffer, normOff, gateOff, outOff uint64, hidden, streams, rows int64) error {
-	return p.addHC(C.YUUKA_OP_HC_READ_MIX, hidden, streams, rows, 0,
+	return p.addHCNoValue(C.YUUKA_OP_HC_READ_MIX, hidden, streams, rows,
 		[]uint64{normOff, gateOff, outOff}, norm, gate, out)
 }
 
 // AddHCWriteCombineAt adds a gated sublayer output into each residual stream.
 func (p *Plan) AddHCWriteCombineAt(residual, subOut, inject *Buffer, residualOff, subOff, injectOff uint64, hidden, streams, rows int64) error {
-	return p.addHC(C.YUUKA_OP_HC_WRITE_COMBINE, hidden, streams, rows, 0,
+	return p.addHCNoValue(C.YUUKA_OP_HC_WRITE_COMBINE, hidden, streams, rows,
 		[]uint64{residualOff, subOff, injectOff}, residual, subOut, inject)
 }
 
@@ -460,6 +460,25 @@ func (p *Plan) addHC(code C.uint32_t, hidden, streams, rows int64, value float32
 	op := C.yuuka_op{code: code}
 	if err := setOpFields(&op, []uint64{uint64(hidden), uint64(streams), uint64(rows)},
 		nil, []float32{value}, offsets, buffers...); err != nil {
+		return err
+	}
+	return p.add(op)
+}
+
+// addHCNoValue is addHC for the hyper-connection opcodes whose schema row
+// declares no f[] field: writing one would be a position the schema does not
+// declare. The two helpers keep their slice literals so the builder gate can
+// resolve what each of them writes.
+func (p *Plan) addHCNoValue(code C.uint32_t, hidden, streams, rows int64, offsets []uint64, buffers ...*Buffer) error {
+	if hidden <= 0 || streams <= 0 || rows <= 0 {
+		return errors.New("hip: invalid hyper-connection dimensions")
+	}
+	if err := p.check(buffers...); err != nil {
+		return err
+	}
+	op := C.yuuka_op{code: code}
+	if err := setOpFields(&op, []uint64{uint64(hidden), uint64(streams), uint64(rows)},
+		nil, nil, offsets, buffers...); err != nil {
 		return err
 	}
 	return p.add(op)

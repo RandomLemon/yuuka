@@ -855,7 +855,7 @@ route row gains its own spec when a routed family migrates.
 | 52 | `prefill_q8_0_pair` | `n_in:u64`, `n_out:u64`, `rows:u64` | `dtype_a:dtype`, `dtype_b:dtype` | — | `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:rw`, `4:rw` |
 | 53 | `hc_replicate` | `hidden:u64`, `streams:u64`, `rows:u64` | — | — | `HC_INJECT_Q8`, `HC_INPUT_F16`, `HC_NORM_BF16`, `HC_NORM_SCALES`, `MOE_OUT_F16`, `Q8_TILED_OUT`, `TAIL` | `0:ro`, `1:rw` |
 | 54 | `hc_norm` | `hidden:u64`, `streams:u64`, `rows:u64` | — | `eps:f32` | `HC_INJECT_Q8`, `HC_INPUT_F16`, `HC_NORM_BF16`, `HC_NORM_SCALES`, `HC_PACKED_INPUT`, `MOE_OUT_F16`, `Q8_TILED_OUT`, `TAIL` | `0:rw`, `1:ro`, `2:rw`, `3:rw`, `4:ro`, `5:rw`, `8:rw` |
-| 55 | `hc_scale_silu` | `hidden:u64` | — | `scale:f32` | `HC_INJECT_Q8`, `HC_INPUT_F16`, `HC_NORM_BF16`, `HC_NORM_SCALES`, `MOE_OUT_F16`, `Q8_TILED_OUT`, `TAIL` | `0:rw` |
+| 55 | `hc_scale_silu` | `hidden:u64`, `streams:u64`, `rows:u64` | — | `scale:f32` | `HC_INJECT_Q8`, `HC_INPUT_F16`, `HC_NORM_BF16`, `HC_NORM_SCALES`, `MOE_OUT_F16`, `Q8_TILED_OUT`, `TAIL` | `0:rw` |
 | 56 | `hc_read_mix` | `hidden:u64`, `streams:u64`, `rows:u64` | — | — | `HC_INJECT_Q8`, `HC_INPUT_F16`, `HC_NORM_BF16`, `HC_NORM_SCALES`, `MOE_OUT_F16`, `Q8_TILED_OUT`, `TAIL` | `0:ro`, `1:ro`, `2:rw` |
 | 57 | `hc_write_combine` | `hidden:u64`, `streams:u64`, `rows:u64` | — | — | `HC_INJECT_Q8`, `HC_INPUT_F16`, `HC_NORM_BF16`, `HC_NORM_SCALES`, `MOE_OUT_F16`, `Q8_TILED_OUT`, `TAIL` | `0:rw`, `1:ro`, `2:ro` |
 | 58 | `ple_dequant` | `cols:u64`, `rows:u64` | `dtype:dtype` | — | `TAIL` | `0:ro`, `1:rw` |

@@ -610,8 +610,16 @@ Work items:
    that opcode or route never reads, and every route row whose route has no
    validator arm, so a field can no longer sit in the contract unconstrained.
    Its function index now follows every helper that takes the op record, so a
-   struct-returning helper such as `qsa_dimensions` is no longer invisible. The
-   per-field encoding attributes and the generated C++ accessor are still
+   struct-returning helper such as `qsa_dimensions` is no longer invisible.
+   The builder side is covered too: `scripts/check_builder_fields.py` fails when
+   a hand-written builder writes an n[], u[], or f[] position, binds a buffer
+   slot, or sets a flag bit that no row it targets declares, resolving the
+   slice-binding helpers from their call sites. It found four drift sites, all
+   fixed here: `hc_scale_silu` wrote `n[1]` and `n[2]` that only its validator
+   read (now declared, which retires C10), and the replicate, read-mix, and
+   write-combine hyper-connection builders wrote an `f[0]` their rows do not
+   declare (now written by a value-less helper).
+   The per-field encoding attributes and the generated C++ accessor are still
    open.
 4. **C4, slots and flags.** Extend the schema to every buffer slot (role,
    optional, writable) and to the per-op flag bits, generate both sides, and
@@ -658,9 +666,10 @@ Work items:
    family by family (GEMV and GEMM, attention and QSA, MoE, HC and PLE, then
    the rest). Retire the `*At` wrapper pairs and the name-encoded variants as
    each family migrates. Keep the old methods only until their last caller
-   migrates, then delete them. Migrating the HC family also removes C10, after
-   which the `knownSchemaGaps` allowlist in the qwen4exp characterization test
-   must be deleted.
+   migrates, then delete them. C10 is already resolved: `hc_scale_silu` declares
+   the `streams` and `rows` its validator reads, the value-less hyper-connection
+   opcodes no longer write an undeclared `f[0]`, and the `knownSchemaGaps`
+   allowlist in the qwen4exp characterization test is deleted.
    First slice landed: `scripts/gen_opinfo.py` generates one typed op spec per
    base schema row (field names and types from the field schema, a slot array
    sized to the declared slot count, and the flag bits), `Plan.AddOp` is the
