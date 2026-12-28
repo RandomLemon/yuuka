@@ -493,6 +493,11 @@ Work items:
    model-level property.
 7. Replace `qwen35`'s mutable plan-build fields with an explicit build context
    threaded through the plan builders, as `qwen4exp` already does (B6).
+   Landed as `qwen35.planBuildContext`, created once per decode plan build and
+   threaded through the layer helpers and the decode matmul builders; the two
+   mutable model fields are gone. A new default-on test pins that a second build
+   starts clean, that a matvec on an unprepared row still fails, and that a
+   different row in the same build is not mistaken for the prepared one.
 8. Create one internal GPU test-helper package owning the device probe, the
    fatal assertion, and the shared comparison and benchmark-text helpers (B8);
    shrink both packages' local helpers to architecture-specific fixtures.

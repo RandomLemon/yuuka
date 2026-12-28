@@ -17,6 +17,9 @@ func (m *Model) buildDecodePlan(s *Session, trace bool) (*hip.Plan, error) {
 	if err != nil {
 		return nil, err
 	}
+	// One build context per plan: the int8 activation group it records belongs
+	// to this build only.
+	bc := &planBuildContext{}
 	cfg := m.config
 	embedding, err := m.weight("token_embd.weight")
 	if err != nil {
@@ -40,15 +43,15 @@ func (m *Model) buildDecodePlan(s *Session, trace bool) (*hip.Plan, error) {
 			return nil, err
 		}
 		if cfg.IsRecurrent(i) {
-			if err := m.addRecurrent(plan, s, i, attnNorm); err != nil {
+			if err := m.addRecurrent(bc, plan, s, i, attnNorm); err != nil {
 				return nil, err
 			}
 		} else {
-			if err := m.addFullAttention(plan, s, i, attnNorm); err != nil {
+			if err := m.addFullAttention(bc, plan, s, i, attnNorm); err != nil {
 				return nil, err
 			}
 		}
-		if err := m.addFFN(plan, prefix, postNorm); err != nil {
+		if err := m.addFFN(bc, plan, prefix, postNorm); err != nil {
 			return nil, err
 		}
 		if trace {
@@ -70,17 +73,17 @@ func (m *Model) buildDecodePlan(s *Session, trace bool) (*hip.Plan, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := m.decodeActGroup(plan, m.act.norm, int64(cfg.HiddenSize), output.dtype); err != nil {
+	if err := m.decodeActGroup(bc, plan, m.act.norm, int64(cfg.HiddenSize), output.dtype); err != nil {
 		return nil, err
 	}
-	if err := m.decodeMatmul(plan, output, m.act.norm, m.act.logits,
+	if err := m.decodeMatmul(bc, plan, output, m.act.norm, m.act.logits,
 		int64(cfg.HiddenSize), int64(cfg.VocabSize)); err != nil {
 		return nil, err
 	}
 	return plan, nil
 }
 
-func (m *Model) addFullAttention(plan *hip.Plan, s *Session, layerIndex int, attnNorm weight) error {
+func (m *Model) addFullAttention(bc *planBuildContext, plan *hip.Plan, s *Session, layerIndex int, attnNorm weight) error {
 	cfg := m.config
 	prefix := fmt.Sprintf("blk.%d.", layerIndex)
 	q, err := m.weight(prefix + "attn_q.weight")
@@ -117,7 +120,7 @@ func (m *Model) addFullAttention(plan *hip.Plan, s *Session, layerIndex int, att
 	}
 	// q, k, and v read the same normalized row, so its Q8_1 digits are produced
 	// once for the group.
-	if err := m.decodeActGroup(plan, m.act.norm, hidden, q.dtype, k.dtype, v.dtype); err != nil {
+	if err := m.decodeActGroup(bc, plan, m.act.norm, hidden, q.dtype, k.dtype, v.dtype); err != nil {
 		return err
 	}
 	// q, k, and v are independent and read the same row, but only a pair of
@@ -125,7 +128,7 @@ func (m *Model) addFullAttention(plan *hip.Plan, s *Session, layerIndex int, att
 	// slower per step than two launches, because the grid follows the wider
 	// matrix and the narrow one then shares its staging. They keep
 	// their own launches.
-	if err := m.decodeMatmul(plan, q, m.act.norm, m.act.q, hidden, qDim); err != nil {
+	if err := m.decodeMatmul(bc, plan, q, m.act.norm, m.act.q, hidden, qDim); err != nil {
 		return err
 	}
 	// K and V are the same Q5_K shape at 2048->512 in the target model, so one
@@ -133,15 +136,15 @@ func (m *Model) addFullAttention(plan *hip.Plan, s *Session, layerIndex int, att
 	// 8192-output matrix is four times wider and pairing it with K was measured
 	// slower. Other models keep the two launches.
 	if k.dtype == tensor.Q5_K && v.dtype == tensor.Q5_K && hidden == 2048 && kvDim == 512 {
-		if err := m.decodeMatmulPair(plan, k, v, m.act.norm, m.act.k, m.act.v,
+		if err := m.decodeMatmulPair(bc, plan, k, v, m.act.norm, m.act.k, m.act.v,
 			hidden, kvDim, kvDim, hip.PairWriteBoth); err != nil {
 			return err
 		}
 	} else {
-		if err := m.decodeMatmul(plan, k, m.act.norm, m.act.k, hidden, kvDim); err != nil {
+		if err := m.decodeMatmul(bc, plan, k, m.act.norm, m.act.k, hidden, kvDim); err != nil {
 			return err
 		}
-		if err := m.decodeMatmul(plan, v, m.act.norm, m.act.v, hidden, kvDim); err != nil {
+		if err := m.decodeMatmul(bc, plan, v, m.act.norm, m.act.v, hidden, kvDim); err != nil {
 			return err
 		}
 	}
@@ -170,10 +173,10 @@ func (m *Model) addFullAttention(plan *hip.Plan, s *Session, layerIndex int, att
 		m.capacity, s.capacity, m.blockSize, scale, m.kvType); err != nil {
 		return err
 	}
-	if err := m.decodeActGroup(plan, m.act.attn, oDim, o.dtype); err != nil {
+	if err := m.decodeActGroup(bc, plan, m.act.attn, oDim, o.dtype); err != nil {
 		return err
 	}
-	return m.decodeMatmulResidual(plan, o, m.act.attn, m.act.x, m.act.x, oDim, hidden)
+	return m.decodeMatmulResidual(bc, plan, o, m.act.attn, m.act.x, m.act.x, oDim, hidden)
 }
 
 // fusedDeltaNet reports whether the recurrent layer can take the fused
@@ -188,7 +191,7 @@ func (m *Model) fusedDeltaNet(convDim, qkDim, keyDim, stateSize int64) bool {
 	return stateSize == 128 && convDim%256 == 0 && qkDim%256 == 0 && keyDim%128 == 0
 }
 
-func (m *Model) addRecurrent(plan *hip.Plan, s *Session, layerIndex int, attnNorm weight) error {
+func (m *Model) addRecurrent(bc *planBuildContext, plan *hip.Plan, s *Session, layerIndex int, attnNorm weight) error {
 	cfg := m.config
 	prefix := fmt.Sprintf("blk.%d.", layerIndex)
 	qkv, err := m.weight(prefix + "attn_qkv.weight")
@@ -237,24 +240,24 @@ func (m *Model) addRecurrent(plan *hip.Plan, s *Session, layerIndex int, attnNor
 		return err
 	}
 	// The qkv, gate, alpha, and beta projections all read the normalized row.
-	if err := m.decodeActGroup(plan, m.act.norm, hidden, qkv.dtype, gate.dtype,
+	if err := m.decodeActGroup(bc, plan, m.act.norm, hidden, qkv.dtype, gate.dtype,
 		alpha.dtype, beta.dtype); err != nil {
 		return err
 	}
 	// The qkv projection and the delta-net gate read the same row, but their
 	// dtypes differ in this model (Q5_K against Q4_K) and their widths are 2:1, so
 	// they keep separate launches.
-	if err := m.decodeMatmul(plan, qkv, m.act.norm, m.act.qkv, hidden, convDim); err != nil {
+	if err := m.decodeMatmul(bc, plan, qkv, m.act.norm, m.act.qkv, hidden, convDim); err != nil {
 		return err
 	}
-	if err := m.decodeMatmul(plan, gate, m.act.norm, m.act.z, hidden, inner); err != nil {
+	if err := m.decodeMatmul(bc, plan, gate, m.act.norm, m.act.z, hidden, inner); err != nil {
 		return err
 	}
 	// beta and alpha are the same narrow shape over the same row. One launch
 	// reads the activation once for both instead of once per matrix; the pair
 	// form is the same kernel the gate/up projection uses, and the two per-row
 	// launches stay for a shape it does not cover.
-	if err := m.decodeMatmulPair(plan, beta, alpha, m.act.norm, m.act.beta, m.act.alpha,
+	if err := m.decodeMatmulPair(bc, plan, beta, alpha, m.act.norm, m.act.beta, m.act.alpha,
 		hidden, rank, rank, hip.PairWriteBoth); err != nil {
 		return err
 	}
@@ -303,16 +306,16 @@ func (m *Model) addRecurrent(plan *hip.Plan, s *Session, layerIndex int, attnNor
 			return err
 		}
 	}
-	if err := m.decodeActGroup(plan, m.act.gdnNorm, inner, out.dtype); err != nil {
+	if err := m.decodeActGroup(bc, plan, m.act.gdnNorm, inner, out.dtype); err != nil {
 		return err
 	}
-	return m.decodeMatmulResidual(plan, out, m.act.gdnNorm, m.act.x, m.act.x, inner, hidden)
+	return m.decodeMatmulResidual(bc, plan, out, m.act.gdnNorm, m.act.x, m.act.x, inner, hidden)
 }
 
-func (m *Model) addFFN(plan *hip.Plan, prefix string, postNorm weight) error {
+func (m *Model) addFFN(bc *planBuildContext, plan *hip.Plan, prefix string, postNorm weight) error {
 	cfg := m.config
 	if cfg.IsMoE() {
-		return m.addMoEDecodeFFN(plan, prefix, postNorm)
+		return m.addMoEDecodeFFN(bc, plan, prefix, postNorm)
 	}
 	gate, err := m.weight(prefix + "ffn_gate.weight")
 	if err != nil {
@@ -332,17 +335,17 @@ func (m *Model) addFFN(plan *hip.Plan, prefix string, postNorm weight) error {
 		return err
 	}
 	// Gate and up read the same normalized row.
-	if err := m.decodeActGroup(plan, m.act.norm, hidden, gate.dtype, up.dtype); err != nil {
+	if err := m.decodeActGroup(bc, plan, m.act.norm, hidden, gate.dtype, up.dtype); err != nil {
 		return err
 	}
-	if err := m.decodeMatmulSwiglu(plan, gate, up, m.act.norm, m.act.ffnGate, hidden, ffn); err != nil {
+	if err := m.decodeMatmulSwiglu(bc, plan, gate, up, m.act.norm, m.act.ffnGate, hidden, ffn); err != nil {
 		return err
 	}
-	if err := m.decodeActGroup(plan, m.act.ffnGate, ffn, down.dtype); err != nil {
+	if err := m.decodeActGroup(bc, plan, m.act.ffnGate, ffn, down.dtype); err != nil {
 		return err
 	}
 	// The projection that ends the sub-layer adds the residual itself.
-	return m.decodeMatmulResidual(plan, down, m.act.ffnGate, m.act.x, m.act.x, ffn, hidden)
+	return m.decodeMatmulResidual(bc, plan, down, m.act.ffnGate, m.act.x, m.act.x, ffn, hidden)
 }
 
 // addMoEDecodeFFN builds one MoE sub-layer for a single token. The router picks
@@ -351,7 +354,7 @@ func (m *Model) addFFN(plan *hip.Plan, prefix string, postNorm weight) error {
 // shared expert adds its sigmoid-gated result. The grouped kernels stay on the
 // prefill path: their grid is (experts, ffn) blocks, which would schedule every
 // unselected expert row for one token.
-func (m *Model) addMoEDecodeFFN(plan *hip.Plan, prefix string, postNorm weight) error {
+func (m *Model) addMoEDecodeFFN(bc *planBuildContext, plan *hip.Plan, prefix string, postNorm weight) error {
 	cfg := m.config
 	router, err := m.weight(prefix + "ffn_gate_inp.weight")
 	if err != nil {
@@ -399,13 +402,13 @@ func (m *Model) addMoEDecodeFFN(plan *hip.Plan, prefix string, postNorm weight) 
 	if err := plan.AddRMSNorm(m.act.x, postNorm.buf, m.act.norm, hidden, cfg.RMSNormEps); err != nil {
 		return err
 	}
-	if err := m.decodeActGroup(plan, m.act.norm, hidden, router.dtype,
+	if err := m.decodeActGroup(bc, plan, m.act.norm, hidden, router.dtype,
 		sharedGate.dtype, sharedUp.dtype); err != nil {
 		return err
 	}
 	// The router is one dense row over the experts; every MoE model in the
 	// supported set stores it as F32, which keeps the per-row GEMV.
-	if err := m.decodeMatmul(plan, router, m.act.norm, m.act.moeLogits, hidden, experts); err != nil {
+	if err := m.decodeMatmul(bc, plan, router, m.act.norm, m.act.moeLogits, hidden, experts); err != nil {
 		return err
 	}
 	if m.moeDecodeUsesSelectedRoute() {
@@ -433,11 +436,11 @@ func (m *Model) addMoEDecodeFFN(plan *hip.Plan, prefix string, postNorm weight) 
 		return err
 	}
 	// The shared expert is a dense SwiGLU FFN over the same normalized row.
-	if err := m.decodeMatmulSwiglu(plan, sharedGate, sharedUp, m.act.norm,
+	if err := m.decodeMatmulSwiglu(bc, plan, sharedGate, sharedUp, m.act.norm,
 		m.act.ffnGate, hidden, sharedFFN); err != nil {
 		return err
 	}
-	if err := m.decodeMatmul(plan, sharedDown, m.act.ffnGate, m.act.tmp,
+	if err := m.decodeMatmul(bc, plan, sharedDown, m.act.ffnGate, m.act.tmp,
 		sharedFFN, hidden); err != nil {
 		return err
 	}

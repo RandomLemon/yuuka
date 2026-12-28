@@ -8,6 +8,19 @@ import (
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
+// planBuildContext carries the build-time state the helpers of one plan build
+// share. It replaces the mutable model fields the decode builders used to
+// write, so a plan never depends on which build happened to run last on the
+// model.
+type planBuildContext struct {
+	// int8Act and int8ActWidth record the activation row whose Q8_1 digits the
+	// int8 matvecs of the current group read. They are a build-time check: the
+	// plan is sequential, so a matvec on any other row means the planner forgot
+	// to quantize it.
+	int8Act      *hip.Buffer
+	int8ActWidth int64
+}
+
 // The gfx1151 sweep found prepared recurrence faster from two rows onward.
 const gdnPreparedMinRows = 2
 
@@ -48,7 +61,7 @@ func (m *Model) prefillMatmulPath(plan *hip.Plan, w weight, x *hip.Buffer, xOff 
 // The int8 route reads digits that decodeActGroup quantized for this group of
 // matvecs, so a matvec on a row that was not prepared is a planning error and
 // fails here rather than reading stale activations.
-func (m *Model) decodeMatmul(plan *hip.Plan, w weight, x, out *hip.Buffer,
+func (m *Model) decodeMatmul(bc *planBuildContext, plan *hip.Plan, w weight, x, out *hip.Buffer,
 	nIn, nOut int64) error {
 	path := hip.DecodeGemvPerRow
 	if !m.forceDecodeGemv {
@@ -61,7 +74,7 @@ func (m *Model) decodeMatmul(plan *hip.Plan, w weight, x, out *hip.Buffer,
 			// operation is submitted for the group.
 			return plan.AddGemvQ8_1FusedAt(w.buf, 0, x, out, nIn, nOut, w.dtype)
 		}
-		if m.int8Act != x || m.int8ActWidth != nIn {
+		if bc.int8Act != x || bc.int8ActWidth != nIn {
 			return fmt.Errorf("gpu: %s matvec on an activation row that was not"+
 				" quantized for the group", hip.DecodeGemvInt8)
 		}
@@ -78,13 +91,13 @@ func (m *Model) decodeMatmul(plan *hip.Plan, w weight, x, out *hip.Buffer,
 // is selected; the per-row route
 // keeps the two operations it has always had, because that kernel has no
 // epilogue and the choice is made here, at plan build time, not at run time.
-func (m *Model) decodeMatmulResidual(plan *hip.Plan, w weight, x, out, res *hip.Buffer,
+func (m *Model) decodeMatmulResidual(bc *planBuildContext, plan *hip.Plan, w weight, x, out, res *hip.Buffer,
 	nIn, nOut int64) error {
 	if !m.noResidualFusion && !m.forceDecodeGemv && !m.int8Matvec &&
 		hip.SelectDecodeGemvPath(w.dtype, nIn, nOut, false) == hip.DecodeGemvStreaming {
 		return plan.AddGemvResidualAt(w.buf, 0, x, 0, out, 0, res, 0, nIn, nOut, 1, w.dtype)
 	}
-	if err := m.decodeMatmul(plan, w, x, m.act.tmp, nIn, nOut); err != nil {
+	if err := m.decodeMatmul(bc, plan, w, x, m.act.tmp, nIn, nOut); err != nil {
 		return err
 	}
 	return plan.Add(out, m.act.tmp, nOut)
@@ -97,7 +110,7 @@ func (m *Model) decodeMatmulResidual(plan *hip.Plan, w weight, x, out, res *hip.
 //
 // The choice is made here, at plan build time, and the two forms are asserted to
 // agree by the differential tests in decode_fusion_test.go.
-func (m *Model) decodeMatmulPair(plan *hip.Plan, a, b weight, x, outA, outB *hip.Buffer,
+func (m *Model) decodeMatmulPair(bc *planBuildContext, plan *hip.Plan, a, b weight, x, outA, outB *hip.Buffer,
 	nIn, nOutA, nOutB int64, epilogue int) error {
 	// The pair kernel decodes both matrices with one instantiation, so it needs
 	// one weight dtype; a mixed pair keeps the two matvecs. That is a plan-build
@@ -128,10 +141,10 @@ func (m *Model) decodeMatmulPair(plan *hip.Plan, a, b weight, x, outA, outB *hip
 		return plan.AddGemvPairAt(a.buf, 0, b.buf, 0, x, 0, outA, 0, second, 0, nIn,
 			nOutA, nOutB, a.dtype, b.dtype, epilogue)
 	}
-	if err := m.decodeMatmul(plan, a, x, outA, nIn, nOutA); err != nil {
+	if err := m.decodeMatmul(bc, plan, a, x, outA, nIn, nOutA); err != nil {
 		return err
 	}
-	if err := m.decodeMatmul(plan, b, x, outB, nIn, nOutB); err != nil {
+	if err := m.decodeMatmul(bc, plan, b, x, outB, nIn, nOutB); err != nil {
 		return err
 	}
 	if epilogue == hip.PairSwiglu {
@@ -142,9 +155,9 @@ func (m *Model) decodeMatmulPair(plan *hip.Plan, a, b weight, x, outA, outB *hip
 
 // decodeMatmulSwiglu appends the gate and up projections and their SwiGLU
 // product, either as one fused launch or as two matvecs and a SILU_MUL.
-func (m *Model) decodeMatmulSwiglu(plan *hip.Plan, gate, up weight, x, out *hip.Buffer,
+func (m *Model) decodeMatmulSwiglu(bc *planBuildContext, plan *hip.Plan, gate, up weight, x, out *hip.Buffer,
 	nIn, nOut int64) error {
-	return m.decodeMatmulPair(plan, gate, up, x, out, m.act.ffnUp, nIn, nOut, nOut,
+	return m.decodeMatmulPair(bc, plan, gate, up, x, out, m.act.ffnUp, nIn, nOut, nOut,
 		hip.PairSwiglu)
 }
 
@@ -154,10 +167,10 @@ func (m *Model) decodeMatmulSwiglu(plan *hip.Plan, gate, up weight, x, out *hip.
 // it when no consumer takes the int8 route so a model whose weights are all FP32
 // pays nothing. The plan is sequential, so the digits stay valid until the next
 // group.
-func (m *Model) decodeActGroup(plan *hip.Plan, x *hip.Buffer, nIn int64,
+func (m *Model) decodeActGroup(bc *planBuildContext, plan *hip.Plan, x *hip.Buffer, nIn int64,
 	consumers ...tensor.DType) error {
-	m.int8Act = nil
-	m.int8ActWidth = 0
+	bc.int8Act = nil
+	bc.int8ActWidth = 0
 	if m.forceDecodeGemv || !m.int8Matvec || !m.prequantizedInt8 {
 		return nil
 	}
@@ -174,8 +187,8 @@ func (m *Model) decodeActGroup(plan *hip.Plan, x *hip.Buffer, nIn int64,
 	if err := plan.AddQuantizeQ8_1At(x, 0, m.act8.qs, m.act8.ds, nIn, 1); err != nil {
 		return err
 	}
-	m.int8Act = x
-	m.int8ActWidth = nIn
+	bc.int8Act = x
+	bc.int8ActWidth = nIn
 	return nil
 }
 

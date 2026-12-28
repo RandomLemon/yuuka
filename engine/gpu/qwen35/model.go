@@ -186,15 +186,9 @@ type Model struct {
 	legacyDeltaNet       bool
 	noResidualFusion     bool
 	noPairFusion         bool
-	// int8Act and int8ActWidth record the activation row whose Q8_1 digits the
-	// int8 matvecs of the current group read. They are a build-time check: the
-	// plan is sequential, so a matvec on any other row means the planner forgot
-	// to quantize it.
-	int8Act      *hip.Buffer
-	int8ActWidth int64
-	prefillRows  int
-	prefillGen   uint64
-	prefillAll   []*hip.Buffer
+	prefillRows          int
+	prefillGen           uint64
+	prefillAll           []*hip.Buffer
 	// prefillAllocHook is a test-only fault-injection hook for configurePrefill
 	// buffer allocations (nil uses allocTransient/device.Alloc).
 	prefillAllocHook func(uint64) (*hip.Buffer, error)
