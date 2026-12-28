@@ -69,7 +69,10 @@ func TestValidatorsAcceptOnlyDecodableDTypes(t *testing.T) {
 				return p.AddEmbeddingBatchAt(bufs[0], bufs[1], bufs[2], 0, 4, cols, int64(rowBytes), 8, dtype)
 			})
 			ple := accepts(func(p *Plan) error {
-				return p.AddPLEDequantAt(bufs[0], bufs[1], 0, 0, cols, 4, dtype)
+				return p.AddOp(PLEDequantSpec{
+					Cols: uint64(cols), Rows: 4, Dtype: dtype,
+					Slots: [2]BufferSlot{{Buf: bufs[0]}, {Buf: bufs[1]}},
+				})
 			})
 
 			if (embedding || batch || ple) && !packedValueCoverage[dtype] {

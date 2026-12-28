@@ -663,11 +663,17 @@ Work items:
    builders for codes 58 to 62 construct their ops through specs.
    `backend/hip/op_spec_test.go` checks the generated specs against the schema,
    pins the encoder name-to-position mapping, and covers both rejections.
+   The PLE half of the family is finished: its seven call sites construct specs
+   directly and `AddPLEDequantAt`, `AddPLEGateMulAt`, `AddPLEConvAddAt`, and the
+   hand-written `PLEConvArgs` are gone, so the dimension checks those wrappers
+   duplicated now come from `validate_ple_plan_op`, which already rejected the
+   same conditions. `tests/opbindings` scans `engine/gpu` as well, because a
+   migrated family plans its operations from the architecture packages.
    Still open in this item: route rows have no spec, so `AddQSAAttention` still
    builds its record by hand until its two A/B routes have ops.def rows (finding
-   C12); the `*At` wrappers and name-encoded variants of this family still
-   exist, and retiring them needs the 23 call sites in `engine/gpu` and the
-   tests to migrate; the other families are untouched.
+   C12); the QSA builders keep their Args-struct wrappers because they carry
+   derived values (the default strip rows) that a spec does not express; the
+   other families are untouched.
 6. **C6, one rule set.** Derive the Go capability and shape checks from the
    shared traits or generated metadata instead of hand-written switches, or
    drop the duplicated Go pre-checks and let `yuuka_plan_add` be the single

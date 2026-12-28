@@ -155,17 +155,35 @@ func (m *Qwen4Model) addQwen4PLE(bc *qwen4PlanBuildContext, p *hip.Plan, history
 	eps := float32(c.RMSNormEps)
 	conv := m.weights[prefix+"ple_conv1d.weight"]
 	return errors.Join(
-		p.AddPLEDequantAt(a.pleStaged, a.pleEmb, 0, 0, c.HiddenSize, rows, m.pleTable.DType),
+		p.AddOp(hip.PLEDequantSpec{
+			Cols:  uint64(c.HiddenSize),
+			Rows:  uint64(rows),
+			Dtype: m.pleTable.DType,
+			Slots: [2]hip.BufferSlot{{Buf: a.pleStaged}, {Buf: a.pleEmb}},
+		}),
 		m.addQwen4Projections(bc, p, a.pleEmb, 0, c.HiddenSize, rows, false,
 			qwen4Projection{name: prefix + "ple_key.weight", out: a.pleKey, width: m.width.hc},
 			qwen4Projection{name: prefix + "ple_value.weight", out: a.pleValue, width: c.HiddenSize}),
 		p.AddHCNormAt(a.pleKey, w("ple_norm_key.weight"), a.pleKey, 0, 0, 0, c.HiddenSize, c.HCCount, rows, eps),
 		p.AddHCNormAt(a.residual, w("ple_norm_query.weight"), a.pleQuery, 0, 0, 0, c.HiddenSize, c.HCCount, rows, eps),
-		p.AddPLEGateMulAt(a.pleKey, a.pleQuery, a.pleValue, a.pleGated, 0, 0, 0, 0, c.HiddenSize, c.HCCount, rows),
+		p.AddOp(hip.PLEGateMulSpec{
+			Hidden:  uint64(c.HiddenSize),
+			Streams: uint64(c.HCCount),
+			Rows:    uint64(rows),
+			Slots: [4]hip.BufferSlot{
+				{Buf: a.pleKey}, {Buf: a.pleQuery}, {Buf: a.pleValue}, {Buf: a.pleGated},
+			},
+		}),
 		p.AddHCNormAt(a.pleGated, w("ple_norm_conv.weight"), a.pleNormConv, 0, 0, 0, c.HiddenSize, c.HCCount, rows, eps),
-		p.AddPLEConvAddAt(hip.PLEConvArgs{
-			Residual: a.residual, Gated: a.pleGated, Input: a.pleNormConv, History: history, Weights: conv.buf,
-			Width: m.width.hc, Rows: rows, Kernel: c.PLE.ConvKernel, Dilation: c.PLE.NGramSize, WeightDType: conv.dtype,
+		p.AddOp(hip.PLEConvAddSpec{
+			Width:       uint64(m.width.hc),
+			Rows:        uint64(rows),
+			Kernel:      uint64(c.PLE.ConvKernel),
+			Dilation:    uint64(c.PLE.NGramSize),
+			WeightDtype: conv.dtype,
+			Slots: [5]hip.BufferSlot{
+				{Buf: a.residual}, {Buf: a.pleGated}, {Buf: a.pleNormConv}, {Buf: history}, {Buf: conv.buf},
+			},
 		}),
 	)
 }

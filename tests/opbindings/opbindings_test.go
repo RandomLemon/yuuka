@@ -20,8 +20,9 @@ var nativeOnly = map[string]string{
 
 var opcodeRE = regexp.MustCompile(`(?m)^\s*(YUUKA_OP_[A-Z0-9_]+)\s*=`)
 
-// TestEveryOpcodeHasGoBinding fails when the header declares an opcode that the
-// Go bridge never constructs, unless the opcode is on the native-only list.
+// TestEveryOpcodeHasGoBinding fails when the header declares an opcode that
+// neither the Go bridge nor the architecture packages ever construct, unless
+// the opcode is on the native-only list.
 func TestEveryOpcodeHasGoBinding(t *testing.T) {
 	root := filepath.Join("..", "..")
 	headerPath := filepath.Join(root, "backend", "hip", "bridge", "yuuka_hip.h")
@@ -50,6 +51,17 @@ func TestEveryOpcodeHasGoBinding(t *testing.T) {
 	if len(bindingPaths) == 0 {
 		t.Fatalf("no Go files under backend/hip")
 	}
+
+	// A migrated family plans its operations from the architecture packages
+	// instead of backend/hip, so a construction there counts as a binding too.
+	archPaths, err := filepath.Glob(filepath.Join(root, "engine", "gpu", "*", "*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(archPaths) == 0 {
+		t.Fatalf("no Go files under engine/gpu")
+	}
+	bindingPaths = append(bindingPaths, archPaths...)
 
 	// A migrated builder constructs its operation through the generated op spec
 	// instead of the C enum, so a hand-written reference to a spec type counts
@@ -102,6 +114,13 @@ func TestEveryOpcodeHasGoBinding(t *testing.T) {
 		if strings.HasSuffix(base, "_test.go") || base == "opinfo.go" || base == "opinfo_gen.go" {
 			continue
 		}
+		head, err := os.ReadFile(bindingPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(head[:min(len(head), 200)]), "Code generated") {
+			continue
+		}
 		file, err := parser.ParseFile(token.NewFileSet(), bindingPath, nil, 0)
 		if err != nil {
 			t.Fatal(err)
@@ -140,7 +159,7 @@ func TestEveryOpcodeHasGoBinding(t *testing.T) {
 			continue
 		}
 		if !bound[op] {
-			t.Errorf("%s has no Go binding in backend/hip", op)
+			t.Errorf("%s has no Go binding in backend/hip or engine/gpu", op)
 		}
 	}
 }

@@ -29,11 +29,20 @@ func TestPLEPlan(t *testing.T) {
 	p, err := dev.NewPlan()
 	mustHIP(t, err)
 	defer p.Close()
-	mustHIP(t, p.AddPLEDequantAt(packed, values, 0, 0, hidden, rows, tensor.F32))
-	mustHIP(t, p.AddPLEGateMulAt(qk, qk, values, gated, 0, 0, 0, 0, hidden, streams, rows))
-	mustHIP(t, p.AddPLEConvAddAt(PLEConvArgs{
-		Residual: residual, Gated: gated, Input: input, History: history, Weights: weights,
-		Width: hidden * streams, Rows: rows, Kernel: 2, Dilation: 1, WeightDType: tensor.F32,
+	mustHIP(t, p.AddOp(PLEDequantSpec{
+		Cols: uint64(hidden), Rows: uint64(rows), Dtype: tensor.F32,
+		Slots: [2]BufferSlot{{Buf: packed}, {Buf: values}},
+	}))
+	mustHIP(t, p.AddOp(PLEGateMulSpec{
+		Hidden: uint64(hidden), Streams: uint64(streams), Rows: uint64(rows),
+		Slots: [4]BufferSlot{{Buf: qk}, {Buf: qk}, {Buf: values}, {Buf: gated}},
+	}))
+	mustHIP(t, p.AddOp(PLEConvAddSpec{
+		Width: uint64(hidden * streams), Rows: uint64(rows), Kernel: 2, Dilation: 1,
+		WeightDtype: tensor.F32,
+		Slots: [5]BufferSlot{
+			{Buf: residual}, {Buf: gated}, {Buf: input}, {Buf: history}, {Buf: weights},
+		},
 	}))
 	mustHIP(t, p.Execute(stream, 0, 0, true, nil))
 	mustHIP(t, stream.Synchronize())
