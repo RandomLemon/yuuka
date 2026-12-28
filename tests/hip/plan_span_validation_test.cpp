@@ -410,19 +410,21 @@ int test_launcher_rejects_invalid_params(context & ctx) {
 
 int test_policy_field_overrides(context & ctx) {
     bool ok = true;
-    // GEMM F32 router order u[2] in {0,1,2} accepted with real non-overlapping buffers.
+    // GEMM F32 kernel form u[2] must be explicit: the four forms are accepted
+    // with real non-overlapping buffers, and 0 and 5 are rejected.
     yuuka_buffer * w = upload(ctx, nullptr, 2048ULL * 256 * 4);
     yuuka_buffer * x = upload(ctx, nullptr, 512ULL * 2048 * 4);
     yuuka_buffer * out = upload(ctx, nullptr, 512ULL * 256 * 4);
     CHECK(w && x && out);
-    for (uint32_t order = 0; order <= 2; ++order) {
+    for (uint32_t schedule = YUUKA_F32_SCHEDULE_SCALAR;
+         schedule <= YUUKA_F32_SCHEDULE_WIDE104; ++schedule) {
         yuuka_op op{};
         op.code = YUUKA_OP_GEMM;
         op.buf[0] = w; op.buf[1] = x; op.buf[2] = out;
         op.n[0] = 2048; op.n[1] = 256; op.n[2] = 512;
         op.u[0] = YUUKA_DTYPE_F32; op.u[1] = YUUKA_GEMM_PATH_F32;
-        op.u[2] = order;
-        ok &= expect_plan_add(ctx, op, YUUKA_OK, "valid router order");
+        op.u[2] = schedule;
+        ok &= expect_plan_add(ctx, op, YUUKA_OK, "valid F32 kernel form");
     }
     {
         yuuka_op bad{};
@@ -430,8 +432,32 @@ int test_policy_field_overrides(context & ctx) {
         bad.buf[0] = w; bad.buf[1] = x; bad.buf[2] = out;
         bad.n[0] = 2048; bad.n[1] = 256; bad.n[2] = 512;
         bad.u[0] = YUUKA_DTYPE_F32; bad.u[1] = YUUKA_GEMM_PATH_F32;
-        bad.u[2] = 3;
-        ok &= expect_plan_add(ctx, bad, YUUKA_ERR_INVALID_ARGUMENT, "bad router order", "router order");
+        bad.u[2] = 0;
+        ok &= expect_plan_add(ctx, bad, YUUKA_ERR_INVALID_ARGUMENT,
+                              "implicit F32 kernel form", "F32 gemm kernel form");
+        bad.u[2] = 5;
+        ok &= expect_plan_add(ctx, bad, YUUKA_ERR_INVALID_ARGUMENT,
+                              "unknown F32 kernel form", "F32 gemm kernel form");
+        // A tile form outside the measured router cell is unsupported.
+        bad.u[2] = YUUKA_F32_SCHEDULE_WIDE104;
+        bad.n[0] = 1024;
+        ok &= expect_plan_add(ctx, bad, YUUKA_ERR_UNSUPPORTED,
+                              "router tile form off the measured cell", "router tile forms");
+        // A tile form needs 16-byte aligned weights and activations.
+        bad.n[0] = 2048;
+        bad.off[1] = 4;
+        ok &= expect_plan_add(ctx, bad, YUUKA_ERR_INVALID_ARGUMENT,
+                              "misaligned router tile form", "16-byte aligned");
+        // The wide tile needs its measured row floor.
+        bad.off[1] = 0;
+        bad.n[2] = 255;
+        ok &= expect_plan_add(ctx, bad, YUUKA_ERR_INVALID_ARGUMENT,
+                              "wide router tile below its row floor", "wide F32 router tile");
+        // A path that does not read u[2]/u[3] must leave them zero.
+        bad.n[2] = 512;
+        bad.u[1] = YUUKA_GEMM_PATH_WMMA;
+        ok &= expect_plan_add(ctx, bad, YUUKA_ERR_INVALID_ARGUMENT,
+                              "stale u[2] on the WMMA path", "does not read");
     }
     {
         yuuka_op bad{};

@@ -326,3 +326,14 @@ dispatch details are described in the
   `YUUKA_GEMM_PATH_BF16` (7) the native BF16 kernel for BF16 weights, and
   `YUUKA_GEMM_PATH_WMMA` every other dtype. The legacy FP32 router flag now
   requires the F32 path, because that is the only implementation that reads it.
+
+- ABI 56 makes the F32 `GEMM` kernel form an explicit plan field: `u[2]` is
+  `YUUKA_F32_SCHEDULE_SCALAR` (1), `YUUKA_F32_SCHEDULE_TILE64_ROW_FIRST` (2),
+  `YUUKA_F32_SCHEDULE_TILE64_COLUMN_FIRST` (3), or
+  `YUUKA_F32_SCHEDULE_WIDE104` (4), and `0` - the former "measured default" - is
+  rejected. The host resolves the form through `SelectF32RouterSchedule`;
+  `yuuka_plan_add` enforces the 2048->256 router cell, its 1..16384 row bounds,
+  the 256-row floor of the wide tile, and the 16-byte alignment of the tile
+  forms, so the launcher no longer falls back to the scalar kernel behind the
+  plan's back. A path that does not read `u[2]`/`u[3]` now requires them to be
+  zero.

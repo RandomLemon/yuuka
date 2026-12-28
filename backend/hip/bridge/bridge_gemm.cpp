@@ -80,9 +80,55 @@ yuuka_status validate_gemm_plan_op(const yuuka_op & op) {
     const bool mmq_tiled_legacy = (op.flags & YUUKA_OP_FLAG_MMQ_TILED_LEGACY) != 0;
     const bool mmq_silu_f16 = (op.flags & YUUKA_OP_FLAG_MMQ_SILU_F16) != 0;
     const bool input_16bit = path == YUUKA_GEMM_PATH_BLAS || packed_hc;
-    if (dtype == YUUKA_DTYPE_F32 && !wide_f16 && (op.u[2] > 2 || op.u[3] != 0)) {
+    // u[2] and u[3] carry a decision only on the paths that read them: the MMQ
+    // tile and swizzle, the wide F16 tile and wave layout, and the F32 kernel
+    // form. Every other path must leave them zero so a stale field cannot be
+    // mistaken for a decision.
+    if (path == YUUKA_GEMM_PATH_F32) {
+        const uint32_t schedule = op.u[2];
+        if (schedule < YUUKA_F32_SCHEDULE_SCALAR || schedule > YUUKA_F32_SCHEDULE_WIDE104) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                        "F32 gemm kernel form u[2] must be an explicit value 1..4, got %u",
+                        schedule);
+        }
+        if (op.u[3] != 0) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT, "F32 gemm u[3] must be zero");
+        }
+        if (schedule != YUUKA_F32_SCHEDULE_SCALAR) {
+            if (n_in != 2048 || n_out != 256 || batch == 0 ||
+                batch > YUUKA_F32_ROUTER_MAX_ROWS) {
+                return fail(YUUKA_ERR_UNSUPPORTED,
+                            "the F32 router tile forms require the 2048->256 cell with 1..%u rows",
+                            YUUKA_F32_ROUTER_MAX_ROWS);
+            }
+            // The tile forms read the weight and activation spans with 16-byte
+            // vector loads. The planner requests one only for aligned spans;
+            // reject anything else here instead of letting the launcher fall
+            // back to the scalar kernel behind the plan's back.
+            for (int slot : {0, 1}) {
+                const void * address = op_ptr<const void>(op, slot);
+                if (address == nullptr ||
+                    reinterpret_cast<uintptr_t>(address) % 16 != 0) {
+                    return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                                "the F32 router tile forms require a 16-byte aligned buffer %d address",
+                                slot);
+                }
+            }
+            if (schedule == YUUKA_F32_SCHEDULE_WIDE104) {
+                if (router_legacy) {
+                    return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                                "the legacy F32 router flag keeps the 64x64 tile and cannot select the wide tile");
+                }
+                if (batch < YUUKA_F32_ROUTER_WIDE_MIN_ROWS) {
+                    return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                                "the wide F32 router tile requires at least %u rows",
+                                YUUKA_F32_ROUTER_WIDE_MIN_ROWS);
+                }
+            }
+        }
+    } else if (path != YUUKA_GEMM_PATH_MMQ && !wide_f16 && (op.u[2] != 0 || op.u[3] != 0)) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT,
-                    "F32 router order u[2] must be 0..2 and u[3] must be zero");
+                    "gemm path %u does not read u[2]/u[3], which must be zero", path);
     }
     if (path == YUUKA_GEMM_PATH_MMQ) {
         if (op.u[2] != 32 && op.u[2] != 64) {
@@ -693,7 +739,7 @@ yuuka_status launch_gemm_dispatch(yuuka_op const & op, yuuka_stream * owner,
     if (path == YUUKA_GEMM_PATH_F32) {
         yuuka::launch_gemm_f32(out, op_ptr<const float>(op, 1),
                                static_cast<const float *>(w), n_in, n_out, batch,
-                               op.flags, op.u[2], stream);
+                               op.u[2], stream);
         return YUUKA_OK;
     }
     return fail(YUUKA_ERR_UNSUPPORTED, "unhandled gemm path %u", path);

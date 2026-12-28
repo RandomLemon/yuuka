@@ -573,6 +573,32 @@ func SelectGemmPath(dtype tensor.DType) GemmPath {
 	}
 }
 
+// SelectF32RouterSchedule resolves the kernel form of the native F32 GEMM for
+// one submission. It is what the launcher used to decide from the shape: the
+// scalar kernel for every shape outside the measured 2048->256 router cell, the
+// wide tile from f32RouterWideMinRows rows, and the 64x64 tile below it with
+// the grid order that keeps the cold operand resident. legacy keeps the 64x64
+// tile for the whole range, and order 1 and 2 force the row-major and
+// column-major grid for an A/B measurement.
+func SelectF32RouterSchedule(nIn, nOut, rows int64, legacy bool, order int) F32RouterSchedule {
+	if nIn != 2048 || nOut != 256 || rows <= 0 || rows > f32RouterMaxRows {
+		return F32ScheduleScalar
+	}
+	if !legacy && rows >= f32RouterWideMinRows {
+		return F32ScheduleWide104
+	}
+	switch order {
+	case 1:
+		return F32ScheduleTile64RowFirst
+	case 2:
+		return F32ScheduleTile64ColumnFirst
+	}
+	if rows <= f32RouterOrderRows {
+		return F32ScheduleTile64RowFirst
+	}
+	return F32ScheduleTile64ColumnFirst
+}
+
 // SelectDecodeGemvPath returns the measured decode matvec choice for a weight
 // dtype and shape. The streaming mapping is bandwidth bound on every shape the
 // decode graph dispatches (measured 93-230 GB/s in step against 25-76 GB/s for

@@ -1527,6 +1527,20 @@ YUUKA_API yuuka_status yuuka_gemm(yuuka_stream * stream, yuuka_buffer * out,
         op.u[1] = dtype == YUUKA_DTYPE_F32 ? YUUKA_GEMM_PATH_F32
                 : (dtype == YUUKA_DTYPE_BF16 ? YUUKA_GEMM_PATH_BF16
                                              : YUUKA_GEMM_PATH_WMMA);
+        if (dtype == YUUKA_DTYPE_F32) {
+            // Same resolution as SelectF32RouterSchedule in Go, including the
+            // alignment rule: a misaligned span keeps the scalar kernel.
+            const bool cell = n_in == 2048 && n_out == 256 && batch > 0 &&
+                              batch <= YUUKA_F32_ROUTER_MAX_ROWS &&
+                              reinterpret_cast<uintptr_t>(x->ptr) % 16 == 0 &&
+                              reinterpret_cast<uintptr_t>(w->ptr) % 16 == 0;
+            op.u[2] = !cell ? YUUKA_F32_SCHEDULE_SCALAR
+                   : (batch >= YUUKA_F32_ROUTER_WIDE_MIN_ROWS
+                          ? YUUKA_F32_SCHEDULE_WIDE104
+                          : (batch <= YUUKA_F32_ROUTER_ORDER_ROWS
+                                 ? YUUKA_F32_SCHEDULE_TILE64_ROW_FIRST
+                                 : YUUKA_F32_SCHEDULE_TILE64_COLUMN_FIRST));
+        }
         if (dtype == YUUKA_DTYPE_F16) {
             // Keep the legacy dense F16 kernel this entry point has always used;
             // the plan's AUTO path would select the wide WMMA kernel instead.

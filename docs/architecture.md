@@ -593,7 +593,7 @@ Event -> Go completion -> sampling/streaming
 
 ### 6.1 ABI rules
 
-Current ABI version is **55** (`YUUKA_HIP_ABI_VERSION` in
+Current ABI version is **56** (`YUUKA_HIP_ABI_VERSION` in
 `backend/hip/bridge/yuuka_hip.h`). Historical ABI changes from earlier
 versions (including the retired ABI 51 variant opcodes and per-version feature
 introductions) are archived in [abi-changelog.md](abi-changelog.md); the rules
@@ -602,7 +602,12 @@ and table below describe only the current contract.
 A plan names every measured decision: `GEMM` `u[1]` carries the implementation
 (`YUUKA_GEMM_PATH_F32` for F32 weights, `YUUKA_GEMM_PATH_BF16` for BF16
 weights, `YUUKA_GEMM_PATH_WMMA` otherwise) and `yuuka_plan_add` rejects
-`YUUKA_GEMM_PATH_AUTO`; the host resolves it through `SelectGemmPath`.
+`YUUKA_GEMM_PATH_AUTO`; the host resolves it through `SelectGemmPath`. On the
+F32 path `u[2]` carries the kernel form (`YUUKA_F32_SCHEDULE_SCALAR`, the two
+64x64 tile grid orders, or the wide 104x256 tile) and 0 is rejected; the host
+resolves it through `SelectF32RouterSchedule`, and `yuuka_plan_add` enforces the
+router cell, its row bounds, and the 16-byte alignment of the tile forms. A path
+that does not read `u[2]`/`u[3]` requires them to be zero.
 
 **C boundary, layout, and metadata single source:**
 

@@ -143,6 +143,10 @@ bool run_router_case(yuuka_device * device, yuuka_stream * stream,
         op.u[0] = YUUKA_DTYPE_F32;
         op.u[1] = YUUKA_GEMM_PATH_F32;
         op.flags = flags;
+        // The legacy flag keeps the 64x64 tile, so the plan names that form
+        // with the measured grid order for the row count.
+        op.u[2] = rows <= 512 ? YUUKA_F32_SCHEDULE_TILE64_ROW_FIRST
+                              : YUUKA_F32_SCHEDULE_TILE64_COLUMN_FIRST;
         ok = check_status(yuuka_plan_create(device, &plan), "create router plan") &&
              check_status(yuuka_plan_add(plan, &op), "add router plan") &&
              check_status(yuuka_plan_execute(plan, stream, 0, 0, 1, event),

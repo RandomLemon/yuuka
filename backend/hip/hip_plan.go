@@ -177,6 +177,32 @@ func (p *Plan) boundBufferSliceLocked() []*Buffer {
 // GemmPath selects the prefill GEMM implementation recorded in the plan.
 type GemmPath uint32
 
+// F32RouterSchedule selects the kernel form of the native F32 GEMM recorded in
+// the plan's u[2]. It is explicit: 0 is rejected.
+type F32RouterSchedule uint32
+
+const (
+	// F32ScheduleScalar is the dense scalar kernel. It serves every shape.
+	F32ScheduleScalar F32RouterSchedule = 1
+	// F32ScheduleTile64RowFirst is the 64x64 router tile with the row-major
+	// grid, which keeps the cold weight matrix resident.
+	F32ScheduleTile64RowFirst F32RouterSchedule = 2
+	// F32ScheduleTile64ColumnFirst is the 64x64 router tile with the
+	// column-major grid, which keeps the activation resident.
+	F32ScheduleTile64ColumnFirst F32RouterSchedule = 3
+	// F32ScheduleWide104 is the wide 104x256 router tile.
+	F32ScheduleWide104 F32RouterSchedule = 4
+)
+
+// The measured router-cell rules the plan and the native validator share. They
+// mirror YUUKA_F32_ROUTER_* in yuuka_types.h.
+const (
+	f32RouterMaxRows     = 16384
+	f32RouterWideMinRows = 256
+	f32RouterOrderRows   = 512
+	f32RouterAlign       = 16
+)
+
 // GemmF16Variant selects the wide F16 dense kernel form. The default runs the
 // register-prefetched kernel; GemmF16Legacy keeps the pre-P5.1 one-stage loop
 // and launch order for A/B measurement. Both forms are bit-identical.

@@ -131,6 +131,25 @@ typedef enum yuuka_dtype {
  * FP32 router tile at every row count instead of the wide 104x256 tile from
  * 256 rows. A/B measurement only; both tiles are bit-identical. */
 #define YUUKA_OP_FLAG_F32_ROUTER_LEGACY 0x200000u
+
+/* The F32 GEMM path's u[2] kernel form. It must be explicit: 0 is rejected.
+ * SCALAR is the dense scalar kernel and serves every shape. The three tile
+ * forms serve only the measured 2048->256 router cell with
+ * 1..YUUKA_F32_ROUTER_MAX_ROWS rows and 16-byte aligned weights and
+ * activations: TILE64_ROW_FIRST and TILE64_COLUMN_FIRST are the 64x64 tile
+ * with the row-major and column-major grid order, and WIDE104 is the wide
+ * 104x256 tile, which needs at least YUUKA_F32_ROUTER_WIDE_MIN_ROWS rows. The
+ * measured default is WIDE104 from YUUKA_F32_ROUTER_WIDE_MIN_ROWS rows,
+ * TILE64_ROW_FIRST up to YUUKA_F32_ROUTER_ORDER_ROWS rows, and
+ * TILE64_COLUMN_FIRST above it; YUUKA_OP_FLAG_F32_ROUTER_LEGACY keeps the
+ * 64x64 tile for the whole range. */
+#define YUUKA_F32_SCHEDULE_SCALAR 1u
+#define YUUKA_F32_SCHEDULE_TILE64_ROW_FIRST 2u
+#define YUUKA_F32_SCHEDULE_TILE64_COLUMN_FIRST 3u
+#define YUUKA_F32_SCHEDULE_WIDE104 4u
+#define YUUKA_F32_ROUTER_MAX_ROWS 16384u
+#define YUUKA_F32_ROUTER_WIDE_MIN_ROWS 256u
+#define YUUKA_F32_ROUTER_ORDER_ROWS 512u
 /* GEMM path F16_128 with F16_ACT applies the QSA query or indexer head
  * preparation in the production 256-channel, 512-thread epilogue. buf[3]
  * holds the FP32 head norm weights [head_dim]; n[3]=head_dim,

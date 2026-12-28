@@ -1934,7 +1934,7 @@ made while more than one session is active on the model (`m.active > 1`) so
 concurrent multi-session serving never races model-global route switches.
 
 
-Current ABI version is **55** (`YUUKA_HIP_ABI_VERSION`): the authoritative
+Current ABI version is **56** (`YUUKA_HIP_ABI_VERSION`): the authoritative
 current opcode/route/validation table is in `architecture.md` §6.1 and
 `ops.def`, and historical per-ABI notes are archived in `abi-changelog.md`.
 
@@ -1946,6 +1946,17 @@ weights, and `YUUKA_GEMM_PATH_WMMA` for every other dtype. The dispatch
 executes the named implementation and no longer resolves a dtype default, and
 the legacy FP32 router flag requires the F32 path because that is the only
 implementation that reads it.
+
+The F32 path's `u[2]` names the kernel form, and 0 is rejected: the scalar
+kernel, the 64x64 router tile with the row-major or column-major grid, or the
+wide 104x256 tile. The host resolves it through `SelectF32RouterSchedule` with
+the measured rules - the scalar kernel outside the 2048->256 cell, the wide tile
+from 256 rows, the 64x64 tile below it with the row-major grid up to 512 rows
+and the column-major grid above, and the legacy flag keeping the 64x64 tile for
+the whole range. `yuuka_plan_add` enforces the cell, the row bounds, and the
+16-byte alignment of the tile forms, so the launcher executes the named form
+instead of choosing one, and a path that does not read `u[2]`/`u[3]` requires
+them to be zero.
 
 Native plan validators enforce explicit buffer/span/alignment/overlap rules at
 `off[i]` (`architecture.md` §6.1 lists which rules belong to `yuuka_plan_add`

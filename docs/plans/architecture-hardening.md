@@ -572,8 +572,14 @@ Work items:
    `YUUKA_GEMM_PATH_F32`/`YUUKA_GEMM_PATH_BF16` values. The dispatch executes
    the named implementation instead of resolving a dtype default, and the
    legacy FP32 router flag now requires the F32 path, which is the only
-   implementation that reads it. The FP32 router schedule and the wide-F16
-   tile and thread count are still sentinels.
+   implementation that reads it.
+   The FP32 router kernel form landed as ABI 56: `u[2]` is the explicit scalar,
+   64x64 row-first, 64x64 column-first, or wide-104 form, `yuuka_plan_add`
+   rejects 0 and enforces the router cell, its row bounds, and the 16-byte
+   alignment of the tile forms, and the host resolves the form through
+   `SelectF32RouterSchedule`. A path that does not read `u[2]`/`u[3]` now
+   requires them to be zero. The wide-F16 tile and thread count are still
+   sentinels.
 2. **C2, model coordinates in a launcher.** Move the fixed-shape eligibility
    predicate for the direct MMQ cell into `route_policy.go` and pass it as an
    explicit plan field, or delete the fixed-shape instantiation if the generic

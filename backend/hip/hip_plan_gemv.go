@@ -93,6 +93,19 @@ func (p *Plan) AddGemvBatchAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, ou
 	return p.add(op)
 }
 
+// f32ScheduleFor resolves the F32 kernel form and keeps the scalar kernel for a
+// span whose offsets are not 16-byte aligned. Device allocations are at least
+// 16-byte aligned, and the native validator re-checks the effective addresses,
+// so an unaligned offset takes the scalar kernel the launcher used to choose.
+func f32ScheduleFor(nIn, nOut, rows int64, legacy bool, order int, wOff, xOff uint64) F32RouterSchedule {
+	schedule := SelectF32RouterSchedule(nIn, nOut, rows, legacy, order)
+	if schedule != F32ScheduleScalar &&
+		(wOff%f32RouterAlign != 0 || xOff%f32RouterAlign != 0) {
+		return F32ScheduleScalar
+	}
+	return schedule
+}
+
 // AddGemm appends out = W * X for a packed weight matrix and a batch of
 // contiguous input rows. x is [batch, nIn] and out is [batch, nOut].
 func (p *Plan) AddGemm(w, x, out *Buffer, nIn, nOut, batch int64, dtype tensor.DType) error {
@@ -122,6 +135,9 @@ func (p *Plan) AddGemmAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, out *Bu
 	op.n[OpGemmRows] = C.uint64_t(batch)
 	op.u[OpGemmDtype] = C.uint32_t(dtype)
 	op.u[OpGemmPath] = C.uint32_t(SelectGemmPath(dtype))
+	if SelectGemmPath(dtype) == GemmF32Native {
+		op.u[OpGemmTileOrSchedule] = C.uint32_t(f32ScheduleFor(nIn, nOut, batch, false, 0, wOff, xOff))
+	}
 	return p.add(op)
 }
 
@@ -321,7 +337,10 @@ func (p *Plan) AddGemmPathFlagsOrderAt(w *Buffer, wOff uint64, x *Buffer, xOff u
 	op.n[OpGemmRows] = C.uint64_t(batch)
 	op.u[OpGemmDtype] = C.uint32_t(dtype)
 	op.u[OpGemmPath] = C.uint32_t(path)
-	op.u[OpGemmTileOrSchedule] = C.uint32_t(routerOrder)
+	if path == GemmF32Native {
+		op.u[OpGemmTileOrSchedule] = C.uint32_t(f32ScheduleFor(nIn, nOut, batch,
+			flags&GemmFlagRouterLegacy != 0, int(routerOrder), wOff, xOff))
+	}
 	return p.add(op)
 }
 

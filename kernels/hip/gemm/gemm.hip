@@ -40,10 +40,9 @@ constexpr int kRouterCols = 64;
 constexpr int kRouterStep = 32;
 constexpr int kRouterStride = kRouterStep + 1;
 // The router tile serves one prefill submission, including a final partial
-// 64-row block; the largest submission is the planner's maxPrefillChunk of
-// 16384 rows. The legacy A/B tile keeps its own 4096-row validation bound in
-// the plan bridge.
-constexpr int kRouterMaxRows = 16384;
+// 64-row block; the row cap and the wide-tile floor are plan-side rules
+// (YUUKA_F32_ROUTER_MAX_ROWS and YUUKA_F32_ROUTER_WIDE_MIN_ROWS in
+// yuuka_types.h) that yuuka_plan_add enforces.
 
 template <bool RowFirst>
 __global__ void gemm_f32_router_tile_kernel(float * out, const float * x,
@@ -129,7 +128,6 @@ constexpr int kRouterWideStride = kRouterWideStep + 1;
 constexpr int kRouterWideLoadRows = 52;
 constexpr int kRouterWideWeightParts = 5;
 constexpr int kRouterWideWeightRows = kRouterWideLoadRows * kRouterWideWeightParts;
-constexpr int kRouterWideMinRows = 256;
 
 __global__ void gemm_f32_router_wide_kernel(float * out, const float * x,
                                             const float * w, int batch) {
@@ -445,41 +443,40 @@ namespace yuuka {
 
 void launch_gemm_f32(float * out, const float * x, const float * w,
                      uint64_t n_in, uint64_t n_out, uint64_t batch,
-                     uint32_t flags, uint32_t order_mode, hipStream_t stream) {
-    // The router projection is the only measured cell. Submissions up to the
-    // prefill row cap use the wide 104x256 tile from 256 rows upward and the
-    // 64x64 tile below it; both include a partial final row block and keep one
-    // ascending-K FP32 accumulator per output. Compact and unmeasured shapes
-    // keep the scalar contract. YUUKA_OP_FLAG_F32_ROUTER_LEGACY restores the
-    // 64x64 tile for the whole range for A/B measurement.
-    if (n_in == 2048 && n_out == 256 && batch > 0 && batch <= kRouterMaxRows &&
-        reinterpret_cast<uintptr_t>(x) % alignof(float4) == 0 &&
-        reinterpret_cast<uintptr_t>(w) % alignof(float4) == 0) {
-        const bool legacy = (flags & YUUKA_OP_FLAG_F32_ROUTER_LEGACY) != 0;
-        if (!legacy && batch >= kRouterWideMinRows) {
+                     uint32_t schedule, hipStream_t stream) {
+    // The plan named the kernel form. yuuka_plan_add validated the geometry and
+    // the 16-byte alignment of the three router tile forms, so the launcher
+    // executes the named form instead of choosing one.
+    //
+    // The router projection is the only measured cell: the wide 104x256 tile
+    // covers a partial final row block, and the 64x64 tile keeps one ascending-K
+    // FP32 accumulator per output. The grid order of the 64x64 tile picks the
+    // operand kept resident: row-major keeps the cold 2 MiB weight matrix
+    // resident up to the 512-row chunk, column-major keeps the 4-16 MiB
+    // activation resident above it.
+    switch (schedule) {
+        case YUUKA_F32_SCHEDULE_WIDE104: {
             const unsigned row_blocks = static_cast<unsigned>(
                 (batch + kRouterWideRows - 1) / kRouterWideRows);
             gemm_f32_router_wide_kernel<<<dim3(row_blocks), dim3(32, kRouterWideThreadY),
                                           0, stream>>>(out, x, w, static_cast<int>(batch));
             return;
         }
-        // The grid order picks the operand kept resident. Up to the 512-row
-        // chunk the 2 MiB weight matrix is the cold operand, so the row blocks
-        // of one channel block run back to back; above it the 4-16 MiB
-        // activation is, so the channel blocks of one row block run together.
-        // order_mode is the plan-supplied A/B choice: 0 = measured row/column
-        // cutoff at 512 rows, 1 = row-major grid, 2 = column-major grid.
-        const bool row_first = order_mode == 1 ? true : (order_mode == 2 ? false : batch <= 512);
-        const unsigned row_blocks = static_cast<unsigned>((batch + kRouterRows - 1) / kRouterRows);
-        const dim3 block(16, 16);
-        if (row_first) {
-            gemm_f32_router_tile_kernel<true><<<dim3(row_blocks, 4), block, 0, stream>>>(
-                out, x, w, static_cast<int>(batch));
-        } else {
-            gemm_f32_router_tile_kernel<false><<<dim3(4, row_blocks), block, 0, stream>>>(
-                out, x, w, static_cast<int>(batch));
+        case YUUKA_F32_SCHEDULE_TILE64_ROW_FIRST:
+        case YUUKA_F32_SCHEDULE_TILE64_COLUMN_FIRST: {
+            const unsigned row_blocks = static_cast<unsigned>((batch + kRouterRows - 1) / kRouterRows);
+            const dim3 block(16, 16);
+            if (schedule == YUUKA_F32_SCHEDULE_TILE64_ROW_FIRST) {
+                gemm_f32_router_tile_kernel<true><<<dim3(row_blocks, 4), block, 0, stream>>>(
+                    out, x, w, static_cast<int>(batch));
+            } else {
+                gemm_f32_router_tile_kernel<false><<<dim3(4, row_blocks), block, 0, stream>>>(
+                    out, x, w, static_cast<int>(batch));
+            }
+            return;
         }
-        return;
+        default:
+            break;
     }
     const dim3 grid(static_cast<unsigned>((n_out + kThreads - 1) / kThreads),
                     static_cast<unsigned>(batch));

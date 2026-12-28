@@ -12,7 +12,7 @@
 extern "C" {
 #endif
 
-#define YUUKA_HIP_ABI_VERSION 55
+#define YUUKA_HIP_ABI_VERSION 56
 
 #if defined(_WIN32)
 #define YUUKA_API __declspec(dllexport)
@@ -481,6 +481,8 @@ static inline int yuuka_moe_padded_rows(uint64_t rows, uint64_t experts,
  * activations, and requires BF16 weights. */
 #define YUUKA_GEMM_PATH_F32 6u
 #define YUUKA_GEMM_PATH_BF16 7u
+/* The F32 path's u[2] kernel form is YUUKA_F32_SCHEDULE_*; see yuuka_types.h,
+ * which the kernel translation units include. */
 /* The F16_128 path also carries the two QSA attention projection epilogue flags
  * YUUKA_OP_FLAG_ATTN_NORM_ROPE and YUUKA_OP_FLAG_ATTN_KV_STORE. See their
  * definitions in yuuka_types.h: with F16_ACT they fold head RMSNorm, RoPE,

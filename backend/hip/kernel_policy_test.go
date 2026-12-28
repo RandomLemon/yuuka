@@ -31,12 +31,21 @@ func TestKernelPolicyBuildersFieldsAndValidation(t *testing.T) {
 		t.Cleanup(func() { _ = b[i].Close() })
 	}
 
-	// 1. F32 router order in u[2] validated natively.
-	if err := p.AddGemmPathFlagsOrderAt(b[0], 0, b[1], 0, b[2], 0, 2048, 256, 512, tensor.F32, GemmAuto, 0, 1); err != nil {
+	// 1. F32 kernel form in u[2] resolved by the planner and validated natively.
+	if err := p.AddGemmPathFlagsOrderAt(b[0], 0, b[1], 0, b[2], 0, 2048, 256, 255, tensor.F32, GemmAuto, 0, 1); err != nil {
 		t.Fatalf("AddGemmPathFlagsOrderAt order=1 rejected by native validator: %v", err)
 	}
-	if ops := p.Ops(); ops[len(ops)-1].U[2] != 1 {
-		t.Fatalf("router order U[2] = %d, want 1", ops[len(ops)-1].U[2])
+	// 255 rows with the row-major override resolves to the 64x64 row-first form.
+	if ops := p.Ops(); F32RouterSchedule(ops[len(ops)-1].U[2]) != F32ScheduleTile64RowFirst {
+		t.Fatalf("F32 kernel form U[2] = %d, want %d", ops[len(ops)-1].U[2], F32ScheduleTile64RowFirst)
+	}
+	// The same override at 512 rows keeps the measured wide tile: an order
+	// override chooses a grid, never a tile.
+	if err := p.AddGemmPathFlagsOrderAt(b[0], 0, b[1], 0, b[2], 0, 2048, 256, 512, tensor.F32, GemmAuto, 0, 1); err != nil {
+		t.Fatalf("AddGemmPathFlagsOrderAt at 512 rows rejected: %v", err)
+	}
+	if ops := p.Ops(); F32RouterSchedule(ops[len(ops)-1].U[2]) != F32ScheduleWide104 {
+		t.Fatalf("F32 kernel form U[2] = %d, want %d", ops[len(ops)-1].U[2], F32ScheduleWide104)
 	}
 	if err := p.AddGemmPathFlagsOrderAt(b[0], 0, b[1], 0, b[2], 0, 2048, 256, 512, tensor.F32, GemmAuto, 0, 3); err == nil {
 		t.Fatal("routerOrder=3 accepted by Go builder")

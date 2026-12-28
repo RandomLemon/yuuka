@@ -373,6 +373,8 @@ bool test_ssm_conv_validation(yuuka_device * device, yuuka_plan * plan) {
     add(bad, YUUKA_ERR_UNSUPPORTED, "wide F16 GEMM unknown route");
     bad = op;
     bad.u[1] = YUUKA_GEMM_PATH_WMMA;
+    bad.u[2] = 0;
+    bad.u[3] = 0;
     bad.flags = 0;
     bad.route = YUUKA_ROUTE_GEMM_F16_LEGACY;
     add(bad, YUUKA_ERR_UNSUPPORTED, "legacy F16 route on the WMMA path");
@@ -1124,6 +1126,8 @@ bool test_shared_format_validation(yuuka_device * device, yuuka_plan * plan) {
         add(bad, YUUKA_ERR_UNSUPPORTED, "tiled Q8 MMQ with F16 weights");
         bad = tiled_gemm;
         bad.u[1] = YUUKA_GEMM_PATH_WMMA;
+        bad.u[2] = 0;
+        bad.u[3] = 0;
         add(bad, YUUKA_ERR_UNSUPPORTED, "tiled Q8 MMQ off the MMQ path");
         bad = tiled_gemm;
         bad.u[1] = YUUKA_GEMM_PATH_AUTO;
@@ -1288,14 +1292,26 @@ bool test_router_flag_validation(yuuka_device * device) {
         op.n[2] = rows;
         op.u[0] = YUUKA_DTYPE_F32;
         op.u[1] = YUUKA_GEMM_PATH_F32;
+        op.u[2] = YUUKA_F32_SCHEDULE_TILE64_ROW_FIRST;
         ok = expect(yuuka_plan_add(plan, &op), YUUKA_OK, "legacy router flag") && ok;
         yuuka_op auto_path = op;
         auto_path.flags = 0;
         auto_path.u[1] = YUUKA_GEMM_PATH_AUTO;
         ok = expect(yuuka_plan_add(plan, &auto_path), YUUKA_ERR_INVALID_ARGUMENT,
                     "gemm with the AUTO path") && ok;
+        yuuka_op implicit_form = op;
+        implicit_form.flags = 0;
+        implicit_form.u[2] = 0;
+        ok = expect(yuuka_plan_add(plan, &implicit_form), YUUKA_ERR_INVALID_ARGUMENT,
+                    "gemm with an implicit F32 kernel form") && ok;
+        yuuka_op wide_legacy = op;
+        wide_legacy.n[2] = 512;
+        wide_legacy.u[2] = YUUKA_F32_SCHEDULE_WIDE104;
+        ok = expect(yuuka_plan_add(plan, &wide_legacy), YUUKA_ERR_INVALID_ARGUMENT,
+                    "legacy router flag with the wide tile") && ok;
         yuuka_op wmma_legacy = op;
         wmma_legacy.u[1] = YUUKA_GEMM_PATH_WMMA;
+        wmma_legacy.u[2] = 0;
         ok = expect(yuuka_plan_add(plan, &wmma_legacy), YUUKA_ERR_UNSUPPORTED,
                     "legacy router flag on the WMMA path") && ok;
         yuuka_op f32_wrong_dtype = op;
@@ -1307,6 +1323,7 @@ bool test_router_flag_validation(yuuka_device * device) {
         bf16_wrong_dtype.flags = 0;
         bf16_wrong_dtype.u[0] = YUUKA_DTYPE_F32;
         bf16_wrong_dtype.u[1] = YUUKA_GEMM_PATH_BF16;
+        bf16_wrong_dtype.u[2] = 0;
         ok = expect(yuuka_plan_add(plan, &bf16_wrong_dtype), YUUKA_ERR_UNSUPPORTED,
                     "BF16 path with F32 weights") && ok;
         yuuka_op bad = op;
@@ -1327,6 +1344,7 @@ bool test_router_flag_validation(yuuka_device * device) {
                     "legacy router flag above row cap") && ok;
         bad = op;
         bad.u[1] = YUUKA_GEMM_PATH_BLAS;
+        bad.u[2] = 0;
         ok = expect(yuuka_plan_add(plan, &bad), YUUKA_ERR_UNSUPPORTED,
                     "legacy router flag with BLAS path") && ok;
     }

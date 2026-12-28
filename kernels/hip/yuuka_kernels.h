@@ -77,7 +77,7 @@ void launch_gemv_batch_q6_k(float * out, const float * x, const void * w,
 
 void launch_gemm_f32(float * out, const float * x, const float * w,
                      uint64_t n_in, uint64_t n_out, uint64_t batch,
-                     uint32_t flags, uint32_t order_mode, hipStream_t stream);
+                     uint32_t schedule, hipStream_t stream);
 void launch_gemm_f16(float * out, const float * x, const void * w,
                      uint64_t n_in, uint64_t n_out, uint64_t batch,
                      hipStream_t stream);
