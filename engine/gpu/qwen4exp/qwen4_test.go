@@ -249,6 +249,10 @@ func TestQwen4PackedHCDownAdmission(t *testing.T) {
 	}
 }
 
+// TestQwen4GPUStagedWeightUpload pins that the model's device and stream upload
+// a packed tensor larger than the chunk through the shared bounded uploader
+// without changing a byte, including the trailing partial chunk. The chunk loop
+// itself is covered in engine/gpu/core.
 func TestQwen4GPUStagedWeightUpload(t *testing.T) {
 	qwen4RequireHIP(t)
 	_, model := qwen4Fixture(t)
@@ -261,13 +265,16 @@ func TestQwen4GPUStagedWeightUpload(t *testing.T) {
 		want[i] = byte(i*37 + i/113)
 	}
 	m := r.model
-	stage, err := m.device.Alloc(chunk)
+	uploader, err := core.NewUploader(m.device, m.stream, chunk, len(want))
 	qwen4OK(t, err)
-	defer func() { qwen4OK(t, stage.Close()) }()
+	defer func() { qwen4OK(t, uploader.Close()) }()
+	if uploader.Stage() == nil {
+		t.Fatal("an upload larger than the chunk did not get a staging buffer")
+	}
 	dst, err := m.device.Alloc(uint64(len(want)))
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, dst.Close()) }()
-	qwen4OK(t, m.uploadPackedChunks(dst, stage, make([]byte, chunk), want))
+	qwen4OK(t, uploader.Upload(dst, want))
 	got := make([]byte, len(want))
 	qwen4OK(t, m.device.Download(got, dst))
 	if !bytes.Equal(got, want) {

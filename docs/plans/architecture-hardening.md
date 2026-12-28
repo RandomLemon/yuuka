@@ -481,6 +481,16 @@ Work items:
    budget check with the existing reserve policy, and a chunked upload through
    a reusable staging buffer (B5). `qwen35` opts in; `qwen4exp` keeps its richer
    accounting on top.
+   Landed as `core.HostMemAvailable`, `core.ReserveBytes`, `core.CheckFootprint`,
+   and `core.Uploader`. `qwen4exp` keeps its usage breakdown and its incremental
+   resize admission, and formats its own rejection from the shared check, so its
+   admission messages are unchanged. `qwen35` opts in: its activation, pool, and
+   prefill sizes became pure spec tables that admission sums before any
+   allocation, and its weights upload through the bounded uploader, so an
+   oversized pool now fails with its budget instead of an allocation error after
+   the upload. The `qwen35`-level staged-upload test moved with the chunk loop:
+   the loop itself is covered in `core`, and the package test pins the
+   model-level property.
 7. Replace `qwen35`'s mutable plan-build fields with an explicit build context
    threaded through the plan builders, as `qwen4exp` already does (B6).
 8. Create one internal GPU test-helper package owning the device probe, the

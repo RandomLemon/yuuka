@@ -145,6 +145,10 @@ const (
 	// for matrixized prefill attention. Pools whose requirement exceeds the
 	// budget keep the tiled kernel instead of failing model open.
 	maxAttentionBlasScratch = 4096 << 20
+	// qwen35UploadChunk bounds the reusable host chunk a packed weight is
+	// copied through, so a large file-backed tensor is never one unbounded
+	// host copy or one unbounded pinned transfer.
+	qwen35UploadChunk = 16 << 20
 )
 
 // Model owns device weights, shared decode/prefill activations, the KV block
@@ -276,10 +280,6 @@ func Open(model *modelqwen35.Model, opts core.Options, route Qwen35Options) (*Mo
 		poolK:                make([]*hip.Buffer, model.Config.BlockCount),
 		poolV:                make([]*hip.Buffer, model.Config.BlockCount),
 	}
-	if err := m.setup(bindings); err != nil {
-		_ = m.Close()
-		return nil, err
-	}
 	chunk := opts.PrefillChunk
 	if chunk <= 0 {
 		chunk = defaultPrefillChunk
@@ -290,6 +290,17 @@ func Open(model *modelqwen35.Model, opts core.Options, route Qwen35Options) (*Mo
 	if chunk > m.capacity {
 		chunk = m.capacity
 	}
+	// Admit the resident footprint before any device allocation, so a model
+	// that does not fit fails with its budget instead of an opaque allocation
+	// error half way through the upload.
+	if err := m.admit(bindings, chunk); err != nil {
+		_ = m.Close()
+		return nil, err
+	}
+	if err := m.setup(bindings); err != nil {
+		_ = m.Close()
+		return nil, err
+	}
 	if err := m.configurePrefill(chunk); err != nil {
 		_ = m.Close()
 		return nil, err
@@ -297,7 +308,60 @@ func Open(model *modelqwen35.Model, opts core.Options, route Qwen35Options) (*Mo
 	return m, nil
 }
 
-func (m *Model) setup(bindings []binding.Binding) error {
+// qwen35Footprint is the device memory Open makes resident.
+type qwen35Footprint struct {
+	weights, activations, pools, logits, prefill uint64
+}
+
+func (f qwen35Footprint) total() uint64 {
+	return f.weights + f.activations + f.pools + f.logits + f.prefill
+}
+
+// admit rejects a resident footprint that does not fit the device or the
+// available host memory minus the reserve. It sums the same spec tables the
+// allocation paths use, so the admitted budget is the allocated one.
+func (m *Model) admit(bindings []binding.Binding, rows int) error {
+	var footprint qwen35Footprint
+	for _, b := range bindings {
+		footprint.weights += uint64(len(b.Packed))
+	}
+	for _, spec := range m.activationSpecs() {
+		footprint.activations += spec.Bytes
+	}
+	for _, spec := range m.poolSpecs() {
+		footprint.pools += spec.Bytes
+	}
+	footprint.logits = uint64(maxSpecDraft) * uint64(m.config.VocabSize) * 4
+	workspace := prefillActivations{}
+	workspaceSpecs, _ := m.prefillSpecsInto(&workspace, rows)
+	for _, spec := range workspaceSpecs {
+		footprint.prefill += spec.Bytes
+	}
+	available, err := core.HostMemAvailable()
+	if err != nil {
+		return err
+	}
+	if f := core.CheckFootprint(footprint.total(), available, m.device.Info().TotalMemory); !f.Fits {
+		return fmt.Errorf("gpu: qwen35 UMA admission denied: weights=%d activations=%d pools=%d logits=%d prefill=%d total=%d available=%d reserve=%d device_total=%d bytes",
+			footprint.weights, footprint.activations, footprint.pools, footprint.logits, footprint.prefill,
+			f.Total, f.Available, f.Reserve, f.DeviceTotal)
+	}
+	return nil
+}
+
+func (m *Model) setup(bindings []binding.Binding) (err error) {
+	largest := 0
+	for _, b := range bindings {
+		largest = max(largest, len(b.Packed))
+	}
+	// Packed weights are copied through a bounded reusable host chunk, so a
+	// large file-backed tensor is never one unbounded host copy or one
+	// unbounded pinned transfer.
+	uploader, err := core.NewUploader(m.device, m.stream, qwen35UploadChunk, largest)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, uploader.Close()) }()
 	for _, b := range bindings {
 		if b.Kind != binding.KindPacked || len(b.Packed) == 0 || b.Name == "" {
 			return fmt.Errorf("gpu: invalid model weight binding %q", b.Name)
@@ -309,7 +373,7 @@ func (m *Model) setup(bindings []binding.Binding) error {
 		if err != nil {
 			return fmt.Errorf("allocate %s: %w", b.Name, err)
 		}
-		if err := m.device.Upload(buf, b.Packed); err != nil {
+		if err := uploader.Upload(buf, b.Packed); err != nil {
 			return fmt.Errorf("upload %s: %w", b.Name, err)
 		}
 		m.weights[b.Name] = weight{buf: buf, dtype: b.DType}
@@ -407,61 +471,54 @@ func (m *Model) ffnWidth() int {
 	return cfg.FFNSize
 }
 
-func (m *Model) allocActivations() error {
+// activationSpecs returns the decode activation buffers with their sizes. It is
+// a pure size table, so admission can sum it before any allocation.
+func (m *Model) activationSpecs() []core.BufferSpec {
 	cfg := m.config
-	var err error
 	ffnWidth := m.ffnWidth()
-	type activationSize struct {
-		dst **hip.Buffer
-		n   uint64
+	floats := func(dst **hip.Buffer, count uint64) core.BufferSpec {
+		return core.BufferSpec{Target: dst, Bytes: count * 4}
 	}
-	sizes := []activationSize{
-		{&m.act.x, uint64(cfg.HiddenSize)},
-		{&m.act.norm, uint64(cfg.HiddenSize)},
-		{&m.act.q, uint64(cfg.HeadCount * cfg.HeadDim * 2)},
-		{&m.act.k, uint64(cfg.KVHeadCount * cfg.HeadDim)},
-		{&m.act.v, uint64(cfg.KVHeadCount * cfg.HeadDim)},
-		{&m.act.attn, uint64(cfg.HeadCount * cfg.HeadDim)},
-		{&m.act.tmp, uint64(cfg.HiddenSize)},
-		{&m.act.qkv, uint64(2*cfg.SSMGroupCount*cfg.SSMStateSize + cfg.SSMInnerSize)},
-		{&m.act.z, uint64(cfg.SSMInnerSize)},
-		{&m.act.beta, uint64(cfg.SSMTimeStepRank)},
-		{&m.act.alpha, uint64(cfg.SSMTimeStepRank)},
-		{&m.act.conv, uint64(2*cfg.SSMGroupCount*cfg.SSMStateSize + cfg.SSMInnerSize)},
-		{&m.act.gdn, uint64(cfg.SSMInnerSize)},
-		{&m.act.gdnNorm, uint64(cfg.SSMInnerSize)},
-		{&m.act.ffnGate, uint64(ffnWidth)},
-		{&m.act.ffnUp, uint64(ffnWidth)},
-		{&m.act.logits, uint64(cfg.VocabSize)},
-		{&m.act.scores, decodeAttentionScratch(cfg.HeadCount, int(cfg.HeadDim), m.capacity, m.capacity)},
+	specs := []core.BufferSpec{
+		floats(&m.act.x, uint64(cfg.HiddenSize)),
+		floats(&m.act.norm, uint64(cfg.HiddenSize)),
+		floats(&m.act.q, uint64(cfg.HeadCount*cfg.HeadDim*2)),
+		floats(&m.act.k, uint64(cfg.KVHeadCount*cfg.HeadDim)),
+		floats(&m.act.v, uint64(cfg.KVHeadCount*cfg.HeadDim)),
+		floats(&m.act.attn, uint64(cfg.HeadCount*cfg.HeadDim)),
+		floats(&m.act.tmp, uint64(cfg.HiddenSize)),
+		floats(&m.act.qkv, uint64(2*cfg.SSMGroupCount*cfg.SSMStateSize+cfg.SSMInnerSize)),
+		floats(&m.act.z, uint64(cfg.SSMInnerSize)),
+		floats(&m.act.beta, uint64(cfg.SSMTimeStepRank)),
+		floats(&m.act.alpha, uint64(cfg.SSMTimeStepRank)),
+		floats(&m.act.conv, uint64(2*cfg.SSMGroupCount*cfg.SSMStateSize+cfg.SSMInnerSize)),
+		floats(&m.act.gdn, uint64(cfg.SSMInnerSize)),
+		floats(&m.act.gdnNorm, uint64(cfg.SSMInnerSize)),
+		floats(&m.act.ffnGate, uint64(ffnWidth)),
+		floats(&m.act.ffnUp, uint64(ffnWidth)),
+		floats(&m.act.logits, uint64(cfg.VocabSize)),
+		floats(&m.act.scores, decodeAttentionScratch(cfg.HeadCount, int(cfg.HeadDim), m.capacity, m.capacity)),
 	}
 	if cfg.IsMoE() {
 		experts := uint64(cfg.ExpertCount)
 		used := uint64(cfg.ExpertUsedCount)
-		sizes = append(sizes,
-			activationSize{&m.act.moeLogits, experts},
-			activationSize{&m.act.moeIDs, used},
-			activationSize{&m.act.moeWeights, used},
-			activationSize{&m.act.moeAct, used * uint64(cfg.ExpertFFNSize)},
-			activationSize{&m.act.moeOut, used * uint64(cfg.HiddenSize)},
+		specs = append(specs,
+			floats(&m.act.moeLogits, experts),
+			floats(&m.act.moeIDs, used),
+			floats(&m.act.moeWeights, used),
+			floats(&m.act.moeAct, used*uint64(cfg.ExpertFFNSize)),
+			floats(&m.act.moeOut, used*uint64(cfg.HiddenSize)),
 		)
 		// The binned route's counts and assignment buckets are only needed by
 		// a decode shape the one-wave selected form rejects.
 		if !m.moeDecodeUsesSelectedRoute() {
-			sizes = append(sizes,
-				activationSize{&m.act.moeCounts, experts},
-				activationSize{&m.act.moeAssignRows, experts * used},
-				activationSize{&m.act.moeAssignSlots, experts * used},
-				activationSize{&m.act.moeAssignWeights, experts * used},
+			specs = append(specs,
+				floats(&m.act.moeCounts, experts),
+				floats(&m.act.moeAssignRows, experts*used),
+				floats(&m.act.moeAssignSlots, experts*used),
+				floats(&m.act.moeAssignWeights, experts*used),
 			)
 		}
-	}
-	for _, entry := range sizes {
-		buf, err := m.allocDevice(entry.n * 4)
-		if err != nil {
-			return err
-		}
-		*entry.dst = buf
 	}
 	// One Q8_1 row wide enough for the widest decode matvec input: hidden for
 	// the attention and feed-forward projections, and each layer's own width for
@@ -476,40 +533,42 @@ func (m *Model) allocActivations() error {
 			widest = width
 		}
 	}
-	if m.act8.qs, err = m.allocDevice(widest); err != nil {
-		return err
-	}
-	if m.act8.ds, err = m.allocDevice((widest / 32) * 8); err != nil {
-		return err
-	}
-	return nil
+	return append(specs,
+		core.BufferSpec{Target: &m.act8.qs, Bytes: widest},
+		core.BufferSpec{Target: &m.act8.ds, Bytes: (widest / 32) * 8})
 }
 
-// allocPools allocates one K and V block pool per full-attention layer. The
-// pools use allocator block IDs directly.
-func (m *Model) allocPools() error {
+func (m *Model) allocActivations() error {
+	_, err := core.AllocSpecs(m.activationSpecs(), m.allocDevice)
+	return err
+}
+
+// poolSpecs returns one K and V block pool per full-attention layer with its
+// size. The pools use allocator block IDs directly.
+func (m *Model) poolSpecs() []core.BufferSpec {
 	cfg := m.config
 	bytes := uint64(m.blocks) * uint64(m.blockSize) * m.kvRow
+	var specs []core.BufferSpec
 	for i := range cfg.BlockCount {
 		if cfg.IsRecurrent(i) {
 			continue
 		}
-		k, err := m.allocDevice(bytes)
-		if err != nil {
+		specs = append(specs,
+			core.BufferSpec{Target: &m.poolK[i], Bytes: bytes},
+			core.BufferSpec{Target: &m.poolV[i], Bytes: bytes})
+	}
+	return specs
+}
+
+func (m *Model) allocPools() error {
+	specs := m.poolSpecs()
+	if _, err := core.AllocSpecs(specs, m.allocDevice); err != nil {
+		return err
+	}
+	for _, spec := range specs {
+		if err := m.device.Memset(m.stream, *spec.Target, 0, spec.Bytes); err != nil {
 			return err
 		}
-		v, err := m.allocDevice(bytes)
-		if err != nil {
-			return err
-		}
-		if err := m.device.Memset(m.stream, k, 0, bytes); err != nil {
-			return err
-		}
-		if err := m.device.Memset(m.stream, v, 0, bytes); err != nil {
-			return err
-		}
-		m.poolK[i] = k
-		m.poolV[i] = v
 	}
 	return nil
 }
@@ -544,8 +603,38 @@ func (m *Model) configurePrefill(rows int) error {
 	// Build into a fresh local struct and local buffer slice so a failure never
 	// closes or partially overwrites the live prefill buffers or cached plans.
 	next := prefillActivations{}
+	entries, nextBlasEnabled := m.prefillSpecsInto(&next, rows)
+	allocFn := m.allocTransient
+	if m.prefillAllocHook != nil {
+		allocFn = m.prefillAllocHook
+	}
+	nextAll, allocErr := core.AllocSpecs(entries, allocFn)
+	if allocErr != nil {
+		return fmt.Errorf("allocate prefill chunk buffer: %w", allocErr)
+	}
+	// The swap synchronizes the model stream before releasing the old buffers,
+	// because old cached plans are invalidated by prefillGen only once the new
+	// workspace is swapped in.
+	return core.WorkspaceSwap{
+		Next: nextAll,
+		Old:  m.prefillAll,
+		Sync: m.stream.Synchronize,
+		Install: func() {
+			m.prefill = next
+			m.prefillAll = nextAll
+			m.attentionBlasEnabled = nextBlasEnabled
+			m.prefillRows = rows
+			m.prefillGen++
+		},
+		CommittedError: "prefill resize committed but closing old prefill buffers failed",
+	}.Commit()
+}
+
+// prefillSpecsInto builds the workspace specs for rows into p and reports
+// whether the rocBLAS prefill attention route keeps its scratch. It is a pure
+// size table, so admission can sum it before any allocation.
+func (m *Model) prefillSpecsInto(p *prefillActivations, rows int) ([]core.BufferSpec, bool) {
 	cfg := m.config
-	p := &next
 	ffnWidth := m.ffnWidth()
 	maxWidth := cfg.HiddenSize
 	for _, width := range []int{ffnWidth, cfg.HeadCount * cfg.HeadDim, cfg.SSMInnerSize} {
@@ -653,30 +742,7 @@ func (m *Model) configurePrefill(rows int) error {
 	entries = append(entries,
 		core.BufferSpec{Target: &p.xQ8, Bytes: uint64(rows) * uint64(maxOutWidth)},
 		core.BufferSpec{Target: &p.xDS, Bytes: uint64(rows) * ((uint64(maxOutWidth) + 31) / 32) * 8})
-	allocFn := m.allocTransient
-	if m.prefillAllocHook != nil {
-		allocFn = m.prefillAllocHook
-	}
-	nextAll, allocErr := core.AllocSpecs(entries, allocFn)
-	if allocErr != nil {
-		return fmt.Errorf("allocate prefill chunk buffer: %w", allocErr)
-	}
-	// The swap synchronizes the model stream before releasing the old buffers,
-	// because old cached plans are invalidated by prefillGen only once the new
-	// workspace is swapped in.
-	return core.WorkspaceSwap{
-		Next: nextAll,
-		Old:  m.prefillAll,
-		Sync: m.stream.Synchronize,
-		Install: func() {
-			m.prefill = next
-			m.prefillAll = nextAll
-			m.attentionBlasEnabled = nextBlasEnabled
-			m.prefillRows = rows
-			m.prefillGen++
-		},
-		CommittedError: "prefill resize committed but closing old prefill buffers failed",
-	}.Commit()
+	return entries, nextBlasEnabled
 }
 
 // lmHeadWeightName returns the bound LM head key from model output metadata.

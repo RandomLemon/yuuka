@@ -322,7 +322,7 @@ func (m *Qwen4Model) SetPrefillChunk(rows int) error {
 		next.PrefillBytes += spec.Bytes
 		next.TotalDeviceBytes += spec.Bytes
 	}
-	available, err := qwen4MemAvailable()
+	available, err := core.HostMemAvailable()
 	if err != nil {
 		return err
 	}
@@ -369,7 +369,7 @@ func (m *Qwen4Model) SetPrefillChunk(rows int) error {
 func checkQwen4PrefillResize(old, next Qwen4MemoryUsage, available, deviceTotal uint64) error {
 	// MemAvailable is an incremental budget at resize: resident model
 	// allocations remain in place and the previous workspace is reclaimable.
-	reserve := min(uint64(2<<30), available/10)
+	reserve := core.ReserveBytes(available)
 	if next.TotalDeviceBytes > deviceTotal ||
 		(next.PrefillBytes > old.PrefillBytes && next.PrefillBytes-old.PrefillBytes > available-reserve) {
 		return fmt.Errorf("gpu: qwen4exp UMA prefill resize denied: prefill=%d old_prefill=%d total=%d available=%d reserve=%d device_total=%d bytes",

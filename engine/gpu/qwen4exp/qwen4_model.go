@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"github.com/yuuka-ai/yuuka/tensor/quant"
 	"math"
-	"os"
 	"strings"
 	"sync"
 
@@ -347,7 +346,7 @@ func OpenQwen4(model *modelqwen4exp.Model, opts core.Options, q4 Qwen4ExpOptions
 	if err != nil {
 		return nil, err
 	}
-	available, err := qwen4MemAvailable()
+	available, err := core.HostMemAvailable()
 	if err != nil {
 		return nil, err
 	}
@@ -419,15 +418,12 @@ func OpenQwen4(model *modelqwen4exp.Model, opts core.Options, q4 Qwen4ExpOptions
 // When ReencodePrefillQ8 is enabled it also uploads the Q8_0 prefill copies
 // and keeps the original packed weights resident for decode.
 func (m *Qwen4Model) uploadWeights(weights []qwen4WeightSpec, largestUpload int) (err error) {
-	host := make([]byte, min(largestUpload, qwen4UploadChunk))
-	var stage *hip.Buffer
-	if largestUpload > qwen4UploadChunk {
-		stage, err = m.device.Alloc(qwen4UploadChunk)
-		if err != nil {
-			return fmt.Errorf("gpu: allocate qwen4exp upload staging: %w", err)
-		}
-		defer func() { err = errors.Join(err, stage.Close()) }()
+	uploader, err := core.NewUploader(m.device, m.stream, qwen4UploadChunk, largestUpload)
+	if err != nil {
+		return err
 	}
+	defer func() { err = errors.Join(err, uploader.Close()) }()
+	host, stage := uploader.Host(), uploader.Stage()
 	for _, w := range weights {
 		buf, err := m.device.Alloc(w.bytes())
 		if err != nil {
@@ -436,12 +432,8 @@ func (m *Qwen4Model) uploadWeights(weights []qwen4WeightSpec, largestUpload int)
 		m.all = append(m.all, buf)
 		if w.packed == nil {
 			err = m.device.UploadFloats(buf, w.floats)
-		} else if len(w.packed) <= len(host) {
-			chunk := host[:len(w.packed)]
-			copy(chunk, w.packed)
-			err = m.device.Upload(buf, chunk)
 		} else {
-			err = m.uploadPackedChunks(buf, stage, host, w.packed)
+			err = uploader.Upload(buf, w.packed)
 		}
 		if err != nil {
 			return fmt.Errorf("gpu: upload %s: %w", w.name, err)
@@ -500,25 +492,6 @@ func packHCDownWeights(dst, src []byte) {
 			}
 		}
 	}
-}
-
-func (m *Qwen4Model) uploadPackedChunks(dst, stage *hip.Buffer, host, packed []byte) error {
-	for off := 0; off < len(packed); {
-		n := min(len(host), len(packed)-off)
-		chunk := host[:n]
-		copy(chunk, packed[off:off+n])
-		if err := m.device.Upload(stage, chunk); err != nil {
-			return fmt.Errorf("stage at byte %d: %w", off, err)
-		}
-		if err := m.device.CopyBuffer(m.stream, dst, uint64(off), stage, 0, uint64(n), nil); err != nil {
-			return fmt.Errorf("copy at byte %d: %w", off, errors.Join(err, m.stream.Synchronize()))
-		}
-		if err := m.stream.Synchronize(); err != nil {
-			return fmt.Errorf("complete copy at byte %d: %w", off, err)
-		}
-		off += n
-	}
-	return nil
 }
 
 // uploadReencodedQ8 converts one packed matrix row by row through the CPU
@@ -596,25 +569,6 @@ func (m *Qwen4Model) prefillWeight(name string) weight {
 		return w
 	}
 	return m.weights[name]
-}
-
-func qwen4MemAvailable() (uint64, error) {
-	data, err := os.ReadFile("/proc/meminfo")
-	if err != nil {
-		return 0, fmt.Errorf("gpu: read UMA memory availability: %w", err)
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		value, ok := strings.CutPrefix(line, "MemAvailable:")
-		if !ok {
-			continue
-		}
-		var kib uint64
-		if _, err := fmt.Sscanf(value, "%d kB", &kib); err != nil || kib > math.MaxUint64/1024 {
-			break
-		}
-		return kib * 1024, nil
-	}
-	return 0, fmt.Errorf("gpu: invalid MemAvailable in /proc/meminfo")
 }
 
 func selectQwen4PackedHCDown(opts Qwen4ExpOptions, chunk int, native bool, packedBytes uint64) (uint64, error) {
@@ -700,11 +654,12 @@ func admitQwen4Load(u Qwen4MemoryUsage, packedBytes, reencodeBytes, uploadBytes,
 }
 
 func admitQwen4Memory(u Qwen4MemoryUsage, available, deviceTotal uint64) error {
-	reserve := min(uint64(2<<30), available/10)
-	if u.TotalDeviceBytes > deviceTotal || u.TotalDeviceBytes > available-reserve {
+	// The policy is the shared one; only the breakdown of the rejected
+	// footprint is qwen4exp's.
+	if f := core.CheckFootprint(u.TotalDeviceBytes, available, deviceTotal); !f.Fits {
 		return fmt.Errorf("gpu: qwen4exp UMA admission denied: backbone=%d packed_hc_down=%d prefill_reencode=%d kv=%d indexer=%d act=%d prefill=%d total=%d available=%d reserve=%d device_total=%d bytes",
 			u.BackboneDeviceBytes, u.PackedHCDownBytes, u.PrefillReencodeBytes, u.KVPoolBytes, u.IndexerPoolBytes, u.ActivationBytes,
-			u.PrefillBytes, u.TotalDeviceBytes, available, reserve, deviceTotal)
+			u.PrefillBytes, f.Total, f.Available, f.Reserve, f.DeviceTotal)
 	}
 	return nil
 }

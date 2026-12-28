@@ -340,7 +340,7 @@ func TestRealQwen4ExpGPUDecode(t *testing.T) {
 	cpuLogits, cpuLayers := qwen4CPUTrace(t, model, cpu, prompt)
 	t.Logf("CPU prompt trace completed in %v", time.Since(cpuStart).Round(time.Millisecond))
 	u := r.MemoryUsage()
-	available, err := qwen4MemAvailable()
+	available, err := core.HostMemAvailable()
 	qwen4OK(t, err)
 	t.Logf("device %s HIP %s, F16 KV, capacity %d, residency %+v, MemAvailable %.2f GiB, VmHWM %.2f GiB",
 		r.model.device.Info().GCNArch, r.model.device.Info().HIPVersion, capacity, u,
@@ -397,7 +397,7 @@ func TestRealQwen4ExpGPUDecode(t *testing.T) {
 		qwen4Bitwise(t, logits, direct[i+1])
 	}
 	t.Logf("graph decode over %d timed single-token steps: %.3f tok/s", qwen4RealSteps, qwen4RealSteps/time.Since(start).Seconds())
-	available, err = qwen4MemAvailable()
+	available, err = core.HostMemAvailable()
 	qwen4OK(t, err)
 	t.Logf("%d/%d exact greedy tokens and bitwise graph logits; final MemAvailable %.2f GiB, peak VmHWM %.2f GiB",
 		qwen4RealSteps, qwen4RealSteps, float64(available)/(1<<30), float64(qwen4PeakRSS(t))/(1<<30))
@@ -489,7 +489,7 @@ func TestRealQwen4ExpGPUPrefill(t *testing.T) {
 	cropped, _ := run(short, 128, true)
 	uncropped, _ := run(short, 128, false)
 	t.Logf("final-layer crop logit max delta %.8g", qwen4Compare(t, cropped, uncropped, 1e-4))
-	available, err := qwen4MemAvailable()
+	available, err := core.HostMemAvailable()
 	qwen4OK(t, err)
 	t.Logf("final MemAvailable %.2f GiB", float64(available)/(1<<30))
 	if available <= 30<<30 {
