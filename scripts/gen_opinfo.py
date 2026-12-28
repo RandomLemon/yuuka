@@ -48,6 +48,34 @@ FIELD_GO = {
 
 FIELD_CAP = {"n": 6, "u": 4, "f": 4}
 
+SLOT_TOKENS = {"ro", "rw", "-"}
+SLOT_CAP = 16  # YUUKA_OP_BUF_SLOTS
+
+
+def parse_slot_spec(path: Path, lineno: int, spec: str, label: str) -> list[str]:
+    if spec == "":
+        return []
+    tokens = spec.split(";")
+    for token in tokens:
+        if token not in SLOT_TOKENS:
+            raise SystemExit(f"{path}:{lineno}: {label} bad slot token {token!r}")
+    if len(tokens) > SLOT_CAP:
+        raise SystemExit(f"{path}:{lineno}: {label} declares {len(tokens)} slots, maximum is {SLOT_CAP}")
+    if tokens[-1] == "-":
+        raise SystemExit(f"{path}:{lineno}: {label} ends with an unused slot; drop trailing '-' tokens")
+    return tokens
+
+
+def slot_masks(tokens: list[str]) -> tuple[int, int]:
+    ro = rw = 0
+    for index, token in enumerate(tokens):
+        if token == "ro":
+            ro |= 1 << index
+        elif token == "rw":
+            rw |= 1 << index
+    return ro, rw
+
+
 FLAG_PREFIX = "YUUKA_OP_FLAG_"
 FLAG_DEF_RE = re.compile(r"#define\s+(YUUKA_OP_FLAG_[A-Z0-9_]+)\s+(0x[0-9a-fA-F]+|\d+)u?")
 
@@ -113,6 +141,8 @@ def parse_def(path: Path):
     known = known_flags()
     op_flags: dict[int, list[str]] = {}
     route_flags: dict[tuple[int, int], tuple[str, str, list[str]]] = {}
+    op_slots: dict[int, list[str]] = {}
+    route_slots: dict[tuple[int, int], tuple[str, str, list[str]]] = {}
     for lineno, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         line = raw.strip()
         if not line or line.startswith("//") or line.startswith("#"):
@@ -189,6 +219,28 @@ def parse_def(path: Path):
                     c_route,
                     parse_flag_spec(path, lineno, spec, f"route {code_num}/{route_num}", known),
                 )
+            elif macro == "YUUKA_OP_SLOTS":
+                if len(args) != 2:
+                    raise ValueError(f"expected 2 fields, got {len(args)}")
+                num = int(args[0])
+                spec = unquote(path, lineno, args[1], f"op {num} slot spec")
+                if num in op_slots:
+                    raise ValueError(f"duplicate slot declaration for op {num}")
+                op_slots[num] = parse_slot_spec(path, lineno, spec, f"op {num}")
+            elif macro == "YUUKA_ROUTE_SLOTS":
+                if len(args) != 5:
+                    raise ValueError(f"expected 5 fields, got {len(args)}")
+                code_num, route_num = int(args[0]), int(args[1])
+                c_code, c_route = args[2], args[3]
+                spec = unquote(path, lineno, args[4], f"route {code_num}/{route_num} slot spec")
+                key = (code_num, route_num)
+                if key in route_slots:
+                    raise ValueError(f"duplicate slot declaration for {key}")
+                route_slots[key] = (
+                    c_code,
+                    c_route,
+                    parse_slot_spec(path, lineno, spec, f"route {code_num}/{route_num}"),
+                )
             elif macro == "YUUKA_ROUTE_FIELDS":
                 if len(args) != 7:
                     raise ValueError(f"expected 7 fields, got {len(args)}")
@@ -236,8 +288,30 @@ def parse_def(path: Path):
         row = route_ops[key]
         if row[2] != c_code or row[3] != c_route:
             raise SystemExit(f"ops.def route flag declaration {key} enum mismatch: {c_code}/{c_route} vs {row[2]}/{row[3]}")
+    if set(op_slots) != active:
+        missing = sorted(active - set(op_slots))
+        extra = sorted(set(op_slots) - active)
+        raise SystemExit(f"ops.def slot declarations must exist for every active opcode: missing={missing} extra={extra}")
+    if set(route_slots) != set(route_ops):
+        missing = sorted(set(route_ops) - set(route_slots))
+        extra = sorted(set(route_slots) - set(route_ops))
+        raise SystemExit(f"ops.def route slot declarations must match the route rows: missing={missing} extra={extra}")
+    for key, (c_code, c_route, _) in route_slots.items():
+        row = route_ops[key]
+        if row[2] != c_code or row[3] != c_route:
+            raise SystemExit(f"ops.def route slot declaration {key} enum mismatch: {c_code}/{c_route} vs {row[2]}/{row[3]}")
 
-    return op_rows, routes_const, routes_op, op_fields, route_fields, op_flags, route_flags
+    return (
+        op_rows,
+        routes_const,
+        routes_op,
+        op_fields,
+        route_fields,
+        op_flags,
+        route_flags,
+        op_slots,
+        route_slots,
+    )
 
 
 def role_literal(r0: str, r1: str, r2: str) -> str:
@@ -281,7 +355,17 @@ def go_flag_mask(names: list[str]) -> str:
 
 
 def render_go() -> str:
-    op_rows, routes_const, routes_op, op_fields, route_fields, op_flags, route_flags = parse_def(DEF_PATH)
+    (
+        op_rows,
+        routes_const,
+        routes_op,
+        op_fields,
+        route_fields,
+        op_flags,
+        route_flags,
+        op_slots,
+        route_slots,
+    ) = parse_def(DEF_PATH)
     max_num = max(int(r[0]) for r in op_rows)
     max_go = next(r[2] for r in op_rows if int(r[0]) == max_num)
 
@@ -366,6 +450,27 @@ def render_go() -> str:
         out.append(
             f"\tuint64(C.{c_code})<<32 | uint64(C.{c_route}): {go_flag_mask(names)},"
         )
+    out += ["}", "", "// opBaseSlotRO and opBaseSlotRW hold the declared per-slot access masks",
+            "// (bit i = slot i) for each active op code."]
+    out.append("var opBaseSlotRO = [MaxOpCode + 1]uint32{")
+    for r in op_rows:
+        num = int(r[0])
+        ro, _rw = slot_masks(op_slots[num])
+        out.append(f"\t{num}: {ro:#x},")
+    out += ["}", "", "var opBaseSlotRW = [MaxOpCode + 1]uint32{"]
+    for r in op_rows:
+        num = int(r[0])
+        _ro, rw = slot_masks(op_slots[num])
+        out.append(f"\t{num}: {rw:#x},")
+    out += ["}", "", "// opRouteSlotRO and opRouteSlotRW hold route-specific slot declarations."]
+    out.append("var opRouteSlotRO = map[uint64]uint32{")
+    for (code, route), (c_code, c_route, tokens) in sorted(route_slots.items()):
+        ro, _rw = slot_masks(tokens)
+        out.append(f"\tuint64(C.{c_code})<<32 | uint64(C.{c_route}): {ro:#x},")
+    out += ["}", "", "var opRouteSlotRW = map[uint64]uint32{"]
+    for (code, route), (c_code, c_route, tokens) in sorted(route_slots.items()):
+        _ro, rw = slot_masks(tokens)
+        out.append(f"\tuint64(C.{c_code})<<32 | uint64(C.{c_route}): {rw:#x},")
     out += ["}", "", "// opBaseParamSchemas holds the base parameter schema for each active op code."]
     out.append("var opBaseParamSchemas = [MaxOpCode + 1]OpParamSchema{")
     for r in op_rows:
@@ -401,7 +506,17 @@ def cxx_flag_mask(names: list[str]) -> str:
 
 
 def render_cxx() -> str:
-    op_rows, _, _, op_fields, route_fields, op_flags, route_flags = parse_def(DEF_PATH)
+    (
+        op_rows,
+        _routes_const,
+        _routes_op,
+        op_fields,
+        route_fields,
+        op_flags,
+        route_flags,
+        op_slots,
+        route_slots,
+    ) = parse_def(DEF_PATH)
     entries: list[str] = []
     for r in sorted(op_rows, key=lambda row: int(row[0])):
         num = int(r[0])
@@ -420,6 +535,15 @@ def render_cxx() -> str:
         flag_entries.append(f"    {{{num}u, 0u, {cxx_flag_mask(op_flags[num])}}},")
     for (code, route), (_, _, names) in sorted(route_flags.items()):
         flag_entries.append(f"    {{{code}u, {route}u, {cxx_flag_mask(names)}}},")
+
+    slot_entries: list[str] = []
+    for r in sorted(op_rows, key=lambda row: int(row[0])):
+        num = int(r[0])
+        ro, rw = slot_masks(op_slots[num])
+        slot_entries.append(f"    {{{num}u, 0u, {ro:#x}u, {rw:#x}u}},")
+    for (code, route), (_, _, tokens) in sorted(route_slots.items()):
+        ro, rw = slot_masks(tokens)
+        slot_entries.append(f"    {{{code}u, {route}u, {ro:#x}u, {rw:#x}u}},")
 
     out = [
         "// Code generated by scripts/gen_opinfo.py from backend/hip/bridge/ops.def. DO NOT EDIT.",
@@ -465,6 +589,44 @@ def render_cxx() -> str:
         "};",
         "inline constexpr size_t kOpFlagMaskCount =",
         "    sizeof(kOpFlagMasks) / sizeof(kOpFlagMasks[0]);",
+        "",
+        "// One declared slot-access pair: bit i of ro_mask is set when slot i is read",
+        "// only, bit i of rw_mask when the pair writes slot i.",
+        "struct OpSlotAccessDesc {",
+        "    uint32_t code;",
+        "    uint32_t route;",
+        "    uint32_t ro_mask;",
+        "    uint32_t rw_mask;",
+        "};",
+        "",
+        "inline constexpr OpSlotAccessDesc kOpSlotAccess[] = {",
+        *slot_entries,
+        "};",
+        "inline constexpr size_t kOpSlotAccessCount =",
+        "    sizeof(kOpSlotAccess) / sizeof(kOpSlotAccess[0]);",
+        "",
+        "struct OpSlotAccess {",
+        "    uint32_t ro;",
+        "    uint32_t rw;",
+        "};",
+        "",
+        "// op_slot_access returns the declared slot masks for (code, route). A route",
+        "// without its own row inherits the base row.",
+        "constexpr OpSlotAccess op_slot_access(uint32_t code, uint32_t route) {",
+        "    OpSlotAccess base{0u, 0u};",
+        "    for (size_t i = 0; i < kOpSlotAccessCount; ++i) {",
+        "        if (kOpSlotAccess[i].code != code) {",
+        "            continue;",
+        "        }",
+        "        if (kOpSlotAccess[i].route == route) {",
+        "            return OpSlotAccess{kOpSlotAccess[i].ro_mask, kOpSlotAccess[i].rw_mask};",
+        "        }",
+        "        if (kOpSlotAccess[i].route == 0u) {",
+        "            base = OpSlotAccess{kOpSlotAccess[i].ro_mask, kOpSlotAccess[i].rw_mask};",
+        "        }",
+        "    }",
+        "    return base;",
+        "}",
         "",
         "// op_flag_mask returns the flag bits ops.def declares for (code, route). A",
         "// route without its own row inherits the base row, and an unknown code",

@@ -245,6 +245,8 @@ constexpr OpDesc kOpDesc[YUUKA_OP_GEMM_SWIGLU_Q8_TILED + 1] = {
 #define YUUKA_ROUTE_FIELDS(...)
 #define YUUKA_OP_FLAGS(...)
 #define YUUKA_ROUTE_FLAGS(...)
+#define YUUKA_OP_SLOTS(...)
+#define YUUKA_ROUTE_SLOTS(...)
 #include "ops.def"
 #undef YUUKA_OP_HOLE
 #undef YUUKA_OP_DESC
@@ -254,6 +256,8 @@ constexpr OpDesc kOpDesc[YUUKA_OP_GEMM_SWIGLU_Q8_TILED + 1] = {
 #undef YUUKA_ROUTE_FIELDS
 #undef YUUKA_OP_FLAGS
 #undef YUUKA_ROUTE_FLAGS
+#undef YUUKA_OP_SLOTS
+#undef YUUKA_ROUTE_SLOTS
 };
 
 constexpr bool op_desc_index_and_pointer_checks() {
@@ -350,6 +354,36 @@ constexpr bool op_flag_mask_checks() {
 }
 static_assert(op_flag_mask_checks(),
               "generated op flag masks must cover ops.def active rows exactly once");
+
+// op_slot_access_checks verifies the generated slot declarations: every row
+// keeps read-only and written slots disjoint and inside yuuka_op storage, and
+// every active opcode has exactly one base row.
+constexpr bool op_slot_access_checks() {
+    for (size_t i = 0; i < yuuka::kOpSlotAccessCount; ++i) {
+        const yuuka::OpSlotAccessDesc & row = yuuka::kOpSlotAccess[i];
+        if ((row.ro_mask & row.rw_mask) != 0u) {
+            return false;
+        }
+        if (((row.ro_mask | row.rw_mask) >> YUUKA_OP_BUF_SLOTS) != 0u) {
+            return false;
+        }
+    }
+    for (uint32_t code = 1; code <= YUUKA_OP_GEMM_SWIGLU_Q8_TILED; ++code) {
+        const bool active = kOpDesc[code].validate != nullptr;
+        size_t base_rows = 0;
+        for (size_t i = 0; i < yuuka::kOpSlotAccessCount; ++i) {
+            if (yuuka::kOpSlotAccess[i].code == code && yuuka::kOpSlotAccess[i].route == 0u) {
+                ++base_rows;
+            }
+        }
+        if (active != (base_rows == 1)) {
+            return false;
+        }
+    }
+    return true;
+}
+static_assert(op_slot_access_checks(),
+              "generated op slot declarations must cover ops.def active rows exactly once");
 
 // op_is_graph_capturable consults the per-opcode capture policy. Ops whose
 // kernel reads the position from device parameters can be replayed; the rest

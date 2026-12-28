@@ -628,9 +628,25 @@ Work items:
    must be mentioned on the row's validator or dispatcher path, and no
    `YUUKA_OP_FLAG_*` constant may stay undeclared. `tests/opbindings` checks row
    completeness, names, and that no constant is left undeclared. No ABI change.
-   The buffer-slot half is still open: slots beyond the first three and the
-   `offsets [N]uint64` builder parameters have no schema, and finding C12 records
-   the routes that have no row at all.
+   The slot half landed as well: `ops.def` declares, per opcode and per
+   (opcode, route), which buffer slots exist and whether the pair reads (`ro`)
+   or writes (`rw`) them; `scripts/gen_opinfo.py` generates the Go and C++
+   access masks, and `scripts/check_slot_coverage.py` fails when the declared
+   set or the access mode disagrees with the dispatcher path
+   (`op_ptr<const T>` versus `op_ptr<T>` / `op.buf[i]` through the call graph).
+   396 slot entries across 79 rows, 179 of them past slot 2, which had no schema
+   at all before; no dispatcher path indexes a slot with a non-literal
+   expression, so every row is checked. `tests/opbindings` checks row
+   completeness and syntax, and `docs/architecture.md` section 6.1 carries the
+   declarations.
+   Still open in this item: slot roles past the first three, optional slots, slot
+   names, and native rejection of a buffer bound in an undeclared slot. Roles
+   need a per-family classification of 179 slots that no gate can verify;
+   optional is decided inside validators and cannot be derived statically;
+   rejection needs a producer audit because validators read slots through
+   helpers and loops and a shared validator validates slots other opcodes own.
+   The `offsets [N]uint64` builder parameters stay until item 5 consumes the
+   slot schema.
 5. **C5, builder surface.** Generate one typed field struct per opcode and
    route from the schema, plus one generic adder, and migrate the builders
    family by family (GEMV and GEMM, attention and QSA, MoE, HC and PLE, then

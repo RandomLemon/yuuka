@@ -198,6 +198,122 @@ inline constexpr OpFlagMaskDesc kOpFlagMasks[] = {
 inline constexpr size_t kOpFlagMaskCount =
     sizeof(kOpFlagMasks) / sizeof(kOpFlagMasks[0]);
 
+// One declared slot-access pair: bit i of ro_mask is set when slot i is read
+// only, bit i of rw_mask when the pair writes slot i.
+struct OpSlotAccessDesc {
+    uint32_t code;
+    uint32_t route;
+    uint32_t ro_mask;
+    uint32_t rw_mask;
+};
+
+inline constexpr OpSlotAccessDesc kOpSlotAccess[] = {
+    {1u, 0u, 0x3u, 0x4u},
+    {2u, 0u, 0x3u, 0x4u},
+    {3u, 0u, 0x1u, 0x4u},
+    {4u, 0u, 0x7u, 0x8u},
+    {5u, 0u, 0x0u, 0x1u},
+    {6u, 0u, 0x7u, 0x18u},
+    {7u, 0u, 0x6u, 0x9u},
+    {8u, 0u, 0xfeu, 0x101u},
+    {9u, 0u, 0x3u, 0x4u},
+    {10u, 0u, 0x2u, 0x1u},
+    {11u, 0u, 0x2u, 0x1u},
+    {12u, 0u, 0x0u, 0x1u},
+    {13u, 0u, 0x1u, 0x2u},
+    {14u, 0u, 0x3u, 0xcu},
+    {15u, 0u, 0x3u, 0x4u},
+    {16u, 0u, 0x13u, 0xcu},
+    {22u, 0u, 0x7u, 0x8u},
+    {23u, 0u, 0x3ccu, 0x3c33u},
+    {25u, 0u, 0x1u, 0x2u},
+    {30u, 0u, 0x1u, 0x3feu},
+    {31u, 0u, 0x13fu, 0xc0u},
+    {32u, 0u, 0x5fu, 0x20u},
+    {33u, 0u, 0x3eu, 0x1u},
+    {34u, 0u, 0x7u, 0x8u},
+    {35u, 0u, 0x1u, 0x2u},
+    {36u, 0u, 0x1u, 0x6u},
+    {37u, 0u, 0x3u, 0x4u},
+    {38u, 0u, 0x7u, 0x8u},
+    {39u, 0u, 0x6feu, 0x101u},
+    {40u, 0u, 0x6u, 0x9u},
+    {41u, 0u, 0xbu, 0x4u},
+    {42u, 0u, 0x7u, 0x18u},
+    {43u, 0u, 0x3u, 0xcu},
+    {46u, 0u, 0xeu, 0x1u},
+    {52u, 0u, 0x7u, 0x18u},
+    {53u, 0u, 0x1u, 0x2u},
+    {54u, 0u, 0x12u, 0x12du},
+    {55u, 0u, 0x0u, 0x1u},
+    {56u, 0u, 0x3u, 0x4u},
+    {57u, 0u, 0x6u, 0x1u},
+    {58u, 0u, 0x1u, 0x2u},
+    {59u, 0u, 0x7u, 0x8u},
+    {60u, 0u, 0x16u, 0x9u},
+    {61u, 0u, 0x23u, 0x5cu},
+    {62u, 0u, 0x23u, 0x5cu},
+    {63u, 0u, 0x23u, 0x5cu},
+    {64u, 0u, 0x1u, 0x2u},
+    {65u, 0u, 0x4eu, 0x1b1u},
+    {66u, 0u, 0xe7u, 0x18u},
+    {70u, 0u, 0x1u, 0x6u},
+    {73u, 0u, 0x3eu, 0x1u},
+    {74u, 0u, 0x7u, 0x78u},
+    {75u, 0u, 0x1feu, 0x1e01u},
+    {76u, 0u, 0x3u, 0x4u},
+    {77u, 0u, 0x0u, 0x0u},
+    {78u, 0u, 0x1eu, 0x1e1u},
+    {79u, 0u, 0xfu, 0x10u},
+    {1u, 1u, 0x3u, 0x4u},
+    {2u, 1u, 0x3u, 0x4u},
+    {5u, 1u, 0x0u, 0x1u},
+    {6u, 1u, 0x27u, 0x18u},
+    {13u, 1u, 0x5u, 0x2u},
+    {14u, 1u, 0x3u, 0xcu},
+    {14u, 2u, 0x13u, 0xcu},
+    {14u, 3u, 0x13u, 0xcu},
+    {15u, 1u, 0x3u, 0x4u},
+    {22u, 1u, 0x17u, 0x68u},
+    {30u, 1u, 0x1u, 0x6u},
+    {31u, 1u, 0x13fu, 0xc0u},
+    {31u, 2u, 0x27fu, 0x180u},
+    {31u, 3u, 0x67fu, 0x180u},
+    {31u, 4u, 0xdfu, 0x20u},
+    {31u, 5u, 0xfu, 0x10u},
+    {32u, 1u, 0x5fu, 0x20u},
+    {32u, 2u, 0xbfu, 0x40u},
+    {32u, 3u, 0x1bfu, 0x40u},
+    {32u, 4u, 0xdfu, 0x20u},
+    {32u, 5u, 0x7u, 0x8u},
+    {37u, 1u, 0x3u, 0x4u},
+};
+inline constexpr size_t kOpSlotAccessCount =
+    sizeof(kOpSlotAccess) / sizeof(kOpSlotAccess[0]);
+
+struct OpSlotAccess {
+    uint32_t ro;
+    uint32_t rw;
+};
+
+// op_slot_access returns the declared slot masks for (code, route). A route
+// without its own row inherits the base row.
+constexpr OpSlotAccess op_slot_access(uint32_t code, uint32_t route) {
+    OpSlotAccess base{0u, 0u};
+    for (size_t i = 0; i < kOpSlotAccessCount; ++i) {
+        if (kOpSlotAccess[i].code != code) {
+            continue;
+        }
+        if (kOpSlotAccess[i].route == route) {
+            return OpSlotAccess{kOpSlotAccess[i].ro_mask, kOpSlotAccess[i].rw_mask};
+        }
+        if (kOpSlotAccess[i].route == 0u) {
+            base = OpSlotAccess{kOpSlotAccess[i].ro_mask, kOpSlotAccess[i].rw_mask};
+        }
+    }
+    return base;
+}
+
 // op_flag_mask returns the flag bits ops.def declares for (code, route). A
 // route without its own row inherits the base row, and an unknown code
 // accepts no flags.

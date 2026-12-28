@@ -108,6 +108,23 @@ func baseOpName(code uint32) string {
 	return "unknown"
 }
 
+// OpSlotAccess returns the declared buffer-slot access masks for an op code
+// under a route: ro has bit i set when slot i is read only, rw when the pair
+// writes slot i. A route without its own row inherits the base row, and an
+// unknown or retired code touches no slot.
+func OpSlotAccess(code, route uint32) (ro, rw uint32) {
+	if code > MaxOpCode || opBaseNameTable[code] == "" {
+		return 0, 0
+	}
+	if route != 0 {
+		key := uint64(code)<<32 | uint64(route)
+		if mask, ok := opRouteSlotRO[key]; ok {
+			return mask, opRouteSlotRW[key]
+		}
+	}
+	return opBaseSlotRO[code], opBaseSlotRW[code]
+}
+
 // OpFlagMask returns the flag bits ops.def declares for an op code under a
 // route. A route without its own row inherits the base row, and an unknown or
 // retired code accepts no flags. yuuka_plan_add rejects every bit outside this

@@ -120,6 +120,31 @@ func parseHeaderFlagValues(t *testing.T, root string) map[string]uint32 {
 	return values
 }
 
+var opsSlotTokens = map[string]bool{"ro": true, "rw": true, "-": true}
+
+// parseOpsSlotSpec parses one quoted ";".-separated slot declaration: one
+// token per slot in slot order, with no trailing unused slot.
+func parseOpsSlotSpec(t *testing.T, line int, raw string) []string {
+	t.Helper()
+	spec := unquoteField(t, raw)
+	if spec == "" {
+		return nil
+	}
+	tokens := strings.Split(spec, ";")
+	for _, token := range tokens {
+		if !opsSlotTokens[token] {
+			t.Fatalf("ops.def:%d bad slot token %q", line, token)
+		}
+	}
+	if len(tokens) > 16 {
+		t.Fatalf("ops.def:%d declares %d slots, max 16", line, len(tokens))
+	}
+	if tokens[len(tokens)-1] == "-" {
+		t.Fatalf("ops.def:%d ends with an unused slot; drop trailing \"-\" tokens", line)
+	}
+	return tokens
+}
+
 func opsFieldSchemaFromArgs(t *testing.T, line int, args []string) opsFieldSchema {
 	t.Helper()
 	return opsFieldSchema{
@@ -246,6 +271,25 @@ func readOpsDef(t *testing.T, root string) ([]opsDefRow, map[int]int) {
 				t.Fatalf("ops.def:%d bad route flag declaration route: %v", i+1, err)
 			}
 			parseOpsFlagSpec(t, i+1, parts[4])
+		case "YUUKA_OP_SLOTS":
+			if len(parts) != 2 {
+				t.Fatalf("ops.def:%d YUUKA_OP_SLOTS expects 2 args, got %d", i+1, len(parts))
+			}
+			if _, err := strconv.Atoi(parts[0]); err != nil {
+				t.Fatalf("ops.def:%d bad slot declaration opcode: %v", i+1, err)
+			}
+			parseOpsSlotSpec(t, i+1, parts[1])
+		case "YUUKA_ROUTE_SLOTS":
+			if len(parts) != 5 {
+				t.Fatalf("ops.def:%d YUUKA_ROUTE_SLOTS expects 5 args, got %d", i+1, len(parts))
+			}
+			if _, err := strconv.Atoi(parts[0]); err != nil {
+				t.Fatalf("ops.def:%d bad route slot declaration opcode: %v", i+1, err)
+			}
+			if _, err := strconv.Atoi(parts[1]); err != nil {
+				t.Fatalf("ops.def:%d bad route slot declaration route: %v", i+1, err)
+			}
+			parseOpsSlotSpec(t, i+1, parts[4])
 		default:
 			t.Fatalf("ops.def:%d unknown macro %s", i+1, m[1])
 		}
@@ -456,6 +500,48 @@ func TestOpsDefMatchesHeaderAndGeneratedGo(t *testing.T) {
 			t.Errorf("route %s has no YUUKA_ROUTE_FLAGS row; a route must declare its own flags", key)
 		}
 	}
+	baseSlots := map[int][]string{}
+	routeSlots := map[string][]string{}
+	for _, r := range rows {
+		switch r.macro {
+		case "YUUKA_OP_SLOTS":
+			n, _ := strconv.Atoi(r.args[0])
+			if opDescByNum[n] == nil {
+				t.Errorf("ops.def:%d slot declaration for inactive opcode %d", r.line, n)
+			}
+			if _, dup := baseSlots[n]; dup {
+				t.Errorf("ops.def:%d duplicate slot declaration for opcode %d", r.line, n)
+			}
+			baseSlots[n] = parseOpsSlotSpec(t, r.line, r.args[1])
+		case "YUUKA_ROUTE_SLOTS":
+			key := r.args[0] + "/" + r.args[1]
+			if !routeOps[key] {
+				t.Errorf("ops.def:%d route slot declaration %s has no YUUKA_ROUTE_OP row", r.line, key)
+			}
+			routeRow := opDescByNum[func() int { n, _ := strconv.Atoi(r.args[0]); return n }()]
+			if routeRow == nil || routeRow[1] != r.args[2] {
+				t.Errorf("ops.def:%d route slot declaration code enum %s mismatch", r.line, r.args[2])
+			}
+			routeNum, _ := strconv.Atoi(r.args[1])
+			if hval, ok := routeEnums[r.args[3]]; !ok || hval != routeNum {
+				t.Errorf("ops.def:%d route slot declaration route enum %s value %d != route %d",
+					r.line, r.args[3], hval, routeNum)
+			}
+			if _, dup := routeSlots[key]; dup {
+				t.Errorf("ops.def:%d duplicate route slot declaration for %s", r.line, key)
+			}
+			routeSlots[key] = parseOpsSlotSpec(t, r.line, r.args[4])
+		}
+	}
+	if len(baseSlots) != len(opDescByNum) {
+		t.Fatalf("ops.def base slot declarations = %d, active opcodes = %d", len(baseSlots), len(opDescByNum))
+	}
+	for key := range routeOps {
+		if _, ok := routeSlots[key]; !ok {
+			t.Errorf("route %s has no YUUKA_ROUTE_SLOTS row; a route must declare its own slots", key)
+		}
+	}
+
 	knownFlags := parseHeaderFlagValues(t, root)
 	maskOf := func(t *testing.T, line int, names []string) uint32 {
 		t.Helper()
@@ -569,6 +655,7 @@ func TestOpsDefMatchesHeaderAndGeneratedGo(t *testing.T) {
 	}
 	for _, name := range []string{
 		"opBaseParamSchemas", "opRouteParamSchemas", "opBaseFlagMasks", "opRouteFlagMasks",
+		"opBaseSlotRO", "opBaseSlotRW", "opRouteSlotRO", "opRouteSlotRW",
 	} {
 		found := false
 		for _, decl := range genAST.Decls {
