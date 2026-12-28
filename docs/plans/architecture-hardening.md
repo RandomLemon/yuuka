@@ -602,8 +602,15 @@ Work items:
    schema (`moe_route_selected`, the grouped-WS, Q8, and F16 forms of
    `moe_gate_up` and `moe_down`, and `lm_head_ws`) now declare their own fields,
    `tests/opbindings` rejects a route row without a field row, and the
-   architecture table carries the same rows. The per-field encoding attributes
-   and the declared-field static check are still open.
+   architecture table carries the same rows.
+   The declared-field static check landed as well: `scripts/check_validator_coverage.py`
+   now also reports every field the schema declares that the validator serving
+   that opcode or route never reads, and every route row whose route has no
+   validator arm, so a field can no longer sit in the contract unconstrained.
+   Its function index now follows every helper that takes the op record, so a
+   struct-returning helper such as `qsa_dimensions` is no longer invisible. The
+   per-field encoding attributes and the generated C++ accessor are still
+   open.
 4. **C4, slots and flags.** Extend the schema to every buffer slot (role,
    optional, writable) and to the per-op flag bits, generate both sides, and
    replace the fixed-size offset arrays in the builders with a slot list.
