@@ -937,6 +937,23 @@ cleanup, `yuuka_dynamic_set`, and handle/buffer lifetime rules are specified in
   touching the allocation; graphs also reject replay after the caller frees
   `dynamic`. `hipFree`, buffer/stream/event/plan creation, and destruction
   restore the thread's previous current HIP device on exit.
+- Go handle lifetime: `Device`, `Stream`, and `Event` guard their native
+  handle with an in-flight gate (`handleGate` in `backend/hip/hip_device.go`).
+  No device wait and no device allocation runs while the handle lock is held:
+  `Stream.Synchronize`, `Event.Wait`, and `Device.Alloc` admit an in-flight
+  call, release the lock, call the device, and end the call. `Close` marks the
+  handle closed first, so a call that starts later fails with the same explicit
+  error as before, then waits for the in-flight calls to end without holding
+  the lock, and only then destroys the native handle; a second `Close` waits
+  for the first destroy and reports nil. Handle creation (`NewStream`,
+  `NewEvent`, `NewPlan`) still runs under the handle lock because it does not
+  wait on device work, so `Close` cannot overlap it. Only buffers are
+  reference-counted natively, so this gate is what keeps a concurrent `Close`
+  from freeing a stream or event underneath an admitted call. The submission
+  paths (`Memset`, `CopyBuffer`, `SetDynamic`, `Plan.Execute*`,
+  `CaptureGraph*`, `Graph.Replay`) still dereference stream and event handles
+  without the gate; that gap is recorded as finding C11 in
+  [plans/architecture-hardening.md](plans/architecture-hardening.md).
 
 ### 6.3 Target abstractions
 

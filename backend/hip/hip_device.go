@@ -77,12 +77,90 @@ type DeviceInfo struct {
 	PackedHCDownBF16 bool
 }
 
+// handleGate guards one native handle whose lifetime the Go handle owns.
+//
+// A device call must not run while the handle lock is held: a stream
+// synchronize or an event wait blocks until the GPU finishes the submitted
+// work, and holding the lock for that long would stall every other operation
+// on the same handle, including the closed-handle checks that must fail fast.
+// A caller therefore admits an in-flight call with acquire, releases the lock,
+// calls the device, and ends the call with release.
+//
+// A concurrent Close still cannot free the native handle underneath an
+// admitted call: close marks the handle closed, so a call that starts later
+// fails exactly as it did before, then waits for the in-flight count to drain
+// without holding the lock, and only then destroys the handle. Destroy runs
+// once; a second Close waits for the first to finish and then reports nil,
+// which keeps the previous idempotent behavior.
+//
+// Close must not be called from inside an admitted call, because it waits for
+// the in-flight count to reach zero.
+type handleGate struct {
+	// mu guards closed, inflight, and drain. It is never held across a native
+	// call or across the drain wait.
+	mu       sync.Mutex
+	closed   bool
+	inflight int
+	drain    chan struct{}
+	// closeMu serializes Close, so a concurrent second Close observes the first
+	// destroy instead of returning while it is still running.
+	closeMu sync.Mutex
+}
+
+// acquire admits one in-flight native call and reports whether it was
+// admitted. A closed handle admits nothing, so the caller must return its
+// closed-handle error without touching the native pointer.
+func (g *handleGate) acquire() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed {
+		return false
+	}
+	g.inflight++
+	return true
+}
+
+// release ends one admitted call and wakes a Close that is waiting for the
+// handle to drain.
+func (g *handleGate) release() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.inflight--
+	if g.inflight == 0 && g.drain != nil {
+		close(g.drain)
+		g.drain = nil
+	}
+}
+
+// close marks the handle closed, waits for every admitted call to end without
+// holding mu, and then runs destroy exactly once. It reports nil when the
+// handle was already closed.
+func (g *handleGate) close(destroy func() error) error {
+	g.closeMu.Lock()
+	defer g.closeMu.Unlock()
+	g.mu.Lock()
+	if g.closed {
+		g.mu.Unlock()
+		return nil
+	}
+	g.closed = true
+	var drain chan struct{}
+	if g.inflight > 0 {
+		drain = make(chan struct{})
+		g.drain = drain
+	}
+	g.mu.Unlock()
+	if drain != nil {
+		<-drain
+	}
+	return destroy()
+}
+
 // Device is an opened HIP device.
 type Device struct {
-	mu     sync.Mutex
-	ptr    *C.yuuka_device
-	info   DeviceInfo
-	closed bool
+	handleGate
+	ptr  *C.yuuka_device
+	info DeviceInfo
 }
 
 func (d *Device) isClosed() bool {
@@ -140,19 +218,17 @@ func Open(index int) (*Device, error) {
 func (d *Device) Info() DeviceInfo { return d.info }
 
 // Close releases the device handle. It is idempotent. Plans, graphs, buffers,
-// streams, and events hold their own native references and are unaffected.
+// streams, and events hold their own native references and are unaffected. A
+// device call that is already in flight finishes first: Close marks the handle
+// closed so later calls fail, waits for the in-flight calls to end without
+// holding the handle lock, and only then destroys the handle.
 func (d *Device) Close() error {
 	if d == nil {
 		return nil
 	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.closed {
-		return nil
-	}
-	st := C.yuuka_device_close(d.ptr)
-	d.closed = true
-	return status(st, "device_close")
+	return d.close(func() error {
+		return status(C.yuuka_device_close(d.ptr), "device_close")
+	})
 }
 
 // ABIVersion returns the shared library ABI version.
@@ -179,16 +255,19 @@ func (b *Buffer) isClosed() bool {
 	return b.closed || b.ptr == nil
 }
 
-// Alloc allocates device memory.
+// Alloc allocates device memory. The allocation runs without the device handle
+// lock, so a long allocation no longer stalls stream, event, or plan creation
+// on the same device, and a Close that starts while the allocation is in
+// flight waits for it to finish. It reports a closed device without
+// allocating.
 func (d *Device) Alloc(bytes uint64) (*Buffer, error) {
 	if d == nil {
 		return nil, errors.New("hip: device is closed")
 	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.closed {
+	if !d.acquire() {
 		return nil, errors.New("hip: device is closed")
 	}
+	defer d.release()
 	var ptr *C.yuuka_buffer
 	if err := status(C.yuuka_buffer_alloc(d.ptr, C.uint64_t(bytes), &ptr), "buffer_alloc"); err != nil {
 		return nil, err
@@ -395,10 +474,9 @@ func (d *Device) validate(buf *Buffer, bytes uint64) error {
 
 // Stream is an explicit HIP stream owned by one Device.
 type Stream struct {
-	mu     sync.Mutex
+	handleGate
 	ptr    *C.yuuka_stream
 	device *Device
-	closed bool
 }
 
 func (s *Stream) isClosed() bool {
@@ -426,38 +504,38 @@ func (d *Device) NewStream() (*Stream, error) {
 	return &Stream{ptr: ptr, device: d}, nil
 }
 
+// Synchronize blocks until the work submitted on the stream has finished. It
+// waits on the device without holding the stream handle lock, so other
+// operations on the same stream, including Close, are not blocked by the wait;
+// a Close that starts while the wait is in flight waits for it to end. It
+// reports a closed stream without synchronizing.
 func (s *Stream) Synchronize() error {
 	if s == nil {
 		return errors.New("hip: stream is closed")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
+	if !s.acquire() {
 		return errors.New("hip: stream is closed")
 	}
+	defer s.release()
 	return status(C.yuuka_stream_synchronize(s.ptr), "stream_synchronize")
 }
 
+// Close destroys the stream after every in-flight stream call has ended. It is
+// idempotent: a second call waits for the first to finish and then reports nil.
 func (s *Stream) Close() error {
 	if s == nil {
 		return nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return nil
-	}
-	st := C.yuuka_stream_destroy(s.ptr)
-	s.closed = true
-	return status(st, "stream_destroy")
+	return s.close(func() error {
+		return status(C.yuuka_stream_destroy(s.ptr), "stream_destroy")
+	})
 }
 
 // Event signals completion of submitted work and belongs to one Device.
 type Event struct {
-	mu     sync.Mutex
+	handleGate
 	ptr    *C.yuuka_event
 	device *Device
-	closed bool
 }
 
 func (e *Event) isClosed() bool {
@@ -485,30 +563,31 @@ func (d *Device) NewEvent() (*Event, error) {
 	return &Event{ptr: ptr, device: d}, nil
 }
 
+// Wait blocks until the event has completed. It waits on the device without
+// holding the event handle lock, so other operations on the same event,
+// including Close, are not blocked by the wait; a Close that starts while the
+// wait is in flight waits for it to end. It reports a closed event without
+// waiting.
 func (e *Event) Wait() error {
 	if e == nil {
 		return errors.New("hip: event is closed")
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.closed {
+	if !e.acquire() {
 		return errors.New("hip: event is closed")
 	}
+	defer e.release()
 	return status(C.yuuka_event_wait(e.ptr), "event_wait")
 }
 
+// Close destroys the event after every in-flight event call has ended. It is
+// idempotent: a second call waits for the first to finish and then reports nil.
 func (e *Event) Close() error {
 	if e == nil {
 		return nil
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.closed {
-		return nil
-	}
-	st := C.yuuka_event_destroy(e.ptr)
-	e.closed = true
-	return status(st, "event_destroy")
+	return e.close(func() error {
+		return status(C.yuuka_event_destroy(e.ptr), "event_destroy")
+	})
 }
 
 func status(st C.yuuka_status, what string) error {

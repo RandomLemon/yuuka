@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/yuuka-ai/yuuka/tensor"
 )
@@ -336,5 +337,269 @@ func TestPlanAndGraphClosedBufferLifetime(t *testing.T) {
 	}
 	if err := pa.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// closeMustNotFinishWhileCallsAreInFlight fails when a close that was started
+// while calls are admitted returns, or destroys the handle, before the test
+// releases them.
+func closeMustNotFinishWhileCallsAreInFlight(t *testing.T, closed <-chan error, destroyed <-chan struct{}) {
+	t.Helper()
+	select {
+	case err := <-closed:
+		t.Fatalf("close finished while a call was in flight: %v", err)
+	case <-destroyed:
+		t.Fatal("close destroyed the handle while a call was in flight")
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+// lockMustStayFreeWhileCloseWaits fails when the handle lock is held while
+// close waits for in-flight calls, which would stall every closed-handle check
+// on the same handle.
+func lockMustStayFreeWhileCloseWaits(t *testing.T, gate *handleGate) {
+	t.Helper()
+	lockFree := make(chan struct{})
+	go func() {
+		gate.mu.Lock()
+		gate.mu.Unlock()
+		close(lockFree)
+	}()
+	select {
+	case <-lockFree:
+	case <-time.After(2 * time.Second):
+		t.Fatal("close held the handle lock while it waited for in-flight calls")
+	}
+}
+
+func TestHandleGateCloseWaitsForInFlightCall(t *testing.T) {
+	var gate handleGate
+	if !gate.acquire() {
+		t.Fatal("an open gate must admit a call")
+	}
+
+	destroyed := make(chan struct{})
+	closed := make(chan error, 1)
+	started := make(chan struct{})
+	go func() {
+		close(started)
+		closed <- gate.close(func() error {
+			close(destroyed)
+			return nil
+		})
+	}()
+	<-started
+
+	closeMustNotFinishWhileCallsAreInFlight(t, closed, destroyed)
+	lockMustStayFreeWhileCloseWaits(t, &gate)
+
+	gate.release()
+
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatalf("close: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("close did not finish after the in-flight call ended")
+	}
+	if gate.acquire() {
+		t.Fatal("a closed gate admitted a call")
+	}
+	if err := gate.close(func() error {
+		t.Error("a second close destroyed the handle again")
+		return nil
+	}); err != nil {
+		t.Fatalf("second close: %v", err)
+	}
+}
+
+func TestHandleGateCloseWaitsForEveryInFlightCall(t *testing.T) {
+	var gate handleGate
+	for i := 0; i < 3; i++ {
+		if !gate.acquire() {
+			t.Fatalf("an open gate must admit call %d", i)
+		}
+	}
+
+	destroyed := make(chan struct{})
+	closed := make(chan error, 1)
+	started := make(chan struct{})
+	go func() {
+		close(started)
+		closed <- gate.close(func() error {
+			close(destroyed)
+			return nil
+		})
+	}()
+	<-started
+
+	closeMustNotFinishWhileCallsAreInFlight(t, closed, destroyed)
+	lockMustStayFreeWhileCloseWaits(t, &gate)
+
+	gate.release()
+	gate.release()
+	closeMustNotFinishWhileCallsAreInFlight(t, closed, destroyed)
+
+	gate.release()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatalf("close: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("close did not finish after the last in-flight call ended")
+	}
+}
+
+// TestStreamSynchronizeConcurrentWithClose races a stream synchronize against
+// Close. Neither order may crash, Close must report success, and a synchronize
+// that starts after Close must still fail explicitly. The completion event
+// recorded with the copy proves the queued work finished before the buffers
+// are freed, whichever side of the race won.
+func TestStreamSynchronizeConcurrentWithClose(t *testing.T) {
+	dev, err := Open(0)
+	if err != nil {
+		t.Skipf("no HIP device: %v", err)
+	}
+	defer dev.Close()
+	const bytes = 4 << 20
+	for i := 0; i < 8; i++ {
+		stream, err := dev.NewStream()
+		if err != nil {
+			t.Fatal(err)
+		}
+		src, err := dev.Alloc(bytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dst, err := dev.Alloc(bytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ev, err := dev.NewEvent()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := dev.CopyBuffer(stream, dst, 0, src, 0, bytes, ev); err != nil {
+			t.Fatal(err)
+		}
+
+		synced := make(chan error, 1)
+		go func() { synced <- stream.Synchronize() }()
+		if err := stream.Close(); err != nil {
+			t.Fatalf("close: %v", err)
+		}
+		if err := <-synced; err != nil && !strings.Contains(err.Error(), "stream is closed") {
+			t.Fatalf("synchronize concurrent with close: %v", err)
+		}
+		if err := ev.Wait(); err != nil {
+			t.Fatalf("completion event after close: %v", err)
+		}
+		if err := stream.Synchronize(); err == nil ||
+			!strings.Contains(err.Error(), "stream is closed") {
+			t.Fatalf("synchronize after close = %v, want a closed-stream error", err)
+		}
+		if err := ev.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := src.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := dst.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestEventWaitConcurrentWithClose races an event wait against Close on an
+// event that already has a recorded completion. The stream stays open, so the
+// queued work can be synchronized before the buffers are freed.
+func TestEventWaitConcurrentWithClose(t *testing.T) {
+	dev, err := Open(0)
+	if err != nil {
+		t.Skipf("no HIP device: %v", err)
+	}
+	defer dev.Close()
+	const bytes = 4 << 20
+	for i := 0; i < 8; i++ {
+		stream, err := dev.NewStream()
+		if err != nil {
+			t.Fatal(err)
+		}
+		src, err := dev.Alloc(bytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dst, err := dev.Alloc(bytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ev, err := dev.NewEvent()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := dev.CopyBuffer(stream, dst, 0, src, 0, bytes, ev); err != nil {
+			t.Fatal(err)
+		}
+
+		waited := make(chan error, 1)
+		go func() { waited <- ev.Wait() }()
+		if err := ev.Close(); err != nil {
+			t.Fatalf("close: %v", err)
+		}
+		if err := <-waited; err != nil && !strings.Contains(err.Error(), "event is closed") {
+			t.Fatalf("wait concurrent with close: %v", err)
+		}
+		if err := ev.Wait(); err == nil || !strings.Contains(err.Error(), "event is closed") {
+			t.Fatalf("wait after close = %v, want a closed-event error", err)
+		}
+		if err := stream.Synchronize(); err != nil {
+			t.Fatal(err)
+		}
+		if err := stream.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := src.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := dst.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestDeviceAllocConcurrentWithClose races device allocation against Close. An
+// allocation either completes before the handle is destroyed or reports a
+// closed device, and an allocation that starts after Close must fail.
+func TestDeviceAllocConcurrentWithClose(t *testing.T) {
+	const bytes = 8 << 20
+	for i := 0; i < 4; i++ {
+		dev, err := Open(0)
+		if err != nil {
+			t.Skipf("no HIP device: %v", err)
+		}
+		results := make(chan error, 2)
+		for j := 0; j < 2; j++ {
+			go func() {
+				buf, err := dev.Alloc(bytes)
+				if err == nil {
+					err = buf.Close()
+				}
+				results <- err
+			}()
+		}
+		if err := dev.Close(); err != nil {
+			t.Fatalf("device close: %v", err)
+		}
+		for j := 0; j < 2; j++ {
+			if err := <-results; err != nil && !strings.Contains(err.Error(), "device is closed") {
+				t.Fatalf("alloc concurrent with close: %v", err)
+			}
+		}
+		if _, err := dev.Alloc(1024); err == nil ||
+			!strings.Contains(err.Error(), "device is closed") {
+			t.Fatalf("alloc after close = %v, want a closed-device error", err)
+		}
 	}
 }
