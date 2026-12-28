@@ -425,6 +425,13 @@ Work items:
    a failure with an injected synchronization function, exposes the ready and
    open checks, and clears on reset or restore. Migrate `qwen35` and
    `qwen4exp` to it; delete the phase-1 package-local helper.
+   Landed as `core.SessionGate`, which owns the closed state as well, so the
+   ready and open checks are one type's methods. Both package-local helpers are
+   gone; `qwen4exp` records every failure through `Fail`, which synchronizes
+   both streams, and `qwen35` uses `Record` only where its own cleanup already
+   synchronized. The static gate now covers both packages: a local sticky field,
+   a direct assignment, a package-local recording helper, or - for `qwen4exp` -
+   a recording without synchronization fails the build.
 2. Move the graph capture and replay state machine into `core` as a policy
    value with a retry budget, a permanent-disable path for
    `hip.ErrUnsupported`, a re-arm rule, and diagnostics (B3). `qwen35` keeps its

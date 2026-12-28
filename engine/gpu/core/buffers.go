@@ -32,18 +32,6 @@ func CloseBuffers(list []*hip.Buffer, extra ...*hip.Buffer) error {
 	return err
 }
 
-// ClosePlans closes every plan in a cache map and joins all cleanup errors.
-// Callers clear or replace the map after this returns.
-func ClosePlans[K comparable](plans map[K]*hip.Plan) error {
-	var err error
-	for _, plan := range plans {
-		if plan != nil {
-			err = errors.Join(err, plan.Close())
-		}
-	}
-	return err
-}
-
 // SyncStreams synchronizes every non-nil stream in argument order and joins
 // all synchronization errors.
 func SyncStreams(streams ...*hip.Stream) error {
