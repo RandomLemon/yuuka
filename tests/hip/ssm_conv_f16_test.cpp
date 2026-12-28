@@ -88,6 +88,10 @@ bool add_gemm(yuuka_plan * plan, yuuka_buffer * w, yuuka_buffer * x16,
     op.n[2] = uint64_t(rows);
     op.u[0] = dtype;
     op.u[1] = YUUKA_GEMM_PATH_F16_128;
+    // The fused convolution pins the production 256-channel, 512-thread tile;
+    // the plain form names the measured tile for the output width.
+    op.u[2] = fused || n_out % 256 == 0 ? 256u : 128u;
+    op.u[3] = op.u[2] == 256u ? 512u : 256u;
     if (fused) {
         op.flags |= YUUKA_OP_FLAG_SSM_CONV;
         op.buf[3] = raw;

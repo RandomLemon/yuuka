@@ -754,6 +754,9 @@ void attention_projection_epilogues(Fixture & f) {
         op.n[2] = rows;
         op.u[0] = YUUKA_DTYPE_BF16;
         op.u[1] = YUUKA_GEMM_PATH_F16_128;
+        // The plain F16-activation form names the measured tile and wave layout.
+        op.u[2] = n_out % 256 == 0 ? 256u : 128u;
+        op.u[3] = op.u[2] == 256u ? 512u : 256u;
         check(yuuka_plan_add(plan, &op), "add split attention GEMM");
     };
     auto add_head_prep = [&](yuuka_plan * plan, yuuka_buffer * buf,

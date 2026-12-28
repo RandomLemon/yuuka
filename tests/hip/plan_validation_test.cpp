@@ -368,6 +368,12 @@ bool test_ssm_conv_validation(yuuka_device * device, yuuka_plan * plan) {
     yuuka_op legacy = op;
     legacy.route = YUUKA_ROUTE_GEMM_F16_LEGACY;
     add(legacy, YUUKA_OK, "SSM conv GEMM legacy route");
+    yuuka_op bad_tile = op;
+    bad_tile.u[2] = 128;
+    add(bad_tile, YUUKA_ERR_INVALID_ARGUMENT, "SSM conv GEMM with the 128-channel tile");
+    yuuka_op bad_threads = op;
+    bad_threads.u[3] = 256;
+    add(bad_threads, YUUKA_ERR_INVALID_ARGUMENT, "SSM conv GEMM with the 256-thread layout");
     yuuka_op bad = op;
     bad.route = 2;
     add(bad, YUUKA_ERR_UNSUPPORTED, "wide F16 GEMM unknown route");
@@ -1268,6 +1274,93 @@ bool test_dynamic_advance_graph(yuuka_device * device) {
     return ok;
 }
 
+// test_wide_f16_tile_validation pins the explicit channel tile and wave layout
+// of the wide F16 dense GEMM: the plain F16-activation form takes 128 or 256
+// channels with 512 or 256 threads, the FP32-activation reference form takes
+// exactly 128 and 256, and no form accepts a sentinel.
+bool test_wide_f16_tile_validation(yuuka_device * device) {
+    constexpr uint64_t n_in = 512, n_out = 256, rows = 128;
+    constexpr uint64_t weight_bytes = 544ULL * n_out;
+    yuuka_buffer * w = nullptr;
+    yuuka_buffer * x16 = nullptr;
+    yuuka_buffer * xb = nullptr;
+    yuuka_buffer * out = nullptr;
+    yuuka_plan * plan = nullptr;
+    bool ok = yuuka_buffer_alloc(device, weight_bytes, &w) == YUUKA_OK &&
+              yuuka_buffer_alloc(device, rows * n_in * 2, &x16) == YUUKA_OK &&
+              yuuka_buffer_alloc(device, rows * n_in * 4, &xb) == YUUKA_OK &&
+              yuuka_buffer_alloc(device, rows * n_out * 4, &out) == YUUKA_OK &&
+              yuuka_plan_create(device, &plan) == YUUKA_OK;
+    if (!ok) {
+        std::fprintf(stderr, "wide F16 tile validation setup: %s\n", yuuka_last_error());
+    } else {
+        yuuka_op op{};
+        op.code = YUUKA_OP_GEMM;
+        op.flags = YUUKA_OP_FLAG_F16_ACT;
+        op.buf[0] = w;
+        op.buf[1] = x16;
+        op.buf[2] = out;
+        op.n[0] = n_in;
+        op.n[1] = n_out;
+        op.n[2] = rows;
+        op.u[0] = YUUKA_DTYPE_Q8_0;
+        op.u[1] = YUUKA_GEMM_PATH_F16_128;
+        op.u[2] = 256;
+        op.u[3] = 512;
+        ok = expect(yuuka_plan_add(plan, &op), YUUKA_OK, "wide F16 256/512 tile") && ok;
+
+        yuuka_op bad = op;
+        bad.u[2] = 0;
+        ok = expect(yuuka_plan_add(plan, &bad), YUUKA_ERR_INVALID_ARGUMENT,
+                    "wide F16 implicit channel tile") && ok;
+        bad = op;
+        bad.u[3] = 0;
+        ok = expect(yuuka_plan_add(plan, &bad), YUUKA_ERR_INVALID_ARGUMENT,
+                    "wide F16 implicit wave layout") && ok;
+        bad = op;
+        bad.u[2] = 192;
+        ok = expect(yuuka_plan_add(plan, &bad), YUUKA_ERR_INVALID_ARGUMENT,
+                    "wide F16 unknown channel tile") && ok;
+        bad = op;
+        bad.u[3] = 384;
+        ok = expect(yuuka_plan_add(plan, &bad), YUUKA_ERR_INVALID_ARGUMENT,
+                    "wide F16 unknown wave layout") && ok;
+        bad = op;
+        bad.u[2] = 128;
+        bad.u[3] = 256;
+        ok = expect(yuuka_plan_add(plan, &bad), YUUKA_OK, "wide F16 128/256 tile") && ok;
+        bad = op;
+        bad.u[2] = 256;
+        bad.u[3] = 256;
+        ok = expect(yuuka_plan_add(plan, &bad), YUUKA_OK, "wide F16 256/256 A/B arm") && ok;
+        bad = op;
+        bad.n[1] = 128;
+        bad.u[2] = 256;
+        ok = expect(yuuka_plan_add(plan, &bad), YUUKA_ERR_UNSUPPORTED,
+                    "wide F16 256-channel tile with a 128-wide output") && ok;
+
+        // The FP32-activation reference form is the fixed 128-channel tile.
+        yuuka_op reference = op;
+        reference.flags = 0;
+        reference.buf[1] = xb;
+        reference.u[2] = 128;
+        reference.u[3] = 256;
+        ok = expect(yuuka_plan_add(plan, &reference), YUUKA_OK,
+                    "wide F16 FP32-activation reference tile") && ok;
+        bad = reference;
+        bad.u[2] = 256;
+        bad.u[3] = 512;
+        ok = expect(yuuka_plan_add(plan, &bad), YUUKA_ERR_INVALID_ARGUMENT,
+                    "wide F16 reference form with the 256-channel tile") && ok;
+    }
+    if (plan != nullptr) yuuka_plan_destroy(plan);
+    if (out != nullptr) yuuka_buffer_free(out);
+    if (xb != nullptr) yuuka_buffer_free(xb);
+    if (x16 != nullptr) yuuka_buffer_free(x16);
+    if (w != nullptr) yuuka_buffer_free(w);
+    return ok;
+}
+
 bool test_router_flag_validation(yuuka_device * device) {
     constexpr uint64_t n_in = 2048, n_out = 256, rows = 64;
     yuuka_buffer * w = nullptr;
@@ -1496,6 +1589,7 @@ int main() {
     ok = test_every_opcode_rejection(device) && ok;
     ok = test_dynamic_advance_graph(device) && ok;
     ok = test_router_flag_validation(device) && ok;
+    ok = test_wide_f16_tile_validation(device) && ok;
     ok = test_shared_format_validation(device, plan) && ok;
     ok = test_p3_tiled_validation(device, plan) && ok;
     if (yuuka_buffer_ptr(roomy) == nullptr) {

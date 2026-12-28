@@ -12,7 +12,7 @@
 extern "C" {
 #endif
 
-#define YUUKA_HIP_ABI_VERSION 56
+#define YUUKA_HIP_ABI_VERSION 57
 
 #if defined(_WIN32)
 #define YUUKA_API __declspec(dllexport)
@@ -464,15 +464,17 @@ static inline int yuuka_moe_padded_rows(uint64_t rows, uint64_t experts,
 #define YUUKA_GEMM_PATH_BF16_HC_PACKED 4u
 /* F16_128 is the prefill-only wide WMMA route: Q8_0/BF16/F16/Q4_K/Q5_K/Q6_K/IQ4_XS
  * weights decoded to F16 in shared memory, 128 or 256 output channels and 128 tokens per CTA, and
- * FP32 output. It takes the same buffer slots as WMMA. u[2] overrides the
- * channel tile (0 picks 256 when n_out is 256-aligned, 128 keeps the reference
- * tile); u[3] overrides the wave layout (0 selects the measured 512-thread
- * form, 256 the 256-thread transpose form, and 512 the 512-thread form
- * explicitly). With YUUKA_OP_FLAG_F16_ACT the activation operand buf1 is the
+ * FP32 output. It takes the same buffer slots as WMMA. u[2] is the channel
+ * tile and u[3] the wave layout, and both must be explicit: the plain form with
+ * YUUKA_OP_FLAG_F16_ACT takes u[2] 128 or 256 (256 needs n_out % 256 == 0) with
+ * u[3] 512 or 256, and the FP32-activation reference form requires u[2]=128 and
+ * u[3]=256. With YUUKA_OP_FLAG_F16_ACT the activation operand buf1 is the
  * F16 copy of n[2] * n[0] halves instead of FP32. With
  * YUUKA_OP_FLAG_SSM_CONV the epilogue fuses the four-tap depthwise
  * convolution: buf2 is the convolved output, buf3 the raw boundary rows, and
- * buf4 the FP32 taps; u[2] must be 0 or 256 and u[3] 0 or 512. route may be
+ * buf4 the FP32 taps; it requires u[2]=256 and u[3]=512. The attention
+ * epilogues use u[2]/u[3] for their own fields: 0 with ATTN_NORM_ROPE alone,
+ * capacity and pool dtype with ATTN_KV_STORE. route may be
  * YUUKA_ROUTE_DEFAULT or YUUKA_ROUTE_GEMM_F16_LEGACY. */
 #define YUUKA_GEMM_PATH_F16_128 5u
 /* F32 is the native FP32 kernel with FP32 activations: the scalar dense form,

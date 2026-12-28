@@ -149,8 +149,8 @@ func TestGemmF16ActRoute(t *testing.T) {
 }
 
 // TestGemmF16ActRouteRejects pins the F16-activation plan-build errors: a tile
-// that does not divide the output width, an unknown wave layout, and an
-// activation buffer that does not hold a full F16 copy must fail.
+// that does not divide the output width, an unknown wave layout, an unknown
+// variant, and a weight span the buffer does not hold must fail.
 func TestGemmF16ActRouteRejects(t *testing.T) {
 	dev := openTestDevice(t)
 	plan, err := dev.NewPlan()
@@ -166,7 +166,7 @@ func TestGemmF16ActRouteRejects(t *testing.T) {
 		t.Fatal("unknown wave layout was accepted")
 	}
 	if err := plan.AddGemmF16ActAt(w, 0, x16, 0, out, 0, 512, 256, 128, tensor.Q8_0, 0, 512, GemmF16Default); err == nil {
-		t.Fatal("undersized F16 activation was accepted")
+		t.Fatal("a weight span the buffer does not hold was accepted")
 	}
 	if err := plan.AddGemmF16ActAt(w, 0, x16, 0, out, 0, 512, 256, 128, tensor.Q8_0, 256, 512, GemmF16Variant(7)); err == nil {
 		t.Fatal("unknown wide F16 variant was accepted")

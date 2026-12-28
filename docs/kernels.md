@@ -1934,7 +1934,7 @@ made while more than one session is active on the model (`m.active > 1`) so
 concurrent multi-session serving never races model-global route switches.
 
 
-Current ABI version is **56** (`YUUKA_HIP_ABI_VERSION`): the authoritative
+Current ABI version is **57** (`YUUKA_HIP_ABI_VERSION`): the authoritative
 current opcode/route/validation table is in `architecture.md` §6.1 and
 `ops.def`, and historical per-ABI notes are archived in `abi-changelog.md`.
 
@@ -1957,6 +1957,16 @@ the whole range. `yuuka_plan_add` enforces the cell, the row bounds, and the
 16-byte alignment of the tile forms, so the launcher executes the named form
 instead of choosing one, and a path that does not read `u[2]`/`u[3]` requires
 them to be zero.
+
+The wide F16 dense GEMM names its channel tile in `u[2]` and its wave layout in
+`u[3]`, and neither may be 0. The host resolves a zero request through
+`SelectWideF16Tile` and `SelectWideF16Threads`: the plain F16-activation form
+takes 128 or 256 channels (256 needs `n_out % 256 == 0`) with 512 or 256
+threads, and the FP32-activation reference form is the fixed 128-channel,
+256-thread tile. The fused SSM convolution pins 256/512, the attention norm/RoPE
+epilogue requires 0/0, and the attention KV-store epilogue keeps its own
+`u[2]`=capacity and `u[3]`=pool dtype. `yuuka_plan_add` rejects every other
+value, so the launcher executes the named tile instead of defaulting one.
 
 Native plan validators enforce explicit buffer/span/alignment/overlap rules at
 `off[i]` (`architecture.md` §6.1 lists which rules belong to `yuuka_plan_add`

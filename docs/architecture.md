@@ -593,7 +593,7 @@ Event -> Go completion -> sampling/streaming
 
 ### 6.1 ABI rules
 
-Current ABI version is **56** (`YUUKA_HIP_ABI_VERSION` in
+Current ABI version is **57** (`YUUKA_HIP_ABI_VERSION` in
 `backend/hip/bridge/yuuka_hip.h`). Historical ABI changes from earlier
 versions (including the retired ABI 51 variant opcodes and per-version feature
 introductions) are archived in [abi-changelog.md](abi-changelog.md); the rules
@@ -606,8 +606,11 @@ weights, `YUUKA_GEMM_PATH_WMMA` otherwise) and `yuuka_plan_add` rejects
 F32 path `u[2]` carries the kernel form (`YUUKA_F32_SCHEDULE_SCALAR`, the two
 64x64 tile grid orders, or the wide 104x256 tile) and 0 is rejected; the host
 resolves it through `SelectF32RouterSchedule`, and `yuuka_plan_add` enforces the
-router cell, its row bounds, and the 16-byte alignment of the tile forms. A path
-that does not read `u[2]`/`u[3]` requires them to be zero.
+router cell, its row bounds, and the 16-byte alignment of the tile forms. On the
+wide F16 path `u[2]` is the channel tile and `u[3]` the wave layout, both
+explicit; the host resolves a zero request through `SelectWideF16Tile` and
+`SelectWideF16Threads`. A path that does not read `u[2]`/`u[3]` requires them to
+be zero.
 
 **C boundary, layout, and metadata single source:**
 

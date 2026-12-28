@@ -337,18 +337,25 @@ func (p *Plan) AddGemmPathFlagsOrderAt(w *Buffer, wOff uint64, x *Buffer, xOff u
 	op.n[OpGemmRows] = C.uint64_t(batch)
 	op.u[OpGemmDtype] = C.uint32_t(dtype)
 	op.u[OpGemmPath] = C.uint32_t(path)
-	if path == GemmF32Native {
+	switch path {
+	case GemmF32Native:
 		op.u[OpGemmTileOrSchedule] = C.uint32_t(f32ScheduleFor(nIn, nOut, batch,
 			flags&GemmFlagRouterLegacy != 0, int(routerOrder), wOff, xOff))
+	case GemmF16:
+		// The FP32-activation wide F16 form is the 128-channel reference tile
+		// with its 256-thread wave layout; there is nothing to resolve.
+		op.u[OpGemmTileOrSchedule] = 128
+		op.u[3] = 256
 	}
 	return p.add(op)
 }
 
 // AddGemmF16ActAt appends the wide F16 WMMA GEMM reading an F16 activation
 // copy. x16 holds batch*nIn halves. channelTile and threads override the
-// measured tile for A/B measurement: zero selects the production default
-// (256 channels, 512 threads), 128 keeps the 128-channel reference tile, and
-// threads 256 selects the 256-thread transpose form. variant selects the
+// measured tile for A/B measurement: zero resolves the measured tile and wave
+// layout through SelectWideF16Tile and SelectWideF16Threads, 128 keeps the
+// 128-channel reference tile, and threads 256 selects the 256-thread transpose
+// form. The plan always carries the resolved values. variant selects the
 // production register-prefetched kernel and adaptive raster order or the
 // pre-P5.1 legacy form for A/B measurement. The F16 activation must be the
 // round-to-nearest image of the FP32 input, which AddCastF16At produces, so
@@ -388,6 +395,14 @@ func (p *Plan) AddGemmF16ActRasterAt(w *Buffer, wOff uint64, x16 *Buffer, x16Off
 	case 0, 256, 512:
 	default:
 		return fmt.Errorf("hip: wide F16 GEMM thread count must be 0, 256, or 512, got %d", threads)
+	}
+	// The plan names the tile and the wave layout; a zero request resolves the
+	// measured pair, with the wave layout following the resolved tile.
+	if channelTile == 0 {
+		channelTile = SelectWideF16Tile(nOut)
+	}
+	if threads == 0 {
+		threads = SelectWideF16Threads(channelTile)
 	}
 	switch variant {
 	case GemmF16Default, GemmF16Legacy:

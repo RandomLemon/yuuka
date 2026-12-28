@@ -1659,9 +1659,12 @@ bool launch_wmma_wide(float * out, const void * x, const uint8_t * w, int64_t n_
     if (reinterpret_cast<uintptr_t>(x) % kInputAlign != 0) {
         return false;
     }
+    // The plan named the channel tile and the wave layout: yuuka_plan_add
+    // rejected every sentinel and every combination this launcher cannot
+    // serve, so it only executes what the plan asked for.
     const bool wide256 = n_out % 256 == 0;
-    const bool tile256 = channel_tile == 256 || (channel_tile == 0 && wide256);
-    if (channel_tile != 0 && channel_tile != 128 && channel_tile != 256) {
+    const bool tile256 = channel_tile == 256;
+    if (channel_tile != 128 && channel_tile != 256) {
         return false;
     }
     if (tile256) {
@@ -1669,7 +1672,7 @@ bool launch_wmma_wide(float * out, const void * x, const uint8_t * w, int64_t n_
             return false;
         }
         if constexpr (ActF16) {
-            if (threads == 0 || threads == 512) {
+            if (threads == 512) {
                 if (legacy) {
                     launch_wmma_wide_tile<DType, 256, 2, 512, 64, ActF16, false, false,
                                           128, false>(
@@ -1708,7 +1711,7 @@ bool launch_wmma_wide(float * out, const void * x, const uint8_t * w, int64_t n_
             return true;
         }
     }
-    if (threads != 0 && threads != 256) {
+    if (threads != 256) {
         return false;
     }
     if constexpr (ActF16) {
@@ -2704,8 +2707,9 @@ bool launch_gemm_f16_wide(float * out, const void * x, const void * w,
     const bool act_f16 = (flags & YUUKA_OP_FLAG_F16_ACT) != 0;
     if (!act_f16) {
         // The FP32-activation form keeps the original 128-channel reference
-        // kernel so the tile-invariance test has an unchanged oracle.
-        if (channel_tile > 128 || (threads != 0 && threads != 256)) {
+        // kernel so the tile-invariance test has an unchanged oracle; the plan
+        // names that tile and wave layout explicitly.
+        if (channel_tile != 128 || threads != 256) {
             return false;
         }
         switch (dtype) {

@@ -146,6 +146,10 @@ int run_case(context & ctx, uint32_t dtype, int64_t n_in, int64_t n_out, int64_t
     op.n[2] = uint64_t(rows);
     op.u[0] = dtype;
     op.u[1] = YUUKA_GEMM_PATH_F16_128;
+    // The FP32-activation reference form names its 128-channel tile and
+    // 256-thread wave layout explicitly.
+    op.u[2] = 128;
+    op.u[3] = 256;
     CHECK_STATUS(yuuka_plan_add(plan, &op));
     CHECK_STATUS(yuuka_plan_execute(plan, ctx.stream, 0, 0, 1, nullptr));
     CHECK_STATUS(yuuka_stream_synchronize(ctx.stream));

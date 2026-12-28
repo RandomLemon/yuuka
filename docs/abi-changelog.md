@@ -337,3 +337,13 @@ dispatch details are described in the
   forms, so the launcher no longer falls back to the scalar kernel behind the
   plan's back. A path that does not read `u[2]`/`u[3]` now requires them to be
   zero.
+
+- ABI 57 makes the wide F16 dense `GEMM` channel tile and wave layout explicit
+  plan fields: `u[2]` is 128 or 256 and `u[3]` is 256 or 512 on the plain
+  F16-activation form, the FP32-activation reference form requires exactly
+  128/256, the fused SSM convolution requires 256/512, the attention norm/RoPE
+  epilogue requires 0/0, and the attention KV-store epilogue keeps its own
+  `u[2]`=capacity and `u[3]`=pool dtype. `0` - the former "measured default" - is
+  rejected; the host resolves a zero request through `SelectWideF16Tile` and
+  `SelectWideF16Threads` before the op is appended, so the launcher executes the
+  named tile instead of defaulting one.

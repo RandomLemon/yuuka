@@ -578,8 +578,15 @@ Work items:
    rejects 0 and enforces the router cell, its row bounds, and the 16-byte
    alignment of the tile forms, and the host resolves the form through
    `SelectF32RouterSchedule`. A path that does not read `u[2]`/`u[3]` now
-   requires them to be zero. The wide-F16 tile and thread count are still
-   sentinels.
+   requires them to be zero.
+   The wide-F16 channel tile and thread count landed as ABI 57: `u[2]` and
+   `u[3]` are explicit per variant - 128 or 256 channels with 512 or 256 threads
+   on the plain F16-activation form, exactly 128/256 on the FP32-activation
+   reference form, 256/512 on the fused SSM convolution, 0/0 on the attention
+   norm/RoPE epilogue, and capacity/pool dtype on the attention KV-store
+   epilogue - `yuuka_plan_add` rejects every other value, and the host resolves
+   a zero request through `SelectWideF16Tile` and `SelectWideF16Threads`. All
+   three C1 decisions are now explicit plan fields.
 2. **C2, model coordinates in a launcher.** Move the fixed-shape eligibility
    predicate for the direct MMQ cell into `route_policy.go` and pass it as an
    explicit plan field, or delete the fixed-shape instantiation if the generic

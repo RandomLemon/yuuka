@@ -573,6 +573,26 @@ func SelectGemmPath(dtype tensor.DType) GemmPath {
 	}
 }
 
+// SelectWideF16Tile resolves the measured channel tile of the wide F16 dense
+// GEMM for an output width: the 256-channel tile when the width is 256-aligned,
+// and the 128-channel tile otherwise.
+func SelectWideF16Tile(nOut int64) uint32 {
+	if nOut%256 == 0 {
+		return 256
+	}
+	return 128
+}
+
+// SelectWideF16Threads resolves the measured wave layout of the wide F16 dense
+// GEMM for a channel tile: 512 threads for the 256-channel tile and 256 for the
+// 128-channel tile.
+func SelectWideF16Threads(tile uint32) uint32 {
+	if tile == 256 {
+		return 512
+	}
+	return 256
+}
+
 // SelectF32RouterSchedule resolves the kernel form of the native F32 GEMM for
 // one submission. It is what the launcher used to decide from the shape: the
 // scalar kernel for every shape outside the measured 2048->256 router cell, the

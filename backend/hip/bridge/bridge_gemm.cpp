@@ -153,6 +153,40 @@ yuuka_status validate_gemm_plan_op(const yuuka_op & op) {
             op.route != YUUKA_ROUTE_GEMM_F16_LEGACY) {
             return fail(YUUKA_ERR_UNSUPPORTED, "unknown F16_128 GEMM route %u", op.route);
         }
+        // u[2] and u[3] name the channel tile and the wave layout of the plain
+        // form, and the fused and epilogue variants pin or repurpose them. None
+        // of them is a sentinel.
+        if (ssm_conv) {
+            if (op.u[2] != 256 || op.u[3] != 512) {
+                return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                            "the fused SSM convolution requires the 256-channel, 512-thread tile");
+            }
+        } else if (attn_kv_store) {
+            // u[2] is the KV capacity and u[3] the pool dtype; the epilogue
+            // rules below own them.
+        } else if (attn_norm_rope) {
+            if (op.u[2] != 0 || op.u[3] != 0) {
+                return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                            "the attention norm/RoPE epilogue does not read u[2]/u[3], which must be zero");
+            }
+        } else if (wide_f16_act) {
+            if (op.u[2] != 128 && op.u[2] != 256) {
+                return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                            "wide F16 channel tile u[2] must be 128 or 256, got %u", op.u[2]);
+            }
+            if (op.u[3] != 256 && op.u[3] != 512) {
+                return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                            "wide F16 wave layout u[3] must be 256 or 512, got %u", op.u[3]);
+            }
+            if (op.u[2] == 256 && n_out % 256 != 0) {
+                return fail(YUUKA_ERR_UNSUPPORTED,
+                            "the 256-channel wide F16 tile needs n_out %% 256 == 0, got %llu",
+                            static_cast<unsigned long long>(n_out));
+            }
+        } else if (op.u[2] != 128 || op.u[3] != 256) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                        "the FP32-activation wide F16 reference form requires u[2]=128 and u[3]=256");
+        }
     } else if (op.route != YUUKA_ROUTE_DEFAULT) {
         return fail(YUUKA_ERR_UNSUPPORTED, "unknown GEMM route %u", op.route);
     }
