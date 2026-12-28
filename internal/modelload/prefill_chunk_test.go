@@ -1,6 +1,7 @@
 package modelload
 
 import (
+	"github.com/yuuka-ai/yuuka/internal/prefill"
 	"path/filepath"
 	"testing"
 
@@ -35,9 +36,9 @@ func TestRecommendedPrefillChunkSharedRules(t *testing.T) {
 			t.Fatalf("non-matching case (%s %s %v p=%d) got %d, want fallback 512", tc.arch, tc.quant, tc.format, tc.prompt, got)
 		}
 	}
-	// Non-positive fallback uses DefaultPrefillChunk (512); nil cfg returns fallback.
-	if got := RecommendedPrefillChunk("cpu", nil, "", qwen35.KVF16, 0, 0); got != DefaultPrefillChunk {
-		t.Fatalf("nil cfg fallback = %d, want %d", got, DefaultPrefillChunk)
+	// Non-positive fallback uses prefill.DefaultChunk (512); nil cfg returns fallback.
+	if got := RecommendedPrefillChunk("cpu", nil, "", qwen35.KVF16, 0, 0); got != prefill.DefaultChunk {
+		t.Fatalf("nil cfg fallback = %d, want %d", got, prefill.DefaultChunk)
 	}
 }
 

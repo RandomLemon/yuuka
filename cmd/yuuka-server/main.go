@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/yuuka-ai/yuuka/internal/prefill"
 	"io"
 	"log"
 	"net/http"
@@ -43,7 +44,7 @@ func main() {
 	kvBlocks := flag.Int("kv-blocks", 0, "total KV blocks (0 derives from ctx and concurrency)")
 	concurrency := flag.Int("max-concurrency", 4, "maximum active requests")
 	queue := flag.Int("max-queue", 64, "maximum pending queue length (0 disables queueing beyond max-concurrency; negative rejected)")
-	prefillChunk := flag.Int("prefill-chunk", modelload.DefaultPrefillChunk, "prompt tokens processed per prefill opportunity (0 selects the shared recommended default)")
+	prefillChunk := flag.Int("prefill-chunk", prefill.DefaultChunk, "prompt tokens processed per prefill opportunity (0 selects the shared recommended default)")
 	noPackedHCDown := flag.Bool("no-packed-hc-down", false, "use the original HC down weights for qwen4exp HIP prefill")
 	prefillExact := flag.Bool("prefill-exact", false, "keep the tier-1 bitwise qwen4exp prefill route")
 	reencodePrefill := flag.Bool("prefill-reencode-q8", false, "re-encode quantized qwen4exp prefill weights to Q8_0 at load")
@@ -176,7 +177,7 @@ func main() {
 			cfg = model.Qwen35.Config
 		}
 		prefillChunkRows = modelload.RecommendedPrefillChunk(arch, cfg,
-			modelload.QuantizationLabel(reader), kvFormat, 0, modelload.DefaultPrefillChunk)
+			modelload.QuantizationLabel(reader), kvFormat, 0, prefill.DefaultChunk)
 	}
 	backend, err := newBackend(model, backendConfig{
 		Backend:           *backendName,

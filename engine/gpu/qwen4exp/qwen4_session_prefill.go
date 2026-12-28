@@ -375,6 +375,9 @@ func (s *Qwen4Session) runChunk(tokens []int32, mode prefillOutput, final, profi
 // completes before m.stepMu is released for the next CPU gather, so shared model
 // prefill buffers are never modified while an earlier chunk kernel is in flight.
 func (s *Qwen4Session) Prefill(tokens []int32, final bool) ([]float32, error) {
+	if err := s.checkLive(); err != nil {
+		return nil, err
+	}
 	m := s.model
 	m.stepMu.Lock()
 	if err := s.checkTokens(tokens); err != nil {
@@ -497,6 +500,9 @@ func (s *Qwen4Session) Prefill(tokens []int32, final bool) ([]float32, error) {
 // PrefillLogits processes the tokens in bounded batches and returns independent
 // logit rows for each position.
 func (s *Qwen4Session) PrefillLogits(tokens []int32) ([][]float32, error) {
+	if err := s.checkLive(); err != nil {
+		return nil, err
+	}
 	m := s.model
 	m.stepMu.Lock()
 	defer m.stepMu.Unlock()
@@ -533,6 +539,9 @@ func (s *Qwen4Session) PrefillLogits(tokens []int32) ([][]float32, error) {
 
 // ProfileChunk advances one prompt chunk and returns device operation timings.
 func (s *Qwen4Session) ProfileChunk(tokens []int32, final bool) ([]hip.OpTime, error) {
+	if err := s.checkLive(); err != nil {
+		return nil, err
+	}
 	m := s.model
 	m.stepMu.Lock()
 	defer m.stepMu.Unlock()

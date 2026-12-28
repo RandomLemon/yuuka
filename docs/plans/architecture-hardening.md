@@ -513,6 +513,16 @@ Work items:
    `qwen35` runtime field and take the model field under its lock, align the
    decode-step accounting that gates graph capture, and align nil-receiver
    guards.
+   Landed: the `qwen35` chunk cap left `core` (`qwen4exp`'s test compares
+   against the literal 4096 with a comment, because the two packages may not
+   import each other); the default chunk is defined once in the new pure-Go
+   `internal/prefill` package, which the loader helpers, the CLI, the server,
+   and `core` all read; `qwen35`'s dead `Runtime.prefillRows` field and its
+   unsynchronized model read are gone, replaced by a locked
+   `Model.PrefillChunk()`; a `qwen35` decode step counts only after it advanced,
+   as in `qwen4exp`; and `qwen4exp`'s public entry points reject a nil receiver
+   with an error instead of panicking, which a new test pins on both
+   architectures.
 10. Update `docs/architecture.md` section 11 to describe what `core` owns after
     this phase, and record any item that is deliberately not shared.
 

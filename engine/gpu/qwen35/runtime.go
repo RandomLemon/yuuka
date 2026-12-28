@@ -18,13 +18,12 @@ import (
 // Runtime is a single-request HIP execution backend implementing
 // engine.Runtime. It owns one block table and one session over a shared Model.
 type Runtime struct {
-	mu          sync.Mutex
-	model       *Model
-	session     *Session
-	table       *memory.Table
-	capacity    int
-	prefillRows int
-	closed      bool
+	mu       sync.Mutex
+	model    *Model
+	session  *Session
+	table    *memory.Table
+	capacity int
+	closed   bool
 }
 
 func (r *Runtime) isClosed() bool {
@@ -97,11 +96,10 @@ func newRuntime(model *modelqwen35.Model, capacity int, opts core.Options, route
 		return nil, err
 	}
 	return &Runtime{
-		model:       m,
-		session:     session,
-		table:       table,
-		capacity:    capacity,
-		prefillRows: m.prefillRows,
+		model:    m,
+		session:  session,
+		table:    table,
+		capacity: capacity,
 	}, nil
 }
 
@@ -121,11 +119,7 @@ func (r *Runtime) SetPrefillChunk(rows int) error {
 	if rows > r.capacity {
 		rows = r.capacity
 	}
-	if err := r.model.SetPrefillChunk(rows); err != nil {
-		return err
-	}
-	r.prefillRows = r.model.prefillRows
-	return nil
+	return r.model.SetPrefillChunk(rows)
 }
 
 // Reset clears recurrent state and returns the position to zero, propagating

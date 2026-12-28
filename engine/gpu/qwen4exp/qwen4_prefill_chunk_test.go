@@ -135,7 +135,9 @@ func TestQwen4PrefillLargeChunkAdmissionAndPlanCache(t *testing.T) {
 
 	// Grow past the generic model cap, then settle on a chunk size that makes
 	// the tiny prompt alternate both staging slots and finish with a tail.
-	const aboveGeneric = core.MaxPrefillChunk + 37
+	// 4096 is the generic qwen35 cap; qwen4exp keeps its own 16384 ceiling and
+	// must not be bound by it.
+	const aboveGeneric = 4096 + 37
 	qwen4OK(t, r.SetPrefillChunk(aboveGeneric))
 	if got := r.PrefillChunk(); got != aboveGeneric {
 		t.Fatalf("qwen4exp measurement chunk = %d, want %d", got, aboveGeneric)

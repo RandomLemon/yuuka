@@ -134,6 +134,9 @@ func MTPPrefixSnapshotReady(state []byte) bool {
 // request from the cached prefix, which writes the draft KV row at position-1;
 // callers sharing cached blocks must keep that page private.
 func (s *Qwen4Session) SnapshotMTP() ([]byte, error) {
+	if err := s.checkLive(); err != nil {
+		return nil, err
+	}
 	s.model.stepMu.Lock()
 	defer s.model.stepMu.Unlock()
 	if s.gate.Closed() || s.gate.Failed() {

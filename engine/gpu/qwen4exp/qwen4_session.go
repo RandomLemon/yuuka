@@ -253,7 +253,7 @@ func (s *Qwen4Session) initState() error {
 
 // MTPAvailable reports whether this session's model loaded an MTP draft block.
 func (s *Qwen4Session) MTPAvailable() bool {
-	return s.model != nil && s.model.HasMTP()
+	return s != nil && s.model != nil && s.model.HasMTP()
 }
 
 // Capacity returns the logical token capacity of the session.
@@ -261,6 +261,9 @@ func (s *Qwen4Session) Capacity() int { return s.capacity }
 
 // Position returns the next token position.
 func (s *Qwen4Session) Position() int {
+	if s == nil || s.model == nil {
+		return 0
+	}
 	s.model.stepMu.Lock()
 	defer s.model.stepMu.Unlock()
 	return s.position
@@ -268,6 +271,9 @@ func (s *Qwen4Session) Position() int {
 
 // GraphActive reports whether the decode plan has been captured.
 func (s *Qwen4Session) GraphActive() bool {
+	if s == nil || s.model == nil {
+		return false
+	}
 	s.model.stepMu.Lock()
 	defer s.model.stepMu.Unlock()
 	return s.graphPolicy.Active()
@@ -277,6 +283,16 @@ func (s *Qwen4Session) GraphActive() bool {
 // variable so a test can observe which synchronization a failure path performs
 // without depending on device timing.
 var syncBothStreams = func(m *Qwen4Model) error { return m.synchronizeStreams() }
+
+// checkLive rejects a nil session or a nil model before a public method touches
+// session state. qwen35 guards the same way, so a nil receiver is an error on
+// both architectures instead of a panic on one.
+func (s *Qwen4Session) checkLive() error {
+	if s == nil || s.model == nil {
+		return fmt.Errorf("gpu: qwen4exp session is closed")
+	}
+	return nil
+}
 
 // syncFailure is the synchronization every recorded failure performs, so
 // in-flight device work of the failed submission - including a shared-expert
@@ -446,6 +462,9 @@ const qwen4GraphMaxCaptureRetries = 1
 // session, the last disable reason, and the last capture/replay error recorded.
 // Safe for concurrent callers (acquires m.stepMu).
 func (s *Qwen4Session) GraphDiagnostics() (active, tried bool, disabledReason string, lastErr error) {
+	if s == nil || s.model == nil {
+		return false, false, "", nil
+	}
 	s.model.stepMu.Lock()
 	defer s.model.stepMu.Unlock()
 	d := s.graphPolicy.Diagnostics()
@@ -454,6 +473,9 @@ func (s *Qwen4Session) GraphDiagnostics() (active, tried bool, disabledReason st
 
 // Decode consumes one token and returns logits owned by the session.
 func (s *Qwen4Session) Decode(token int32) ([]float32, error) {
+	if err := s.checkLive(); err != nil {
+		return nil, err
+	}
 	s.model.stepMu.Lock()
 	defer s.model.stepMu.Unlock()
 	if err := s.checkTokens([]int32{token}); err != nil {
@@ -471,6 +493,9 @@ func (s *Qwen4Session) Decode(token int32) ([]float32, error) {
 // the new draft hidden state, both owned by the session. The step advances the
 // draft position and indexer track without touching the target position.
 func (s *Qwen4Session) MTPStep(token int32, pos int, hNextn []float32, wantLogits bool) ([]float32, []float32, error) {
+	if err := s.checkLive(); err != nil {
+		return nil, nil, err
+	}
 	s.model.stepMu.Lock()
 	defer s.model.stepMu.Unlock()
 	return s.mtpStepLocked(token, pos, hNextn, wantLogits)
@@ -658,6 +683,9 @@ func (s *Qwen4Session) mtpStepDraftTokenRunLocked(token int32, pos int, src *hip
 // HNextn returns the target trunk residual captured by the last decode step.
 // The MTP draft head consumes it before the head mixer.
 func (s *Qwen4Session) HNextn() ([]float32, error) {
+	if err := s.checkLive(); err != nil {
+		return nil, err
+	}
 	m := s.model
 	m.stepMu.Lock()
 	defer m.stepMu.Unlock()
@@ -681,6 +709,9 @@ func (s *Qwen4Session) HNextn() ([]float32, error) {
 // ForwardTrace returns final logits and all four residual streams of each
 // layer at the last token. NewSession must enable Trace.
 func (s *Qwen4Session) ForwardTrace(tokens []int32) ([]float32, [][]float32, error) {
+	if err := s.checkLive(); err != nil {
+		return nil, nil, err
+	}
 	m := s.model
 	m.stepMu.Lock()
 	defer m.stepMu.Unlock()
@@ -743,6 +774,9 @@ func (s *Qwen4Session) QSASelection(layer, rows int, budget int64) ([]float32, e
 
 // ProfileStep consumes one token and reports per-operation device timings.
 func (s *Qwen4Session) ProfileStep(token int32) ([]hip.OpTime, error) {
+	if err := s.checkLive(); err != nil {
+		return nil, err
+	}
 	s.model.stepMu.Lock()
 	defer s.model.stepMu.Unlock()
 	if err := s.checkTokens([]int32{token}); err != nil {
@@ -798,6 +832,9 @@ func (s *Qwen4Session) release() error {
 
 // Snapshot serializes non-paged state in the CPU-compatible YQ4S v1 format.
 func (s *Qwen4Session) Snapshot() ([]byte, error) {
+	if err := s.checkLive(); err != nil {
+		return nil, err
+	}
 	s.model.stepMu.Lock()
 	defer s.model.stepMu.Unlock()
 	return s.snapshot()
@@ -837,6 +874,9 @@ func (s *Qwen4Session) snapshot() ([]byte, error) {
 
 // Restore applies a YQ4S snapshot for the current position.
 func (s *Qwen4Session) Restore(data []byte) error {
+	if err := s.checkLive(); err != nil {
+		return err
+	}
 	s.model.stepMu.Lock()
 	defer s.model.stepMu.Unlock()
 	return s.restore(data, s.position)
@@ -845,6 +885,9 @@ func (s *Qwen4Session) Restore(data []byte) error {
 // RestoreAt applies a YQ4S snapshot and its position after validating its
 // complete layout. The caller supplies matching paged history.
 func (s *Qwen4Session) RestoreAt(data []byte, position int) error {
+	if err := s.checkLive(); err != nil {
+		return err
+	}
 	s.model.stepMu.Lock()
 	defer s.model.stepMu.Unlock()
 	return s.restore(data, position)

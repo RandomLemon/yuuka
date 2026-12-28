@@ -5,6 +5,7 @@ package core
 import (
 	"fmt"
 
+	"github.com/yuuka-ai/yuuka/internal/prefill"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -12,16 +13,14 @@ import (
 // Options.KVTypeSet is false.
 const DefaultKVType = tensor.F16
 
-// Default prefill and speculative row limits shared by the model planners.
-const (
-	// DefaultPrefillChunk is the default prompt chunk when Options leaves it 0.
-	DefaultPrefillChunk = 512
-	// MaxSpecDraft bounds the all-logits speculative verification rows.
-	MaxSpecDraft = 16
-	// MaxPrefillChunk is the largest generic qwen35 prefill submission admitted
-	// before clamping. qwen4exp keeps its own measurement ceiling.
-	MaxPrefillChunk = 4096
-)
+// MaxSpecDraft bounds the all-logits speculative verification rows both model
+// planners share.
+const MaxSpecDraft = 16
+
+// DefaultPrefillChunk is the default prompt chunk when Options leaves it 0. The
+// definition lives in internal/prefill, which the pure-Go loader helpers import
+// too, so the two layers cannot drift.
+const DefaultPrefillChunk = prefill.DefaultChunk
 
 // Options configures the device geometry, KV pool, graph replay, and the
 // route overrides that both model paths read. Model-specific options live in

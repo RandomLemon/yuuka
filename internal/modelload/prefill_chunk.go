@@ -7,11 +7,9 @@ import (
 	"strings"
 
 	"github.com/yuuka-ai/yuuka/gguf"
+	"github.com/yuuka-ai/yuuka/internal/prefill"
 	"github.com/yuuka-ai/yuuka/model/qwen35"
 )
-
-// DefaultPrefillChunk is the shared default prefill chunk size (512 tokens).
-const DefaultPrefillChunk = 512
 
 // QuantizationLabel maps GGUF general.file_type to the quantization label used
 // by prefill chunk heuristics ("unknown" when absent or unreadable).
@@ -53,11 +51,11 @@ func QuantizationLabel(reader *gguf.Reader) string {
 // RecommendedPrefillChunk returns the measured prefill chunk recommendation
 // shared by CLI and server. The measured 1024-row heuristic applies on gfx1151
 // for the Qwen3.5 Q4_K_M F16-KV geometry at prompt lengths 1024..8192; otherwise
-// it returns fallback (or DefaultPrefillChunk when fallback <= 0).
+// it returns fallback (or prefill.DefaultChunk when fallback <= 0).
 func RecommendedPrefillChunk(arch string, cfg *qwen35.Config, quantization string, format qwen35.KVFormat,
 	promptTokens, fallback int) int {
 	if fallback <= 0 {
-		fallback = DefaultPrefillChunk
+		fallback = prefill.DefaultChunk
 	}
 	if cfg == nil {
 		return fallback
@@ -88,7 +86,7 @@ func RecommendedPrefillChunk(arch string, cfg *qwen35.Config, quantization strin
 // measurement justifies a different default.
 func RecommendedQwen4ExpPrefillChunk(arch string, promptTokens, fallback int) int {
 	if fallback <= 0 {
-		fallback = DefaultPrefillChunk
+		fallback = prefill.DefaultChunk
 	}
 	baseArch, _, _ := strings.Cut(arch, ":")
 	if baseArch == "gfx1151" && promptTokens >= 1024 {

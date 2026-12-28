@@ -26,6 +26,9 @@ const qwen4MTPPrefillBlockRows = 512
 // so every row has a complete trunk residual, then runs the batched draft-KV
 // plan over shifted target hidden rows on the device.
 func (s *Qwen4Session) PrefillMTP(tokens []int32, _ int) ([]float32, error) {
+	if err := s.checkLive(); err != nil {
+		return nil, err
+	}
 	s.model.stepMu.Lock()
 	defer s.model.stepMu.Unlock()
 	return s.prefillMTPLocked(tokens)
@@ -68,6 +71,9 @@ func (s *Qwen4Session) prefillMTPLocked(tokens []int32) ([]float32, error) {
 // chunks in order, and the final call returns the last-token logits while the
 // draft state is ready for the first speculative cycle.
 func (s *Qwen4Session) PrefillMTPStep(tokens []int32, final bool) ([]float32, error) {
+	if err := s.checkLive(); err != nil {
+		return nil, err
+	}
 	s.model.stepMu.Lock()
 	defer s.model.stepMu.Unlock()
 	if len(tokens) == 0 {
@@ -251,6 +257,9 @@ func (s *Qwen4Session) prefillMTPStepLocked(tokens []int32, final bool) ([]float
 // prompt with PrefillMTPStep(final=true), either fresh or restored from an MTP
 // prefix snapshot. A cycle that fails needs a Reset before reuse.
 func (s *Qwen4Session) MTPDecodeCycle(ctx context.Context, anchor int32, limit int) ([]int32, int, int, int32, error) {
+	if err := s.checkLive(); err != nil {
+		return nil, 0, 0, 0, err
+	}
 	m := s.model
 	m.stepMu.Lock()
 	defer m.stepMu.Unlock()
@@ -585,6 +594,9 @@ func (s *Qwen4Session) mtpDraftLocked(max int) ([]int32, error) {
 
 // MTPDraft proposes up to max tokens from the current draft state.
 func (s *Qwen4Session) MTPDraft(max int) ([]int32, error) {
+	if err := s.checkLive(); err != nil {
+		return nil, err
+	}
 	s.model.stepMu.Lock()
 	defer s.model.stepMu.Unlock()
 	return s.mtpDraftLocked(max)
@@ -810,6 +822,9 @@ func (s *Qwen4Session) restoreMTPTargetCheckpointLocked() error {
 // MTPDecode generates n greedy tokens with MTP speculation. It returns the
 // emitted tokens plus the number of proposed and accepted draft tokens.
 func (s *Qwen4Session) MTPDecode(prompt []int32, n, maxDraft int) ([]int32, int, int, error) {
+	if err := s.checkLive(); err != nil {
+		return nil, 0, 0, err
+	}
 	m := s.model
 	m.stepMu.Lock()
 	defer m.stepMu.Unlock()
@@ -828,6 +843,9 @@ func (s *Qwen4Session) MTPDecode(prompt []int32, n, maxDraft int) ([]int32, int,
 
 // MTPDecodeTimed is MTPDecode with separate prefill and decode durations.
 func (s *Qwen4Session) MTPDecodeTimed(prompt []int32, n, maxDraft int) ([]int32, int, int, time.Duration, time.Duration, error) {
+	if err := s.checkLive(); err != nil {
+		return nil, 0, 0, 0, 0, err
+	}
 	m := s.model
 	m.stepMu.Lock()
 	defer m.stepMu.Unlock()
@@ -856,6 +874,9 @@ func (s *Qwen4Session) MTPDecodeTimed(prompt []int32, n, maxDraft int) ([]int32,
 // cycles. State after an early stop is valid only until the next Reset.
 func (s *Qwen4Session) MTPDecodeEmit(ctx context.Context, prompt []int32, n, maxDraft int,
 	emit func(int32) (bool, error)) (drafted, accepted int, prefill, decode time.Duration, err error) {
+	if err = s.checkLive(); err != nil {
+		return 0, 0, 0, 0, err
+	}
 	m := s.model
 	m.stepMu.Lock()
 	defer m.stepMu.Unlock()

@@ -138,7 +138,9 @@ const (
 	// maxPrefillChunk is the largest prefill submission the generic model
 	// admits. The qwen4exp fast route keeps its own cap and measurement ceiling
 	// in qwen4MaxPrefillChunk.
-	maxPrefillChunk     = core.MaxPrefillChunk
+	// maxPrefillChunk is the largest qwen35 prefill submission admitted before
+	// clamping. qwen4exp keeps its own measurement ceiling.
+	maxPrefillChunk     = 4096
 	defaultPrefillChunk = core.DefaultPrefillChunk
 	maxSpecDraft        = core.MaxSpecDraft
 	// maxAttentionBlasScratch bounds the reusable per-model scratch allocated
@@ -565,6 +567,18 @@ func (m *Model) allocPools() error {
 		}
 	}
 	return nil
+}
+
+// PrefillChunk returns the model's current maximum prefill rows. It reads the
+// field under the model lock, so a concurrent resize is never observed half
+// applied.
+func (m *Model) PrefillChunk() int {
+	if m == nil {
+		return 0
+	}
+	m.stepMu.Lock()
+	defer m.stepMu.Unlock()
+	return m.prefillRows
 }
 
 // SetPrefillChunk selects the prompt chunk size. Existing sessions detect the

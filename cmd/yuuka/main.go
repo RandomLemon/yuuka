@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/yuuka-ai/yuuka/internal/prefill"
 	"github.com/yuuka-ai/yuuka/memory"
 	"io"
 	"math"
@@ -512,7 +513,7 @@ func percentile(values []float64, p float64) float64 {
 	return sorted[index]
 }
 
-const defaultChunkSize = modelload.DefaultPrefillChunk
+const defaultChunkSize = prefill.DefaultChunk
 
 type chunkSizeOption struct {
 	rows         int

@@ -1160,9 +1160,10 @@ backends/runtimes through explicit parameter structs; the HIP factories live in
 `//go:build hip && linux` files and non-HIP builds compile pure-Go stubs
 returning `"HIP backend is not built; use 'go build -tags hip'"` (default
 `go list -deps ./internal/modelload` contains no HIP/GPU packages). Both
-`cmd/yuuka` and `cmd/yuuka-server` reference `modelload.DefaultPrefillChunk`
-(512) for their default prefill chunk flags and `memory.ParseKVFormat` for KV
-format parsing (so defaults stay unchanged and identical, with existing
+`cmd/yuuka` and `cmd/yuuka-server` reference `prefill.DefaultChunk`
+(512, from the pure-Go `internal/prefill` package that `internal/modelload` and
+`engine/gpu/core` also read, so the default is defined once) for their default
+prefill chunk flags and `memory.ParseKVFormat` for KV format parsing (so defaults stay unchanged and identical, with existing
 `--chunk-size`/`--prefill-chunk` overrides preserved), and contain no model
 union structs or `switch arch` blocks. The server HTTP surface lives in
 `internal/httpserver`; it depends on `serving`, `scheduler`, `tokenizer`, and

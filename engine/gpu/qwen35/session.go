@@ -388,7 +388,6 @@ func (s *Session) Decode(token int32) ([]float32, error) {
 	if s.position >= s.capacity {
 		return nil, fmt.Errorf("gpu: context capacity %d exhausted", s.capacity)
 	}
-	defer func() { s.decodeSteps++ }()
 
 	if s.graphPolicy.Active() {
 		ok, err := s.replayGraph(token)
@@ -421,6 +420,9 @@ func (s *Session) Decode(token int32) ([]float32, error) {
 		return nil, s.gate.Err()
 	}
 	s.position++
+	// A step counts once it advanced, which is what the graph capture gate
+	// reads; a failed step never reaches here.
+	s.decodeSteps++
 	if err := s.model.device.DownloadFloats(s.logits, s.model.act.logits); err != nil {
 		s.gate.Fail(err, s.syncFailure)
 		return nil, s.gate.Err()
@@ -461,6 +463,7 @@ func (s *Session) replayGraph(token int32) (bool, error) {
 			errors.Join(err, cleanup)))
 	}
 	s.position++
+	s.decodeSteps++
 	return true, nil
 }
 
