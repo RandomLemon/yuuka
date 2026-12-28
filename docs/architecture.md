@@ -796,98 +796,102 @@ constant names (`YUUKA_ROUTE_*`) are defined in `yuuka_hip.h` and mirrored as
 
 Base schema rows list the used `n[]`, `u[]`, and `f[]` positions in order as
 `name:type` descriptors. Route overrides replace the base row for that
-`(opcode, route)` pair; routes without an override use the base schema.
+`(opcode, route)` pair; routes without an override use the base schema. The
+`Declared flags` column lists the `YUUKA_OP_FLAG_*` names the row accepts, as
+declared in `ops.def`; `yuuka_plan_add` rejects every other bit once the
+validator ran, and a route without its own flag row inherits the base row.
 
-| Code | Base opcode | `n[]` fields | `u[]` fields | `f[]` fields |
-| ---: | --- | --- | --- | --- |
-| 1 | `gemv` | `n_in:u64`, `n_out:u64` | `dtype:dtype` | — |
-| 2 | `rmsnorm` | `cols:u64` | — | `eps:f32` |
-| 3 | `l2norm` | `heads:u64`, `size:u64`, `stride:u64` | — | `eps:f32`, `extra_scale:f32` |
-| 4 | `gated_rmsnorm` | `size:u64`, `heads:u64`, `stride:u64` | `gate_mode:u32` | `eps:f32` |
-| 5 | `rope` | `heads:u64`, `stride:u64`, `head_dim:u64`, `rot_dim:u64` | — | `rope_base:f32` |
-| 6 | `attention` | `kv_heads:u64`, `heads:u64`, `head_dim:u64`, `kv_dim:u64` | `capacity:u32` | `scale:f32` |
-| 7 | `conv1d` | `channels:u64`, `kernel:u64` | — | — |
-| 8 | `gdn` | `groups:u64`, `heads:u64`, `state_size:u64` | — | — |
-| 9 | `silu_mul` | `elements:u64` | — | — |
-| 10 | `add` | `elements:u64` | — | — |
-| 11 | `copy` | `elements:u64` | — | — |
-| 12 | `scale` | `elements:u64` | — | `scale:f32` |
-| 13 | `embedding` | `cols:u64`, `row_bytes:u64` | `dtype:dtype` | — |
-| 14 | `kv_write` | `kv_dim:u64` | — | — |
-| 15 | `rmsnorm_heads` | `size:u64`, `heads:u64`, `stride:u64` | — | `eps:f32` |
-| 16 | `gemm` | `n_in:u64`, `n_out:u64`, `rows:u64`, `layout_or_scratch:u64`, `head_stride:u64`, `rot_dim_or_block:u64` | `dtype:dtype`, `path:u32`, `tile_or_schedule:u32`, `threads_or_pool:u32` | `scale_or_eps:f32`, `rope_base:f32`, `token_displacement:f32` |
-| 22 | `attention_prefill` | `kv_heads:u64`, `heads:u64`, `head_dim:u64`, `kv_dim:u64`, `rows:u64` | `capacity:u32` | — |
-| 23 | `recurrent_chunk` | `rows:u64`, `groups:u64`, `heads:u64`, `state_size:u64`, `conv_dim:u64`, `inner:u64` | `kernel_size:u32`, `gate_mode:u32`, `disable_row_pair:bool`, `reserved:u32` | `eps:f32`, `q_scale:f32` |
-| 25 | `cast_f16` | `elements:u64` | — | — |
-| 30 | `moe_route` | `rows:u64`, `experts:u64`, `used:u64` | — | — |
-| 31 | `moe_gate_up` | `hidden:u64`, `ffn:u64`, `rows:u64`, `experts:u64`, `used:u64` | `dtype:dtype` | — |
-| 32 | `moe_down` | `ffn:u64`, `hidden:u64`, `rows:u64`, `experts:u64`, `used:u64` | `dtype:dtype` | — |
-| 33 | `moe_reduce_add` | `hidden:u64`, `rows:u64`, `used:u64` | `mode:u32`, `shared_gate_dtype:dtype` | — |
-| 34 | `gemm_swiglu` | `n_in:u64`, `n_out:u64`, `rows:u64` | `dtype:dtype` | — |
-| 35 | `dequant_f16` | `n_in:u64`, `n_out:u64` | `dtype:dtype` | — |
-| 36 | `quant_q8_1` | `width:u64`, `rows:u64` | — | — |
-| 37 | `lm_head` | `n_in:u64`, `n_out:u64`, `rows:u64` | `dtype:dtype` | — |
-| 38 | `gemv_q8_1` | `n_in:u64`, `n_out:u64` | `dtype:dtype`, `activation_source:u32` | — |
-| 39 | `recurrent_token` | `groups:u64`, `heads:u64`, `state_size:u64` | `gate_mode:u32` | `eps:f32` |
-| 40 | `conv_l2norm` | `channels:u64`, `kernel:u64`, `qk_channels:u64`, `q_channels:u64`, `state_size:u64` | — | `eps:f32`, `q_scale:f32` |
-| 41 | `gemv_residual` | `n_in:u64`, `n_out:u64`, `rows:u64` | `dtype:dtype` | — |
-| 42 | `gemv_pair` | `n_in:u64`, `n_out_a:u64`, `n_out_b:u64`, `rows:u64` | `dtype:dtype`, `dtype_b:dtype`, `epilogue:u32` | — |
-| 43 | `silu_mul_quant_q8_1` | `width:u64`, `rows:u64` | — | — |
-| 46 | `moe_shared_add` | `hidden:u64`, `rows:u64` | `gate_dtype:dtype` | — |
-| 52 | `prefill_q8_0_pair` | `n_in:u64`, `n_out:u64`, `rows:u64` | `dtype_a:dtype`, `dtype_b:dtype` | — |
-| 53 | `hc_replicate` | `hidden:u64`, `streams:u64`, `rows:u64` | — | — |
-| 54 | `hc_norm` | `hidden:u64`, `streams:u64`, `rows:u64` | — | `eps:f32` |
-| 55 | `hc_scale_silu` | `hidden:u64` | — | `scale:f32` |
-| 56 | `hc_read_mix` | `hidden:u64`, `streams:u64`, `rows:u64` | — | — |
-| 57 | `hc_write_combine` | `hidden:u64`, `streams:u64`, `rows:u64` | — | — |
-| 58 | `ple_dequant` | `cols:u64`, `rows:u64` | `dtype:dtype` | — |
-| 59 | `ple_gate_mul` | `hidden:u64`, `streams:u64`, `rows:u64` | — | — |
-| 60 | `ple_conv_add` | `width:u64`, `rows:u64`, `kernel:u64`, `dilation:u64` | `weight_dtype:dtype` | — |
-| 61 | `qsa_indexer_write` | `idx_dim:u64`, `rot_dim:u64`, `ratio:u64`, `rows:u64`, `displacement:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype` | `eps:f32`, `rope_base:f32` |
-| 62 | `qsa_select` | `idx_heads:u64`, `idx_dim:u64`, `ratio:u64`, `budget:u64`, `rows:u64`, `displacement:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype`, `strip_rows:u32` | — |
-| 63 | `qsa_attention` | `kv_heads:u64`, `heads:u64`, `head_dim:u64`, `ratio:u64`, `budget:u64`, `rows:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype`, `displacement:u32` | `scale:f32`, `fast_flag:f32` |
-| 64 | `cast_bf16` | `elements:u64` | — | — |
-| 65 | `hc_write_norm` | `hidden:u64`, `streams:u64`, `rows:u64` | — | `eps:f32` |
-| 66 | `hc_up_read_mix` | `rank:u64`, `width:u64`, `mixes:u64`, `rows:u64` | — | — |
-| 70 | `argmax` | `rows:u64`, `vocab:u64` | — | — |
-| 73 | `hc_up_read_mix_q8` | `rank:u64`, `width:u64`, `mixes:u64`, `rows:u64` | `weight_dtype:dtype`, `input_mode:u32` | `scale:f32` |
-| 74 | `hc_norm_quant_q8` | `hidden:u64`, `streams:u64`, `rows:u64` | `inject_dtype:dtype` | `eps:f32` |
-| 75 | `moe_reduce_hc_combine_q8` | `hidden:u64`, `streams:u64`, `rows:u64`, `used:u64` | `shared_gate_dtype:dtype`, `restage_mode:u32`, `inject_dtype:dtype` | `eps:f32` |
-| 76 | `hc_concat` | `hidden:u64`, `streams:u64`, `rows:u64` | — | — |
-| 77 | `dynamic_advance` | `delta:u64` | — | — |
-| 78 | `hc_write_norm_quant_q8` | `hidden:u64`, `streams:u64`, `rows:u64` | `inject_dtype:dtype`, `restage_mode:u32` | `eps:f32` |
-| 79 | `gemm_swiglu_q8_tiled` | `n_in:u64`, `n_out:u64`, `rows:u64` | `dtype:dtype` | — |
+| Code | Base opcode | `n[]` fields | `u[]` fields | `f[]` fields | Declared flags |
+| ---: | --- | --- | --- | --- | --- |
+| 1 | `gemv` | `n_in:u64`, `n_out:u64` | `dtype:dtype` | — | `TAIL` |
+| 2 | `rmsnorm` | `cols:u64` | — | `eps:f32` | `TAIL` |
+| 3 | `l2norm` | `heads:u64`, `size:u64`, `stride:u64` | — | `eps:f32`, `extra_scale:f32` | `TAIL` |
+| 4 | `gated_rmsnorm` | `size:u64`, `heads:u64`, `stride:u64` | `gate_mode:u32` | `eps:f32` | `TAIL` |
+| 5 | `rope` | `heads:u64`, `stride:u64`, `head_dim:u64`, `rot_dim:u64` | — | `rope_base:f32` | `TAIL` |
+| 6 | `attention` | `kv_heads:u64`, `heads:u64`, `head_dim:u64`, `kv_dim:u64` | `capacity:u32` | `scale:f32` | `TAIL` |
+| 7 | `conv1d` | `channels:u64`, `kernel:u64` | — | — | `TAIL` |
+| 8 | `gdn` | `groups:u64`, `heads:u64`, `state_size:u64` | — | — | `TAIL` |
+| 9 | `silu_mul` | `elements:u64` | — | — | `SILU_OUT_F16`, `TAIL` |
+| 10 | `add` | `elements:u64` | — | — | `TAIL` |
+| 11 | `copy` | `elements:u64` | — | — | `TAIL` |
+| 12 | `scale` | `elements:u64` | — | `scale:f32` | `TAIL` |
+| 13 | `embedding` | `cols:u64`, `row_bytes:u64` | `dtype:dtype` | — | `TAIL` |
+| 14 | `kv_write` | `kv_dim:u64` | — | — | `TAIL` |
+| 15 | `rmsnorm_heads` | `size:u64`, `heads:u64`, `stride:u64` | — | `eps:f32` | `TAIL` |
+| 16 | `gemm` | `n_in:u64`, `n_out:u64`, `rows:u64`, `layout_or_scratch:u64`, `head_stride:u64`, `rot_dim_or_block:u64` | `dtype:dtype`, `path:u32`, `tile_or_schedule:u32`, `threads_or_pool:u32` | `scale_or_eps:f32`, `rope_base:f32`, `token_displacement:f32` | `ATTN_KV_STORE`, `ATTN_NORM_ROPE`, `BF16_SCRATCH`, `F16_ACT`, `F32_ROUTER_LEGACY`, `HC_PACKED_INPUT`, `MMQ_SILU_F16`, `MMQ_TILED_ACT`, `MMQ_TILED_LEGACY`, `SSM_CONV`, `TAIL` |
+| 22 | `attention_prefill` | `kv_heads:u64`, `heads:u64`, `head_dim:u64`, `kv_dim:u64`, `rows:u64` | `capacity:u32` | — | `PREFILL_ATTENTION_TILED`, `PREFILL_BLAS`, `PREFILL_SPLIT_4`, `TAIL` |
+| 23 | `recurrent_chunk` | `rows:u64`, `groups:u64`, `heads:u64`, `state_size:u64`, `conv_dim:u64`, `inner:u64` | `kernel_size:u32`, `gate_mode:u32`, `disable_row_pair:bool`, `reserved:u32` | `eps:f32`, `q_scale:f32` | `SSM_CONV_APPLIED`, `TAIL` |
+| 25 | `cast_f16` | `elements:u64` | — | — | `TAIL` |
+| 30 | `moe_route` | `rows:u64`, `experts:u64`, `used:u64` | — | — | `MOE_F16_TILES`, `MOE_LEGACY_SCATTER`, `TAIL` |
+| 31 | `moe_gate_up` | `hidden:u64`, `ffn:u64`, `rows:u64`, `experts:u64`, `used:u64` | `dtype:dtype` | — | `MOE_COMPACT_ACT`, `MOE_F16_REFERENCE`, `MOE_F16_TILES`, `MOE_F16_WIDE`, `MOE_SELECTED_FP32`, `TAIL` |
+| 32 | `moe_down` | `ffn:u64`, `hidden:u64`, `rows:u64`, `experts:u64`, `used:u64` | `dtype:dtype` | — | `MOE_COMPACT_ACT`, `MOE_F16_REFERENCE`, `MOE_F16_TILES`, `MOE_F16_WIDE`, `MOE_OUT_BF16`, `MOE_OUT_F16`, `MOE_SELECTED_FP32`, `TAIL` |
+| 33 | `moe_reduce_add` | `hidden:u64`, `rows:u64`, `used:u64` | `mode:u32`, `shared_gate_dtype:dtype` | — | `MOE_OUT_BF16`, `TAIL` |
+| 34 | `gemm_swiglu` | `n_in:u64`, `n_out:u64`, `rows:u64` | `dtype:dtype` | — | `SWIGLU_OUT_F16`, `TAIL` |
+| 35 | `dequant_f16` | `n_in:u64`, `n_out:u64` | `dtype:dtype` | — | `TAIL` |
+| 36 | `quant_q8_1` | `width:u64`, `rows:u64` | — | — | `Q8_TILED_OUT`, `TAIL` |
+| 37 | `lm_head` | `n_in:u64`, `n_out:u64`, `rows:u64` | `dtype:dtype` | — | `TAIL` |
+| 38 | `gemv_q8_1` | `n_in:u64`, `n_out:u64` | `dtype:dtype`, `activation_source:u32` | — | `TAIL` |
+| 39 | `recurrent_token` | `groups:u64`, `heads:u64`, `state_size:u64` | `gate_mode:u32` | `eps:f32` | `TAIL` |
+| 40 | `conv_l2norm` | `channels:u64`, `kernel:u64`, `qk_channels:u64`, `q_channels:u64`, `state_size:u64` | — | `eps:f32`, `q_scale:f32` | `TAIL` |
+| 41 | `gemv_residual` | `n_in:u64`, `n_out:u64`, `rows:u64` | `dtype:dtype` | — | `TAIL` |
+| 42 | `gemv_pair` | `n_in:u64`, `n_out_a:u64`, `n_out_b:u64`, `rows:u64` | `dtype:dtype`, `dtype_b:dtype`, `epilogue:u32` | — | `TAIL` |
+| 43 | `silu_mul_quant_q8_1` | `width:u64`, `rows:u64` | — | — | `Q8_TILED_OUT`, `TAIL` |
+| 46 | `moe_shared_add` | `hidden:u64`, `rows:u64` | `gate_dtype:dtype` | — | `TAIL` |
+| 52 | `prefill_q8_0_pair` | `n_in:u64`, `n_out:u64`, `rows:u64` | `dtype_a:dtype`, `dtype_b:dtype` | — | `TAIL` |
+| 53 | `hc_replicate` | `hidden:u64`, `streams:u64`, `rows:u64` | — | — | `HC_INJECT_Q8`, `HC_INPUT_F16`, `HC_NORM_BF16`, `HC_NORM_SCALES`, `MOE_OUT_F16`, `Q8_TILED_OUT`, `TAIL` |
+| 54 | `hc_norm` | `hidden:u64`, `streams:u64`, `rows:u64` | — | `eps:f32` | `HC_INJECT_Q8`, `HC_INPUT_F16`, `HC_NORM_BF16`, `HC_NORM_SCALES`, `HC_PACKED_INPUT`, `MOE_OUT_F16`, `Q8_TILED_OUT`, `TAIL` |
+| 55 | `hc_scale_silu` | `hidden:u64` | — | `scale:f32` | `HC_INJECT_Q8`, `HC_INPUT_F16`, `HC_NORM_BF16`, `HC_NORM_SCALES`, `MOE_OUT_F16`, `Q8_TILED_OUT`, `TAIL` |
+| 56 | `hc_read_mix` | `hidden:u64`, `streams:u64`, `rows:u64` | — | — | `HC_INJECT_Q8`, `HC_INPUT_F16`, `HC_NORM_BF16`, `HC_NORM_SCALES`, `MOE_OUT_F16`, `Q8_TILED_OUT`, `TAIL` |
+| 57 | `hc_write_combine` | `hidden:u64`, `streams:u64`, `rows:u64` | — | — | `HC_INJECT_Q8`, `HC_INPUT_F16`, `HC_NORM_BF16`, `HC_NORM_SCALES`, `MOE_OUT_F16`, `Q8_TILED_OUT`, `TAIL` |
+| 58 | `ple_dequant` | `cols:u64`, `rows:u64` | `dtype:dtype` | — | `TAIL` |
+| 59 | `ple_gate_mul` | `hidden:u64`, `streams:u64`, `rows:u64` | — | — | `TAIL` |
+| 60 | `ple_conv_add` | `width:u64`, `rows:u64`, `kernel:u64`, `dilation:u64` | `weight_dtype:dtype` | — | `TAIL` |
+| 61 | `qsa_indexer_write` | `idx_dim:u64`, `rot_dim:u64`, `ratio:u64`, `rows:u64`, `displacement:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype` | `eps:f32`, `rope_base:f32` | `QSA_SINGLE_ROW`, `TAIL` |
+| 62 | `qsa_select` | `idx_heads:u64`, `idx_dim:u64`, `ratio:u64`, `budget:u64`, `rows:u64`, `displacement:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype`, `strip_rows:u32` | — | `QSA_SINGLE_ROW`, `TAIL` |
+| 63 | `qsa_attention` | `kv_heads:u64`, `heads:u64`, `head_dim:u64`, `ratio:u64`, `budget:u64`, `rows:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype`, `displacement:u32` | `scale:f32`, `fast_flag:f32` | `QSA_SINGLE_ROW`, `TAIL` |
+| 64 | `cast_bf16` | `elements:u64` | — | — | `TAIL` |
+| 65 | `hc_write_norm` | `hidden:u64`, `streams:u64`, `rows:u64` | — | `eps:f32` | `HC_INJECT_Q8`, `HC_INPUT_F16`, `HC_NORM_BF16`, `HC_NORM_SCALES`, `HC_PACKED_INPUT`, `MOE_OUT_F16`, `Q8_TILED_OUT`, `TAIL` |
+| 66 | `hc_up_read_mix` | `rank:u64`, `width:u64`, `mixes:u64`, `rows:u64` | — | — | `HC_INJECT_Q8`, `HC_INPUT_F16`, `HC_NORM_BF16`, `HC_NORM_SCALES`, `MOE_OUT_F16`, `Q8_TILED_OUT`, `TAIL` |
+| 70 | `argmax` | `rows:u64`, `vocab:u64` | — | — | `TAIL` |
+| 73 | `hc_up_read_mix_q8` | `rank:u64`, `width:u64`, `mixes:u64`, `rows:u64` | `weight_dtype:dtype`, `input_mode:u32` | `scale:f32` | `HC_INJECT_Q8`, `HC_INPUT_F16`, `HC_NORM_BF16`, `HC_NORM_SCALES`, `MOE_OUT_F16`, `Q8_TILED_OUT`, `TAIL` |
+| 74 | `hc_norm_quant_q8` | `hidden:u64`, `streams:u64`, `rows:u64` | `inject_dtype:dtype` | `eps:f32` | `HC_INJECT_Q8`, `HC_INPUT_F16`, `HC_NORM_BF16`, `HC_NORM_SCALES`, `MOE_OUT_F16`, `Q8_TILED_OUT`, `TAIL` |
+| 75 | `moe_reduce_hc_combine_q8` | `hidden:u64`, `streams:u64`, `rows:u64`, `used:u64` | `shared_gate_dtype:dtype`, `restage_mode:u32`, `inject_dtype:dtype` | `eps:f32` | `HC_INJECT_Q8`, `HC_INPUT_F16`, `HC_NORM_BF16`, `HC_NORM_SCALES`, `MOE_OUT_F16`, `Q8_TILED_OUT`, `TAIL` |
+| 76 | `hc_concat` | `hidden:u64`, `streams:u64`, `rows:u64` | — | — | `HC_INJECT_Q8`, `HC_INPUT_F16`, `HC_NORM_BF16`, `HC_NORM_SCALES`, `MOE_OUT_F16`, `Q8_TILED_OUT`, `TAIL` |
+| 77 | `dynamic_advance` | `delta:u64` | — | — | `TAIL` |
+| 78 | `hc_write_norm_quant_q8` | `hidden:u64`, `streams:u64`, `rows:u64` | `inject_dtype:dtype`, `restage_mode:u32` | `eps:f32` | `HC_INJECT_Q8`, `HC_INPUT_F16`, `HC_NORM_BF16`, `HC_NORM_SCALES`, `MOE_OUT_F16`, `Q8_TILED_OUT`, `TAIL` |
+| 79 | `gemm_swiglu_q8_tiled` | `n_in:u64`, `n_out:u64`, `rows:u64` | `dtype:dtype` | — | `TAIL` |
 
 Route-specific overrides:
 
-| Code | Route | Short name | `n[]` fields | `u[]` fields | `f[]` fields |
-| ---: | ---: | --- | --- | --- | --- |
-| 1 | 1 | `gemv_batch` | `n_in:u64`, `n_out:u64`, `batch:u64` | `dtype:dtype` | — |
-| 2 | 1 | `rmsnorm_batch` | `cols:u64`, `rows:u64`, `src_stride:u64`, `dst_stride:u64` | — | `eps:f32` |
-| 5 | 1 | `rope_batch` | `heads:u64`, `stride:u64`, `head_dim:u64`, `rot_dim:u64`, `rows:u64`, `row_stride:u64` | `displacement:u32` | `rope_base:f32` |
-| 6 | 1 | `attention_paged` | `kv_heads:u64`, `heads:u64`, `head_dim:u64`, `kv_dim:u64`, `score_stride:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype`, `dense_layout:bool` | `scale:f32` |
-| 13 | 1 | `embedding_batch` | `cols:u64`, `rows:u64`, `row_bytes:u64`, `vocab:u64` | `dtype:dtype` | — |
-| 14 | 1 | `kv_write_batch` | `kv_dim:u64`, `rows:u64` | `capacity:u32` | — |
-| 14 | 2 | `kv_write_paged` | `kv_dim:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype` | — |
-| 14 | 3 | `kv_write_batch_paged` | `kv_dim:u64`, `rows:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype` | — |
-| 15 | 1 | `rmsnorm_heads_batch` | `size:u64`, `heads:u64`, `stride:u64`, `rows:u64` | — | `eps:f32` |
-| 22 | 1 | `attention_prefill_paged` | `kv_heads:u64`, `heads:u64`, `head_dim:u64`, `kv_dim:u64`, `rows:u64`, `displacement:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype`, `dense_layout:bool` | `scale:f32`, `wmma_min_rows:f32`, `route_min_prefix:f32`, `wmma_q8_min_position:f32` |
-| 30 | 1 | `moe_route_selected` | `rows:u64`, `experts:u64`, `used:u64` | — | — |
-| 31 | 1 | `moe_gate_up_grouped_ws` | `hidden:u64`, `ffn:u64`, `rows:u64`, `experts:u64`, `used:u64` | `dtype:dtype` | — |
-| 31 | 2 | `moe_gate_up_q8` | `hidden:u64`, `ffn:u64`, `rows:u64`, `experts:u64`, `used:u64` | `dtype:dtype` | — |
-| 31 | 3 | `moe_gate_up_mmq` | `hidden:u64`, `ffn:u64`, `rows:u64`, `experts:u64`, `used:u64`, `tile_j:u64` | `dtype:dtype`, `gate_up_mode:u32`, `direct_all:bool` | — |
-| 31 | 4 | `moe_gate_up_f16` | `hidden:u64`, `ffn:u64`, `rows:u64`, `experts:u64`, `used:u64` | `dtype:dtype` | — |
-| 31 | 5 | `moe_gate_up_selected` | `hidden:u64`, `ffn:u64`, `rows:u64`, `used:u64`, `experts:u64` | `dtype:dtype` | — |
-| 32 | 1 | `moe_down_grouped_ws` | `ffn:u64`, `hidden:u64`, `rows:u64`, `experts:u64`, `used:u64` | `dtype:dtype` | — |
-| 32 | 2 | `moe_down_q8` | `ffn:u64`, `hidden:u64`, `rows:u64`, `experts:u64`, `used:u64` | `dtype:dtype` | — |
-| 32 | 3 | `moe_down_mmq` | `ffn:u64`, `hidden:u64`, `rows:u64`, `experts:u64`, `used:u64`, `tile_j:u64` | `dtype:dtype` | — |
-| 32 | 4 | `moe_down_f16` | `ffn:u64`, `hidden:u64`, `rows:u64`, `experts:u64`, `used:u64` | `dtype:dtype` | — |
-| 32 | 5 | `moe_down_selected` | `ffn:u64`, `hidden:u64`, `rows:u64`, `used:u64`, `experts:u64` | `dtype:dtype` | — |
-| 37 | 1 | `lm_head_ws` | `n_in:u64`, `n_out:u64`, `rows:u64` | `dtype:dtype` | — |
+| Code | Route | Short name | `n[]` fields | `u[]` fields | `f[]` fields | Declared flags |
+| ---: | ---: | --- | --- | --- | --- | --- |
+| 1 | 1 | `gemv_batch` | `n_in:u64`, `n_out:u64`, `batch:u64` | `dtype:dtype` | — | `TAIL` |
+| 2 | 1 | `rmsnorm_batch` | `cols:u64`, `rows:u64`, `src_stride:u64`, `dst_stride:u64` | — | `eps:f32` | `TAIL` |
+| 5 | 1 | `rope_batch` | `heads:u64`, `stride:u64`, `head_dim:u64`, `rot_dim:u64`, `rows:u64`, `row_stride:u64` | `displacement:u32` | `rope_base:f32` | `TAIL` |
+| 6 | 1 | `attention_paged` | `kv_heads:u64`, `heads:u64`, `head_dim:u64`, `kv_dim:u64`, `score_stride:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype`, `dense_layout:bool` | `scale:f32` | `TAIL` |
+| 13 | 1 | `embedding_batch` | `cols:u64`, `rows:u64`, `row_bytes:u64`, `vocab:u64` | `dtype:dtype` | — | `TAIL` |
+| 14 | 1 | `kv_write_batch` | `kv_dim:u64`, `rows:u64` | `capacity:u32` | — | `TAIL` |
+| 14 | 2 | `kv_write_paged` | `kv_dim:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype` | — | `TAIL` |
+| 14 | 3 | `kv_write_batch_paged` | `kv_dim:u64`, `rows:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype` | — | `TAIL` |
+| 15 | 1 | `rmsnorm_heads_batch` | `size:u64`, `heads:u64`, `stride:u64`, `rows:u64` | — | `eps:f32` | `TAIL` |
+| 22 | 1 | `attention_prefill_paged` | `kv_heads:u64`, `heads:u64`, `head_dim:u64`, `kv_dim:u64`, `rows:u64`, `displacement:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype`, `dense_layout:bool` | `scale:f32`, `wmma_min_rows:f32`, `route_min_prefix:f32`, `wmma_q8_min_position:f32` | `PREFILL_ATTENTION_TILED`, `PREFILL_BLAS`, `PREFILL_SPLIT_4`, `TAIL` |
+| 30 | 1 | `moe_route_selected` | `rows:u64`, `experts:u64`, `used:u64` | — | — | `MOE_LEGACY_SCATTER`, `TAIL` |
+| 31 | 1 | `moe_gate_up_grouped_ws` | `hidden:u64`, `ffn:u64`, `rows:u64`, `experts:u64`, `used:u64` | `dtype:dtype` | — | `MOE_COMPACT_ACT`, `MOE_F16_REFERENCE`, `MOE_F16_TILES`, `MOE_F16_WIDE`, `MOE_SELECTED_FP32`, `TAIL` |
+| 31 | 2 | `moe_gate_up_q8` | `hidden:u64`, `ffn:u64`, `rows:u64`, `experts:u64`, `used:u64` | `dtype:dtype` | — | `MOE_COMPACT_ACT`, `MOE_F16_REFERENCE`, `MOE_F16_TILES`, `MOE_F16_WIDE`, `MOE_SELECTED_FP32`, `TAIL` |
+| 31 | 3 | `moe_gate_up_mmq` | `hidden:u64`, `ffn:u64`, `rows:u64`, `experts:u64`, `used:u64`, `tile_j:u64` | `dtype:dtype`, `gate_up_mode:u32`, `direct_all:bool` | — | `MOE_COMPACT_ACT`, `MOE_F16_REFERENCE`, `MOE_F16_TILES`, `MOE_F16_WIDE`, `MOE_SELECTED_FP32`, `TAIL` |
+| 31 | 4 | `moe_gate_up_f16` | `hidden:u64`, `ffn:u64`, `rows:u64`, `experts:u64`, `used:u64` | `dtype:dtype` | — | `MOE_COMPACT_ACT`, `MOE_F16_REFERENCE`, `MOE_F16_TILES`, `MOE_F16_WIDE`, `MOE_SELECTED_FP32`, `TAIL` |
+| 31 | 5 | `moe_gate_up_selected` | `hidden:u64`, `ffn:u64`, `rows:u64`, `used:u64`, `experts:u64` | `dtype:dtype` | — | `MOE_COMPACT_ACT`, `MOE_F16_REFERENCE`, `MOE_F16_TILES`, `MOE_F16_WIDE`, `MOE_SELECTED_FP32`, `TAIL` |
+| 32 | 1 | `moe_down_grouped_ws` | `ffn:u64`, `hidden:u64`, `rows:u64`, `experts:u64`, `used:u64` | `dtype:dtype` | — | `MOE_COMPACT_ACT`, `MOE_F16_REFERENCE`, `MOE_F16_TILES`, `MOE_F16_WIDE`, `MOE_OUT_BF16`, `MOE_OUT_F16`, `MOE_SELECTED_FP32`, `TAIL` |
+| 32 | 2 | `moe_down_q8` | `ffn:u64`, `hidden:u64`, `rows:u64`, `experts:u64`, `used:u64` | `dtype:dtype` | — | `MOE_COMPACT_ACT`, `MOE_F16_REFERENCE`, `MOE_F16_TILES`, `MOE_F16_WIDE`, `MOE_OUT_BF16`, `MOE_OUT_F16`, `MOE_SELECTED_FP32`, `TAIL` |
+| 32 | 3 | `moe_down_mmq` | `ffn:u64`, `hidden:u64`, `rows:u64`, `experts:u64`, `used:u64`, `tile_j:u64` | `dtype:dtype` | — | `MOE_COMPACT_ACT`, `MOE_F16_REFERENCE`, `MOE_F16_TILES`, `MOE_F16_WIDE`, `MOE_OUT_BF16`, `MOE_OUT_F16`, `MOE_SELECTED_FP32`, `TAIL` |
+| 32 | 4 | `moe_down_f16` | `ffn:u64`, `hidden:u64`, `rows:u64`, `experts:u64`, `used:u64` | `dtype:dtype` | — | `MOE_COMPACT_ACT`, `MOE_F16_REFERENCE`, `MOE_F16_TILES`, `MOE_F16_WIDE`, `MOE_OUT_BF16`, `MOE_OUT_F16`, `MOE_SELECTED_FP32`, `TAIL` |
+| 32 | 5 | `moe_down_selected` | `ffn:u64`, `hidden:u64`, `rows:u64`, `used:u64`, `experts:u64` | `dtype:dtype` | — | `MOE_COMPACT_ACT`, `MOE_F16_REFERENCE`, `MOE_F16_TILES`, `MOE_F16_WIDE`, `MOE_OUT_BF16`, `MOE_OUT_F16`, `MOE_SELECTED_FP32`, `TAIL` |
+| 37 | 1 | `lm_head_ws` | `n_in:u64`, `n_out:u64`, `rows:u64` | `dtype:dtype` | — | `TAIL` |
 
-Per-kernel dtype support, alignment floors, route-specific flags, and fusion
-contracts are owned by [kernels.md](kernels.md) and must not be duplicated as
-separate numbers here. Plan execution, side-stream parallel ranges
+Per-kernel dtype support, alignment floors, route-specific flag semantics, and
+fusion contracts are owned by [kernels.md](kernels.md) and must not be
+duplicated as separate numbers here; §6.1 lists only which flag bits each
+opcode and route declares. Plan execution, side-stream parallel ranges
 (`yuuka_plan_add_parallel` / `yuuka_plan_execute_parallel*`), submission error
 cleanup, `yuuka_dynamic_set`, and handle/buffer lifetime rules are specified in
 §6.2 below.

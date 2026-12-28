@@ -243,6 +243,8 @@ constexpr OpDesc kOpDesc[YUUKA_OP_GEMM_SWIGLU_Q8_TILED + 1] = {
 #define YUUKA_ROUTE_OP(...)
 #define YUUKA_OP_FIELDS(...)
 #define YUUKA_ROUTE_FIELDS(...)
+#define YUUKA_OP_FLAGS(...)
+#define YUUKA_ROUTE_FLAGS(...)
 #include "ops.def"
 #undef YUUKA_OP_HOLE
 #undef YUUKA_OP_DESC
@@ -250,6 +252,8 @@ constexpr OpDesc kOpDesc[YUUKA_OP_GEMM_SWIGLU_Q8_TILED + 1] = {
 #undef YUUKA_ROUTE_OP
 #undef YUUKA_OP_FIELDS
 #undef YUUKA_ROUTE_FIELDS
+#undef YUUKA_OP_FLAGS
+#undef YUUKA_ROUTE_FLAGS
 };
 
 constexpr bool op_desc_index_and_pointer_checks() {
@@ -326,6 +330,26 @@ constexpr bool op_field_schema_checks() {
 }
 static_assert(op_field_schema_checks(),
               "generated op field schemas must cover ops.def active rows and fit yuuka_op slots");
+
+// op_flag_mask_checks verifies the generated flag declarations: every active
+// opcode has exactly one base mask, and no retired hole has one.
+constexpr bool op_flag_mask_checks() {
+    for (uint32_t code = 1; code <= YUUKA_OP_GEMM_SWIGLU_Q8_TILED; ++code) {
+        const bool active = kOpDesc[code].validate != nullptr;
+        size_t base_rows = 0;
+        for (size_t i = 0; i < yuuka::kOpFlagMaskCount; ++i) {
+            if (yuuka::kOpFlagMasks[i].code == code && yuuka::kOpFlagMasks[i].route == 0u) {
+                ++base_rows;
+            }
+        }
+        if (active != (base_rows == 1)) {
+            return false;
+        }
+    }
+    return true;
+}
+static_assert(op_flag_mask_checks(),
+              "generated op flag masks must cover ops.def active rows exactly once");
 
 // op_is_graph_capturable consults the per-opcode capture policy. Ops whose
 // kernel reads the position from device parameters can be replayed; the rest
@@ -1999,6 +2023,15 @@ YUUKA_API yuuka_status yuuka_plan_add(yuuka_plan * plan, const yuuka_op * op) {
         yuuka_status status = desc.validate(op, plan->gfx1151);
         if (status != YUUKA_OK) {
             return status;
+        }
+        // The declared flag mask is the outer contract: a validator that checks
+        // flags keeps its own status and message, and a validator that does not
+        // check them can no longer accept a bit ops.def does not declare.
+        const uint32_t declared_flags = yuuka::op_flag_mask(op->code, op->route);
+        if ((op->flags & ~declared_flags) != 0u) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                        "op %u route %u sets flag bits %#x that ops.def does not declare (declared %#x)",
+                        op->code, op->route, op->flags & ~declared_flags, declared_flags);
         }
         if (packed_input) {
             if (plan->ops.empty()) {

@@ -108,6 +108,22 @@ func baseOpName(code uint32) string {
 	return "unknown"
 }
 
+// OpFlagMask returns the flag bits ops.def declares for an op code under a
+// route. A route without its own row inherits the base row, and an unknown or
+// retired code accepts no flags. yuuka_plan_add rejects every bit outside this
+// mask, so a builder can assert its flags before it submits.
+func OpFlagMask(code, route uint32) uint32 {
+	if code > MaxOpCode || opBaseNameTable[code] == "" {
+		return 0
+	}
+	if route != 0 {
+		if mask, ok := opRouteFlagMasks[uint64(code)<<32|uint64(route)]; ok {
+			return mask
+		}
+	}
+	return opBaseFlagMasks[code]
+}
+
 // opRoles returns the buffer roles of an op code under a route. It consults
 // per-route overrides generated from ops.def and falls back to base roles.
 // Retired holes and out-of-range codes return zero roles.

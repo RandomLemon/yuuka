@@ -48,6 +48,30 @@ FIELD_GO = {
 
 FIELD_CAP = {"n": 6, "u": 4, "f": 4}
 
+FLAG_PREFIX = "YUUKA_OP_FLAG_"
+FLAG_DEF_RE = re.compile(r"#define\s+(YUUKA_OP_FLAG_[A-Z0-9_]+)\s+(0x[0-9a-fA-F]+|\d+)u?")
+
+
+def known_flags() -> dict[str, int]:
+    """Return the YUUKA_OP_FLAG_* constants yuuka_types.h defines."""
+    text = (DEF_PATH.parent / "yuuka_types.h").read_text(encoding="utf-8")
+    return {m.group(1): int(m.group(2), 0) for m in FLAG_DEF_RE.finditer(text)}
+
+
+def parse_flag_spec(path: Path, lineno: int, spec: str, label: str, known: dict[str, int]) -> list[str]:
+    if spec == "":
+        return []
+    names: list[str] = []
+    for item in spec.split("|"):
+        if not re.fullmatch(r"[A-Z][A-Z0-9_]*", item):
+            raise SystemExit(f"{path}:{lineno}: {label} bad flag descriptor {item!r}")
+        if FLAG_PREFIX + item not in known:
+            raise SystemExit(f"{path}:{lineno}: {label} declares unknown flag {item!r}")
+        if item in names:
+            raise SystemExit(f"{path}:{lineno}: {label} repeats flag {item!r}")
+        names.append(item)
+    return names
+
 
 def split_args(body: str) -> list[str]:
     # Fields are simple tokens or quoted strings with no embedded commas.
@@ -86,6 +110,9 @@ def parse_def(path: Path):
     routes_op: list[list[str]] = []
     op_fields: dict[int, tuple[list[tuple[str, str]], ...]] = {}
     route_fields: dict[tuple[int, int], tuple[str, str, tuple[list[tuple[str, str]], ...]]] = {}
+    known = known_flags()
+    op_flags: dict[int, list[str]] = {}
+    route_flags: dict[tuple[int, int], tuple[str, str, list[str]]] = {}
     for lineno, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         line = raw.strip()
         if not line or line.startswith("//") or line.startswith("#"):
@@ -140,6 +167,28 @@ def parse_def(path: Path):
                 op_fields[num] = tuple(
                     parse_spec(path, lineno, specs[i], slot, num) for i, slot in enumerate(("n", "u", "f"))
                 )
+            elif macro == "YUUKA_OP_FLAGS":
+                if len(args) != 2:
+                    raise ValueError(f"expected 2 fields, got {len(args)}")
+                num = int(args[0])
+                spec = unquote(path, lineno, args[1], f"op {num} flag spec")
+                if num in op_flags:
+                    raise ValueError(f"duplicate flag declaration for op {num}")
+                op_flags[num] = parse_flag_spec(path, lineno, spec, f"op {num}", known)
+            elif macro == "YUUKA_ROUTE_FLAGS":
+                if len(args) != 5:
+                    raise ValueError(f"expected 5 fields, got {len(args)}")
+                code_num, route_num = int(args[0]), int(args[1])
+                c_code, c_route = args[2], args[3]
+                spec = unquote(path, lineno, args[4], f"route {code_num}/{route_num} flag spec")
+                key = (code_num, route_num)
+                if key in route_flags:
+                    raise ValueError(f"duplicate flag declaration for {key}")
+                route_flags[key] = (
+                    c_code,
+                    c_route,
+                    parse_flag_spec(path, lineno, spec, f"route {code_num}/{route_num}", known),
+                )
             elif macro == "YUUKA_ROUTE_FIELDS":
                 if len(args) != 7:
                     raise ValueError(f"expected 7 fields, got {len(args)}")
@@ -168,6 +217,10 @@ def parse_def(path: Path):
         missing = sorted(active - set(op_fields))
         extra = sorted(set(op_fields) - active)
         raise SystemExit(f"ops.def field schemas must exist for every active opcode: missing={missing} extra={extra}")
+    if set(op_flags) != active:
+        missing = sorted(active - set(op_flags))
+        extra = sorted(set(op_flags) - active)
+        raise SystemExit(f"ops.def flag declarations must exist for every active opcode: missing={missing} extra={extra}")
     route_ops = {(int(r[0]), int(r[1])): r for r in routes_op}
     for key, (c_code, c_route, _) in route_fields.items():
         if key not in route_ops:
@@ -175,8 +228,16 @@ def parse_def(path: Path):
         row = route_ops[key]
         if row[2] != c_code or row[3] != c_route:
             raise SystemExit(f"ops.def route field schema {key} enum mismatch: {c_code}/{c_route} vs {row[2]}/{row[3]}")
+    if set(route_flags) != set(route_ops):
+        missing = sorted(set(route_ops) - set(route_flags))
+        extra = sorted(set(route_flags) - set(route_ops))
+        raise SystemExit(f"ops.def route flag declarations must match the route rows: missing={missing} extra={extra}")
+    for key, (c_code, c_route, _) in route_flags.items():
+        row = route_ops[key]
+        if row[2] != c_code or row[3] != c_route:
+            raise SystemExit(f"ops.def route flag declaration {key} enum mismatch: {c_code}/{c_route} vs {row[2]}/{row[3]}")
 
-    return op_rows, routes_const, routes_op, op_fields, route_fields
+    return op_rows, routes_const, routes_op, op_fields, route_fields, op_flags, route_flags
 
 
 def role_literal(r0: str, r1: str, r2: str) -> str:
@@ -213,8 +274,14 @@ def cxx_schema_literal(fields: tuple[list[tuple[str, str]], ...]) -> tuple[int, 
     return len(fields[0]), len(fields[1]), len(fields[2]), specs[0], specs[1], specs[2]
 
 
+def go_flag_mask(names: list[str]) -> str:
+    if not names:
+        return "0"
+    return " | ".join(f"uint32(C.{FLAG_PREFIX}{name})" for name in names)
+
+
 def render_go() -> str:
-    op_rows, routes_const, routes_op, op_fields, route_fields = parse_def(DEF_PATH)
+    op_rows, routes_const, routes_op, op_fields, route_fields, op_flags, route_flags = parse_def(DEF_PATH)
     max_num = max(int(r[0]) for r in op_rows)
     max_go = next(r[2] for r in op_rows if int(r[0]) == max_num)
 
@@ -288,6 +355,17 @@ def render_go() -> str:
     out += ["}", "", "var opRouteRolesOverrides = map[uint64][3]OpRole{"]
     for r in routes_op:
         out.append(f"\tuint64(C.{r[2]})<<32 | uint64(C.{r[3]}): {role_literal(r[5], r[6], r[7])},")
+    out += ["}", "", "// opBaseFlagMasks holds the flag bits ops.def declares for each active op code."]
+    out.append("var opBaseFlagMasks = [MaxOpCode + 1]uint32{")
+    for r in op_rows:
+        num = int(r[0])
+        out.append(f"\t{num}: {go_flag_mask(op_flags[num])},")
+    out += ["}", "", "// opRouteFlagMasks holds route-specific flag declarations."]
+    out.append("var opRouteFlagMasks = map[uint64]uint32{")
+    for (code, route), (c_code, c_route, names) in sorted(route_flags.items()):
+        out.append(
+            f"\tuint64(C.{c_code})<<32 | uint64(C.{c_route}): {go_flag_mask(names)},"
+        )
     out += ["}", "", "// opBaseParamSchemas holds the base parameter schema for each active op code."]
     out.append("var opBaseParamSchemas = [MaxOpCode + 1]OpParamSchema{")
     for r in op_rows:
@@ -316,8 +394,14 @@ def c_string(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def cxx_flag_mask(names: list[str]) -> str:
+    if not names:
+        return "0u"
+    return " | ".join(f"{FLAG_PREFIX}{name}" for name in names)
+
+
 def render_cxx() -> str:
-    op_rows, _, _, op_fields, route_fields = parse_def(DEF_PATH)
+    op_rows, _, _, op_fields, route_fields, op_flags, route_flags = parse_def(DEF_PATH)
     entries: list[str] = []
     for r in sorted(op_rows, key=lambda row: int(row[0])):
         num = int(r[0])
@@ -330,6 +414,13 @@ def render_cxx() -> str:
         entries.append(
             f"    {{{code}u, {route}u, {n}, {u}, {f}, {c_string(ns)}, {c_string(us)}, {c_string(fs)}}},"
         )
+    flag_entries: list[str] = []
+    for r in sorted(op_rows, key=lambda row: int(row[0])):
+        num = int(r[0])
+        flag_entries.append(f"    {{{num}u, 0u, {cxx_flag_mask(op_flags[num])}}},")
+    for (code, route), (_, _, names) in sorted(route_flags.items()):
+        flag_entries.append(f"    {{{code}u, {route}u, {cxx_flag_mask(names)}}},")
+
     out = [
         "// Code generated by scripts/gen_opinfo.py from backend/hip/bridge/ops.def. DO NOT EDIT.",
         "#ifndef YUUKA_OP_SCHEMA_GEN_H",
@@ -337,6 +428,8 @@ def render_cxx() -> str:
         "",
         "#include <stddef.h>",
         "#include <stdint.h>",
+        "",
+        '#include "yuuka_types.h"',
         "",
         "namespace yuuka {",
         "",
@@ -359,6 +452,38 @@ def render_cxx() -> str:
         "};",
         "inline constexpr size_t kOpFieldSchemaCount =",
         "    sizeof(kOpFieldSchemas) / sizeof(kOpFieldSchemas[0]);",
+        "",
+        "// One declared flag mask for an opcode (route 0) or an (opcode, route) pair.",
+        "struct OpFlagMaskDesc {",
+        "    uint32_t code;",
+        "    uint32_t route;",
+        "    uint32_t mask;",
+        "};",
+        "",
+        "inline constexpr OpFlagMaskDesc kOpFlagMasks[] = {",
+        *flag_entries,
+        "};",
+        "inline constexpr size_t kOpFlagMaskCount =",
+        "    sizeof(kOpFlagMasks) / sizeof(kOpFlagMasks[0]);",
+        "",
+        "// op_flag_mask returns the flag bits ops.def declares for (code, route). A",
+        "// route without its own row inherits the base row, and an unknown code",
+        "// accepts no flags.",
+        "constexpr uint32_t op_flag_mask(uint32_t code, uint32_t route) {",
+        "    uint32_t base = 0u;",
+        "    for (size_t i = 0; i < kOpFlagMaskCount; ++i) {",
+        "        if (kOpFlagMasks[i].code != code) {",
+        "            continue;",
+        "        }",
+        "        if (kOpFlagMasks[i].route == route) {",
+        "            return kOpFlagMasks[i].mask;",
+        "        }",
+        "        if (kOpFlagMasks[i].route == 0u) {",
+        "            base = kOpFlagMasks[i].mask;",
+        "        }",
+        "    }",
+        "    return base;",
+        "}",
         "",
         "} // namespace yuuka",
         "",

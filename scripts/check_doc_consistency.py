@@ -133,8 +133,46 @@ def render_field_set(schema) -> tuple[str, str, str]:
     return fmt(schema["n"]), fmt(schema["u"]), fmt(schema["f"])
 
 
+def parse_ops_flags(ops_def: str):
+    """Return the declared flag names per opcode and per (opcode, route)."""
+    base = {}
+    routes = {}
+    active = set()
+    route_ops = set()
+    for raw in ops_def.splitlines():
+        ln = raw.strip()
+        if ln.startswith("YUUKA_OP_DESC("):
+            f = [x.strip() for x in ln[len("YUUKA_OP_DESC(") : -1].split(",")]
+            active.add(int(f[0]))
+        elif ln.startswith("YUUKA_ROUTE_OP("):
+            f = [x.strip() for x in ln[len("YUUKA_ROUTE_OP(") : -1].split(",")]
+            route_ops.add((int(f[0]), int(f[1])))
+        elif ln.startswith("YUUKA_OP_FLAGS("):
+            f = [x.strip() for x in ln[len("YUUKA_OP_FLAGS(") : -1].split(",")]
+            if len(f) != 2 or not (f[1].startswith('"') and f[1].endswith('"')):
+                fail(f"malformed YUUKA_OP_FLAGS row: {ln}")
+            spec = f[1][1:-1]
+            base[int(f[0])] = [name for name in spec.split("|") if name]
+        elif ln.startswith("YUUKA_ROUTE_FLAGS("):
+            f = [x.strip() for x in ln[len("YUUKA_ROUTE_FLAGS(") : -1].split(",")]
+            if len(f) != 5 or not (f[4].startswith('"') and f[4].endswith('"')):
+                fail(f"malformed YUUKA_ROUTE_FLAGS row: {ln}")
+            spec = f[4][1:-1]
+            routes[(int(f[0]), int(f[1]))] = [name for name in spec.split("|") if name]
+    if set(base) != active:
+        fail("ops.def flag declarations must cover every active opcode exactly once")
+    if set(routes) != route_ops:
+        fail("ops.def route flag declarations must match the route rows")
+    return base, routes
+
+
+def render_flag_set(names) -> str:
+    return ", ".join(f"`{name}`" for name in names) if names else "—"
+
+
 def expected_field_tables(ops_def: str):
     base, routes, route_ops = parse_ops_field_schemas(ops_def)
+    base_flags, route_flags = parse_ops_flags(ops_def)
     names = {}
     for raw in ops_def.splitlines():
         ln = raw.strip()
@@ -144,12 +182,15 @@ def expected_field_tables(ops_def: str):
     base_rows = []
     for code, schema in sorted(base.items()):
         n, u, f = render_field_set(schema)
-        base_rows.append(f"| {code} | `{names[code]}` | {n} | {u} | {f} |")
+        base_rows.append(
+            f"| {code} | `{names[code]}` | {n} | {u} | {f} | {render_flag_set(base_flags[code])} |"
+        )
     route_rows = []
     for (code, route), schema in sorted(routes.items()):
         n, u, f = render_field_set(schema)
         route_rows.append(
-            f"| {code} | {route} | `{route_ops[(code, route)]}` | {n} | {u} | {f} |"
+            f"| {code} | {route} | `{route_ops[(code, route)]}` | {n} | {u} | {f} | "
+            f"{render_flag_set(route_flags[(code, route)])} |"
         )
     return base_rows, route_rows
 

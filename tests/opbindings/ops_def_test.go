@@ -70,6 +70,56 @@ func parseOpsFieldSpec(t *testing.T, line int, slot, raw string, cap int) []stri
 	return names
 }
 
+var opsFlagNameRE = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
+
+// parseOpsFlagSpec parses one quoted "|"-separated flag declaration. It checks
+// the syntax and duplicates only; the name set is checked against
+// yuuka_types.h by the test that has the repository root.
+func parseOpsFlagSpec(t *testing.T, line int, raw string) []string {
+	t.Helper()
+	spec := unquoteField(t, raw)
+	if spec == "" {
+		return nil
+	}
+	names := strings.Split(spec, "|")
+	seen := map[string]bool{}
+	for _, name := range names {
+		if !opsFlagNameRE.MatchString(name) {
+			t.Fatalf("ops.def:%d bad flag name %q", line, name)
+		}
+		if seen[name] {
+			t.Fatalf("ops.def:%d repeats flag %q", line, name)
+		}
+		seen[name] = true
+	}
+	return names
+}
+
+// parseHeaderFlagValues returns the YUUKA_OP_FLAG_* constants yuuka_types.h
+// defines with their bit values. Several constants can alias the same bits
+// (the prefill split field has a mask, two single-bit values, and their
+// combination), so declarations are compared as bit masks.
+func parseHeaderFlagValues(t *testing.T, root string) map[string]uint32 {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(root, "backend", "hip", "bridge", "yuuka_types.h"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := map[string]uint32{}
+	for _, m := range regexp.MustCompile(`#define\s+(YUUKA_OP_FLAG_[A-Z0-9_]+)\s+(0x[0-9a-fA-F]+|\d+)u?`).
+		FindAllStringSubmatch(string(data), -1) {
+		raw, err := strconv.ParseUint(m[2], 0, 32)
+		if err != nil {
+			t.Fatalf("flag constant %s has an unparsable value %q: %v", m[1], m[2], err)
+		}
+		values[m[1]] = uint32(raw)
+	}
+	if len(values) == 0 {
+		t.Fatal("yuuka_types.h defines no YUUKA_OP_FLAG_* constants")
+	}
+	return values
+}
+
 func opsFieldSchemaFromArgs(t *testing.T, line int, args []string) opsFieldSchema {
 	t.Helper()
 	return opsFieldSchema{
@@ -177,6 +227,25 @@ func readOpsDef(t *testing.T, root string) ([]opsDefRow, map[int]int) {
 				t.Fatalf("ops.def:%d bad route field schema route: %v", i+1, err)
 			}
 			opsFieldSchemaFromArgs(t, i+1, parts[4:])
+		case "YUUKA_OP_FLAGS":
+			if len(parts) != 2 {
+				t.Fatalf("ops.def:%d YUUKA_OP_FLAGS expects 2 args, got %d", i+1, len(parts))
+			}
+			if _, err := strconv.Atoi(parts[0]); err != nil {
+				t.Fatalf("ops.def:%d bad flag declaration opcode: %v", i+1, err)
+			}
+			parseOpsFlagSpec(t, i+1, parts[1])
+		case "YUUKA_ROUTE_FLAGS":
+			if len(parts) != 5 {
+				t.Fatalf("ops.def:%d YUUKA_ROUTE_FLAGS expects 5 args, got %d", i+1, len(parts))
+			}
+			if _, err := strconv.Atoi(parts[0]); err != nil {
+				t.Fatalf("ops.def:%d bad route flag declaration opcode: %v", i+1, err)
+			}
+			if _, err := strconv.Atoi(parts[1]); err != nil {
+				t.Fatalf("ops.def:%d bad route flag declaration route: %v", i+1, err)
+			}
+			parseOpsFlagSpec(t, i+1, parts[4])
 		default:
 			t.Fatalf("ops.def:%d unknown macro %s", i+1, m[1])
 		}
@@ -343,6 +412,86 @@ func TestOpsDefMatchesHeaderAndGeneratedGo(t *testing.T) {
 		t.Fatalf("ops.def base field schemas = %d, active opcodes = %d", len(baseSchemas), len(opDescByNum))
 	}
 
+	// Flag declarations cover every active opcode and every route row exactly
+	// once, name only constants yuuka_types.h defines, and leave no constant
+	// undeclared.
+	baseFlags := map[int][]string{}
+	routeFlags := map[string][]string{}
+	for _, r := range rows {
+		switch r.macro {
+		case "YUUKA_OP_FLAGS":
+			n, _ := strconv.Atoi(r.args[0])
+			if opDescByNum[n] == nil {
+				t.Errorf("ops.def:%d flag declaration for inactive opcode %d", r.line, n)
+			}
+			if _, dup := baseFlags[n]; dup {
+				t.Errorf("ops.def:%d duplicate flag declaration for opcode %d", r.line, n)
+			}
+			baseFlags[n] = parseOpsFlagSpec(t, r.line, r.args[1])
+		case "YUUKA_ROUTE_FLAGS":
+			key := r.args[0] + "/" + r.args[1]
+			if !routeOps[key] {
+				t.Errorf("ops.def:%d route flag declaration %s has no YUUKA_ROUTE_OP row", r.line, key)
+			}
+			routeRow := opDescByNum[func() int { n, _ := strconv.Atoi(r.args[0]); return n }()]
+			if routeRow == nil || routeRow[1] != r.args[2] {
+				t.Errorf("ops.def:%d route flag declaration code enum %s mismatch", r.line, r.args[2])
+			}
+			routeNum, _ := strconv.Atoi(r.args[1])
+			if hval, ok := routeEnums[r.args[3]]; !ok || hval != routeNum {
+				t.Errorf("ops.def:%d route flag declaration route enum %s value %d != route %d",
+					r.line, r.args[3], hval, routeNum)
+			}
+			if _, dup := routeFlags[key]; dup {
+				t.Errorf("ops.def:%d duplicate route flag declaration for %s", r.line, key)
+			}
+			routeFlags[key] = parseOpsFlagSpec(t, r.line, r.args[4])
+		}
+	}
+	if len(baseFlags) != len(opDescByNum) {
+		t.Fatalf("ops.def base flag declarations = %d, active opcodes = %d", len(baseFlags), len(opDescByNum))
+	}
+	for key := range routeOps {
+		if _, ok := routeFlags[key]; !ok {
+			t.Errorf("route %s has no YUUKA_ROUTE_FLAGS row; a route must declare its own flags", key)
+		}
+	}
+	knownFlags := parseHeaderFlagValues(t, root)
+	maskOf := func(t *testing.T, line int, names []string) uint32 {
+		t.Helper()
+		var mask uint32
+		for _, name := range names {
+			value, ok := knownFlags["YUUKA_OP_FLAG_"+name]
+			if !ok {
+				t.Errorf("ops.def:%d declares flag %s, which yuuka_types.h does not define", line, name)
+				continue
+			}
+			mask |= value
+		}
+		return mask
+	}
+	var declaredMasks []uint32
+	for _, r := range rows {
+		switch r.macro {
+		case "YUUKA_OP_FLAGS":
+			declaredMasks = append(declaredMasks, maskOf(t, r.line, baseFlags[func() int { n, _ := strconv.Atoi(r.args[0]); return n }()]))
+		case "YUUKA_ROUTE_FLAGS":
+			declaredMasks = append(declaredMasks, maskOf(t, r.line, routeFlags[r.args[0]+"/"+r.args[1]]))
+		}
+	}
+	for name, value := range knownFlags {
+		covered := false
+		for _, mask := range declaredMasks {
+			if value&^mask == 0 {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			t.Errorf("flag constant %s (%#x) is declared by no ops.def row", name, value)
+		}
+	}
+
 	// The reverse direction: every route row declares its own fields, so a route
 	// can never silently inherit the base schema and hide a drift between what
 	// its dispatcher reads and what the schema says it carries.
@@ -418,7 +567,9 @@ func TestOpsDefMatchesHeaderAndGeneratedGo(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"opBaseParamSchemas", "opRouteParamSchemas"} {
+	for _, name := range []string{
+		"opBaseParamSchemas", "opRouteParamSchemas", "opBaseFlagMasks", "opRouteFlagMasks",
+	} {
 		found := false
 		for _, decl := range genAST.Decls {
 			gd, ok := decl.(*ast.GenDecl)

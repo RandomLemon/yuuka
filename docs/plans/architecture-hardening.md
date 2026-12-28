@@ -149,6 +149,7 @@ maintainability, or governance.
 | C9 | `route_policy.go` mixes a table with full measurement provenance and bare threshold predicates with none. | `backend/hip/route_policy.go:145-148` vs `:226-305` | 5 |
 | C10 | The shared hyper-connection builder writes the full `(hidden, streams, rows)` triple for every HC opcode, so `HC_SCALE_SILU` carries two `n[]` slots its schema does not declare. The dispatcher never reads them and no check detects the mismatch. | `backend/hip/hip_plan_hc.go:437-466`; `backend/hip/bridge/ops.def:97`; `backend/hip/bridge/bridge_hc.cpp:779-781`; pinned by `engine/gpu/qwen4exp/plan_schema_test.go` | 3 |
 | C11 | Submission paths dereference stream and event handles with no lifetime guard, so a `Close` concurrent with a submission can free the native handle underneath it; only buffers are reference-counted natively. | `backend/hip/hip_device.go` (`Memset`, `CopyBuffer`, `SetDynamic`); `backend/hip/hip_plan.go` (`Execute`, `ExecuteParallel`, `executeProfiled`, `CaptureGraph`, `Graph.Replay`); `backend/hip/bridge/bridge_internal.h:43-60` | 3 |
+| C12 | Six ABI routes have no `YUUKA_ROUTE_OP` row, so they silently inherit the base field schema, base roles, and base flags; their validators handle them with `if (op.route == ...)` inside a shared function. | `backend/hip/bridge/yuuka_hip.h` (`YUUKA_ROUTE_GEMM_F16_LEGACY`, `YUUKA_ROUTE_GDN_ROWSPLIT`, `YUUKA_ROUTE_HC_MIX_LEGACY`, `YUUKA_ROUTE_PREFILL_PAIR_WIDE`, `YUUKA_ROUTE_QSA_LEGACY`, `YUUKA_ROUTE_QSA_PIPE_UNSPLIT`); `backend/hip/bridge/bridge_batch.cpp:165-200`, `bridge_hc.cpp:97`; `ops.def` has 22 route rows | 3, 4 |
 
 ### 3.4 ABI surface and versioning (P1, P2)
 
@@ -615,6 +616,21 @@ Work items:
 4. **C4, slots and flags.** Extend the schema to every buffer slot (role,
    optional, writable) and to the per-op flag bits, generate both sides, and
    replace the fixed-size offset arrays in the builders with a slot list.
+   The flag half landed: `ops.def` declares the accepted `YUUKA_OP_FLAG_*` bits
+   for every active opcode and every route row, `scripts/gen_opinfo.py`
+   generates the Go and C++ mask tables, and `yuuka_plan_add` rejects every
+   undeclared bit *after* the validator ran, so a validator's own status and
+   message stay authoritative while a validator that checks no flags can no
+   longer accept an arbitrary bit. 45 of the 79 (opcode, route) pairs had a
+   validator with no allowed mask and now accept `TAIL` only.
+   `scripts/check_flag_coverage.py` keeps the declaration honest in both
+   directions: a validator mask may not allow an undeclared bit, a declared bit
+   must be mentioned on the row's validator or dispatcher path, and no
+   `YUUKA_OP_FLAG_*` constant may stay undeclared. `tests/opbindings` checks row
+   completeness, names, and that no constant is left undeclared. No ABI change.
+   The buffer-slot half is still open: slots beyond the first three and the
+   `offsets [N]uint64` builder parameters have no schema, and finding C12 records
+   the routes that have no row at all.
 5. **C5, builder surface.** Generate one typed field struct per opcode and
    route from the schema, plus one generic adder, and migrate the builders
    family by family (GEMV and GEMM, attention and QSA, MoE, HC and PLE, then
