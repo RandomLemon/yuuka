@@ -598,6 +598,12 @@ Work items:
    minimum and maximum) and generate a C++ accessor or assertion helper that
    the validators use, so a validator that ignores a declared field fails a
    static check.
+   The route half landed: the eight routes that silently inherited the base
+   schema (`moe_route_selected`, the grouped-WS, Q8, and F16 forms of
+   `moe_gate_up` and `moe_down`, and `lm_head_ws`) now declare their own fields,
+   `tests/opbindings` rejects a route row without a field row, and the
+   architecture table carries the same rows. The per-field encoding attributes
+   and the declared-field static check are still open.
 4. **C4, slots and flags.** Extend the schema to every buffer slot (role,
    optional, writable) and to the per-op flag bits, generate both sides, and
    replace the fixed-size offset arrays in the builders with a slot list.

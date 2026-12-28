@@ -343,6 +343,15 @@ func TestOpsDefMatchesHeaderAndGeneratedGo(t *testing.T) {
 		t.Fatalf("ops.def base field schemas = %d, active opcodes = %d", len(baseSchemas), len(opDescByNum))
 	}
 
+	// The reverse direction: every route row declares its own fields, so a route
+	// can never silently inherit the base schema and hide a drift between what
+	// its dispatcher reads and what the schema says it carries.
+	for key := range routeOps {
+		if _, ok := routeSchemas[key]; !ok {
+			t.Errorf("route %s has no YUUKA_ROUTE_FIELDS row; a route must declare its own fields", key)
+		}
+	}
+
 	// 2. Generated opinfo_gen.go constants and tables match ops.def and bind C constants.
 	fset := token.NewFileSet()
 	genPath := filepath.Join(root, "backend", "hip", "opinfo_gen.go")
