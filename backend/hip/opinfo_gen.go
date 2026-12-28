@@ -9,6 +9,8 @@ package hip
 */
 import "C"
 
+import "github.com/yuuka-ai/yuuka/tensor"
+
 // Op codes from the yuuka_op_code enum, bound to C constants.
 const (
 	OpGemv                 uint32 = uint32(C.YUUKA_OP_GEMV)
@@ -786,6 +788,1392 @@ var opRouteSlotRW = map[uint64]uint32{
 	uint64(C.YUUKA_OP_MOE_DOWN)<<32 | uint64(C.YUUKA_ROUTE_MOE_F16):                          0x20,
 	uint64(C.YUUKA_OP_MOE_DOWN)<<32 | uint64(C.YUUKA_ROUTE_MOE_SELECTED):                     0x8,
 	uint64(C.YUUKA_OP_LM_HEAD)<<32 | uint64(C.YUUKA_ROUTE_LM_HEAD_WIDE):                      0x4,
+}
+
+// opBaseSlotCounts holds the number of declared buffer slots per op code.
+var opBaseSlotCounts = [MaxOpCode + 1]uint8{
+	1:  3,
+	2:  3,
+	3:  3,
+	4:  4,
+	5:  1,
+	6:  5,
+	7:  4,
+	8:  9,
+	9:  3,
+	10: 2,
+	11: 2,
+	12: 1,
+	13: 2,
+	14: 4,
+	15: 3,
+	16: 5,
+	22: 4,
+	23: 14,
+	25: 2,
+	30: 10,
+	31: 9,
+	32: 7,
+	33: 6,
+	34: 4,
+	35: 2,
+	36: 3,
+	37: 3,
+	38: 4,
+	39: 11,
+	40: 4,
+	41: 4,
+	42: 5,
+	43: 4,
+	46: 4,
+	52: 5,
+	53: 2,
+	54: 9,
+	55: 1,
+	56: 3,
+	57: 3,
+	58: 2,
+	59: 4,
+	60: 5,
+	61: 7,
+	62: 7,
+	63: 7,
+	64: 2,
+	65: 9,
+	66: 8,
+	70: 3,
+	73: 6,
+	74: 7,
+	75: 13,
+	76: 3,
+	77: 0,
+	78: 9,
+	79: 5,
+}
+
+var opRouteSlotCounts = map[uint64]uint8{
+	uint64(C.YUUKA_OP_GEMV)<<32 | uint64(C.YUUKA_ROUTE_GEMV_BATCH):                           3,
+	uint64(C.YUUKA_OP_RMSNORM)<<32 | uint64(C.YUUKA_ROUTE_RMSNORM_BATCH):                     3,
+	uint64(C.YUUKA_OP_ROPE)<<32 | uint64(C.YUUKA_ROUTE_ROPE_BATCH):                           1,
+	uint64(C.YUUKA_OP_ATTENTION)<<32 | uint64(C.YUUKA_ROUTE_ATTENTION_PAGED):                 6,
+	uint64(C.YUUKA_OP_EMBEDDING)<<32 | uint64(C.YUUKA_ROUTE_EMBEDDING_BATCH):                 3,
+	uint64(C.YUUKA_OP_KV_WRITE)<<32 | uint64(C.YUUKA_ROUTE_KV_WRITE_BATCH):                   4,
+	uint64(C.YUUKA_OP_KV_WRITE)<<32 | uint64(C.YUUKA_ROUTE_KV_WRITE_PAGED):                   5,
+	uint64(C.YUUKA_OP_KV_WRITE)<<32 | uint64(C.YUUKA_ROUTE_KV_WRITE_PAGED_BATCH):             5,
+	uint64(C.YUUKA_OP_RMSNORM_HEADS)<<32 | uint64(C.YUUKA_ROUTE_RMSNORM_HEADS_BATCH):         3,
+	uint64(C.YUUKA_OP_ATTENTION_PREFILL)<<32 | uint64(C.YUUKA_ROUTE_ATTENTION_PREFILL_PAGED): 7,
+	uint64(C.YUUKA_OP_MOE_ROUTE)<<32 | uint64(C.YUUKA_ROUTE_MOE_ROUTE_SELECTED):              3,
+	uint64(C.YUUKA_OP_MOE_GATE_UP)<<32 | uint64(C.YUUKA_ROUTE_MOE_GROUPED_WS):                9,
+	uint64(C.YUUKA_OP_MOE_GATE_UP)<<32 | uint64(C.YUUKA_ROUTE_MOE_Q8):                        10,
+	uint64(C.YUUKA_OP_MOE_GATE_UP)<<32 | uint64(C.YUUKA_ROUTE_MOE_MMQ):                       11,
+	uint64(C.YUUKA_OP_MOE_GATE_UP)<<32 | uint64(C.YUUKA_ROUTE_MOE_F16):                       8,
+	uint64(C.YUUKA_OP_MOE_GATE_UP)<<32 | uint64(C.YUUKA_ROUTE_MOE_SELECTED):                  5,
+	uint64(C.YUUKA_OP_MOE_DOWN)<<32 | uint64(C.YUUKA_ROUTE_MOE_GROUPED_WS):                   7,
+	uint64(C.YUUKA_OP_MOE_DOWN)<<32 | uint64(C.YUUKA_ROUTE_MOE_Q8):                           8,
+	uint64(C.YUUKA_OP_MOE_DOWN)<<32 | uint64(C.YUUKA_ROUTE_MOE_MMQ):                          9,
+	uint64(C.YUUKA_OP_MOE_DOWN)<<32 | uint64(C.YUUKA_ROUTE_MOE_F16):                          8,
+	uint64(C.YUUKA_OP_MOE_DOWN)<<32 | uint64(C.YUUKA_ROUTE_MOE_SELECTED):                     4,
+	uint64(C.YUUKA_OP_LM_HEAD)<<32 | uint64(C.YUUKA_ROUTE_LM_HEAD_WIDE):                      3,
+}
+
+// opSpecRegistry maps every active op code to a zero spec of its base row.
+var opSpecRegistry = map[uint32]OpSpec{
+	uint32(C.YUUKA_OP_GEMV):                     GemvSpec{},
+	uint32(C.YUUKA_OP_RMSNORM):                  RMSNormSpec{},
+	uint32(C.YUUKA_OP_L2NORM):                   L2NormSpec{},
+	uint32(C.YUUKA_OP_GATED_RMSNORM):            GatedRMSNormSpec{},
+	uint32(C.YUUKA_OP_ROPE):                     RoPESpec{},
+	uint32(C.YUUKA_OP_ATTENTION):                AttentionSpec{},
+	uint32(C.YUUKA_OP_CONV1D):                   Conv1DSpec{},
+	uint32(C.YUUKA_OP_GDN):                      GDNSpec{},
+	uint32(C.YUUKA_OP_SILU_MUL):                 SiluMulSpec{},
+	uint32(C.YUUKA_OP_ADD):                      AddSpec{},
+	uint32(C.YUUKA_OP_COPY):                     CopySpec{},
+	uint32(C.YUUKA_OP_SCALE):                    ScaleSpec{},
+	uint32(C.YUUKA_OP_EMBEDDING):                EmbeddingSpec{},
+	uint32(C.YUUKA_OP_KV_WRITE):                 KVWriteSpec{},
+	uint32(C.YUUKA_OP_RMSNORM_HEADS):            RMSNormHeadsSpec{},
+	uint32(C.YUUKA_OP_GEMM):                     GemmSpec{},
+	uint32(C.YUUKA_OP_ATTENTION_PREFILL):        AttentionPrefillSpec{},
+	uint32(C.YUUKA_OP_RECURRENT_CHUNK):          RecurrentChunkSpec{},
+	uint32(C.YUUKA_OP_CAST_F16):                 CastF16Spec{},
+	uint32(C.YUUKA_OP_MOE_ROUTE):                MoERouteSpec{},
+	uint32(C.YUUKA_OP_MOE_GATE_UP):              MoEGateUpSpec{},
+	uint32(C.YUUKA_OP_MOE_DOWN):                 MoEDownSpec{},
+	uint32(C.YUUKA_OP_MOE_REDUCE_ADD):           MoEReduceAddSpec{},
+	uint32(C.YUUKA_OP_GEMM_SWIGLU):              GemmSwigluSpec{},
+	uint32(C.YUUKA_OP_DEQUANT_F16):              DequantF16Spec{},
+	uint32(C.YUUKA_OP_QUANT_Q8_1):               QuantQ8_1Spec{},
+	uint32(C.YUUKA_OP_LM_HEAD):                  LMHeadSpec{},
+	uint32(C.YUUKA_OP_GEMV_Q8_1):                GemvQ8_1Spec{},
+	uint32(C.YUUKA_OP_RECURRENT_TOKEN):          RecurrentTokenSpec{},
+	uint32(C.YUUKA_OP_CONV_L2NORM):              ConvL2NormSpec{},
+	uint32(C.YUUKA_OP_GEMV_RESIDUAL):            GemvResidualSpec{},
+	uint32(C.YUUKA_OP_GEMV_PAIR):                GemvPairSpec{},
+	uint32(C.YUUKA_OP_SILU_MUL_QUANT_Q8_1):      SiluMulQuantQ8_1Spec{},
+	uint32(C.YUUKA_OP_MOE_SHARED_ADD):           MoESharedAddSpec{},
+	uint32(C.YUUKA_OP_PREFILL_Q8_0_PAIR):        PrefillQ8PairSpec{},
+	uint32(C.YUUKA_OP_HC_REPLICATE):             HCReplicateSpec{},
+	uint32(C.YUUKA_OP_HC_NORM):                  HCNormSpec{},
+	uint32(C.YUUKA_OP_HC_SCALE_SILU):            HCScaleSiLUSpec{},
+	uint32(C.YUUKA_OP_HC_READ_MIX):              HCReadMixSpec{},
+	uint32(C.YUUKA_OP_HC_WRITE_COMBINE):         HCWriteCombineSpec{},
+	uint32(C.YUUKA_OP_PLE_DEQUANT):              PLEDequantSpec{},
+	uint32(C.YUUKA_OP_PLE_GATE_MUL):             PLEGateMulSpec{},
+	uint32(C.YUUKA_OP_PLE_CONV_ADD):             PLEConvAddSpec{},
+	uint32(C.YUUKA_OP_QSA_INDEXER_WRITE):        QSAIndexerWriteSpec{},
+	uint32(C.YUUKA_OP_QSA_SELECT):               QSASelectSpec{},
+	uint32(C.YUUKA_OP_QSA_ATTENTION):            QSAAttentionSpec{},
+	uint32(C.YUUKA_OP_CAST_BF16):                CastBF16Spec{},
+	uint32(C.YUUKA_OP_HC_WRITE_NORM):            HCWriteNormSpec{},
+	uint32(C.YUUKA_OP_HC_UP_READ_MIX):           HCUpReadMixSpec{},
+	uint32(C.YUUKA_OP_ARGMAX):                   ArgmaxSpec{},
+	uint32(C.YUUKA_OP_HC_UP_READ_MIX_Q8):        HCUpReadMixQ8Spec{},
+	uint32(C.YUUKA_OP_HC_NORM_QUANT_Q8):         HCNormQuantQ8Spec{},
+	uint32(C.YUUKA_OP_MOE_REDUCE_HC_COMBINE_Q8): MoEReduceHCCombineQ8Spec{},
+	uint32(C.YUUKA_OP_HC_CONCAT):                HCConcatSpec{},
+	uint32(C.YUUKA_OP_DYNAMIC_ADVANCE):          DynamicAdvanceSpec{},
+	uint32(C.YUUKA_OP_HC_WRITE_NORM_QUANT_Q8):   HCWriteNormQuantQ8Spec{},
+	uint32(C.YUUKA_OP_GEMM_SWIGLU_Q8_TILED):     GemmSwigluQ8TiledSpec{},
+}
+
+// Generated op specs: one typed struct per base schema row plus its opRecord
+// encoder. Plan.AddOp turns a spec into a planned operation.
+// GemvSpec is the generated op spec for gemv (code 1).
+// Field names and slot order come from the ops.def schema row.
+type GemvSpec struct {
+	NIn   uint64
+	NOut  uint64
+	Dtype tensor.DType
+	Slots [3]BufferSlot
+	Flags uint32
+}
+
+func (s GemvSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_GEMV), flags: s.Flags}
+	rec.n[0] = s.NIn
+	rec.n[1] = s.NOut
+	rec.u[0] = uint32(s.Dtype)
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// RMSNormSpec is the generated op spec for rmsnorm (code 2).
+// Field names and slot order come from the ops.def schema row.
+type RMSNormSpec struct {
+	Cols  uint64
+	Eps   float32
+	Slots [3]BufferSlot
+	Flags uint32
+}
+
+func (s RMSNormSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_RMSNORM), flags: s.Flags}
+	rec.n[0] = s.Cols
+	rec.f[0] = s.Eps
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// L2NormSpec is the generated op spec for l2norm (code 3).
+// Field names and slot order come from the ops.def schema row.
+type L2NormSpec struct {
+	Heads      uint64
+	Size       uint64
+	Stride     uint64
+	Eps        float32
+	ExtraScale float32
+	Slots      [3]BufferSlot
+	Flags      uint32
+}
+
+func (s L2NormSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_L2NORM), flags: s.Flags}
+	rec.n[0] = s.Heads
+	rec.n[1] = s.Size
+	rec.n[2] = s.Stride
+	rec.f[0] = s.Eps
+	rec.f[1] = s.ExtraScale
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// GatedRMSNormSpec is the generated op spec for gated_rmsnorm (code 4).
+// Field names and slot order come from the ops.def schema row.
+type GatedRMSNormSpec struct {
+	Size     uint64
+	Heads    uint64
+	Stride   uint64
+	GateMode uint32
+	Eps      float32
+	Slots    [4]BufferSlot
+	Flags    uint32
+}
+
+func (s GatedRMSNormSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_GATED_RMSNORM), flags: s.Flags}
+	rec.n[0] = s.Size
+	rec.n[1] = s.Heads
+	rec.n[2] = s.Stride
+	rec.u[0] = s.GateMode
+	rec.f[0] = s.Eps
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// RoPESpec is the generated op spec for rope (code 5).
+// Field names and slot order come from the ops.def schema row.
+type RoPESpec struct {
+	Heads    uint64
+	Stride   uint64
+	HeadDim  uint64
+	RotDim   uint64
+	RopeBase float32
+	Slots    [1]BufferSlot
+	Flags    uint32
+}
+
+func (s RoPESpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_ROPE), flags: s.Flags}
+	rec.n[0] = s.Heads
+	rec.n[1] = s.Stride
+	rec.n[2] = s.HeadDim
+	rec.n[3] = s.RotDim
+	rec.f[0] = s.RopeBase
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// AttentionSpec is the generated op spec for attention (code 6).
+// Field names and slot order come from the ops.def schema row.
+type AttentionSpec struct {
+	KvHeads  uint64
+	Heads    uint64
+	HeadDim  uint64
+	KvDim    uint64
+	Capacity uint32
+	Scale    float32
+	Slots    [5]BufferSlot
+	Flags    uint32
+}
+
+func (s AttentionSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_ATTENTION), flags: s.Flags}
+	rec.n[0] = s.KvHeads
+	rec.n[1] = s.Heads
+	rec.n[2] = s.HeadDim
+	rec.n[3] = s.KvDim
+	rec.u[0] = s.Capacity
+	rec.f[0] = s.Scale
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// Conv1DSpec is the generated op spec for conv1d (code 7).
+// Field names and slot order come from the ops.def schema row.
+type Conv1DSpec struct {
+	Channels uint64
+	Kernel   uint64
+	Slots    [4]BufferSlot
+	Flags    uint32
+}
+
+func (s Conv1DSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_CONV1D), flags: s.Flags}
+	rec.n[0] = s.Channels
+	rec.n[1] = s.Kernel
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// GDNSpec is the generated op spec for gdn (code 8).
+// Field names and slot order come from the ops.def schema row.
+type GDNSpec struct {
+	Groups    uint64
+	Heads     uint64
+	StateSize uint64
+	Slots     [9]BufferSlot
+	Flags     uint32
+}
+
+func (s GDNSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_GDN), flags: s.Flags}
+	rec.n[0] = s.Groups
+	rec.n[1] = s.Heads
+	rec.n[2] = s.StateSize
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// SiluMulSpec is the generated op spec for silu_mul (code 9).
+// Field names and slot order come from the ops.def schema row.
+type SiluMulSpec struct {
+	Elements uint64
+	Slots    [3]BufferSlot
+	Flags    uint32
+}
+
+func (s SiluMulSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_SILU_MUL), flags: s.Flags}
+	rec.n[0] = s.Elements
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// AddSpec is the generated op spec for add (code 10).
+// Field names and slot order come from the ops.def schema row.
+type AddSpec struct {
+	Elements uint64
+	Slots    [2]BufferSlot
+	Flags    uint32
+}
+
+func (s AddSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_ADD), flags: s.Flags}
+	rec.n[0] = s.Elements
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// CopySpec is the generated op spec for copy (code 11).
+// Field names and slot order come from the ops.def schema row.
+type CopySpec struct {
+	Elements uint64
+	Slots    [2]BufferSlot
+	Flags    uint32
+}
+
+func (s CopySpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_COPY), flags: s.Flags}
+	rec.n[0] = s.Elements
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// ScaleSpec is the generated op spec for scale (code 12).
+// Field names and slot order come from the ops.def schema row.
+type ScaleSpec struct {
+	Elements uint64
+	Scale    float32
+	Slots    [1]BufferSlot
+	Flags    uint32
+}
+
+func (s ScaleSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_SCALE), flags: s.Flags}
+	rec.n[0] = s.Elements
+	rec.f[0] = s.Scale
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// EmbeddingSpec is the generated op spec for embedding (code 13).
+// Field names and slot order come from the ops.def schema row.
+type EmbeddingSpec struct {
+	Cols     uint64
+	RowBytes uint64
+	Dtype    tensor.DType
+	Slots    [2]BufferSlot
+	Flags    uint32
+}
+
+func (s EmbeddingSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_EMBEDDING), flags: s.Flags}
+	rec.n[0] = s.Cols
+	rec.n[1] = s.RowBytes
+	rec.u[0] = uint32(s.Dtype)
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// KVWriteSpec is the generated op spec for kv_write (code 14).
+// Field names and slot order come from the ops.def schema row.
+type KVWriteSpec struct {
+	KvDim uint64
+	Slots [4]BufferSlot
+	Flags uint32
+}
+
+func (s KVWriteSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_KV_WRITE), flags: s.Flags}
+	rec.n[0] = s.KvDim
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// RMSNormHeadsSpec is the generated op spec for rmsnorm_heads (code 15).
+// Field names and slot order come from the ops.def schema row.
+type RMSNormHeadsSpec struct {
+	Size   uint64
+	Heads  uint64
+	Stride uint64
+	Eps    float32
+	Slots  [3]BufferSlot
+	Flags  uint32
+}
+
+func (s RMSNormHeadsSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_RMSNORM_HEADS), flags: s.Flags}
+	rec.n[0] = s.Size
+	rec.n[1] = s.Heads
+	rec.n[2] = s.Stride
+	rec.f[0] = s.Eps
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// GemmSpec is the generated op spec for gemm (code 16).
+// Field names and slot order come from the ops.def schema row.
+type GemmSpec struct {
+	NIn               uint64
+	NOut              uint64
+	Rows              uint64
+	LayoutOrScratch   uint64
+	HeadStride        uint64
+	RotDimOrBlock     uint64
+	Dtype             tensor.DType
+	Path              uint32
+	TileOrSchedule    uint32
+	ThreadsOrPool     uint32
+	ScaleOrEps        float32
+	RopeBase          float32
+	TokenDisplacement float32
+	Slots             [5]BufferSlot
+	Flags             uint32
+}
+
+func (s GemmSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_GEMM), flags: s.Flags}
+	rec.n[0] = s.NIn
+	rec.n[1] = s.NOut
+	rec.n[2] = s.Rows
+	rec.n[3] = s.LayoutOrScratch
+	rec.n[4] = s.HeadStride
+	rec.n[5] = s.RotDimOrBlock
+	rec.u[0] = uint32(s.Dtype)
+	rec.u[1] = s.Path
+	rec.u[2] = s.TileOrSchedule
+	rec.u[3] = s.ThreadsOrPool
+	rec.f[0] = s.ScaleOrEps
+	rec.f[1] = s.RopeBase
+	rec.f[2] = s.TokenDisplacement
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// AttentionPrefillSpec is the generated op spec for attention_prefill (code 22).
+// Field names and slot order come from the ops.def schema row.
+type AttentionPrefillSpec struct {
+	KvHeads  uint64
+	Heads    uint64
+	HeadDim  uint64
+	KvDim    uint64
+	Rows     uint64
+	Capacity uint32
+	Slots    [4]BufferSlot
+	Flags    uint32
+}
+
+func (s AttentionPrefillSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_ATTENTION_PREFILL), flags: s.Flags}
+	rec.n[0] = s.KvHeads
+	rec.n[1] = s.Heads
+	rec.n[2] = s.HeadDim
+	rec.n[3] = s.KvDim
+	rec.n[4] = s.Rows
+	rec.u[0] = s.Capacity
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// RecurrentChunkSpec is the generated op spec for recurrent_chunk (code 23).
+// Field names and slot order come from the ops.def schema row.
+type RecurrentChunkSpec struct {
+	Rows           uint64
+	Groups         uint64
+	Heads          uint64
+	StateSize      uint64
+	ConvDim        uint64
+	Inner          uint64
+	KernelSize     uint32
+	GateMode       uint32
+	DisableRowPair bool
+	Reserved       uint32
+	Eps            float32
+	QScale         float32
+	Slots          [14]BufferSlot
+	Flags          uint32
+}
+
+func (s RecurrentChunkSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_RECURRENT_CHUNK), flags: s.Flags}
+	rec.n[0] = s.Rows
+	rec.n[1] = s.Groups
+	rec.n[2] = s.Heads
+	rec.n[3] = s.StateSize
+	rec.n[4] = s.ConvDim
+	rec.n[5] = s.Inner
+	rec.u[0] = s.KernelSize
+	rec.u[1] = s.GateMode
+	rec.u[2] = boolU32(s.DisableRowPair)
+	rec.u[3] = s.Reserved
+	rec.f[0] = s.Eps
+	rec.f[1] = s.QScale
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// CastF16Spec is the generated op spec for cast_f16 (code 25).
+// Field names and slot order come from the ops.def schema row.
+type CastF16Spec struct {
+	Elements uint64
+	Slots    [2]BufferSlot
+	Flags    uint32
+}
+
+func (s CastF16Spec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_CAST_F16), flags: s.Flags}
+	rec.n[0] = s.Elements
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// MoERouteSpec is the generated op spec for moe_route (code 30).
+// Field names and slot order come from the ops.def schema row.
+type MoERouteSpec struct {
+	Rows    uint64
+	Experts uint64
+	Used    uint64
+	Slots   [10]BufferSlot
+	Flags   uint32
+}
+
+func (s MoERouteSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_MOE_ROUTE), flags: s.Flags}
+	rec.n[0] = s.Rows
+	rec.n[1] = s.Experts
+	rec.n[2] = s.Used
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// MoEGateUpSpec is the generated op spec for moe_gate_up (code 31).
+// Field names and slot order come from the ops.def schema row.
+type MoEGateUpSpec struct {
+	Hidden  uint64
+	Ffn     uint64
+	Rows    uint64
+	Experts uint64
+	Used    uint64
+	Dtype   tensor.DType
+	Slots   [9]BufferSlot
+	Flags   uint32
+}
+
+func (s MoEGateUpSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_MOE_GATE_UP), flags: s.Flags}
+	rec.n[0] = s.Hidden
+	rec.n[1] = s.Ffn
+	rec.n[2] = s.Rows
+	rec.n[3] = s.Experts
+	rec.n[4] = s.Used
+	rec.u[0] = uint32(s.Dtype)
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// MoEDownSpec is the generated op spec for moe_down (code 32).
+// Field names and slot order come from the ops.def schema row.
+type MoEDownSpec struct {
+	Ffn     uint64
+	Hidden  uint64
+	Rows    uint64
+	Experts uint64
+	Used    uint64
+	Dtype   tensor.DType
+	Slots   [7]BufferSlot
+	Flags   uint32
+}
+
+func (s MoEDownSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_MOE_DOWN), flags: s.Flags}
+	rec.n[0] = s.Ffn
+	rec.n[1] = s.Hidden
+	rec.n[2] = s.Rows
+	rec.n[3] = s.Experts
+	rec.n[4] = s.Used
+	rec.u[0] = uint32(s.Dtype)
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// MoEReduceAddSpec is the generated op spec for moe_reduce_add (code 33).
+// Field names and slot order come from the ops.def schema row.
+type MoEReduceAddSpec struct {
+	Hidden          uint64
+	Rows            uint64
+	Used            uint64
+	Mode            uint32
+	SharedGateDtype tensor.DType
+	Slots           [6]BufferSlot
+	Flags           uint32
+}
+
+func (s MoEReduceAddSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_MOE_REDUCE_ADD), flags: s.Flags}
+	rec.n[0] = s.Hidden
+	rec.n[1] = s.Rows
+	rec.n[2] = s.Used
+	rec.u[0] = s.Mode
+	rec.u[1] = uint32(s.SharedGateDtype)
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// GemmSwigluSpec is the generated op spec for gemm_swiglu (code 34).
+// Field names and slot order come from the ops.def schema row.
+type GemmSwigluSpec struct {
+	NIn   uint64
+	NOut  uint64
+	Rows  uint64
+	Dtype tensor.DType
+	Slots [4]BufferSlot
+	Flags uint32
+}
+
+func (s GemmSwigluSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_GEMM_SWIGLU), flags: s.Flags}
+	rec.n[0] = s.NIn
+	rec.n[1] = s.NOut
+	rec.n[2] = s.Rows
+	rec.u[0] = uint32(s.Dtype)
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// DequantF16Spec is the generated op spec for dequant_f16 (code 35).
+// Field names and slot order come from the ops.def schema row.
+type DequantF16Spec struct {
+	NIn   uint64
+	NOut  uint64
+	Dtype tensor.DType
+	Slots [2]BufferSlot
+	Flags uint32
+}
+
+func (s DequantF16Spec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_DEQUANT_F16), flags: s.Flags}
+	rec.n[0] = s.NIn
+	rec.n[1] = s.NOut
+	rec.u[0] = uint32(s.Dtype)
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// QuantQ8_1Spec is the generated op spec for quant_q8_1 (code 36).
+// Field names and slot order come from the ops.def schema row.
+type QuantQ8_1Spec struct {
+	Width uint64
+	Rows  uint64
+	Slots [3]BufferSlot
+	Flags uint32
+}
+
+func (s QuantQ8_1Spec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_QUANT_Q8_1), flags: s.Flags}
+	rec.n[0] = s.Width
+	rec.n[1] = s.Rows
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// LMHeadSpec is the generated op spec for lm_head (code 37).
+// Field names and slot order come from the ops.def schema row.
+type LMHeadSpec struct {
+	NIn   uint64
+	NOut  uint64
+	Rows  uint64
+	Dtype tensor.DType
+	Slots [3]BufferSlot
+	Flags uint32
+}
+
+func (s LMHeadSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_LM_HEAD), flags: s.Flags}
+	rec.n[0] = s.NIn
+	rec.n[1] = s.NOut
+	rec.n[2] = s.Rows
+	rec.u[0] = uint32(s.Dtype)
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// GemvQ8_1Spec is the generated op spec for gemv_q8_1 (code 38).
+// Field names and slot order come from the ops.def schema row.
+type GemvQ8_1Spec struct {
+	NIn              uint64
+	NOut             uint64
+	Dtype            tensor.DType
+	ActivationSource uint32
+	Slots            [4]BufferSlot
+	Flags            uint32
+}
+
+func (s GemvQ8_1Spec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_GEMV_Q8_1), flags: s.Flags}
+	rec.n[0] = s.NIn
+	rec.n[1] = s.NOut
+	rec.u[0] = uint32(s.Dtype)
+	rec.u[1] = s.ActivationSource
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// RecurrentTokenSpec is the generated op spec for recurrent_token (code 39).
+// Field names and slot order come from the ops.def schema row.
+type RecurrentTokenSpec struct {
+	Groups    uint64
+	Heads     uint64
+	StateSize uint64
+	GateMode  uint32
+	Eps       float32
+	Slots     [11]BufferSlot
+	Flags     uint32
+}
+
+func (s RecurrentTokenSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_RECURRENT_TOKEN), flags: s.Flags}
+	rec.n[0] = s.Groups
+	rec.n[1] = s.Heads
+	rec.n[2] = s.StateSize
+	rec.u[0] = s.GateMode
+	rec.f[0] = s.Eps
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// ConvL2NormSpec is the generated op spec for conv_l2norm (code 40).
+// Field names and slot order come from the ops.def schema row.
+type ConvL2NormSpec struct {
+	Channels   uint64
+	Kernel     uint64
+	QkChannels uint64
+	QChannels  uint64
+	StateSize  uint64
+	Eps        float32
+	QScale     float32
+	Slots      [4]BufferSlot
+	Flags      uint32
+}
+
+func (s ConvL2NormSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_CONV_L2NORM), flags: s.Flags}
+	rec.n[0] = s.Channels
+	rec.n[1] = s.Kernel
+	rec.n[2] = s.QkChannels
+	rec.n[3] = s.QChannels
+	rec.n[4] = s.StateSize
+	rec.f[0] = s.Eps
+	rec.f[1] = s.QScale
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// GemvResidualSpec is the generated op spec for gemv_residual (code 41).
+// Field names and slot order come from the ops.def schema row.
+type GemvResidualSpec struct {
+	NIn   uint64
+	NOut  uint64
+	Rows  uint64
+	Dtype tensor.DType
+	Slots [4]BufferSlot
+	Flags uint32
+}
+
+func (s GemvResidualSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_GEMV_RESIDUAL), flags: s.Flags}
+	rec.n[0] = s.NIn
+	rec.n[1] = s.NOut
+	rec.n[2] = s.Rows
+	rec.u[0] = uint32(s.Dtype)
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// GemvPairSpec is the generated op spec for gemv_pair (code 42).
+// Field names and slot order come from the ops.def schema row.
+type GemvPairSpec struct {
+	NIn      uint64
+	NOutA    uint64
+	NOutB    uint64
+	Rows     uint64
+	Dtype    tensor.DType
+	DtypeB   tensor.DType
+	Epilogue uint32
+	Slots    [5]BufferSlot
+	Flags    uint32
+}
+
+func (s GemvPairSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_GEMV_PAIR), flags: s.Flags}
+	rec.n[0] = s.NIn
+	rec.n[1] = s.NOutA
+	rec.n[2] = s.NOutB
+	rec.n[3] = s.Rows
+	rec.u[0] = uint32(s.Dtype)
+	rec.u[1] = uint32(s.DtypeB)
+	rec.u[2] = s.Epilogue
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// SiluMulQuantQ8_1Spec is the generated op spec for silu_mul_quant_q8_1 (code 43).
+// Field names and slot order come from the ops.def schema row.
+type SiluMulQuantQ8_1Spec struct {
+	Width uint64
+	Rows  uint64
+	Slots [4]BufferSlot
+	Flags uint32
+}
+
+func (s SiluMulQuantQ8_1Spec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_SILU_MUL_QUANT_Q8_1), flags: s.Flags}
+	rec.n[0] = s.Width
+	rec.n[1] = s.Rows
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// MoESharedAddSpec is the generated op spec for moe_shared_add (code 46).
+// Field names and slot order come from the ops.def schema row.
+type MoESharedAddSpec struct {
+	Hidden    uint64
+	Rows      uint64
+	GateDtype tensor.DType
+	Slots     [4]BufferSlot
+	Flags     uint32
+}
+
+func (s MoESharedAddSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_MOE_SHARED_ADD), flags: s.Flags}
+	rec.n[0] = s.Hidden
+	rec.n[1] = s.Rows
+	rec.u[0] = uint32(s.GateDtype)
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// PrefillQ8PairSpec is the generated op spec for prefill_q8_0_pair (code 52).
+// Field names and slot order come from the ops.def schema row.
+type PrefillQ8PairSpec struct {
+	NIn    uint64
+	NOut   uint64
+	Rows   uint64
+	DtypeA tensor.DType
+	DtypeB tensor.DType
+	Slots  [5]BufferSlot
+	Flags  uint32
+}
+
+func (s PrefillQ8PairSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_PREFILL_Q8_0_PAIR), flags: s.Flags}
+	rec.n[0] = s.NIn
+	rec.n[1] = s.NOut
+	rec.n[2] = s.Rows
+	rec.u[0] = uint32(s.DtypeA)
+	rec.u[1] = uint32(s.DtypeB)
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// HCReplicateSpec is the generated op spec for hc_replicate (code 53).
+// Field names and slot order come from the ops.def schema row.
+type HCReplicateSpec struct {
+	Hidden  uint64
+	Streams uint64
+	Rows    uint64
+	Slots   [2]BufferSlot
+	Flags   uint32
+}
+
+func (s HCReplicateSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_HC_REPLICATE), flags: s.Flags}
+	rec.n[0] = s.Hidden
+	rec.n[1] = s.Streams
+	rec.n[2] = s.Rows
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// HCNormSpec is the generated op spec for hc_norm (code 54).
+// Field names and slot order come from the ops.def schema row.
+type HCNormSpec struct {
+	Hidden  uint64
+	Streams uint64
+	Rows    uint64
+	Eps     float32
+	Slots   [9]BufferSlot
+	Flags   uint32
+}
+
+func (s HCNormSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_HC_NORM), flags: s.Flags}
+	rec.n[0] = s.Hidden
+	rec.n[1] = s.Streams
+	rec.n[2] = s.Rows
+	rec.f[0] = s.Eps
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// HCScaleSiLUSpec is the generated op spec for hc_scale_silu (code 55).
+// Field names and slot order come from the ops.def schema row.
+type HCScaleSiLUSpec struct {
+	Hidden uint64
+	Scale  float32
+	Slots  [1]BufferSlot
+	Flags  uint32
+}
+
+func (s HCScaleSiLUSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_HC_SCALE_SILU), flags: s.Flags}
+	rec.n[0] = s.Hidden
+	rec.f[0] = s.Scale
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// HCReadMixSpec is the generated op spec for hc_read_mix (code 56).
+// Field names and slot order come from the ops.def schema row.
+type HCReadMixSpec struct {
+	Hidden  uint64
+	Streams uint64
+	Rows    uint64
+	Slots   [3]BufferSlot
+	Flags   uint32
+}
+
+func (s HCReadMixSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_HC_READ_MIX), flags: s.Flags}
+	rec.n[0] = s.Hidden
+	rec.n[1] = s.Streams
+	rec.n[2] = s.Rows
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// HCWriteCombineSpec is the generated op spec for hc_write_combine (code 57).
+// Field names and slot order come from the ops.def schema row.
+type HCWriteCombineSpec struct {
+	Hidden  uint64
+	Streams uint64
+	Rows    uint64
+	Slots   [3]BufferSlot
+	Flags   uint32
+}
+
+func (s HCWriteCombineSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_HC_WRITE_COMBINE), flags: s.Flags}
+	rec.n[0] = s.Hidden
+	rec.n[1] = s.Streams
+	rec.n[2] = s.Rows
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// PLEDequantSpec is the generated op spec for ple_dequant (code 58).
+// Field names and slot order come from the ops.def schema row.
+type PLEDequantSpec struct {
+	Cols  uint64
+	Rows  uint64
+	Dtype tensor.DType
+	Slots [2]BufferSlot
+	Flags uint32
+}
+
+func (s PLEDequantSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_PLE_DEQUANT), flags: s.Flags}
+	rec.n[0] = s.Cols
+	rec.n[1] = s.Rows
+	rec.u[0] = uint32(s.Dtype)
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// PLEGateMulSpec is the generated op spec for ple_gate_mul (code 59).
+// Field names and slot order come from the ops.def schema row.
+type PLEGateMulSpec struct {
+	Hidden  uint64
+	Streams uint64
+	Rows    uint64
+	Slots   [4]BufferSlot
+	Flags   uint32
+}
+
+func (s PLEGateMulSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_PLE_GATE_MUL), flags: s.Flags}
+	rec.n[0] = s.Hidden
+	rec.n[1] = s.Streams
+	rec.n[2] = s.Rows
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// PLEConvAddSpec is the generated op spec for ple_conv_add (code 60).
+// Field names and slot order come from the ops.def schema row.
+type PLEConvAddSpec struct {
+	Width       uint64
+	Rows        uint64
+	Kernel      uint64
+	Dilation    uint64
+	WeightDtype tensor.DType
+	Slots       [5]BufferSlot
+	Flags       uint32
+}
+
+func (s PLEConvAddSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_PLE_CONV_ADD), flags: s.Flags}
+	rec.n[0] = s.Width
+	rec.n[1] = s.Rows
+	rec.n[2] = s.Kernel
+	rec.n[3] = s.Dilation
+	rec.u[0] = uint32(s.WeightDtype)
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// QSAIndexerWriteSpec is the generated op spec for qsa_indexer_write (code 61).
+// Field names and slot order come from the ops.def schema row.
+type QSAIndexerWriteSpec struct {
+	IdxDim       uint64
+	RotDim       uint64
+	Ratio        uint64
+	Rows         uint64
+	Displacement uint64
+	BlockSize    uint32
+	Capacity     uint32
+	PoolDtype    tensor.DType
+	Eps          float32
+	RopeBase     float32
+	Slots        [7]BufferSlot
+	Flags        uint32
+}
+
+func (s QSAIndexerWriteSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_QSA_INDEXER_WRITE), flags: s.Flags}
+	rec.n[0] = s.IdxDim
+	rec.n[1] = s.RotDim
+	rec.n[2] = s.Ratio
+	rec.n[3] = s.Rows
+	rec.n[4] = s.Displacement
+	rec.u[0] = s.BlockSize
+	rec.u[1] = s.Capacity
+	rec.u[2] = uint32(s.PoolDtype)
+	rec.f[0] = s.Eps
+	rec.f[1] = s.RopeBase
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// QSASelectSpec is the generated op spec for qsa_select (code 62).
+// Field names and slot order come from the ops.def schema row.
+type QSASelectSpec struct {
+	IdxHeads     uint64
+	IdxDim       uint64
+	Ratio        uint64
+	Budget       uint64
+	Rows         uint64
+	Displacement uint64
+	BlockSize    uint32
+	Capacity     uint32
+	PoolDtype    tensor.DType
+	StripRows    uint32
+	Slots        [7]BufferSlot
+	Flags        uint32
+}
+
+func (s QSASelectSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_QSA_SELECT), flags: s.Flags}
+	rec.n[0] = s.IdxHeads
+	rec.n[1] = s.IdxDim
+	rec.n[2] = s.Ratio
+	rec.n[3] = s.Budget
+	rec.n[4] = s.Rows
+	rec.n[5] = s.Displacement
+	rec.u[0] = s.BlockSize
+	rec.u[1] = s.Capacity
+	rec.u[2] = uint32(s.PoolDtype)
+	rec.u[3] = s.StripRows
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// QSAAttentionSpec is the generated op spec for qsa_attention (code 63).
+// Field names and slot order come from the ops.def schema row.
+type QSAAttentionSpec struct {
+	KvHeads      uint64
+	Heads        uint64
+	HeadDim      uint64
+	Ratio        uint64
+	Budget       uint64
+	Rows         uint64
+	BlockSize    uint32
+	Capacity     uint32
+	PoolDtype    tensor.DType
+	Displacement uint32
+	Scale        float32
+	FastFlag     float32
+	Slots        [7]BufferSlot
+	Flags        uint32
+}
+
+func (s QSAAttentionSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_QSA_ATTENTION), flags: s.Flags}
+	rec.n[0] = s.KvHeads
+	rec.n[1] = s.Heads
+	rec.n[2] = s.HeadDim
+	rec.n[3] = s.Ratio
+	rec.n[4] = s.Budget
+	rec.n[5] = s.Rows
+	rec.u[0] = s.BlockSize
+	rec.u[1] = s.Capacity
+	rec.u[2] = uint32(s.PoolDtype)
+	rec.u[3] = s.Displacement
+	rec.f[0] = s.Scale
+	rec.f[1] = s.FastFlag
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// CastBF16Spec is the generated op spec for cast_bf16 (code 64).
+// Field names and slot order come from the ops.def schema row.
+type CastBF16Spec struct {
+	Elements uint64
+	Slots    [2]BufferSlot
+	Flags    uint32
+}
+
+func (s CastBF16Spec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_CAST_BF16), flags: s.Flags}
+	rec.n[0] = s.Elements
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// HCWriteNormSpec is the generated op spec for hc_write_norm (code 65).
+// Field names and slot order come from the ops.def schema row.
+type HCWriteNormSpec struct {
+	Hidden  uint64
+	Streams uint64
+	Rows    uint64
+	Eps     float32
+	Slots   [9]BufferSlot
+	Flags   uint32
+}
+
+func (s HCWriteNormSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_HC_WRITE_NORM), flags: s.Flags}
+	rec.n[0] = s.Hidden
+	rec.n[1] = s.Streams
+	rec.n[2] = s.Rows
+	rec.f[0] = s.Eps
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// HCUpReadMixSpec is the generated op spec for hc_up_read_mix (code 66).
+// Field names and slot order come from the ops.def schema row.
+type HCUpReadMixSpec struct {
+	Rank  uint64
+	Width uint64
+	Mixes uint64
+	Rows  uint64
+	Slots [8]BufferSlot
+	Flags uint32
+}
+
+func (s HCUpReadMixSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_HC_UP_READ_MIX), flags: s.Flags}
+	rec.n[0] = s.Rank
+	rec.n[1] = s.Width
+	rec.n[2] = s.Mixes
+	rec.n[3] = s.Rows
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// ArgmaxSpec is the generated op spec for argmax (code 70).
+// Field names and slot order come from the ops.def schema row.
+type ArgmaxSpec struct {
+	Rows  uint64
+	Vocab uint64
+	Slots [3]BufferSlot
+	Flags uint32
+}
+
+func (s ArgmaxSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_ARGMAX), flags: s.Flags}
+	rec.n[0] = s.Rows
+	rec.n[1] = s.Vocab
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// HCUpReadMixQ8Spec is the generated op spec for hc_up_read_mix_q8 (code 73).
+// Field names and slot order come from the ops.def schema row.
+type HCUpReadMixQ8Spec struct {
+	Rank        uint64
+	Width       uint64
+	Mixes       uint64
+	Rows        uint64
+	WeightDtype tensor.DType
+	InputMode   uint32
+	Scale       float32
+	Slots       [6]BufferSlot
+	Flags       uint32
+}
+
+func (s HCUpReadMixQ8Spec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_HC_UP_READ_MIX_Q8), flags: s.Flags}
+	rec.n[0] = s.Rank
+	rec.n[1] = s.Width
+	rec.n[2] = s.Mixes
+	rec.n[3] = s.Rows
+	rec.u[0] = uint32(s.WeightDtype)
+	rec.u[1] = s.InputMode
+	rec.f[0] = s.Scale
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// HCNormQuantQ8Spec is the generated op spec for hc_norm_quant_q8 (code 74).
+// Field names and slot order come from the ops.def schema row.
+type HCNormQuantQ8Spec struct {
+	Hidden      uint64
+	Streams     uint64
+	Rows        uint64
+	InjectDtype tensor.DType
+	Eps         float32
+	Slots       [7]BufferSlot
+	Flags       uint32
+}
+
+func (s HCNormQuantQ8Spec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_HC_NORM_QUANT_Q8), flags: s.Flags}
+	rec.n[0] = s.Hidden
+	rec.n[1] = s.Streams
+	rec.n[2] = s.Rows
+	rec.u[0] = uint32(s.InjectDtype)
+	rec.f[0] = s.Eps
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// MoEReduceHCCombineQ8Spec is the generated op spec for moe_reduce_hc_combine_q8 (code 75).
+// Field names and slot order come from the ops.def schema row.
+type MoEReduceHCCombineQ8Spec struct {
+	Hidden          uint64
+	Streams         uint64
+	Rows            uint64
+	Used            uint64
+	SharedGateDtype tensor.DType
+	RestageMode     uint32
+	InjectDtype     tensor.DType
+	Eps             float32
+	Slots           [13]BufferSlot
+	Flags           uint32
+}
+
+func (s MoEReduceHCCombineQ8Spec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_MOE_REDUCE_HC_COMBINE_Q8), flags: s.Flags}
+	rec.n[0] = s.Hidden
+	rec.n[1] = s.Streams
+	rec.n[2] = s.Rows
+	rec.n[3] = s.Used
+	rec.u[0] = uint32(s.SharedGateDtype)
+	rec.u[1] = s.RestageMode
+	rec.u[2] = uint32(s.InjectDtype)
+	rec.f[0] = s.Eps
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// HCConcatSpec is the generated op spec for hc_concat (code 76).
+// Field names and slot order come from the ops.def schema row.
+type HCConcatSpec struct {
+	Hidden  uint64
+	Streams uint64
+	Rows    uint64
+	Slots   [3]BufferSlot
+	Flags   uint32
+}
+
+func (s HCConcatSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_HC_CONCAT), flags: s.Flags}
+	rec.n[0] = s.Hidden
+	rec.n[1] = s.Streams
+	rec.n[2] = s.Rows
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// DynamicAdvanceSpec is the generated op spec for dynamic_advance (code 77).
+// Field names and slot order come from the ops.def schema row.
+type DynamicAdvanceSpec struct {
+	Delta uint64
+	Flags uint32
+}
+
+func (s DynamicAdvanceSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_DYNAMIC_ADVANCE), flags: s.Flags}
+	rec.n[0] = s.Delta
+	return rec
+}
+
+// HCWriteNormQuantQ8Spec is the generated op spec for hc_write_norm_quant_q8 (code 78).
+// Field names and slot order come from the ops.def schema row.
+type HCWriteNormQuantQ8Spec struct {
+	Hidden      uint64
+	Streams     uint64
+	Rows        uint64
+	InjectDtype tensor.DType
+	RestageMode uint32
+	Eps         float32
+	Slots       [9]BufferSlot
+	Flags       uint32
+}
+
+func (s HCWriteNormQuantQ8Spec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_HC_WRITE_NORM_QUANT_Q8), flags: s.Flags}
+	rec.n[0] = s.Hidden
+	rec.n[1] = s.Streams
+	rec.n[2] = s.Rows
+	rec.u[0] = uint32(s.InjectDtype)
+	rec.u[1] = s.RestageMode
+	rec.f[0] = s.Eps
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// GemmSwigluQ8TiledSpec is the generated op spec for gemm_swiglu_q8_tiled (code 79).
+// Field names and slot order come from the ops.def schema row.
+type GemmSwigluQ8TiledSpec struct {
+	NIn   uint64
+	NOut  uint64
+	Rows  uint64
+	Dtype tensor.DType
+	Slots [5]BufferSlot
+	Flags uint32
+}
+
+func (s GemmSwigluQ8TiledSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_GEMM_SWIGLU_Q8_TILED), flags: s.Flags}
+	rec.n[0] = s.NIn
+	rec.n[1] = s.NOut
+	rec.n[2] = s.Rows
+	rec.u[0] = uint32(s.Dtype)
+	copy(rec.slots[:], s.Slots[:])
+	return rec
 }
 
 // opBaseParamSchemas holds the base parameter schema for each active op code.

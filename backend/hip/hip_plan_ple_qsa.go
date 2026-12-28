@@ -21,9 +21,15 @@ func (p *Plan) AddPLEDequantAt(src, dst *Buffer, srcOff, dstOff uint64, cols, ro
 	if cols <= 0 || rows <= 0 {
 		return errors.New("hip: invalid PLE packed row dimensions")
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_PLE_DEQUANT}
-	op.n[0], op.n[1], op.u[0] = C.uint64_t(cols), C.uint64_t(rows), C.uint32_t(dtype)
-	return p.addWithBuffers(op, []uint64{srcOff, dstOff}, src, dst)
+	return p.AddOp(PLEDequantSpec{
+		Cols:  uint64(cols),
+		Rows:  uint64(rows),
+		Dtype: dtype,
+		Slots: [2]BufferSlot{
+			{Buf: src, Off: srcOff},
+			{Buf: dst, Off: dstOff},
+		},
+	})
 }
 
 // AddPLEGateMulAt broadcasts the values through a signed-square-root sigmoid
@@ -32,9 +38,17 @@ func (p *Plan) AddPLEGateMulAt(keys, queries, values, out *Buffer, keyOff, query
 	if hidden <= 0 || streams <= 0 || rows <= 0 {
 		return errors.New("hip: invalid PLE gate dimensions")
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_PLE_GATE_MUL}
-	op.n[0], op.n[1], op.n[2] = C.uint64_t(hidden), C.uint64_t(streams), C.uint64_t(rows)
-	return p.addWithBuffers(op, []uint64{keyOff, queryOff, valueOff, outOff}, keys, queries, values, out)
+	return p.AddOp(PLEGateMulSpec{
+		Hidden:  uint64(hidden),
+		Streams: uint64(streams),
+		Rows:    uint64(rows),
+		Slots: [4]BufferSlot{
+			{Buf: keys, Off: keyOff},
+			{Buf: queries, Off: queryOff},
+			{Buf: values, Off: valueOff},
+			{Buf: out, Off: outOff},
+		},
+	})
 }
 
 // PLEConvArgs describes a causal depthwise convolution and its in-place
@@ -53,12 +67,20 @@ func (p *Plan) AddPLEConvAddAt(a PLEConvArgs) error {
 	if a.Width <= 0 || a.Rows <= 0 || a.Kernel < 2 || a.Dilation <= 0 {
 		return errors.New("hip: invalid PLE convolution dimensions")
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_PLE_CONV_ADD}
-	op.n[0], op.n[1] = C.uint64_t(a.Width), C.uint64_t(a.Rows)
-	op.n[2], op.n[3] = C.uint64_t(a.Kernel), C.uint64_t(a.Dilation)
-	op.u[0] = C.uint32_t(a.WeightDType)
-	return p.addWithBuffers(op, []uint64{a.ResidualOff, a.GatedOff, a.InputOff, a.HistoryOff, a.WeightOff},
-		a.Residual, a.Gated, a.Input, a.History, a.Weights)
+	return p.AddOp(PLEConvAddSpec{
+		Width:       uint64(a.Width),
+		Rows:        uint64(a.Rows),
+		Kernel:      uint64(a.Kernel),
+		Dilation:    uint64(a.Dilation),
+		WeightDtype: a.WeightDType,
+		Slots: [5]BufferSlot{
+			{Buf: a.Residual, Off: a.ResidualOff},
+			{Buf: a.Gated, Off: a.GatedOff},
+			{Buf: a.Input, Off: a.InputOff},
+			{Buf: a.History, Off: a.HistoryOff},
+			{Buf: a.Weights, Off: a.WeightOff},
+		},
+	})
 }
 
 // QSAPaging describes a pool's logical token capacity and common block table
@@ -82,18 +104,32 @@ type QSAIndexerWriteArgs struct {
 }
 
 // AddQSAIndexerWrite appends indexer block compression and tail maintenance.
+// The spec declares seven slots because ops.def maps this opcode, QSA_SELECT,
+// and QSA_ATTENTION to one dispatcher that switches on the op code; the slots
+// this operation does not use stay unbound.
 func (p *Plan) AddQSAIndexerWrite(a QSAIndexerWriteArgs) error {
 	if a.Dim <= 0 || a.RotDim <= 0 || a.Rows <= 0 || a.Paging.Ratio < 2 {
 		return errors.New("hip: invalid QSA indexer dimensions")
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_QSA_INDEXER_WRITE}
-	op.n[0], op.n[1] = C.uint64_t(a.Dim), C.uint64_t(a.RotDim)
-	op.n[2], op.n[3] = C.uint64_t(a.Paging.Ratio), C.uint64_t(a.Rows)
-	op.n[4] = C.uint64_t(a.Paging.PositionOffset)
-	setQSAPaging(&op, a.Paging)
-	op.f[0], op.f[1] = C.float(a.Epsilon), C.float(a.RoPEBase)
-	return p.addWithBuffers(op, []uint64{a.RawOff, a.NormOff, a.TailOff, a.PoolOff, a.TableOff},
-		a.RawK, a.Norm, a.Tail, a.Pool, a.Table)
+	return p.AddOp(QSAIndexerWriteSpec{
+		IdxDim:       uint64(a.Dim),
+		RotDim:       uint64(a.RotDim),
+		Ratio:        uint64(a.Paging.Ratio),
+		Rows:         uint64(a.Rows),
+		Displacement: uint64(a.Paging.PositionOffset),
+		BlockSize:    a.Paging.BlockSize,
+		Capacity:     a.Paging.Capacity,
+		PoolDtype:    a.Paging.DType,
+		Eps:          a.Epsilon,
+		RopeBase:     a.RoPEBase,
+		Slots: [7]BufferSlot{
+			{Buf: a.RawK, Off: a.RawOff},
+			{Buf: a.Norm, Off: a.NormOff},
+			{Buf: a.Tail, Off: a.TailOff},
+			{Buf: a.Pool, Off: a.PoolOff},
+			{Buf: a.Table, Off: a.TableOff},
+		},
+	})
 }
 
 // QSASelectArgs describes normalized, rotated indexer queries and the
@@ -117,14 +153,25 @@ func (p *Plan) AddQSASelect(a QSASelectArgs) error {
 	if strip == 0 {
 		strip = uint32(min(a.Rows, 16))
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_QSA_SELECT}
-	op.n[0], op.n[1] = C.uint64_t(a.Heads), C.uint64_t(a.Dim)
-	op.n[2], op.n[3] = C.uint64_t(a.Paging.Ratio), C.uint64_t(a.Budget)
-	op.n[4], op.n[5] = C.uint64_t(a.Rows), C.uint64_t(a.Paging.PositionOffset)
-	setQSAPaging(&op, a.Paging)
-	op.u[3] = C.uint32_t(strip)
-	return p.addWithBuffers(op, []uint64{a.QueryOff, a.PoolOff, a.TableOff, a.SelectedOff, a.ScratchOff},
-		a.Query, a.Pool, a.Table, a.Selected, a.Scratch)
+	return p.AddOp(QSASelectSpec{
+		IdxHeads:     uint64(a.Heads),
+		IdxDim:       uint64(a.Dim),
+		Ratio:        uint64(a.Paging.Ratio),
+		Budget:       uint64(a.Budget),
+		Rows:         uint64(a.Rows),
+		Displacement: uint64(a.Paging.PositionOffset),
+		BlockSize:    a.Paging.BlockSize,
+		Capacity:     a.Paging.Capacity,
+		PoolDtype:    a.Paging.DType,
+		StripRows:    strip,
+		Slots: [7]BufferSlot{
+			{Buf: a.Query, Off: a.QueryOff},
+			{Buf: a.Pool, Off: a.PoolOff},
+			{Buf: a.Table, Off: a.TableOff},
+			{Buf: a.Selected, Off: a.SelectedOff},
+			{Buf: a.Scratch, Off: a.ScratchOff},
+		},
+	})
 }
 
 // QSADecodeSplits is the number of partial softmax results in split decode.
@@ -166,7 +213,9 @@ type QSAAttentionArgs struct {
 }
 
 // AddQSAAttention appends gated sparse paged attention over the selected
-// completed blocks and the visible open tail.
+// completed blocks and the visible open tail. It still builds the op record by
+// hand because its two A/B routes (QSA_LEGACY and QSA_PIPE_UNSPLIT) have no
+// ops.def route row yet; it migrates to a generated spec with them.
 func (p *Plan) AddQSAAttention(a QSAAttentionArgs) error {
 	if a.KVHeads <= 0 || a.Heads <= 0 || a.Dim <= 0 || a.Budget <= 0 || a.Rows <= 0 || a.Paging.Ratio <= 0 {
 		return errors.New("hip: invalid QSA attention dimensions")

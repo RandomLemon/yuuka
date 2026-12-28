@@ -50,6 +50,52 @@ func TestEveryOpcodeHasGoBinding(t *testing.T) {
 	if len(bindingPaths) == 0 {
 		t.Fatalf("no Go files under backend/hip")
 	}
+
+	// A migrated builder constructs its operation through the generated op spec
+	// instead of the C enum, so a hand-written reference to a spec type counts
+	// as a binding. The generated registry does not: it names every opcode.
+	opcodeBySpec := map[string]string{}
+	genFile, err := parser.ParseFile(token.NewFileSet(),
+		filepath.Join(root, "backend", "hip", "opinfo_gen.go"), nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ast.Inspect(genFile, func(node ast.Node) bool {
+		kv, ok := node.(*ast.KeyValueExpr)
+		if !ok {
+			return true
+		}
+		call, ok := kv.Key.(*ast.CallExpr)
+		if !ok || len(call.Args) != 1 {
+			return true
+		}
+		fun, ok := call.Fun.(*ast.Ident)
+		if !ok || fun.Name != "uint32" {
+			return true
+		}
+		arg, ok := call.Args[0].(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		pkg, ok := arg.X.(*ast.Ident)
+		if !ok || pkg.Name != "C" || !strings.HasPrefix(arg.Sel.Name, "YUUKA_OP_") {
+			return true
+		}
+		lit, ok := kv.Value.(*ast.CompositeLit)
+		if !ok {
+			return true
+		}
+		typ, ok := lit.Type.(*ast.Ident)
+		if !ok {
+			return true
+		}
+		opcodeBySpec[typ.Name] = arg.Sel.Name
+		return true
+	})
+	if len(opcodeBySpec) == 0 {
+		t.Fatal("opinfo_gen.go has no opSpecRegistry entries")
+	}
+
 	bound := make(map[string]bool)
 	for _, bindingPath := range bindingPaths {
 		base := filepath.Base(bindingPath)
@@ -61,13 +107,16 @@ func TestEveryOpcodeHasGoBinding(t *testing.T) {
 			t.Fatal(err)
 		}
 		ast.Inspect(file, func(node ast.Node) bool {
-			sel, ok := node.(*ast.SelectorExpr)
-			if !ok {
-				return true
-			}
-			pkg, ok := sel.X.(*ast.Ident)
-			if ok && pkg.Name == "C" && strings.HasPrefix(sel.Sel.Name, "YUUKA_OP_") {
-				bound[sel.Sel.Name] = true
+			switch n := node.(type) {
+			case *ast.SelectorExpr:
+				pkg, ok := n.X.(*ast.Ident)
+				if ok && pkg.Name == "C" && strings.HasPrefix(n.Sel.Name, "YUUKA_OP_") {
+					bound[n.Sel.Name] = true
+				}
+			case *ast.Ident:
+				if op, ok := opcodeBySpec[n.Name]; ok {
+					bound[op] = true
+				}
 			}
 			return true
 		})

@@ -348,6 +348,70 @@ def cxx_schema_literal(fields: tuple[list[tuple[str, str]], ...]) -> tuple[int, 
     return len(fields[0]), len(fields[1]), len(fields[2]), specs[0], specs[1], specs[2]
 
 
+SPEC_GO_TYPE = {
+    "u64": "uint64",
+    "u32": "uint32",
+    "f32": "float32",
+    "dtype": "tensor.DType",
+    "bool": "bool",
+}
+SPEC_RESERVED = {"Slots", "Flags"}
+
+
+def spec_type_name(go_name: str) -> str:
+    if not go_name.startswith("Op"):
+        raise SystemExit(f"ops.def Go op name {go_name!r} must start with \"Op\"")
+    return go_name[2:] + "Spec"
+
+
+def go_spec_block(num: int, go_name: str, base_name: str, c_enum: str,
+                  fields: tuple[list[tuple[str, str]], ...], slot_count: int) -> list[str]:
+    """Render one generated op spec and its opRecord encoder."""
+    type_name = spec_type_name(go_name)
+    lines = [
+        f"// {type_name} is the generated op spec for {base_name} (code {num}).",
+        f"// Field names and slot order come from the ops.def schema row.",
+        f"type {type_name} struct {{",
+    ]
+    seen: set[str] = set()
+    for slot_fields in fields:
+        for name, typ in slot_fields:
+            field = pascal_field(name)
+            if field in seen or field in SPEC_RESERVED:
+                raise SystemExit(
+                    f"op {num} field {name!r} maps to reserved or duplicate spec field {field!r}"
+                )
+            seen.add(field)
+            lines.append(f"\t{field} {SPEC_GO_TYPE[typ]}")
+    if slot_count:
+        lines.append(f"\tSlots [{slot_count}]BufferSlot")
+    lines.append("\tFlags uint32")
+    lines.append("}")
+    lines.append("")
+    lines.append(f"func (s {type_name}) opRecord() opRecord {{")
+    lines.append(f"\trec := opRecord{{code: uint32(C.{c_enum}), flags: s.Flags}}")
+    for slot_name, slot_fields in zip(("n", "u", "f"), fields):
+        for index, (name, typ) in enumerate(slot_fields):
+            field = pascal_field(name)
+            if slot_name == "n":
+                expr = f"s.{field}"
+            elif slot_name == "f":
+                expr = f"s.{field}"
+            elif typ == "u32":
+                expr = f"s.{field}"
+            elif typ == "dtype":
+                expr = f"uint32(s.{field})"
+            else:
+                expr = f"boolU32(s.{field})"
+            lines.append(f"\trec.{slot_name}[{index}] = {expr}")
+    if slot_count:
+        lines.append("\tcopy(rec.slots[:], s.Slots[:])")
+    lines.append("\treturn rec")
+    lines.append("}")
+    lines.append("")
+    return lines
+
+
 def go_flag_mask(names: list[str]) -> str:
     if not names:
         return "0"
@@ -380,6 +444,8 @@ def render_go() -> str:
         '#include "yuuka_hip.h"',
         "*/",
         'import "C"',
+        "",
+        'import "github.com/yuuka-ai/yuuka/tensor"',
         "",
         "// Op codes from the yuuka_op_code enum, bound to C constants.",
         "const (",
@@ -471,7 +537,24 @@ def render_go() -> str:
     for (code, route), (c_code, c_route, tokens) in sorted(route_slots.items()):
         _ro, rw = slot_masks(tokens)
         out.append(f"\tuint64(C.{c_code})<<32 | uint64(C.{c_route}): {rw:#x},")
-    out += ["}", "", "// opBaseParamSchemas holds the base parameter schema for each active op code."]
+    out += ["}", "", "// opBaseSlotCounts holds the number of declared buffer slots per op code."]
+    out.append("var opBaseSlotCounts = [MaxOpCode + 1]uint8{")
+    for r in op_rows:
+        num = int(r[0])
+        out.append(f"\t{num}: {len(op_slots[num])},")
+    out += ["}", "", "var opRouteSlotCounts = map[uint64]uint8{"]
+    for (code, route), (c_code, c_route, tokens) in sorted(route_slots.items()):
+        out.append(f"\tuint64(C.{c_code})<<32 | uint64(C.{c_route}): {len(tokens)},")
+    out += ["}", "", "// opSpecRegistry maps every active op code to a zero spec of its base row."]
+    out.append("var opSpecRegistry = map[uint32]OpSpec{")
+    for r in sorted(op_rows, key=lambda row: int(row[0])):
+        out.append(f"\tuint32(C.{r[1]}): {spec_type_name(r[2])}{{}},")
+    out += ["}", "", "// Generated op specs: one typed struct per base schema row plus its opRecord",
+            "// encoder. Plan.AddOp turns a spec into a planned operation."]
+    for r in sorted(op_rows, key=lambda row: int(row[0])):
+        num = int(r[0])
+        out += go_spec_block(num, r[2], r[3], r[1], op_fields[num], len(op_slots[num]))
+    out += ["// opBaseParamSchemas holds the base parameter schema for each active op code."]
     out.append("var opBaseParamSchemas = [MaxOpCode + 1]OpParamSchema{")
     for r in op_rows:
         num = int(r[0])

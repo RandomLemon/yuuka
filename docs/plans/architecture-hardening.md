@@ -655,6 +655,19 @@ Work items:
    migrates, then delete them. Migrating the HC family also removes C10, after
    which the `knownSchemaGaps` allowlist in the qwen4exp characterization test
    must be deleted.
+   First slice landed: `scripts/gen_opinfo.py` generates one typed op spec per
+   base schema row (field names and types from the field schema, a slot array
+   sized to the declared slot count, and the flag bits), `Plan.AddOp` is the
+   single adder and rejects an undeclared flag bit or a buffer bound to an
+   undeclared slot before the native validator runs, and the PLE and QSA
+   builders for codes 58 to 62 construct their ops through specs.
+   `backend/hip/op_spec_test.go` checks the generated specs against the schema,
+   pins the encoder name-to-position mapping, and covers both rejections.
+   Still open in this item: route rows have no spec, so `AddQSAAttention` still
+   builds its record by hand until its two A/B routes have ops.def rows (finding
+   C12); the `*At` wrappers and name-encoded variants of this family still
+   exist, and retiring them needs the 23 call sites in `engine/gpu` and the
+   tests to migrate; the other families are untouched.
 6. **C6, one rule set.** Derive the Go capability and shape checks from the
    shared traits or generated metadata instead of hand-written switches, or
    drop the duplicated Go pre-checks and let `yuuka_plan_add` be the single

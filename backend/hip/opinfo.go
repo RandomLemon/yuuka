@@ -125,6 +125,22 @@ func OpSlotAccess(code, route uint32) (ro, rw uint32) {
 	return opBaseSlotRO[code], opBaseSlotRW[code]
 }
 
+// OpSlotCount returns the number of buffer slots ops.def declares for an op
+// code under a route, including slots the pair does not touch. A route without
+// its own row inherits the base row, and an unknown or retired code declares
+// none.
+func OpSlotCount(code, route uint32) int {
+	if code > MaxOpCode || opBaseNameTable[code] == "" {
+		return 0
+	}
+	if route != 0 {
+		if count, ok := opRouteSlotCounts[uint64(code)<<32|uint64(route)]; ok {
+			return int(count)
+		}
+	}
+	return int(opBaseSlotCounts[code])
+}
+
 // OpFlagMask returns the flag bits ops.def declares for an op code under a
 // route. A route without its own row inherits the base row, and an unknown or
 // retired code accepts no flags. yuuka_plan_add rejects every bit outside this
