@@ -358,19 +358,44 @@ SPEC_GO_TYPE = {
 SPEC_RESERVED = {"Slots", "Flags"}
 
 
+ACRONYMS = {
+    "bf16", "blas", "f16", "hc", "iq", "kv", "mmq", "ple", "q4", "q8", "qsa", "wmma", "ws",
+}
+
+
 def spec_type_name(go_name: str) -> str:
     if not go_name.startswith("Op"):
         raise SystemExit(f"ops.def Go op name {go_name!r} must start with \"Op\"")
     return go_name[2:] + "Spec"
 
 
+def route_spec_type_name(go_name: str, base_short: str, route_short: str) -> str:
+    """Return the spec name of a route row, e.g. RMSNormBatchSpec."""
+    suffix = route_short
+    if route_short.startswith(base_short + "_"):
+        suffix = route_short[len(base_short) + 1 :]
+    parts = [part for part in suffix.split("_") if part]
+    if not parts:
+        raise SystemExit(f"route {route_short!r} has no suffix after the base name {base_short!r}")
+    pascal = "".join(part.upper() if part in ACRONYMS else part[:1].upper() + part[1:] for part in parts)
+    return go_name[2:] + pascal + "Spec"
+
+
 def go_spec_block(num: int, go_name: str, base_name: str, c_enum: str,
-                  fields: tuple[list[tuple[str, str]], ...], slot_count: int) -> list[str]:
+                  fields: tuple[list[tuple[str, str]], ...], slot_count: int,
+                  route: int = 0, c_route: str = "", route_name: str = "",
+                  type_name: str | None = None) -> list[str]:
     """Render one generated op spec and its opRecord encoder."""
-    type_name = spec_type_name(go_name)
+    type_name = type_name or spec_type_name(go_name)
+    if route:
+        label = f"{base_name} route {route} ({route_name})"
+        origin = "the ops.def route schema row"
+    else:
+        label = f"{base_name} (code {num})"
+        origin = "the ops.def schema row"
     lines = [
-        f"// {type_name} is the generated op spec for {base_name} (code {num}).",
-        f"// Field names and slot order come from the ops.def schema row.",
+        f"// {type_name} is the generated op spec for {label}.",
+        f"// Field names and slot order come from {origin}.",
         f"type {type_name} struct {{",
     ]
     seen: set[str] = set()
@@ -389,7 +414,12 @@ def go_spec_block(num: int, go_name: str, base_name: str, c_enum: str,
     lines.append("}")
     lines.append("")
     lines.append(f"func (s {type_name}) opRecord() opRecord {{")
-    lines.append(f"\trec := opRecord{{code: uint32(C.{c_enum}), flags: s.Flags}}")
+    if route:
+        lines.append(
+            f"\trec := opRecord{{code: uint32(C.{c_enum}), route: uint32(C.{c_route}), flags: s.Flags}}"
+        )
+    else:
+        lines.append(f"\trec := opRecord{{code: uint32(C.{c_enum}), flags: s.Flags}}")
     for slot_name, slot_fields in zip(("n", "u", "f"), fields):
         for index, (name, typ) in enumerate(slot_fields):
             field = pascal_field(name)
@@ -549,11 +579,35 @@ def render_go() -> str:
     out.append("var opSpecRegistry = map[uint32]OpSpec{")
     for r in sorted(op_rows, key=lambda row: int(row[0])):
         out.append(f"\tuint32(C.{r[1]}): {spec_type_name(r[2])}{{}},")
-    out += ["}", "", "// Generated op specs: one typed struct per base schema row plus its opRecord",
-            "// encoder. Plan.AddOp turns a spec into a planned operation."]
+    out += ["}", "", "// opRouteSpecRegistry maps every declared (opcode, route) row to a zero spec."]
+    out.append("var opRouteSpecRegistry = map[uint64]OpSpec{")
+    base_by_code = {int(r[0]): r for r in op_rows}
+    route_names = {(int(r[0]), int(r[1])): r[4] for r in routes_op}
+    for (code, route), (c_code, c_route, _tokens) in sorted(route_slots.items()):
+        base = base_by_code[code]
+        type_name = route_spec_type_name(base[2], base[3], route_names[(code, route)])
+        out.append(f"\tuint64(C.{c_code})<<32 | uint64(C.{c_route}): {type_name}{{}},")
+    out += ["}", "", "// Generated op specs: one typed struct per base and route schema row plus its",
+            "// opRecord encoder. Plan.AddOp turns a spec into a planned operation."]
+    seen_specs: set[str] = set()
     for r in sorted(op_rows, key=lambda row: int(row[0])):
         num = int(r[0])
+        type_name = spec_type_name(r[2])
+        if type_name in seen_specs:
+            raise SystemExit(f"duplicate generated spec name {type_name!r}")
+        seen_specs.add(type_name)
         out += go_spec_block(num, r[2], r[3], r[1], op_fields[num], len(op_slots[num]))
+    for (code, route), (c_code, c_route, _tokens) in sorted(route_slots.items()):
+        base = base_by_code[code]
+        route_name = route_names[(code, route)]
+        type_name = route_spec_type_name(base[2], base[3], route_name)
+        if type_name in seen_specs:
+            raise SystemExit(f"duplicate generated spec name {type_name!r}")
+        seen_specs.add(type_name)
+        fields = route_fields[(code, route)][2]
+        out += go_spec_block(code, base[2], base[3], base[1], fields, len(_tokens),
+                             route=route, c_route=c_route, route_name=route_name,
+                             type_name=type_name)
     out += ["// opBaseParamSchemas holds the base parameter schema for each active op code."]
     out.append("var opBaseParamSchemas = [MaxOpCode + 1]OpParamSchema{")
     for r in op_rows:

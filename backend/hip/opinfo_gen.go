@@ -940,8 +940,34 @@ var opSpecRegistry = map[uint32]OpSpec{
 	uint32(C.YUUKA_OP_GEMM_SWIGLU_Q8_TILED):     GemmSwigluQ8TiledSpec{},
 }
 
-// Generated op specs: one typed struct per base schema row plus its opRecord
-// encoder. Plan.AddOp turns a spec into a planned operation.
+// opRouteSpecRegistry maps every declared (opcode, route) row to a zero spec.
+var opRouteSpecRegistry = map[uint64]OpSpec{
+	uint64(C.YUUKA_OP_GEMV)<<32 | uint64(C.YUUKA_ROUTE_GEMV_BATCH):                           GemvBatchSpec{},
+	uint64(C.YUUKA_OP_RMSNORM)<<32 | uint64(C.YUUKA_ROUTE_RMSNORM_BATCH):                     RMSNormBatchSpec{},
+	uint64(C.YUUKA_OP_ROPE)<<32 | uint64(C.YUUKA_ROUTE_ROPE_BATCH):                           RoPEBatchSpec{},
+	uint64(C.YUUKA_OP_ATTENTION)<<32 | uint64(C.YUUKA_ROUTE_ATTENTION_PAGED):                 AttentionPagedSpec{},
+	uint64(C.YUUKA_OP_EMBEDDING)<<32 | uint64(C.YUUKA_ROUTE_EMBEDDING_BATCH):                 EmbeddingBatchSpec{},
+	uint64(C.YUUKA_OP_KV_WRITE)<<32 | uint64(C.YUUKA_ROUTE_KV_WRITE_BATCH):                   KVWriteBatchSpec{},
+	uint64(C.YUUKA_OP_KV_WRITE)<<32 | uint64(C.YUUKA_ROUTE_KV_WRITE_PAGED):                   KVWritePagedSpec{},
+	uint64(C.YUUKA_OP_KV_WRITE)<<32 | uint64(C.YUUKA_ROUTE_KV_WRITE_PAGED_BATCH):             KVWriteBatchPagedSpec{},
+	uint64(C.YUUKA_OP_RMSNORM_HEADS)<<32 | uint64(C.YUUKA_ROUTE_RMSNORM_HEADS_BATCH):         RMSNormHeadsBatchSpec{},
+	uint64(C.YUUKA_OP_ATTENTION_PREFILL)<<32 | uint64(C.YUUKA_ROUTE_ATTENTION_PREFILL_PAGED): AttentionPrefillPagedSpec{},
+	uint64(C.YUUKA_OP_MOE_ROUTE)<<32 | uint64(C.YUUKA_ROUTE_MOE_ROUTE_SELECTED):              MoERouteSelectedSpec{},
+	uint64(C.YUUKA_OP_MOE_GATE_UP)<<32 | uint64(C.YUUKA_ROUTE_MOE_GROUPED_WS):                MoEGateUpGroupedWSSpec{},
+	uint64(C.YUUKA_OP_MOE_GATE_UP)<<32 | uint64(C.YUUKA_ROUTE_MOE_Q8):                        MoEGateUpQ8Spec{},
+	uint64(C.YUUKA_OP_MOE_GATE_UP)<<32 | uint64(C.YUUKA_ROUTE_MOE_MMQ):                       MoEGateUpMMQSpec{},
+	uint64(C.YUUKA_OP_MOE_GATE_UP)<<32 | uint64(C.YUUKA_ROUTE_MOE_F16):                       MoEGateUpF16Spec{},
+	uint64(C.YUUKA_OP_MOE_GATE_UP)<<32 | uint64(C.YUUKA_ROUTE_MOE_SELECTED):                  MoEGateUpSelectedSpec{},
+	uint64(C.YUUKA_OP_MOE_DOWN)<<32 | uint64(C.YUUKA_ROUTE_MOE_GROUPED_WS):                   MoEDownGroupedWSSpec{},
+	uint64(C.YUUKA_OP_MOE_DOWN)<<32 | uint64(C.YUUKA_ROUTE_MOE_Q8):                           MoEDownQ8Spec{},
+	uint64(C.YUUKA_OP_MOE_DOWN)<<32 | uint64(C.YUUKA_ROUTE_MOE_MMQ):                          MoEDownMMQSpec{},
+	uint64(C.YUUKA_OP_MOE_DOWN)<<32 | uint64(C.YUUKA_ROUTE_MOE_F16):                          MoEDownF16Spec{},
+	uint64(C.YUUKA_OP_MOE_DOWN)<<32 | uint64(C.YUUKA_ROUTE_MOE_SELECTED):                     MoEDownSelectedSpec{},
+	uint64(C.YUUKA_OP_LM_HEAD)<<32 | uint64(C.YUUKA_ROUTE_LM_HEAD_WIDE):                      LMHeadWSSpec{},
+}
+
+// Generated op specs: one typed struct per base and route schema row plus its
+// opRecord encoder. Plan.AddOp turns a spec into a planned operation.
 // GemvSpec is the generated op spec for gemv (code 1).
 // Field names and slot order come from the ops.def schema row.
 type GemvSpec struct {
@@ -2177,6 +2203,560 @@ type GemmSwigluQ8TiledSpec struct {
 
 func (s GemmSwigluQ8TiledSpec) opRecord() opRecord {
 	rec := opRecord{code: uint32(C.YUUKA_OP_GEMM_SWIGLU_Q8_TILED), flags: s.Flags}
+	rec.n[0] = s.NIn
+	rec.n[1] = s.NOut
+	rec.n[2] = s.Rows
+	rec.u[0] = uint32(s.Dtype)
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// GemvBatchSpec is the generated op spec for gemv route 1 (gemv_batch).
+// Field names and slot order come from the ops.def route schema row.
+type GemvBatchSpec struct {
+	NIn   uint64
+	NOut  uint64
+	Batch uint64
+	Dtype tensor.DType
+	Slots [3]BufferSlot
+	Flags uint32
+}
+
+func (s GemvBatchSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_GEMV), route: uint32(C.YUUKA_ROUTE_GEMV_BATCH), flags: s.Flags}
+	rec.n[0] = s.NIn
+	rec.n[1] = s.NOut
+	rec.n[2] = s.Batch
+	rec.u[0] = uint32(s.Dtype)
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// RMSNormBatchSpec is the generated op spec for rmsnorm route 1 (rmsnorm_batch).
+// Field names and slot order come from the ops.def route schema row.
+type RMSNormBatchSpec struct {
+	Cols      uint64
+	Rows      uint64
+	SrcStride uint64
+	DstStride uint64
+	Eps       float32
+	Slots     [3]BufferSlot
+	Flags     uint32
+}
+
+func (s RMSNormBatchSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_RMSNORM), route: uint32(C.YUUKA_ROUTE_RMSNORM_BATCH), flags: s.Flags}
+	rec.n[0] = s.Cols
+	rec.n[1] = s.Rows
+	rec.n[2] = s.SrcStride
+	rec.n[3] = s.DstStride
+	rec.f[0] = s.Eps
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// RoPEBatchSpec is the generated op spec for rope route 1 (rope_batch).
+// Field names and slot order come from the ops.def route schema row.
+type RoPEBatchSpec struct {
+	Heads        uint64
+	Stride       uint64
+	HeadDim      uint64
+	RotDim       uint64
+	Rows         uint64
+	RowStride    uint64
+	Displacement uint32
+	RopeBase     float32
+	Slots        [1]BufferSlot
+	Flags        uint32
+}
+
+func (s RoPEBatchSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_ROPE), route: uint32(C.YUUKA_ROUTE_ROPE_BATCH), flags: s.Flags}
+	rec.n[0] = s.Heads
+	rec.n[1] = s.Stride
+	rec.n[2] = s.HeadDim
+	rec.n[3] = s.RotDim
+	rec.n[4] = s.Rows
+	rec.n[5] = s.RowStride
+	rec.u[0] = s.Displacement
+	rec.f[0] = s.RopeBase
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// AttentionPagedSpec is the generated op spec for attention route 1 (attention_paged).
+// Field names and slot order come from the ops.def route schema row.
+type AttentionPagedSpec struct {
+	KvHeads     uint64
+	Heads       uint64
+	HeadDim     uint64
+	KvDim       uint64
+	ScoreStride uint64
+	BlockSize   uint32
+	Capacity    uint32
+	PoolDtype   tensor.DType
+	DenseLayout bool
+	Scale       float32
+	Slots       [6]BufferSlot
+	Flags       uint32
+}
+
+func (s AttentionPagedSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_ATTENTION), route: uint32(C.YUUKA_ROUTE_ATTENTION_PAGED), flags: s.Flags}
+	rec.n[0] = s.KvHeads
+	rec.n[1] = s.Heads
+	rec.n[2] = s.HeadDim
+	rec.n[3] = s.KvDim
+	rec.n[4] = s.ScoreStride
+	rec.u[0] = s.BlockSize
+	rec.u[1] = s.Capacity
+	rec.u[2] = uint32(s.PoolDtype)
+	rec.u[3] = boolU32(s.DenseLayout)
+	rec.f[0] = s.Scale
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// EmbeddingBatchSpec is the generated op spec for embedding route 1 (embedding_batch).
+// Field names and slot order come from the ops.def route schema row.
+type EmbeddingBatchSpec struct {
+	Cols     uint64
+	Rows     uint64
+	RowBytes uint64
+	Vocab    uint64
+	Dtype    tensor.DType
+	Slots    [3]BufferSlot
+	Flags    uint32
+}
+
+func (s EmbeddingBatchSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_EMBEDDING), route: uint32(C.YUUKA_ROUTE_EMBEDDING_BATCH), flags: s.Flags}
+	rec.n[0] = s.Cols
+	rec.n[1] = s.Rows
+	rec.n[2] = s.RowBytes
+	rec.n[3] = s.Vocab
+	rec.u[0] = uint32(s.Dtype)
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// KVWriteBatchSpec is the generated op spec for kv_write route 1 (kv_write_batch).
+// Field names and slot order come from the ops.def route schema row.
+type KVWriteBatchSpec struct {
+	KvDim    uint64
+	Rows     uint64
+	Capacity uint32
+	Slots    [4]BufferSlot
+	Flags    uint32
+}
+
+func (s KVWriteBatchSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_KV_WRITE), route: uint32(C.YUUKA_ROUTE_KV_WRITE_BATCH), flags: s.Flags}
+	rec.n[0] = s.KvDim
+	rec.n[1] = s.Rows
+	rec.u[0] = s.Capacity
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// KVWritePagedSpec is the generated op spec for kv_write route 2 (kv_write_paged).
+// Field names and slot order come from the ops.def route schema row.
+type KVWritePagedSpec struct {
+	KvDim     uint64
+	BlockSize uint32
+	Capacity  uint32
+	PoolDtype tensor.DType
+	Slots     [5]BufferSlot
+	Flags     uint32
+}
+
+func (s KVWritePagedSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_KV_WRITE), route: uint32(C.YUUKA_ROUTE_KV_WRITE_PAGED), flags: s.Flags}
+	rec.n[0] = s.KvDim
+	rec.u[0] = s.BlockSize
+	rec.u[1] = s.Capacity
+	rec.u[2] = uint32(s.PoolDtype)
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// KVWriteBatchPagedSpec is the generated op spec for kv_write route 3 (kv_write_batch_paged).
+// Field names and slot order come from the ops.def route schema row.
+type KVWriteBatchPagedSpec struct {
+	KvDim     uint64
+	Rows      uint64
+	BlockSize uint32
+	Capacity  uint32
+	PoolDtype tensor.DType
+	Slots     [5]BufferSlot
+	Flags     uint32
+}
+
+func (s KVWriteBatchPagedSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_KV_WRITE), route: uint32(C.YUUKA_ROUTE_KV_WRITE_PAGED_BATCH), flags: s.Flags}
+	rec.n[0] = s.KvDim
+	rec.n[1] = s.Rows
+	rec.u[0] = s.BlockSize
+	rec.u[1] = s.Capacity
+	rec.u[2] = uint32(s.PoolDtype)
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// RMSNormHeadsBatchSpec is the generated op spec for rmsnorm_heads route 1 (rmsnorm_heads_batch).
+// Field names and slot order come from the ops.def route schema row.
+type RMSNormHeadsBatchSpec struct {
+	Size   uint64
+	Heads  uint64
+	Stride uint64
+	Rows   uint64
+	Eps    float32
+	Slots  [3]BufferSlot
+	Flags  uint32
+}
+
+func (s RMSNormHeadsBatchSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_RMSNORM_HEADS), route: uint32(C.YUUKA_ROUTE_RMSNORM_HEADS_BATCH), flags: s.Flags}
+	rec.n[0] = s.Size
+	rec.n[1] = s.Heads
+	rec.n[2] = s.Stride
+	rec.n[3] = s.Rows
+	rec.f[0] = s.Eps
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// AttentionPrefillPagedSpec is the generated op spec for attention_prefill route 1 (attention_prefill_paged).
+// Field names and slot order come from the ops.def route schema row.
+type AttentionPrefillPagedSpec struct {
+	KvHeads           uint64
+	Heads             uint64
+	HeadDim           uint64
+	KvDim             uint64
+	Rows              uint64
+	Displacement      uint64
+	BlockSize         uint32
+	Capacity          uint32
+	PoolDtype         tensor.DType
+	DenseLayout       bool
+	Scale             float32
+	WmmaMinRows       float32
+	RouteMinPrefix    float32
+	WmmaQ8MinPosition float32
+	Slots             [7]BufferSlot
+	Flags             uint32
+}
+
+func (s AttentionPrefillPagedSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_ATTENTION_PREFILL), route: uint32(C.YUUKA_ROUTE_ATTENTION_PREFILL_PAGED), flags: s.Flags}
+	rec.n[0] = s.KvHeads
+	rec.n[1] = s.Heads
+	rec.n[2] = s.HeadDim
+	rec.n[3] = s.KvDim
+	rec.n[4] = s.Rows
+	rec.n[5] = s.Displacement
+	rec.u[0] = s.BlockSize
+	rec.u[1] = s.Capacity
+	rec.u[2] = uint32(s.PoolDtype)
+	rec.u[3] = boolU32(s.DenseLayout)
+	rec.f[0] = s.Scale
+	rec.f[1] = s.WmmaMinRows
+	rec.f[2] = s.RouteMinPrefix
+	rec.f[3] = s.WmmaQ8MinPosition
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// MoERouteSelectedSpec is the generated op spec for moe_route route 1 (moe_route_selected).
+// Field names and slot order come from the ops.def route schema row.
+type MoERouteSelectedSpec struct {
+	Rows    uint64
+	Experts uint64
+	Used    uint64
+	Slots   [3]BufferSlot
+	Flags   uint32
+}
+
+func (s MoERouteSelectedSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_MOE_ROUTE), route: uint32(C.YUUKA_ROUTE_MOE_ROUTE_SELECTED), flags: s.Flags}
+	rec.n[0] = s.Rows
+	rec.n[1] = s.Experts
+	rec.n[2] = s.Used
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// MoEGateUpGroupedWSSpec is the generated op spec for moe_gate_up route 1 (moe_gate_up_grouped_ws).
+// Field names and slot order come from the ops.def route schema row.
+type MoEGateUpGroupedWSSpec struct {
+	Hidden  uint64
+	Ffn     uint64
+	Rows    uint64
+	Experts uint64
+	Used    uint64
+	Dtype   tensor.DType
+	Slots   [9]BufferSlot
+	Flags   uint32
+}
+
+func (s MoEGateUpGroupedWSSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_MOE_GATE_UP), route: uint32(C.YUUKA_ROUTE_MOE_GROUPED_WS), flags: s.Flags}
+	rec.n[0] = s.Hidden
+	rec.n[1] = s.Ffn
+	rec.n[2] = s.Rows
+	rec.n[3] = s.Experts
+	rec.n[4] = s.Used
+	rec.u[0] = uint32(s.Dtype)
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// MoEGateUpQ8Spec is the generated op spec for moe_gate_up route 2 (moe_gate_up_q8).
+// Field names and slot order come from the ops.def route schema row.
+type MoEGateUpQ8Spec struct {
+	Hidden  uint64
+	Ffn     uint64
+	Rows    uint64
+	Experts uint64
+	Used    uint64
+	Dtype   tensor.DType
+	Slots   [10]BufferSlot
+	Flags   uint32
+}
+
+func (s MoEGateUpQ8Spec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_MOE_GATE_UP), route: uint32(C.YUUKA_ROUTE_MOE_Q8), flags: s.Flags}
+	rec.n[0] = s.Hidden
+	rec.n[1] = s.Ffn
+	rec.n[2] = s.Rows
+	rec.n[3] = s.Experts
+	rec.n[4] = s.Used
+	rec.u[0] = uint32(s.Dtype)
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// MoEGateUpMMQSpec is the generated op spec for moe_gate_up route 3 (moe_gate_up_mmq).
+// Field names and slot order come from the ops.def route schema row.
+type MoEGateUpMMQSpec struct {
+	Hidden     uint64
+	Ffn        uint64
+	Rows       uint64
+	Experts    uint64
+	Used       uint64
+	TileJ      uint64
+	Dtype      tensor.DType
+	GateUpMode uint32
+	DirectAll  bool
+	Slots      [11]BufferSlot
+	Flags      uint32
+}
+
+func (s MoEGateUpMMQSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_MOE_GATE_UP), route: uint32(C.YUUKA_ROUTE_MOE_MMQ), flags: s.Flags}
+	rec.n[0] = s.Hidden
+	rec.n[1] = s.Ffn
+	rec.n[2] = s.Rows
+	rec.n[3] = s.Experts
+	rec.n[4] = s.Used
+	rec.n[5] = s.TileJ
+	rec.u[0] = uint32(s.Dtype)
+	rec.u[1] = s.GateUpMode
+	rec.u[2] = boolU32(s.DirectAll)
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// MoEGateUpF16Spec is the generated op spec for moe_gate_up route 4 (moe_gate_up_f16).
+// Field names and slot order come from the ops.def route schema row.
+type MoEGateUpF16Spec struct {
+	Hidden  uint64
+	Ffn     uint64
+	Rows    uint64
+	Experts uint64
+	Used    uint64
+	Dtype   tensor.DType
+	Slots   [8]BufferSlot
+	Flags   uint32
+}
+
+func (s MoEGateUpF16Spec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_MOE_GATE_UP), route: uint32(C.YUUKA_ROUTE_MOE_F16), flags: s.Flags}
+	rec.n[0] = s.Hidden
+	rec.n[1] = s.Ffn
+	rec.n[2] = s.Rows
+	rec.n[3] = s.Experts
+	rec.n[4] = s.Used
+	rec.u[0] = uint32(s.Dtype)
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// MoEGateUpSelectedSpec is the generated op spec for moe_gate_up route 5 (moe_gate_up_selected).
+// Field names and slot order come from the ops.def route schema row.
+type MoEGateUpSelectedSpec struct {
+	Hidden  uint64
+	Ffn     uint64
+	Rows    uint64
+	Used    uint64
+	Experts uint64
+	Dtype   tensor.DType
+	Slots   [5]BufferSlot
+	Flags   uint32
+}
+
+func (s MoEGateUpSelectedSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_MOE_GATE_UP), route: uint32(C.YUUKA_ROUTE_MOE_SELECTED), flags: s.Flags}
+	rec.n[0] = s.Hidden
+	rec.n[1] = s.Ffn
+	rec.n[2] = s.Rows
+	rec.n[3] = s.Used
+	rec.n[4] = s.Experts
+	rec.u[0] = uint32(s.Dtype)
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// MoEDownGroupedWSSpec is the generated op spec for moe_down route 1 (moe_down_grouped_ws).
+// Field names and slot order come from the ops.def route schema row.
+type MoEDownGroupedWSSpec struct {
+	Ffn     uint64
+	Hidden  uint64
+	Rows    uint64
+	Experts uint64
+	Used    uint64
+	Dtype   tensor.DType
+	Slots   [7]BufferSlot
+	Flags   uint32
+}
+
+func (s MoEDownGroupedWSSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_MOE_DOWN), route: uint32(C.YUUKA_ROUTE_MOE_GROUPED_WS), flags: s.Flags}
+	rec.n[0] = s.Ffn
+	rec.n[1] = s.Hidden
+	rec.n[2] = s.Rows
+	rec.n[3] = s.Experts
+	rec.n[4] = s.Used
+	rec.u[0] = uint32(s.Dtype)
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// MoEDownQ8Spec is the generated op spec for moe_down route 2 (moe_down_q8).
+// Field names and slot order come from the ops.def route schema row.
+type MoEDownQ8Spec struct {
+	Ffn     uint64
+	Hidden  uint64
+	Rows    uint64
+	Experts uint64
+	Used    uint64
+	Dtype   tensor.DType
+	Slots   [8]BufferSlot
+	Flags   uint32
+}
+
+func (s MoEDownQ8Spec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_MOE_DOWN), route: uint32(C.YUUKA_ROUTE_MOE_Q8), flags: s.Flags}
+	rec.n[0] = s.Ffn
+	rec.n[1] = s.Hidden
+	rec.n[2] = s.Rows
+	rec.n[3] = s.Experts
+	rec.n[4] = s.Used
+	rec.u[0] = uint32(s.Dtype)
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// MoEDownMMQSpec is the generated op spec for moe_down route 3 (moe_down_mmq).
+// Field names and slot order come from the ops.def route schema row.
+type MoEDownMMQSpec struct {
+	Ffn     uint64
+	Hidden  uint64
+	Rows    uint64
+	Experts uint64
+	Used    uint64
+	TileJ   uint64
+	Dtype   tensor.DType
+	Slots   [9]BufferSlot
+	Flags   uint32
+}
+
+func (s MoEDownMMQSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_MOE_DOWN), route: uint32(C.YUUKA_ROUTE_MOE_MMQ), flags: s.Flags}
+	rec.n[0] = s.Ffn
+	rec.n[1] = s.Hidden
+	rec.n[2] = s.Rows
+	rec.n[3] = s.Experts
+	rec.n[4] = s.Used
+	rec.n[5] = s.TileJ
+	rec.u[0] = uint32(s.Dtype)
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// MoEDownF16Spec is the generated op spec for moe_down route 4 (moe_down_f16).
+// Field names and slot order come from the ops.def route schema row.
+type MoEDownF16Spec struct {
+	Ffn     uint64
+	Hidden  uint64
+	Rows    uint64
+	Experts uint64
+	Used    uint64
+	Dtype   tensor.DType
+	Slots   [8]BufferSlot
+	Flags   uint32
+}
+
+func (s MoEDownF16Spec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_MOE_DOWN), route: uint32(C.YUUKA_ROUTE_MOE_F16), flags: s.Flags}
+	rec.n[0] = s.Ffn
+	rec.n[1] = s.Hidden
+	rec.n[2] = s.Rows
+	rec.n[3] = s.Experts
+	rec.n[4] = s.Used
+	rec.u[0] = uint32(s.Dtype)
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// MoEDownSelectedSpec is the generated op spec for moe_down route 5 (moe_down_selected).
+// Field names and slot order come from the ops.def route schema row.
+type MoEDownSelectedSpec struct {
+	Ffn     uint64
+	Hidden  uint64
+	Rows    uint64
+	Used    uint64
+	Experts uint64
+	Dtype   tensor.DType
+	Slots   [4]BufferSlot
+	Flags   uint32
+}
+
+func (s MoEDownSelectedSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_MOE_DOWN), route: uint32(C.YUUKA_ROUTE_MOE_SELECTED), flags: s.Flags}
+	rec.n[0] = s.Ffn
+	rec.n[1] = s.Hidden
+	rec.n[2] = s.Rows
+	rec.n[3] = s.Used
+	rec.n[4] = s.Experts
+	rec.u[0] = uint32(s.Dtype)
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// LMHeadWSSpec is the generated op spec for lm_head route 1 (lm_head_ws).
+// Field names and slot order come from the ops.def route schema row.
+type LMHeadWSSpec struct {
+	NIn   uint64
+	NOut  uint64
+	Rows  uint64
+	Dtype tensor.DType
+	Slots [3]BufferSlot
+	Flags uint32
+}
+
+func (s LMHeadWSSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_LM_HEAD), route: uint32(C.YUUKA_ROUTE_LM_HEAD_WIDE), flags: s.Flags}
 	rec.n[0] = s.NIn
 	rec.n[1] = s.NOut
 	rec.n[2] = s.Rows

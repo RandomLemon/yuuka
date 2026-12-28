@@ -817,8 +817,8 @@ schema fields by name, the slots as `BufferSlot` values, and the flag bits.
 `AddOp` rejects a spec that sets a flag bit its row does not declare or binds a
 buffer to a slot the row does not declare, so a typed caller cannot plan an
 operation the schema does not describe; pointer, span, alignment, and shape
-checks stay in the native validator. Specs exist for the base rows today; a
-route row gains its own spec when a routed family migrates.
+checks stay in the native validator. Every base row and every declared route
+row has a spec.
 
 | Code | Base opcode | `n[]` fields | `u[]` fields | `f[]` fields | Declared flags | Declared slots |
 | ---: | --- | --- | --- | --- | --- | --- |

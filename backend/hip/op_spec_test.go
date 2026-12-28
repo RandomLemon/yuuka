@@ -42,24 +42,39 @@ func goTypeForField(t *testing.T, field OpField) string {
 	}
 }
 
-// TestGeneratedSpecsMatchSchemaRows keeps the generated specs and the schema
-// they come from in step: every active opcode has a spec, every spec field is a
-// declared schema field with the declared type, and the slot array has the
-// declared slot count.
-func TestGeneratedSpecsMatchSchemaRows(t *testing.T) {
-	if len(opSpecRegistry) == 0 {
+// specUnits returns every generated spec keyed by its (code, route) pair: the
+// base rows from opSpecRegistry and the route rows from opRouteSpecRegistry.
+func specUnits(t *testing.T) map[[2]uint32]OpSpec {
+	t.Helper()
+	units := map[[2]uint32]OpSpec{}
+	for code, spec := range opSpecRegistry {
+		units[[2]uint32{code, 0}] = spec
+	}
+	for key, spec := range opRouteSpecRegistry {
+		units[[2]uint32{uint32(key >> 32), uint32(key)}] = spec
+	}
+	if len(units) == 0 {
 		t.Fatal("no generated op specs")
 	}
+	return units
+}
+
+// TestGeneratedSpecsMatchSchemaRows keeps the generated specs and the schema
+// they come from in step: every base and route row has a spec, every spec field
+// is a declared schema field with the declared type, and the slot array has the
+// declared slot count.
+func TestGeneratedSpecsMatchSchemaRows(t *testing.T) {
 	slotType := reflect.TypeOf(BufferSlot{})
-	for code, spec := range opSpecRegistry {
-		schema, ok := OpParamSchemaFor(code, 0)
+	for pair, spec := range specUnits(t) {
+		code, route := pair[0], pair[1]
+		schema, ok := OpParamSchemaFor(code, route)
 		if !ok {
-			t.Errorf("code %d has a generated spec but no schema row", code)
+			t.Errorf("code %d route %d has a generated spec but no schema row", code, route)
 			continue
 		}
 		rec := spec.opRecord()
-		if rec.code != code || rec.route != 0 {
-			t.Errorf("code %d spec encodes code %d route %d", code, rec.code, rec.route)
+		if rec.code != code || rec.route != route {
+			t.Errorf("code %d route %d spec encodes code %d route %d", code, route, rec.code, rec.route)
 		}
 		want := map[string]string{}
 		for _, field := range schema.N[:schema.NCount] {
@@ -78,16 +93,17 @@ func TestGeneratedSpecsMatchSchemaRows(t *testing.T) {
 			switch field.Name {
 			case "Slots":
 				if field.Type.Kind() != reflect.Array || field.Type.Elem() != slotType {
-					t.Errorf("code %d Slots field is %s, want an array of BufferSlot", code, field.Type)
+					t.Errorf("code %d route %d Slots field is %s, want an array of BufferSlot",
+						code, route, field.Type)
 					continue
 				}
-				if field.Type.Len() != OpSlotCount(code, 0) {
-					t.Errorf("code %d Slots has %d entries, schema declares %d",
-						code, field.Type.Len(), OpSlotCount(code, 0))
+				if field.Type.Len() != OpSlotCount(code, route) {
+					t.Errorf("code %d route %d Slots has %d entries, schema declares %d",
+						code, route, field.Type.Len(), OpSlotCount(code, route))
 				}
 			case "Flags":
 				if field.Type.Kind() != reflect.Uint32 {
-					t.Errorf("code %d Flags field is %s, want uint32", code, field.Type)
+					t.Errorf("code %d route %d Flags field is %s, want uint32", code, route, field.Type)
 				}
 			default:
 				got[field.Name] = field.Type.String()
@@ -95,12 +111,14 @@ func TestGeneratedSpecsMatchSchemaRows(t *testing.T) {
 		}
 		for name, typ := range want {
 			if got[name] != typ {
-				t.Errorf("code %d spec field %s is %q, schema declares %q", code, name, got[name], typ)
+				t.Errorf("code %d route %d spec field %s is %q, schema declares %q",
+					code, route, name, got[name], typ)
 			}
 		}
 		for name := range got {
 			if _, ok := want[name]; !ok {
-				t.Errorf("code %d spec field %s is not a declared schema field", code, name)
+				t.Errorf("code %d route %d spec field %s is not a declared schema field",
+					code, route, name)
 			}
 		}
 	}
@@ -110,8 +128,9 @@ func TestGeneratedSpecsMatchSchemaRows(t *testing.T) {
 // mapping of every generated encoder: each schema field must land in its own
 // n[], u[], or f[] slot, whatever order the struct declares its fields in.
 func TestGeneratedSpecEncodersFollowSchemaOrder(t *testing.T) {
-	for code, spec := range opSpecRegistry {
-		schema, ok := OpParamSchemaFor(code, 0)
+	for pair, spec := range specUnits(t) {
+		code, route := pair[0], pair[1]
+		schema, ok := OpParamSchemaFor(code, route)
 		if !ok {
 			continue
 		}
@@ -136,7 +155,8 @@ func TestGeneratedSpecEncodersFollowSchemaOrder(t *testing.T) {
 				value.Field(i).SetBool(true)
 				sentinel = 1
 			default:
-				t.Fatalf("code %d spec field %s has unexpected type %s", code, field.Name, field.Type)
+				t.Fatalf("code %d route %d spec field %s has unexpected type %s",
+					code, route, field.Name, field.Type)
 			}
 			assigned[field.Name] = sentinel
 		}
@@ -145,12 +165,13 @@ func TestGeneratedSpecEncodersFollowSchemaOrder(t *testing.T) {
 			for index, field := range fields {
 				want, ok := assigned[pascalField(field.Name)]
 				if !ok {
-					t.Errorf("code %d schema field %s has no spec field", code, field.Name)
+					t.Errorf("code %d route %d schema field %s has no spec field",
+						code, route, field.Name)
 					continue
 				}
 				if got[index] != want {
-					t.Errorf("code %d %s[%d] (%s) = %d, want %d",
-						code, slot, index, field.Name, got[index], want)
+					t.Errorf("code %d route %d %s[%d] (%s) = %d, want %d",
+						code, route, slot, index, field.Name, got[index], want)
 				}
 			}
 		}

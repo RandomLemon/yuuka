@@ -691,11 +691,19 @@ Work items:
    duplicated now come from `validate_ple_plan_op`, which already rejected the
    same conditions. `tests/opbindings` scans `engine/gpu` as well, because a
    migrated family plans its operations from the architecture packages.
-   Still open in this item: route rows have no spec, so `AddQSAAttention` still
-   builds its record by hand until its two A/B routes have ops.def rows (finding
-   C12); the QSA builders keep their Args-struct wrappers because they carry
-   derived values (the default strip rows) that a spec does not express; the
-   other families are untouched.
+   The norm family migrated too: its 21 methods build generated specs and call
+   `Plan.AddOp`, including the four batch builders through the new route specs
+   (`RMSNormBatchSpec`, `RMSNormHeadsBatchSpec`, `RoPEBatchSpec`,
+   `EmbeddingBatchSpec`). The generator now emits one spec per declared route
+   row, and `backend/hip/op_spec_test.go` checks all 79 rows. The Go pre-checks
+   those builders duplicated are gone: the native validators already reject the
+   same zero dimensions, dtypes, and row layouts; only `AddCopyAt` keeps its
+   offset-alignment and overlap checks, which no native check covers.
+   Still open in this item: `AddQSAAttention` still builds its record by hand
+   until its two A/B routes have ops.def rows (finding C12); the QSA builders
+   keep their Args-struct wrappers because they carry derived values (the
+   default strip rows) that a spec does not express; the attention, HC, MoE, and
+   GEMV families are untouched.
 6. **C6, one rule set.** Derive the Go capability and shape checks from the
    shared traits or generated metadata instead of hand-written switches, or
    drop the duplicated Go pre-checks and let `yuuka_plan_add` be the single
