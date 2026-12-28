@@ -121,6 +121,7 @@ func (p *Plan) AddGemmAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, out *Bu
 	op.n[OpGemmNOut] = C.uint64_t(nOut)
 	op.n[OpGemmRows] = C.uint64_t(batch)
 	op.u[OpGemmDtype] = C.uint32_t(dtype)
+	op.u[OpGemmPath] = C.uint32_t(SelectGemmPath(dtype))
 	return p.add(op)
 }
 
@@ -248,10 +249,11 @@ func (p *Plan) AddGemvPairRowsAt(a *Buffer, aOff uint64, b *Buffer, bOff uint64,
 }
 
 // AddGemmPathAt appends a GEMM with an explicit implementation path and byte
-// offsets. GemmAuto, GemmWMMA, and GemmF16 are accepted here; the rocBLAS route
-// is appended with AddGemmBlasAt because it needs an FP16 output scratch, and the
-// int8 route is appended with AddGemmMmqAt because it needs a Q8_1 activation
-// pair.
+// offsets. GemmAuto is resolved through SelectGemmPath, so the plan always
+// carries a concrete path; GemmWMMA, GemmF16, GemmF32Native, and GemmBF16Native
+// are written as given. The rocBLAS route is appended with AddGemmBlasAt
+// because it needs an FP16 output scratch, and the int8 route is appended with
+// AddGemmMmqAt because it needs a Q8_1 activation pair.
 func (p *Plan) AddGemmPathAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType, path GemmPath) error {
 	return p.AddGemmPathFlagsAt(w, wOff, x, xOff, out, outOff, nIn, nOut, batch, dtype, path, 0)
 }
@@ -266,11 +268,14 @@ func (p *Plan) AddGemmPathFlagsAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64
 // AddGemmPathFlagsOrderAt is AddGemmPathFlagsAt with an explicit FP32 router
 // grid order override in u[2]: 0 measured default (row-major up to 512 rows),
 // 1 force row-major, 2 force column-major. Non-zero routerOrder requires the
-// F32 AUTO/WMMA router route.
+// native F32 path, which is the only one that reads the order.
 func (p *Plan) AddGemmPathFlagsOrderAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType, path GemmPath, flags uint32, routerOrder uint32) error {
+	if path == GemmAuto {
+		path = SelectGemmPath(dtype)
+	}
 	if routerOrder > 2 || (routerOrder != 0 &&
-		(dtype != tensor.F32 || (path != GemmAuto && path != GemmWMMA))) {
-		return fmt.Errorf("hip: invalid F32 router order %d (want 0..2 on F32 AUTO/WMMA)", routerOrder)
+		(dtype != tensor.F32 || path != GemmF32Native)) {
+		return fmt.Errorf("hip: invalid F32 router order %d (want 0..2 on the native F32 path)", routerOrder)
 	}
 	if nIn <= 0 || nOut <= 0 || batch <= 0 {
 		return errors.New("hip: GEMM dimensions must be positive")
@@ -278,16 +283,16 @@ func (p *Plan) AddGemmPathFlagsOrderAt(w *Buffer, wOff uint64, x *Buffer, xOff u
 	if err := checkGemvDType(dtype, nIn); err != nil {
 		return err
 	}
-	if path != GemmAuto && path != GemmWMMA && path != GemmF16 {
+	if path != GemmWMMA && path != GemmF16 && path != GemmF32Native && path != GemmBF16Native {
 		return fmt.Errorf("hip: unknown GEMM path %d", path)
 	}
 	if flags&^GemmFlagRouterLegacy != 0 {
 		return fmt.Errorf("hip: unsupported GEMM flags 0x%x", flags)
 	}
 	if flags&GemmFlagRouterLegacy != 0 &&
-		(dtype != tensor.F32 || (path != GemmAuto && path != GemmWMMA) ||
+		(dtype != tensor.F32 || path != GemmF32Native ||
 			nIn != 2048 || nOut != 256 || batch > 4096) {
-		return fmt.Errorf("hip: legacy FP32 router tile needs F32 2048->256 with 1..4096 rows on AUTO/WMMA")
+		return fmt.Errorf("hip: legacy FP32 router tile needs F32 2048->256 with 1..4096 rows on the native F32 path")
 	}
 	if path == GemmF16 {
 		switch dtype {

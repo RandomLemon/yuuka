@@ -593,11 +593,16 @@ Event -> Go completion -> sampling/streaming
 
 ### 6.1 ABI rules
 
-Current ABI version is **54** (`YUUKA_HIP_ABI_VERSION` in
+Current ABI version is **55** (`YUUKA_HIP_ABI_VERSION` in
 `backend/hip/bridge/yuuka_hip.h`). Historical ABI changes from earlier
 versions (including the retired ABI 51 variant opcodes and per-version feature
 introductions) are archived in [abi-changelog.md](abi-changelog.md); the rules
 and table below describe only the current contract.
+
+A plan names every measured decision: `GEMM` `u[1]` carries the implementation
+(`YUUKA_GEMM_PATH_F32` for F32 weights, `YUUKA_GEMM_PATH_BF16` for BF16
+weights, `YUUKA_GEMM_PATH_WMMA` otherwise) and `yuuka_plan_add` rejects
+`YUUKA_GEMM_PATH_AUTO`; the host resolves it through `SelectGemmPath`.
 
 **C boundary, layout, and metadata single source:**
 

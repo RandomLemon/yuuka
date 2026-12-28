@@ -1934,9 +1934,18 @@ made while more than one session is active on the model (`m.active > 1`) so
 concurrent multi-session serving never races model-global route switches.
 
 
-Current ABI version is **54** (`YUUKA_HIP_ABI_VERSION`): the authoritative
+Current ABI version is **55** (`YUUKA_HIP_ABI_VERSION`): the authoritative
 current opcode/route/validation table is in `architecture.md` §6.1 and
 `ops.def`, and historical per-ABI notes are archived in `abi-changelog.md`.
+
+The `GEMM` plan op names its implementation. `u[1]` may not be
+`YUUKA_GEMM_PATH_AUTO`, which `yuuka_plan_add` rejects; the host resolves the
+path before the op is appended (`SelectGemmPath` in Go):
+`YUUKA_GEMM_PATH_F32` for F32 weights, `YUUKA_GEMM_PATH_BF16` for BF16
+weights, and `YUUKA_GEMM_PATH_WMMA` for every other dtype. The dispatch
+executes the named implementation and no longer resolves a dtype default, and
+the legacy FP32 router flag requires the F32 path because that is the only
+implementation that reads it.
 
 Native plan validators enforce explicit buffer/span/alignment/overlap rules at
 `off[i]` (`architecture.md` §6.1 lists which rules belong to `yuuka_plan_add`

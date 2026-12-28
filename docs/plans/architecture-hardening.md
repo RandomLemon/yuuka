@@ -565,6 +565,15 @@ Work items:
    Go, write them as explicit fields, and reject the "auto" and "default"
    sentinels in `yuuka_plan_add` for the migrated fields. Keep the resolved
    values identical to today's behavior for every shape the planners emit.
+   The `GEMM` path landed as ABI 55: `u[1]` may no longer be
+   `YUUKA_GEMM_PATH_AUTO`, `yuuka_plan_add` rejects it, and the host resolves
+   the path through `SelectGemmPath` (native F32 for F32 weights, native BF16
+   for BF16 weights, WMMA otherwise) into the new explicit
+   `YUUKA_GEMM_PATH_F32`/`YUUKA_GEMM_PATH_BF16` values. The dispatch executes
+   the named implementation instead of resolving a dtype default, and the
+   legacy FP32 router flag now requires the F32 path, which is the only
+   implementation that reads it. The FP32 router schedule and the wide-F16
+   tile and thread count are still sentinels.
 2. **C2, model coordinates in a launcher.** Move the fixed-shape eligibility
    predicate for the direct MMQ cell into `route_policy.go` and pass it as an
    explicit plan field, or delete the fixed-shape instantiation if the generic

@@ -1123,8 +1123,11 @@ bool test_shared_format_validation(yuuka_device * device, yuuka_plan * plan) {
         bad.u[0] = YUUKA_DTYPE_F16;
         add(bad, YUUKA_ERR_UNSUPPORTED, "tiled Q8 MMQ with F16 weights");
         bad = tiled_gemm;
-        bad.u[1] = YUUKA_GEMM_PATH_AUTO;
+        bad.u[1] = YUUKA_GEMM_PATH_WMMA;
         add(bad, YUUKA_ERR_UNSUPPORTED, "tiled Q8 MMQ off the MMQ path");
+        bad = tiled_gemm;
+        bad.u[1] = YUUKA_GEMM_PATH_AUTO;
+        add(bad, YUUKA_ERR_INVALID_ARGUMENT, "tiled Q8 MMQ with the AUTO path");
         bad = tiled_gemm;
         bad.n[2] = 63;
         add(bad, YUUKA_ERR_UNSUPPORTED, "tiled Q8 MMQ below 64 rows");
@@ -1284,8 +1287,28 @@ bool test_router_flag_validation(yuuka_device * device) {
         op.n[1] = n_out;
         op.n[2] = rows;
         op.u[0] = YUUKA_DTYPE_F32;
-        op.u[1] = YUUKA_GEMM_PATH_AUTO;
+        op.u[1] = YUUKA_GEMM_PATH_F32;
         ok = expect(yuuka_plan_add(plan, &op), YUUKA_OK, "legacy router flag") && ok;
+        yuuka_op auto_path = op;
+        auto_path.flags = 0;
+        auto_path.u[1] = YUUKA_GEMM_PATH_AUTO;
+        ok = expect(yuuka_plan_add(plan, &auto_path), YUUKA_ERR_INVALID_ARGUMENT,
+                    "gemm with the AUTO path") && ok;
+        yuuka_op wmma_legacy = op;
+        wmma_legacy.u[1] = YUUKA_GEMM_PATH_WMMA;
+        ok = expect(yuuka_plan_add(plan, &wmma_legacy), YUUKA_ERR_UNSUPPORTED,
+                    "legacy router flag on the WMMA path") && ok;
+        yuuka_op f32_wrong_dtype = op;
+        f32_wrong_dtype.flags = 0;
+        f32_wrong_dtype.u[0] = YUUKA_DTYPE_F16;
+        ok = expect(yuuka_plan_add(plan, &f32_wrong_dtype), YUUKA_ERR_UNSUPPORTED,
+                    "F32 path with F16 weights") && ok;
+        yuuka_op bf16_wrong_dtype = op;
+        bf16_wrong_dtype.flags = 0;
+        bf16_wrong_dtype.u[0] = YUUKA_DTYPE_F32;
+        bf16_wrong_dtype.u[1] = YUUKA_GEMM_PATH_BF16;
+        ok = expect(yuuka_plan_add(plan, &bf16_wrong_dtype), YUUKA_ERR_UNSUPPORTED,
+                    "BF16 path with F32 weights") && ok;
         yuuka_op bad = op;
         bad.u[0] = YUUKA_DTYPE_F16;
         ok = expect(yuuka_plan_add(plan, &bad), YUUKA_ERR_UNSUPPORTED,

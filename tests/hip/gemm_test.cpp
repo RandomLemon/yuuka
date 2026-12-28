@@ -141,7 +141,7 @@ bool run_router_case(yuuka_device * device, yuuka_stream * stream,
         op.n[1] = n_out;
         op.n[2] = rows;
         op.u[0] = YUUKA_DTYPE_F32;
-        op.u[1] = YUUKA_GEMM_PATH_AUTO;
+        op.u[1] = YUUKA_GEMM_PATH_F32;
         op.flags = flags;
         ok = check_status(yuuka_plan_create(device, &plan), "create router plan") &&
              check_status(yuuka_plan_add(plan, &op), "add router plan") &&
@@ -282,7 +282,7 @@ bool run_bf16_case(yuuka_device * device, yuuka_stream * stream, yuuka_event * e
         op.n[1] = n_out;
         op.n[2] = batch;
         op.u[0] = YUUKA_DTYPE_BF16;
-        op.u[1] = YUUKA_GEMM_PATH_AUTO;
+        op.u[1] = YUUKA_GEMM_PATH_BF16;
         ok = check_status(yuuka_plan_create(device, &plan), "create BF16 plan") &&
              check_status(yuuka_plan_add(plan, &op), "add BF16 GEMM") &&
              check_status(yuuka_plan_execute(plan, stream, 0, 0, 1, event), "execute BF16 plan");

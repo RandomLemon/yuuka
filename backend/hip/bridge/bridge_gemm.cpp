@@ -137,16 +137,28 @@ yuuka_status validate_gemm_plan_op(const yuuka_op & op) {
                     "unsupported gemm dtype %u or input width %llu",
                     dtype, static_cast<unsigned long long>(n_in));
     }
-    if (path != YUUKA_GEMM_PATH_AUTO && path != YUUKA_GEMM_PATH_BLAS &&
-        path != YUUKA_GEMM_PATH_WMMA && path != YUUKA_GEMM_PATH_MMQ &&
-        !packed_hc && !wide_f16) {
+    if (path == YUUKA_GEMM_PATH_AUTO) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "gemm path must be explicit; AUTO is rejected");
+    }
+    if (path != YUUKA_GEMM_PATH_BLAS && path != YUUKA_GEMM_PATH_WMMA &&
+        path != YUUKA_GEMM_PATH_MMQ && path != YUUKA_GEMM_PATH_F32 &&
+        path != YUUKA_GEMM_PATH_BF16 && !packed_hc && !wide_f16) {
         return fail(YUUKA_ERR_UNSUPPORTED, "unknown gemm path %u", path);
     }
+    if (path == YUUKA_GEMM_PATH_F32 && dtype != YUUKA_DTYPE_F32) {
+        return fail(YUUKA_ERR_UNSUPPORTED,
+                    "the F32 gemm path requires F32 weights, got %u", dtype);
+    }
+    if (path == YUUKA_GEMM_PATH_BF16 && dtype != YUUKA_DTYPE_BF16) {
+        return fail(YUUKA_ERR_UNSUPPORTED,
+                    "the BF16 gemm path requires BF16 weights, got %u", dtype);
+    }
     if (router_legacy &&
-        (dtype != YUUKA_DTYPE_F32 || (path != YUUKA_GEMM_PATH_AUTO && path != YUUKA_GEMM_PATH_WMMA) ||
+        (dtype != YUUKA_DTYPE_F32 || path != YUUKA_GEMM_PATH_F32 ||
          n_in != 2048 || n_out != 256 || batch == 0 || batch > 4096)) {
         return fail(YUUKA_ERR_UNSUPPORTED,
-                    "legacy FP32 router tile requires F32 2048->256 with 1..4096 rows on AUTO/WMMA");
+                    "legacy FP32 router tile requires F32 2048->256 with 1..4096 rows on the F32 path");
     }
     if ((mmq_tiled_legacy || mmq_silu_f16) && !mmq_tiled) {
         return fail(YUUKA_ERR_UNSUPPORTED,
@@ -667,25 +679,24 @@ yuuka_status launch_gemm_dispatch(yuuka_op const & op, yuuka_stream * owner,
                                       swizzle, stream);
         return YUUKA_OK;
     }
-    if (path == YUUKA_GEMM_PATH_WMMA ||
-        (path == YUUKA_GEMM_PATH_AUTO && dtype != YUUKA_DTYPE_F32 &&
-         dtype != YUUKA_DTYPE_BF16)) {
+    // The plan named the implementation; the dispatch only executes it.
+    if (path == YUUKA_GEMM_PATH_WMMA) {
         yuuka::launch_gemm_wmma_f32out(out, op_ptr<const float>(op, 1), w,
                                        n_in, n_out, batch, dtype, stream);
         return YUUKA_OK;
     }
-    if (dtype == YUUKA_DTYPE_BF16) {
+    if (path == YUUKA_GEMM_PATH_BF16) {
         yuuka::launch_gemm_bf16(out, op_ptr<const float>(op, 1), w,
                                 n_in, n_out, batch, stream);
         return YUUKA_OK;
     }
-    if (dtype != YUUKA_DTYPE_F32) {
-        return fail(YUUKA_ERR_UNSUPPORTED, "unsupported gemm dtype %u", dtype);
+    if (path == YUUKA_GEMM_PATH_F32) {
+        yuuka::launch_gemm_f32(out, op_ptr<const float>(op, 1),
+                               static_cast<const float *>(w), n_in, n_out, batch,
+                               op.flags, op.u[2], stream);
+        return YUUKA_OK;
     }
-    yuuka::launch_gemm_f32(out, op_ptr<const float>(op, 1),
-                           static_cast<const float *>(w), n_in, n_out, batch,
-                           op.flags, op.u[2], stream);
-    return YUUKA_OK;
+    return fail(YUUKA_ERR_UNSUPPORTED, "unhandled gemm path %u", path);
 }
 
 yuuka_status launch_gemm_swiglu_dispatch(yuuka_op const & op, hipStream_t stream) {

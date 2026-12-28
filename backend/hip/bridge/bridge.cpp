@@ -1522,7 +1522,11 @@ YUUKA_API yuuka_status yuuka_gemm(yuuka_stream * stream, yuuka_buffer * out,
         op.n[1] = n_out;
         op.n[2] = batch;
         op.u[0] = dtype;
-        op.u[1] = YUUKA_GEMM_PATH_AUTO;
+        // The plan path is explicit everywhere; this direct entry point
+        // resolves it the way the host planner does.
+        op.u[1] = dtype == YUUKA_DTYPE_F32 ? YUUKA_GEMM_PATH_F32
+                : (dtype == YUUKA_DTYPE_BF16 ? YUUKA_GEMM_PATH_BF16
+                                             : YUUKA_GEMM_PATH_WMMA);
         if (dtype == YUUKA_DTYPE_F16) {
             // Keep the legacy dense F16 kernel this entry point has always used;
             // the plan's AUTO path would select the wide WMMA kernel instead.

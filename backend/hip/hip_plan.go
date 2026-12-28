@@ -203,7 +203,9 @@ const (
 )
 
 const (
-	// GemmAuto uses the compiled default for the dtype.
+	// GemmAuto is the request to resolve the measured path for the dtype. The
+	// builders resolve it through SelectGemmPath, so a plan never carries it and
+	// yuuka_plan_add rejects it.
 	GemmAuto GemmPath = 0
 	// GemmWMMA is the custom rocWMMA kernel with FP32 activations.
 	GemmWMMA GemmPath = 2
@@ -217,6 +219,13 @@ const (
 	// gfx1151-only and needs at least 128 rows with K%64 and N%128 == 0.
 	// AddGemmF16ActAt is the fused form that reads an F16 activation copy.
 	GemmF16 GemmPath = 5
+	// GemmF32Native is the native FP32 kernel with FP32 activations: the scalar
+	// dense form, or the measured 2048->256 router tile when the plan's
+	// schedule selects one. It requires F32 weights.
+	GemmF32Native GemmPath = 6
+	// GemmBF16Native is the native BF16 kernel with FP32 activations. It
+	// requires BF16 weights.
+	GemmBF16Native GemmPath = 7
 
 	// gemmPathBLAS is the rocBLAS route. It is not part of the public path
 	// selection: it needs an FP16 output scratch in addition to FP16 weights and

@@ -557,6 +557,22 @@ func SelectDecodeGemvPathWithFloor(dtype tensor.DType, nIn, nOut int64, int8Matv
 	return DecodeGemvStreaming
 }
 
+// SelectGemmPath resolves the measured prefill GEMM implementation for a
+// weight dtype: the native FP32 kernel for FP32 weights, the native BF16 kernel
+// for BF16 weights, and the WMMA kernel for every other dtype. It is what the
+// AUTO path resolved to inside the dispatch before the plan had to name the
+// implementation.
+func SelectGemmPath(dtype tensor.DType) GemmPath {
+	switch dtype {
+	case tensor.F32:
+		return GemmF32Native
+	case tensor.BF16:
+		return GemmBF16Native
+	default:
+		return GemmWMMA
+	}
+}
+
 // SelectDecodeGemvPath returns the measured decode matvec choice for a weight
 // dtype and shape. The streaming mapping is bandwidth bound on every shape the
 // decode graph dispatches (measured 93-230 GB/s in step against 25-76 GB/s for

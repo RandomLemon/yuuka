@@ -12,7 +12,7 @@
 extern "C" {
 #endif
 
-#define YUUKA_HIP_ABI_VERSION 54
+#define YUUKA_HIP_ABI_VERSION 55
 
 #if defined(_WIN32)
 #define YUUKA_API __declspec(dllexport)
@@ -443,8 +443,10 @@ static inline int yuuka_moe_padded_rows(uint64_t rows, uint64_t experts,
     return 1;
 }
 
-/* GEMM implementation selection carried in yuuka_op.u[1]. AUTO uses the
- * compiled default for the dtype. BLAS uses matching F16 or BF16 weights,
+/* GEMM implementation selection carried in yuuka_op.u[1]. The plan must name
+ * the implementation: AUTO is rejected by yuuka_plan_add, and the host resolves
+ * it (see SelectGemmPath in Go) before the op is appended. BLAS uses matching
+ * F16 or BF16 weights,
  * activations and scratch, with FP32 accumulation. F16 uses the scratch before
  * casting to FP32. BF16 may use native WMMA or rocBLAS. With BF16_SCRATCH,
  * n[3] declares a writable scratch span in bytes starting at off[3].
@@ -473,6 +475,12 @@ static inline int yuuka_moe_padded_rows(uint64_t rows, uint64_t experts,
  * buf4 the FP32 taps; u[2] must be 0 or 256 and u[3] 0 or 512. route may be
  * YUUKA_ROUTE_DEFAULT or YUUKA_ROUTE_GEMM_F16_LEGACY. */
 #define YUUKA_GEMM_PATH_F16_128 5u
+/* F32 is the native FP32 kernel with FP32 activations: the scalar dense form,
+ * or the measured 2048->256 router tile when u[2] selects one of its
+ * schedules. It requires F32 weights. BF16 is the native BF16 kernel with FP32
+ * activations, and requires BF16 weights. */
+#define YUUKA_GEMM_PATH_F32 6u
+#define YUUKA_GEMM_PATH_BF16 7u
 /* The F16_128 path also carries the two QSA attention projection epilogue flags
  * YUUKA_OP_FLAG_ATTN_NORM_ROPE and YUUKA_OP_FLAG_ATTN_KV_STORE. See their
  * definitions in yuuka_types.h: with F16_ACT they fold head RMSNorm, RoPE,

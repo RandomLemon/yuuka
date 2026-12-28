@@ -156,8 +156,8 @@ func TestParallelRuntimeErrorRecordsCompletion(t *testing.T) {
 	}
 }
 
-func TestABI52AndCloseContracts(t *testing.T) {
-	if RequiredABI != 54 || ABIVersion() != RequiredABI {
+func TestABIAndCloseContracts(t *testing.T) {
+	if RequiredABI != 55 || ABIVersion() != RequiredABI {
 		t.Fatalf("ABI mismatch: RequiredABI=%d library=%d", RequiredABI, ABIVersion())
 	}
 	if err := checkABI(RequiredABI - 1); err == nil ||

@@ -318,3 +318,11 @@ dispatch details are described in the
   metadata and the native `op_schema_gen.h` descriptor checked by static
   assertions. Current field contracts are stated in `architecture.md` §6.1
   and `docs/kernels.md`.
+
+- ABI 55 requires the `GEMM` plan op to name its implementation: `u[1]` may no
+  longer be `YUUKA_GEMM_PATH_AUTO`, which `yuuka_plan_add` now rejects. The
+  host resolves the path before the op is appended (`SelectGemmPath` in Go):
+  `YUUKA_GEMM_PATH_F32` (6) is the native FP32 kernel for FP32 weights,
+  `YUUKA_GEMM_PATH_BF16` (7) the native BF16 kernel for BF16 weights, and
+  `YUUKA_GEMM_PATH_WMMA` every other dtype. The legacy FP32 router flag now
+  requires the F32 path, because that is the only implementation that reads it.

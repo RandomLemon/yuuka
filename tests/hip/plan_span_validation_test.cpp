@@ -420,7 +420,7 @@ int test_policy_field_overrides(context & ctx) {
         op.code = YUUKA_OP_GEMM;
         op.buf[0] = w; op.buf[1] = x; op.buf[2] = out;
         op.n[0] = 2048; op.n[1] = 256; op.n[2] = 512;
-        op.u[0] = YUUKA_DTYPE_F32; op.u[1] = YUUKA_GEMM_PATH_AUTO;
+        op.u[0] = YUUKA_DTYPE_F32; op.u[1] = YUUKA_GEMM_PATH_F32;
         op.u[2] = order;
         ok &= expect_plan_add(ctx, op, YUUKA_OK, "valid router order");
     }
@@ -429,7 +429,7 @@ int test_policy_field_overrides(context & ctx) {
         bad.code = YUUKA_OP_GEMM;
         bad.buf[0] = w; bad.buf[1] = x; bad.buf[2] = out;
         bad.n[0] = 2048; bad.n[1] = 256; bad.n[2] = 512;
-        bad.u[0] = YUUKA_DTYPE_F32; bad.u[1] = YUUKA_GEMM_PATH_AUTO;
+        bad.u[0] = YUUKA_DTYPE_F32; bad.u[1] = YUUKA_GEMM_PATH_F32;
         bad.u[2] = 3;
         ok &= expect_plan_add(ctx, bad, YUUKA_ERR_INVALID_ARGUMENT, "bad router order", "router order");
     }
