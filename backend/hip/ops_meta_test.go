@@ -21,8 +21,27 @@ func TestMoERouteRolesFromOpsDef(t *testing.T) {
 	if got := OpRouteName(OpMoEGateUp, RouteMoEQ8); got != "moe_gate_up_q8" {
 		t.Fatalf("MOE_GATE_UP Q8 route name = %q", got)
 	}
-	if got := OpRouteName(OpGemm, RouteGemmF16Legacy); got != "gemm" {
-		t.Fatalf("GEMM legacy F16 route short name = %q, want base gemm", got)
+	// The routes that ops.def declares carry their own short names; a route
+	// without a row falls back to the base name.
+	if got := OpRouteName(OpGemm, RouteGemmF16Legacy); got != "gemm_f16_legacy" {
+		t.Fatalf("GEMM legacy F16 route short name = %q, want gemm_f16_legacy", got)
+	}
+	for _, tc := range []struct {
+		code, route uint32
+		want        string
+	}{
+		{OpRecurrentChunk, RouteGDNRowSplit, "recurrent_chunk_rowsplit"},
+		{OpPrefillQ8Pair, RoutePrefillPairWide, "prefill_q8_0_pair_wide"},
+		{OpQSAAttention, RouteQSALegacy, "qsa_attention_legacy"},
+		{OpQSAAttention, RouteQSAPipeUnsplit, "qsa_attention_pipe_unsplit"},
+		{OpHCUpReadMix, RouteHCMixLegacy, "hc_up_read_mix_legacy"},
+	} {
+		if got := OpRouteName(tc.code, tc.route); got != tc.want {
+			t.Errorf("route name for code %d route %d = %q, want %q", tc.code, tc.route, got, tc.want)
+		}
+	}
+	if got := OpRouteName(OpGemm, 99); got != "gemm" {
+		t.Fatalf("undeclared route name = %q, want the base name gemm", got)
 	}
 	if got := OpName(99999); got != "unknown" {
 		t.Fatalf("out-of-range OpName = %q, want unknown", got)

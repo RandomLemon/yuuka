@@ -224,6 +224,12 @@ YUUKA_ROUTE_FIELDS(32, 3, YUUKA_OP_MOE_DOWN, YUUKA_ROUTE_MOE_MMQ, "ffn:u64;hidde
 YUUKA_ROUTE_FIELDS(32, 4, YUUKA_OP_MOE_DOWN, YUUKA_ROUTE_MOE_F16, "ffn:u64;hidden:u64;rows:u64;experts:u64;used:u64", "dtype:dtype", "")
 YUUKA_ROUTE_FIELDS(32, 5, YUUKA_OP_MOE_DOWN, YUUKA_ROUTE_MOE_SELECTED, "ffn:u64;hidden:u64;rows:u64;used:u64;experts:u64", "dtype:dtype", "")
 YUUKA_ROUTE_FIELDS(37, 1, YUUKA_OP_LM_HEAD, YUUKA_ROUTE_LM_HEAD_WIDE, "n_in:u64;n_out:u64;rows:u64", "dtype:dtype", "")
+YUUKA_ROUTE_FIELDS(16, 1, YUUKA_OP_GEMM, YUUKA_ROUTE_GEMM_F16_LEGACY, "n_in:u64;n_out:u64;rows:u64;layout_or_scratch:u64;head_stride:u64;rot_dim_or_block:u64", "dtype:dtype;path:u32;tile_or_schedule:u32;threads_or_pool:u32", "scale_or_eps:f32;rope_base:f32;token_displacement:f32")
+YUUKA_ROUTE_FIELDS(23, 1, YUUKA_OP_RECURRENT_CHUNK, YUUKA_ROUTE_GDN_ROWSPLIT, "rows:u64;groups:u64;heads:u64;state_size:u64;conv_dim:u64;inner:u64", "kernel_size:u32;gate_mode:u32;disable_row_pair:bool;reserved:u32", "eps:f32;q_scale:f32")
+YUUKA_ROUTE_FIELDS(52, 1, YUUKA_OP_PREFILL_Q8_0_PAIR, YUUKA_ROUTE_PREFILL_PAIR_WIDE, "n_in:u64;n_out:u64;rows:u64", "dtype_a:dtype;dtype_b:dtype", "")
+YUUKA_ROUTE_FIELDS(63, 1, YUUKA_OP_QSA_ATTENTION, YUUKA_ROUTE_QSA_LEGACY, "kv_heads:u64;heads:u64;head_dim:u64;ratio:u64;budget:u64;rows:u64", "block_size:u32;capacity:u32;pool_dtype:dtype;displacement:u32", "scale:f32;fast_flag:f32")
+YUUKA_ROUTE_FIELDS(63, 2, YUUKA_OP_QSA_ATTENTION, YUUKA_ROUTE_QSA_PIPE_UNSPLIT, "kv_heads:u64;heads:u64;head_dim:u64;ratio:u64;budget:u64;rows:u64", "block_size:u32;capacity:u32;pool_dtype:dtype;displacement:u32", "scale:f32;fast_flag:f32")
+YUUKA_ROUTE_FIELDS(66, 1, YUUKA_OP_HC_UP_READ_MIX, YUUKA_ROUTE_HC_MIX_LEGACY, "rank:u64;width:u64;mixes:u64;rows:u64", "", "")
 
 // Route selector constants bound directly to C enum values.
 YUUKA_ROUTE_CONST(YUUKA_ROUTE_MOE_GROUPED, RouteMoEGrouped)
@@ -274,6 +280,12 @@ YUUKA_ROUTE_OP(32, 3, YUUKA_OP_MOE_DOWN, YUUKA_ROUTE_MOE_MMQ, "moe_down_mmq", ac
 YUUKA_ROUTE_OP(32, 4, YUUKA_OP_MOE_DOWN, YUUKA_ROUTE_MOE_F16, "moe_down_f16", activation, weight, control)
 YUUKA_ROUTE_OP(32, 5, YUUKA_OP_MOE_DOWN, YUUKA_ROUTE_MOE_SELECTED, "moe_down_selected", activation, control, weight)
 YUUKA_ROUTE_OP(37, 1, YUUKA_OP_LM_HEAD, YUUKA_ROUTE_LM_HEAD_WIDE, "lm_head_ws", weight, activation, output)
+YUUKA_ROUTE_OP(16, 1, YUUKA_OP_GEMM, YUUKA_ROUTE_GEMM_F16_LEGACY, "gemm_f16_legacy", weight, activation, output)
+YUUKA_ROUTE_OP(23, 1, YUUKA_OP_RECURRENT_CHUNK, YUUKA_ROUTE_GDN_ROWSPLIT, "recurrent_chunk_rowsplit", state, state, activation)
+YUUKA_ROUTE_OP(52, 1, YUUKA_OP_PREFILL_Q8_0_PAIR, YUUKA_ROUTE_PREFILL_PAIR_WIDE, "prefill_q8_0_pair_wide", weight, weight, activation)
+YUUKA_ROUTE_OP(63, 1, YUUKA_OP_QSA_ATTENTION, YUUKA_ROUTE_QSA_LEGACY, "qsa_attention_legacy", activation, pool, pool)
+YUUKA_ROUTE_OP(63, 2, YUUKA_OP_QSA_ATTENTION, YUUKA_ROUTE_QSA_PIPE_UNSPLIT, "qsa_attention_pipe_unsplit", activation, pool, pool)
+YUUKA_ROUTE_OP(66, 1, YUUKA_OP_HC_UP_READ_MIX, YUUKA_ROUTE_HC_MIX_LEGACY, "hc_up_read_mix_legacy", weight, activation, activation)
 
 // Declared flag bits per opcode and per (opcode, route). TAIL is accepted
 // everywhere because Plan.add marks any operation as an output-tail op.
@@ -357,6 +369,12 @@ YUUKA_ROUTE_FLAGS(32, 3, YUUKA_OP_MOE_DOWN, YUUKA_ROUTE_MOE_MMQ, "MOE_COMPACT_AC
 YUUKA_ROUTE_FLAGS(32, 4, YUUKA_OP_MOE_DOWN, YUUKA_ROUTE_MOE_F16, "MOE_COMPACT_ACT|MOE_F16_REFERENCE|MOE_F16_TILES|MOE_F16_WIDE|MOE_OUT_BF16|MOE_OUT_F16|MOE_SELECTED_FP32|TAIL")
 YUUKA_ROUTE_FLAGS(32, 5, YUUKA_OP_MOE_DOWN, YUUKA_ROUTE_MOE_SELECTED, "MOE_COMPACT_ACT|MOE_F16_REFERENCE|MOE_F16_TILES|MOE_F16_WIDE|MOE_OUT_BF16|MOE_OUT_F16|MOE_SELECTED_FP32|TAIL")
 YUUKA_ROUTE_FLAGS(37, 1, YUUKA_OP_LM_HEAD, YUUKA_ROUTE_LM_HEAD_WIDE, "TAIL")
+YUUKA_ROUTE_FLAGS(16, 1, YUUKA_OP_GEMM, YUUKA_ROUTE_GEMM_F16_LEGACY, "ATTN_KV_STORE|ATTN_NORM_ROPE|BF16_SCRATCH|F16_ACT|F32_ROUTER_LEGACY|HC_PACKED_INPUT|MMQ_SILU_F16|MMQ_TILED_ACT|MMQ_TILED_LEGACY|SSM_CONV|TAIL")
+YUUKA_ROUTE_FLAGS(23, 1, YUUKA_OP_RECURRENT_CHUNK, YUUKA_ROUTE_GDN_ROWSPLIT, "SSM_CONV_APPLIED|TAIL")
+YUUKA_ROUTE_FLAGS(52, 1, YUUKA_OP_PREFILL_Q8_0_PAIR, YUUKA_ROUTE_PREFILL_PAIR_WIDE, "TAIL")
+YUUKA_ROUTE_FLAGS(63, 1, YUUKA_OP_QSA_ATTENTION, YUUKA_ROUTE_QSA_LEGACY, "QSA_SINGLE_ROW|TAIL")
+YUUKA_ROUTE_FLAGS(63, 2, YUUKA_OP_QSA_ATTENTION, YUUKA_ROUTE_QSA_PIPE_UNSPLIT, "QSA_SINGLE_ROW|TAIL")
+YUUKA_ROUTE_FLAGS(66, 1, YUUKA_OP_HC_UP_READ_MIX, YUUKA_ROUTE_HC_MIX_LEGACY, "HC_INJECT_Q8|HC_INPUT_F16|HC_NORM_BF16|HC_NORM_SCALES|MOE_OUT_F16|Q8_TILED_OUT|TAIL")
 
 // Declared buffer slots per opcode and per (opcode, route): which slots exist
 // and whether the pair reads or writes them.
@@ -440,3 +458,9 @@ YUUKA_ROUTE_SLOTS(32, 3, YUUKA_OP_MOE_DOWN, YUUKA_ROUTE_MOE_MMQ, "ro;ro;ro;ro;ro
 YUUKA_ROUTE_SLOTS(32, 4, YUUKA_OP_MOE_DOWN, YUUKA_ROUTE_MOE_F16, "ro;ro;ro;ro;ro;rw;ro;ro")
 YUUKA_ROUTE_SLOTS(32, 5, YUUKA_OP_MOE_DOWN, YUUKA_ROUTE_MOE_SELECTED, "ro;ro;ro;rw")
 YUUKA_ROUTE_SLOTS(37, 1, YUUKA_OP_LM_HEAD, YUUKA_ROUTE_LM_HEAD_WIDE, "ro;ro;rw")
+YUUKA_ROUTE_SLOTS(16, 1, YUUKA_OP_GEMM, YUUKA_ROUTE_GEMM_F16_LEGACY, "ro;ro;rw;rw;ro")
+YUUKA_ROUTE_SLOTS(23, 1, YUUKA_OP_RECURRENT_CHUNK, YUUKA_ROUTE_GDN_ROWSPLIT, "rw;rw;ro;ro;rw;rw;ro;ro;ro;ro;rw;rw;rw;rw")
+YUUKA_ROUTE_SLOTS(52, 1, YUUKA_OP_PREFILL_Q8_0_PAIR, YUUKA_ROUTE_PREFILL_PAIR_WIDE, "ro;ro;ro;rw;rw")
+YUUKA_ROUTE_SLOTS(63, 1, YUUKA_OP_QSA_ATTENTION, YUUKA_ROUTE_QSA_LEGACY, "ro;ro;ro;rw;ro;ro;rw")
+YUUKA_ROUTE_SLOTS(63, 2, YUUKA_OP_QSA_ATTENTION, YUUKA_ROUTE_QSA_PIPE_UNSPLIT, "ro;ro;ro;rw;ro;ro;rw")
+YUUKA_ROUTE_SLOTS(66, 1, YUUKA_OP_HC_UP_READ_MIX, YUUKA_ROUTE_HC_MIX_LEGACY, "ro;ro;ro;rw;rw;ro;ro;ro")

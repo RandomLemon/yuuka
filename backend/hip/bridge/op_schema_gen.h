@@ -90,7 +90,9 @@ inline constexpr OpFieldSchemaDesc kOpFieldSchemas[] = {
     {14u, 2u, 1, 3, 0, "kv_dim:u64", "block_size:u32;capacity:u32;pool_dtype:dtype", ""},
     {14u, 3u, 2, 3, 0, "kv_dim:u64;rows:u64", "block_size:u32;capacity:u32;pool_dtype:dtype", ""},
     {15u, 1u, 4, 0, 1, "size:u64;heads:u64;stride:u64;rows:u64", "", "eps:f32"},
+    {16u, 1u, 6, 4, 3, "n_in:u64;n_out:u64;rows:u64;layout_or_scratch:u64;head_stride:u64;rot_dim_or_block:u64", "dtype:dtype;path:u32;tile_or_schedule:u32;threads_or_pool:u32", "scale_or_eps:f32;rope_base:f32;token_displacement:f32"},
     {22u, 1u, 6, 4, 4, "kv_heads:u64;heads:u64;head_dim:u64;kv_dim:u64;rows:u64;displacement:u64", "block_size:u32;capacity:u32;pool_dtype:dtype;dense_layout:bool", "scale:f32;wmma_min_rows:f32;route_min_prefix:f32;wmma_q8_min_position:f32"},
+    {23u, 1u, 6, 4, 2, "rows:u64;groups:u64;heads:u64;state_size:u64;conv_dim:u64;inner:u64", "kernel_size:u32;gate_mode:u32;disable_row_pair:bool;reserved:u32", "eps:f32;q_scale:f32"},
     {30u, 1u, 3, 0, 0, "rows:u64;experts:u64;used:u64", "", ""},
     {31u, 1u, 5, 1, 0, "hidden:u64;ffn:u64;rows:u64;experts:u64;used:u64", "dtype:dtype", ""},
     {31u, 2u, 5, 1, 0, "hidden:u64;ffn:u64;rows:u64;experts:u64;used:u64", "dtype:dtype", ""},
@@ -103,6 +105,10 @@ inline constexpr OpFieldSchemaDesc kOpFieldSchemas[] = {
     {32u, 4u, 5, 1, 0, "ffn:u64;hidden:u64;rows:u64;experts:u64;used:u64", "dtype:dtype", ""},
     {32u, 5u, 5, 1, 0, "ffn:u64;hidden:u64;rows:u64;used:u64;experts:u64", "dtype:dtype", ""},
     {37u, 1u, 3, 1, 0, "n_in:u64;n_out:u64;rows:u64", "dtype:dtype", ""},
+    {52u, 1u, 3, 2, 0, "n_in:u64;n_out:u64;rows:u64", "dtype_a:dtype;dtype_b:dtype", ""},
+    {63u, 1u, 6, 4, 2, "kv_heads:u64;heads:u64;head_dim:u64;ratio:u64;budget:u64;rows:u64", "block_size:u32;capacity:u32;pool_dtype:dtype;displacement:u32", "scale:f32;fast_flag:f32"},
+    {63u, 2u, 6, 4, 2, "kv_heads:u64;heads:u64;head_dim:u64;ratio:u64;budget:u64;rows:u64", "block_size:u32;capacity:u32;pool_dtype:dtype;displacement:u32", "scale:f32;fast_flag:f32"},
+    {66u, 1u, 4, 0, 0, "rank:u64;width:u64;mixes:u64;rows:u64", "", ""},
 };
 inline constexpr size_t kOpFieldSchemaCount =
     sizeof(kOpFieldSchemas) / sizeof(kOpFieldSchemas[0]);
@@ -181,7 +187,9 @@ inline constexpr OpFlagMaskDesc kOpFlagMasks[] = {
     {14u, 2u, YUUKA_OP_FLAG_TAIL},
     {14u, 3u, YUUKA_OP_FLAG_TAIL},
     {15u, 1u, YUUKA_OP_FLAG_TAIL},
+    {16u, 1u, YUUKA_OP_FLAG_ATTN_KV_STORE | YUUKA_OP_FLAG_ATTN_NORM_ROPE | YUUKA_OP_FLAG_BF16_SCRATCH | YUUKA_OP_FLAG_F16_ACT | YUUKA_OP_FLAG_F32_ROUTER_LEGACY | YUUKA_OP_FLAG_HC_PACKED_INPUT | YUUKA_OP_FLAG_MMQ_SILU_F16 | YUUKA_OP_FLAG_MMQ_TILED_ACT | YUUKA_OP_FLAG_MMQ_TILED_LEGACY | YUUKA_OP_FLAG_SSM_CONV | YUUKA_OP_FLAG_TAIL},
     {22u, 1u, YUUKA_OP_FLAG_PREFILL_ATTENTION_TILED | YUUKA_OP_FLAG_PREFILL_BLAS | YUUKA_OP_FLAG_PREFILL_SPLIT_4 | YUUKA_OP_FLAG_TAIL},
+    {23u, 1u, YUUKA_OP_FLAG_SSM_CONV_APPLIED | YUUKA_OP_FLAG_TAIL},
     {30u, 1u, YUUKA_OP_FLAG_MOE_LEGACY_SCATTER | YUUKA_OP_FLAG_TAIL},
     {31u, 1u, YUUKA_OP_FLAG_MOE_COMPACT_ACT | YUUKA_OP_FLAG_MOE_F16_REFERENCE | YUUKA_OP_FLAG_MOE_F16_TILES | YUUKA_OP_FLAG_MOE_F16_WIDE | YUUKA_OP_FLAG_MOE_SELECTED_FP32 | YUUKA_OP_FLAG_TAIL},
     {31u, 2u, YUUKA_OP_FLAG_MOE_COMPACT_ACT | YUUKA_OP_FLAG_MOE_F16_REFERENCE | YUUKA_OP_FLAG_MOE_F16_TILES | YUUKA_OP_FLAG_MOE_F16_WIDE | YUUKA_OP_FLAG_MOE_SELECTED_FP32 | YUUKA_OP_FLAG_TAIL},
@@ -194,6 +202,10 @@ inline constexpr OpFlagMaskDesc kOpFlagMasks[] = {
     {32u, 4u, YUUKA_OP_FLAG_MOE_COMPACT_ACT | YUUKA_OP_FLAG_MOE_F16_REFERENCE | YUUKA_OP_FLAG_MOE_F16_TILES | YUUKA_OP_FLAG_MOE_F16_WIDE | YUUKA_OP_FLAG_MOE_OUT_BF16 | YUUKA_OP_FLAG_MOE_OUT_F16 | YUUKA_OP_FLAG_MOE_SELECTED_FP32 | YUUKA_OP_FLAG_TAIL},
     {32u, 5u, YUUKA_OP_FLAG_MOE_COMPACT_ACT | YUUKA_OP_FLAG_MOE_F16_REFERENCE | YUUKA_OP_FLAG_MOE_F16_TILES | YUUKA_OP_FLAG_MOE_F16_WIDE | YUUKA_OP_FLAG_MOE_OUT_BF16 | YUUKA_OP_FLAG_MOE_OUT_F16 | YUUKA_OP_FLAG_MOE_SELECTED_FP32 | YUUKA_OP_FLAG_TAIL},
     {37u, 1u, YUUKA_OP_FLAG_TAIL},
+    {52u, 1u, YUUKA_OP_FLAG_TAIL},
+    {63u, 1u, YUUKA_OP_FLAG_QSA_SINGLE_ROW | YUUKA_OP_FLAG_TAIL},
+    {63u, 2u, YUUKA_OP_FLAG_QSA_SINGLE_ROW | YUUKA_OP_FLAG_TAIL},
+    {66u, 1u, YUUKA_OP_FLAG_HC_INJECT_Q8 | YUUKA_OP_FLAG_HC_INPUT_F16 | YUUKA_OP_FLAG_HC_NORM_BF16 | YUUKA_OP_FLAG_HC_NORM_SCALES | YUUKA_OP_FLAG_MOE_OUT_F16 | YUUKA_OP_FLAG_Q8_TILED_OUT | YUUKA_OP_FLAG_TAIL},
 };
 inline constexpr size_t kOpFlagMaskCount =
     sizeof(kOpFlagMasks) / sizeof(kOpFlagMasks[0]);
@@ -274,7 +286,9 @@ inline constexpr OpSlotAccessDesc kOpSlotAccess[] = {
     {14u, 2u, 0x13u, 0xcu},
     {14u, 3u, 0x13u, 0xcu},
     {15u, 1u, 0x3u, 0x4u},
+    {16u, 1u, 0x13u, 0xcu},
     {22u, 1u, 0x17u, 0x68u},
+    {23u, 1u, 0x3ccu, 0x3c33u},
     {30u, 1u, 0x1u, 0x6u},
     {31u, 1u, 0x13fu, 0xc0u},
     {31u, 2u, 0x27fu, 0x180u},
@@ -287,6 +301,10 @@ inline constexpr OpSlotAccessDesc kOpSlotAccess[] = {
     {32u, 4u, 0xdfu, 0x20u},
     {32u, 5u, 0x7u, 0x8u},
     {37u, 1u, 0x3u, 0x4u},
+    {52u, 1u, 0x7u, 0x18u},
+    {63u, 1u, 0x37u, 0x48u},
+    {63u, 2u, 0x37u, 0x48u},
+    {66u, 1u, 0xe7u, 0x18u},
 };
 inline constexpr size_t kOpSlotAccessCount =
     sizeof(kOpSlotAccess) / sizeof(kOpSlotAccess[0]);

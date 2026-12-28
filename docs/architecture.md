@@ -748,9 +748,9 @@ constant names (`YUUKA_ROUTE_*`) are defined in `yuuka_hip.h` and mirrored as
 | 13 | `"embedding"` (`YUUKA_OP_EMBEDDING`) | 1: `embedding_batch` | `Replay` | weight, output, none |
 | 14 | `"kv_write"` (`YUUKA_OP_KV_WRITE`) | 1: `kv_write_batch`<br>2: `kv_write_paged`<br>3: `kv_write_batch_paged` | `Route` | activation, activation, pool |
 | 15 | `"rmsnorm_heads"` (`YUUKA_OP_RMSNORM_HEADS`) | 1: `rmsnorm_heads_batch` | `Replay` | activation, weight, output |
-| 16 | `"gemm"` (`YUUKA_OP_GEMM`) | — (route 0 only) | `Replay` | weight, activation, output |
+| 16 | `"gemm"` (`YUUKA_OP_GEMM`) | 1: `gemm_f16_legacy` | `Replay` | weight, activation, output |
 | 22 | `"attention_prefill"` (`YUUKA_OP_ATTENTION_PREFILL`) | 1: `attention_prefill_paged` | `Never` | activation, pool, pool |
-| 23 | `"recurrent_chunk"` (`YUUKA_OP_RECURRENT_CHUNK`) | — (route 0 only) | `Replay` | state, state, activation |
+| 23 | `"recurrent_chunk"` (`YUUKA_OP_RECURRENT_CHUNK`) | 1: `recurrent_chunk_rowsplit` | `Replay` | state, state, activation |
 | 25 | `"cast_f16"` (`YUUKA_OP_CAST_F16`) | — (route 0 only) | `Replay` | activation, output, none |
 | 30 | `"moe_route"` (`YUUKA_OP_MOE_ROUTE`) | 1: `moe_route_selected` | `Replay` | activation, control, output |
 | 31 | `"moe_gate_up"` (`YUUKA_OP_MOE_GATE_UP`) | 1: `moe_gate_up_grouped_ws`<br>2: `moe_gate_up_q8`<br>3: `moe_gate_up_mmq`<br>4: `moe_gate_up_f16`<br>5: `moe_gate_up_selected` | `Replay` | activation, weight, weight |
@@ -767,7 +767,7 @@ constant names (`YUUKA_ROUTE_*`) are defined in `yuuka_hip.h` and mirrored as
 | 42 | `"gemv_pair"` (`YUUKA_OP_GEMV_PAIR`) | — (route 0 only) | `Replay` | weight, weight, activation |
 | 43 | `"silu_mul_quant_q8_1"` (`YUUKA_OP_SILU_MUL_QUANT_Q8_1`) | — (route 0 only) | `Replay` | activation, activation, output |
 | 46 | `"moe_shared_add"` (`YUUKA_OP_MOE_SHARED_ADD`) | — (route 0 only) | `Replay` | accumulator, activation, weight |
-| 52 | `"prefill_q8_0_pair"` (`YUUKA_OP_PREFILL_Q8_0_PAIR`) | — (route 0 only) | `Replay` | weight, weight, activation |
+| 52 | `"prefill_q8_0_pair"` (`YUUKA_OP_PREFILL_Q8_0_PAIR`) | 1: `prefill_q8_0_pair_wide` | `Replay` | weight, weight, activation |
 | 53 | `"hc_replicate"` (`YUUKA_OP_HC_REPLICATE`) | — (route 0 only) | `Replay` | activation, output, none |
 | 54 | `"hc_norm"` (`YUUKA_OP_HC_NORM`) | — (route 0 only) | `Replay` | activation, weight, output |
 | 55 | `"hc_scale_silu"` (`YUUKA_OP_HC_SCALE_SILU`) | — (route 0 only) | `Replay` | accumulator, none, none |
@@ -778,10 +778,10 @@ constant names (`YUUKA_ROUTE_*`) are defined in `yuuka_hip.h` and mirrored as
 | 60 | `"ple_conv_add"` (`YUUKA_OP_PLE_CONV_ADD`) | — (route 0 only) | `Replay` | accumulator, activation, activation |
 | 61 | `"qsa_indexer_write"` (`YUUKA_OP_QSA_INDEXER_WRITE`) | — (route 0 only) | `QSARow1` | activation, weight, state |
 | 62 | `"qsa_select"` (`YUUKA_OP_QSA_SELECT`) | — (route 0 only) | `QSARow1` | activation, pool, table |
-| 63 | `"qsa_attention"` (`YUUKA_OP_QSA_ATTENTION`) | — (route 0 only) | `QSARow1` | activation, pool, pool |
+| 63 | `"qsa_attention"` (`YUUKA_OP_QSA_ATTENTION`) | 1: `qsa_attention_legacy`<br>2: `qsa_attention_pipe_unsplit` | `QSARow1` | activation, pool, pool |
 | 64 | `"cast_bf16"` (`YUUKA_OP_CAST_BF16`) | — (route 0 only) | `Replay` | activation, output, none |
 | 65 | `"hc_write_norm"` (`YUUKA_OP_HC_WRITE_NORM`) | — (route 0 only) | `Replay` | accumulator, activation, activation |
-| 66 | `"hc_up_read_mix"` (`YUUKA_OP_HC_UP_READ_MIX`) | — (route 0 only) | `Replay` | weight, activation, activation |
+| 66 | `"hc_up_read_mix"` (`YUUKA_OP_HC_UP_READ_MIX`) | 1: `hc_up_read_mix_legacy` | `Replay` | weight, activation, activation |
 | 70 | `"argmax"` (`YUUKA_OP_ARGMAX`) | — (route 0 only) | `Replay` | activation, output, output |
 | 73 | `"hc_up_read_mix_q8"` (`YUUKA_OP_HC_UP_READ_MIX_Q8`) | — (route 0 only) | `Replay` | output, activation, weight |
 | 74 | `"hc_norm_quant_q8"` (`YUUKA_OP_HC_NORM_QUANT_Q8`) | — (route 0 only) | `Replay` | activation, weight, weight |
@@ -893,7 +893,9 @@ Route-specific overrides:
 | 14 | 2 | `kv_write_paged` | `kv_dim:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype` | — | `TAIL` | `0:ro`, `1:ro`, `2:rw`, `3:rw`, `4:ro` |
 | 14 | 3 | `kv_write_batch_paged` | `kv_dim:u64`, `rows:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype` | — | `TAIL` | `0:ro`, `1:ro`, `2:rw`, `3:rw`, `4:ro` |
 | 15 | 1 | `rmsnorm_heads_batch` | `size:u64`, `heads:u64`, `stride:u64`, `rows:u64` | — | `eps:f32` | `TAIL` | `0:ro`, `1:ro`, `2:rw` |
+| 16 | 1 | `gemm_f16_legacy` | `n_in:u64`, `n_out:u64`, `rows:u64`, `layout_or_scratch:u64`, `head_stride:u64`, `rot_dim_or_block:u64` | `dtype:dtype`, `path:u32`, `tile_or_schedule:u32`, `threads_or_pool:u32` | `scale_or_eps:f32`, `rope_base:f32`, `token_displacement:f32` | `ATTN_KV_STORE`, `ATTN_NORM_ROPE`, `BF16_SCRATCH`, `F16_ACT`, `F32_ROUTER_LEGACY`, `HC_PACKED_INPUT`, `MMQ_SILU_F16`, `MMQ_TILED_ACT`, `MMQ_TILED_LEGACY`, `SSM_CONV`, `TAIL` | `0:ro`, `1:ro`, `2:rw`, `3:rw`, `4:ro` |
 | 22 | 1 | `attention_prefill_paged` | `kv_heads:u64`, `heads:u64`, `head_dim:u64`, `kv_dim:u64`, `rows:u64`, `displacement:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype`, `dense_layout:bool` | `scale:f32`, `wmma_min_rows:f32`, `route_min_prefix:f32`, `wmma_q8_min_position:f32` | `PREFILL_ATTENTION_TILED`, `PREFILL_BLAS`, `PREFILL_SPLIT_4`, `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:rw`, `4:ro`, `5:rw`, `6:rw` |
+| 23 | 1 | `recurrent_chunk_rowsplit` | `rows:u64`, `groups:u64`, `heads:u64`, `state_size:u64`, `conv_dim:u64`, `inner:u64` | `kernel_size:u32`, `gate_mode:u32`, `disable_row_pair:bool`, `reserved:u32` | `eps:f32`, `q_scale:f32` | `SSM_CONV_APPLIED`, `TAIL` | `0:rw`, `1:rw`, `2:ro`, `3:ro`, `4:rw`, `5:rw`, `6:ro`, `7:ro`, `8:ro`, `9:ro`, `10:rw`, `11:rw`, `12:rw`, `13:rw` |
 | 30 | 1 | `moe_route_selected` | `rows:u64`, `experts:u64`, `used:u64` | — | — | `MOE_LEGACY_SCATTER`, `TAIL` | `0:ro`, `1:rw`, `2:rw` |
 | 31 | 1 | `moe_gate_up_grouped_ws` | `hidden:u64`, `ffn:u64`, `rows:u64`, `experts:u64`, `used:u64` | `dtype:dtype` | — | `MOE_COMPACT_ACT`, `MOE_F16_REFERENCE`, `MOE_F16_TILES`, `MOE_F16_WIDE`, `MOE_SELECTED_FP32`, `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:ro`, `4:ro`, `5:ro`, `6:rw`, `7:rw`, `8:ro` |
 | 31 | 2 | `moe_gate_up_q8` | `hidden:u64`, `ffn:u64`, `rows:u64`, `experts:u64`, `used:u64` | `dtype:dtype` | — | `MOE_COMPACT_ACT`, `MOE_F16_REFERENCE`, `MOE_F16_TILES`, `MOE_F16_WIDE`, `MOE_SELECTED_FP32`, `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:ro`, `4:ro`, `5:ro`, `6:ro`, `7:rw`, `8:rw`, `9:ro` |
@@ -906,6 +908,10 @@ Route-specific overrides:
 | 32 | 4 | `moe_down_f16` | `ffn:u64`, `hidden:u64`, `rows:u64`, `experts:u64`, `used:u64` | `dtype:dtype` | — | `MOE_COMPACT_ACT`, `MOE_F16_REFERENCE`, `MOE_F16_TILES`, `MOE_F16_WIDE`, `MOE_OUT_BF16`, `MOE_OUT_F16`, `MOE_SELECTED_FP32`, `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:ro`, `4:ro`, `5:rw`, `6:ro`, `7:ro` |
 | 32 | 5 | `moe_down_selected` | `ffn:u64`, `hidden:u64`, `rows:u64`, `used:u64`, `experts:u64` | `dtype:dtype` | — | `MOE_COMPACT_ACT`, `MOE_F16_REFERENCE`, `MOE_F16_TILES`, `MOE_F16_WIDE`, `MOE_OUT_BF16`, `MOE_OUT_F16`, `MOE_SELECTED_FP32`, `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:rw` |
 | 37 | 1 | `lm_head_ws` | `n_in:u64`, `n_out:u64`, `rows:u64` | `dtype:dtype` | — | `TAIL` | `0:ro`, `1:ro`, `2:rw` |
+| 52 | 1 | `prefill_q8_0_pair_wide` | `n_in:u64`, `n_out:u64`, `rows:u64` | `dtype_a:dtype`, `dtype_b:dtype` | — | `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:rw`, `4:rw` |
+| 63 | 1 | `qsa_attention_legacy` | `kv_heads:u64`, `heads:u64`, `head_dim:u64`, `ratio:u64`, `budget:u64`, `rows:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype`, `displacement:u32` | `scale:f32`, `fast_flag:f32` | `QSA_SINGLE_ROW`, `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:rw`, `4:ro`, `5:ro`, `6:rw` |
+| 63 | 2 | `qsa_attention_pipe_unsplit` | `kv_heads:u64`, `heads:u64`, `head_dim:u64`, `ratio:u64`, `budget:u64`, `rows:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype`, `displacement:u32` | `scale:f32`, `fast_flag:f32` | `QSA_SINGLE_ROW`, `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:rw`, `4:ro`, `5:ro`, `6:rw` |
+| 66 | 1 | `hc_up_read_mix_legacy` | `rank:u64`, `width:u64`, `mixes:u64`, `rows:u64` | — | — | `HC_INJECT_Q8`, `HC_INPUT_F16`, `HC_NORM_BF16`, `HC_NORM_SCALES`, `MOE_OUT_F16`, `Q8_TILED_OUT`, `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:rw`, `4:rw`, `5:ro`, `6:ro`, `7:ro` |
 
 Per-kernel dtype support, alignment floors, route-specific flag semantics, and
 fusion contracts are owned by [kernels.md](kernels.md) and must not be

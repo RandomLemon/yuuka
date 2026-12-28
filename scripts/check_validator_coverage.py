@@ -36,7 +36,10 @@ Scope and limitations:
 * It reports reads, not whether the value a validator reads is actually
   constrained. A validator that reads a slot and ignores its value still passes.
 * Route-specific validators are resolved from the `case YUUKA_ROUTE_*: return
-  fn(...)` arms of the opcode's route validator and route dispatcher.
+  fn(...)` arms of the opcode's route validator and route dispatcher. A function
+  with no route arm at all serves every declared route of its opcode, because it
+  handles them inline; a function that has arms but not the row's route is
+  reported as unserved.
 
 Exit status is 1 when any opcode has a gap, any declared field is unread, or any
 dispatcher reads an undeclared field.
@@ -189,8 +192,12 @@ def main() -> int:
             enum = route_enums.get((row_code, route))
             callees = validate_routes.get(enum) if enum else None
             if not callees:
-                unserved.append((code, route, enum or "?"))
-                continue
+                if validate_routes:
+                    unserved.append((code, route, enum or "?"))
+                    continue
+                # A validator without a route switch serves every declared route
+                # of its opcode; it handles them inline.
+                callees = [validate_fn]
             read: dict[str, set[int]] = collections.defaultdict(set)
             for callee in callees:
                 for slot, indices in reads(bodies, callee, code_enum).items():
@@ -213,8 +220,10 @@ def main() -> int:
             if route:
                 callees = dispatch_routes.get(enum)
                 if not callees:
-                    unserved_dispatch.append((code, route, enum or "?"))
-                    continue
+                    if dispatch_routes:
+                        unserved_dispatch.append((code, route, enum or "?"))
+                        continue
+                    callees = [dispatch_fn]
             else:
                 callees = [
                     name

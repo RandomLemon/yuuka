@@ -660,6 +660,15 @@ Work items:
    that bind through a loop were checked by hand. The native plan fixtures bind
    only declared slots through `tests/hip/slot_schema.h`, and
    `tests/hip/plan_validation_test.cpp` pins the rejection.
+   Finding C12 is resolved: the six ABI routes that had no row
+   (`gemm_f16_legacy`, `recurrent_chunk_rowsplit`, `prefill_q8_0_pair_wide`,
+   `qsa_attention_legacy`, `qsa_attention_pipe_unsplit`,
+   `hc_up_read_mix_legacy`) now declare their roles, fields, flags, slots, and
+   short names, so they no longer inherit the base row. A function with no route
+   switch serves every declared route of its opcode, which is what the field gate
+   now assumes for a route its validator handles inline. Their specs are
+   generated like every other route row, so the attention, HC, GEMV, and
+   QSA-attention migrations are unblocked.
    Still open in this item: slot roles past the first three, optional slots, and
    slot names. Roles
    need a per-family classification of 179 slots that no gate can verify;
@@ -700,10 +709,10 @@ Work items:
    same zero dimensions, dtypes, and row layouts; only `AddCopyAt` keeps its
    offset-alignment and overlap checks, which no native check covers.
    Still open in this item: `AddQSAAttention` still builds its record by hand
-   until its two A/B routes have ops.def rows (finding C12); the QSA builders
-   keep their Args-struct wrappers because they carry derived values (the
-   default strip rows) that a spec does not express; the attention, HC, MoE, and
-   GEMV families are untouched.
+   even though its two A/B routes now have specs; the QSA builders keep their
+   Args-struct wrappers because they carry derived values (the default strip
+   rows) that a spec does not express; the attention, HC, MoE, and GEMV families
+   are untouched.
 6. **C6, one rule set.** Derive the Go capability and shape checks from the
    shared traits or generated metadata instead of hand-written switches, or
    drop the duplicated Go pre-checks and let `yuuka_plan_add` be the single

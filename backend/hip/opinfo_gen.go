@@ -446,6 +446,12 @@ var opRouteNameOverrides = map[uint64]string{
 	uint64(C.YUUKA_OP_MOE_DOWN)<<32 | uint64(C.YUUKA_ROUTE_MOE_F16):                          "moe_down_f16",
 	uint64(C.YUUKA_OP_MOE_DOWN)<<32 | uint64(C.YUUKA_ROUTE_MOE_SELECTED):                     "moe_down_selected",
 	uint64(C.YUUKA_OP_LM_HEAD)<<32 | uint64(C.YUUKA_ROUTE_LM_HEAD_WIDE):                      "lm_head_ws",
+	uint64(C.YUUKA_OP_GEMM)<<32 | uint64(C.YUUKA_ROUTE_GEMM_F16_LEGACY):                      "gemm_f16_legacy",
+	uint64(C.YUUKA_OP_RECURRENT_CHUNK)<<32 | uint64(C.YUUKA_ROUTE_GDN_ROWSPLIT):              "recurrent_chunk_rowsplit",
+	uint64(C.YUUKA_OP_PREFILL_Q8_0_PAIR)<<32 | uint64(C.YUUKA_ROUTE_PREFILL_PAIR_WIDE):       "prefill_q8_0_pair_wide",
+	uint64(C.YUUKA_OP_QSA_ATTENTION)<<32 | uint64(C.YUUKA_ROUTE_QSA_LEGACY):                  "qsa_attention_legacy",
+	uint64(C.YUUKA_OP_QSA_ATTENTION)<<32 | uint64(C.YUUKA_ROUTE_QSA_PIPE_UNSPLIT):            "qsa_attention_pipe_unsplit",
+	uint64(C.YUUKA_OP_HC_UP_READ_MIX)<<32 | uint64(C.YUUKA_ROUTE_HC_MIX_LEGACY):              "hc_up_read_mix_legacy",
 }
 
 var opBaseRolesTable = [MaxOpCode + 1][3]OpRole{
@@ -531,6 +537,12 @@ var opRouteRolesOverrides = map[uint64][3]OpRole{
 	uint64(C.YUUKA_OP_MOE_DOWN)<<32 | uint64(C.YUUKA_ROUTE_MOE_F16):                          [3]OpRole{RoleActivation, RoleWeight, RoleControl},
 	uint64(C.YUUKA_OP_MOE_DOWN)<<32 | uint64(C.YUUKA_ROUTE_MOE_SELECTED):                     [3]OpRole{RoleActivation, RoleControl, RoleWeight},
 	uint64(C.YUUKA_OP_LM_HEAD)<<32 | uint64(C.YUUKA_ROUTE_LM_HEAD_WIDE):                      [3]OpRole{RoleWeight, RoleActivation, RoleOutput},
+	uint64(C.YUUKA_OP_GEMM)<<32 | uint64(C.YUUKA_ROUTE_GEMM_F16_LEGACY):                      [3]OpRole{RoleWeight, RoleActivation, RoleOutput},
+	uint64(C.YUUKA_OP_RECURRENT_CHUNK)<<32 | uint64(C.YUUKA_ROUTE_GDN_ROWSPLIT):              [3]OpRole{RoleState, RoleState, RoleActivation},
+	uint64(C.YUUKA_OP_PREFILL_Q8_0_PAIR)<<32 | uint64(C.YUUKA_ROUTE_PREFILL_PAIR_WIDE):       [3]OpRole{RoleWeight, RoleWeight, RoleActivation},
+	uint64(C.YUUKA_OP_QSA_ATTENTION)<<32 | uint64(C.YUUKA_ROUTE_QSA_LEGACY):                  [3]OpRole{RoleActivation, RolePool, RolePool},
+	uint64(C.YUUKA_OP_QSA_ATTENTION)<<32 | uint64(C.YUUKA_ROUTE_QSA_PIPE_UNSPLIT):            [3]OpRole{RoleActivation, RolePool, RolePool},
+	uint64(C.YUUKA_OP_HC_UP_READ_MIX)<<32 | uint64(C.YUUKA_ROUTE_HC_MIX_LEGACY):              [3]OpRole{RoleWeight, RoleActivation, RoleActivation},
 }
 
 // opBaseFlagMasks holds the flag bits ops.def declares for each active op code.
@@ -605,7 +617,9 @@ var opRouteFlagMasks = map[uint64]uint32{
 	uint64(C.YUUKA_OP_KV_WRITE)<<32 | uint64(C.YUUKA_ROUTE_KV_WRITE_PAGED):                   uint32(C.YUUKA_OP_FLAG_TAIL),
 	uint64(C.YUUKA_OP_KV_WRITE)<<32 | uint64(C.YUUKA_ROUTE_KV_WRITE_PAGED_BATCH):             uint32(C.YUUKA_OP_FLAG_TAIL),
 	uint64(C.YUUKA_OP_RMSNORM_HEADS)<<32 | uint64(C.YUUKA_ROUTE_RMSNORM_HEADS_BATCH):         uint32(C.YUUKA_OP_FLAG_TAIL),
+	uint64(C.YUUKA_OP_GEMM)<<32 | uint64(C.YUUKA_ROUTE_GEMM_F16_LEGACY):                      uint32(C.YUUKA_OP_FLAG_ATTN_KV_STORE) | uint32(C.YUUKA_OP_FLAG_ATTN_NORM_ROPE) | uint32(C.YUUKA_OP_FLAG_BF16_SCRATCH) | uint32(C.YUUKA_OP_FLAG_F16_ACT) | uint32(C.YUUKA_OP_FLAG_F32_ROUTER_LEGACY) | uint32(C.YUUKA_OP_FLAG_HC_PACKED_INPUT) | uint32(C.YUUKA_OP_FLAG_MMQ_SILU_F16) | uint32(C.YUUKA_OP_FLAG_MMQ_TILED_ACT) | uint32(C.YUUKA_OP_FLAG_MMQ_TILED_LEGACY) | uint32(C.YUUKA_OP_FLAG_SSM_CONV) | uint32(C.YUUKA_OP_FLAG_TAIL),
 	uint64(C.YUUKA_OP_ATTENTION_PREFILL)<<32 | uint64(C.YUUKA_ROUTE_ATTENTION_PREFILL_PAGED): uint32(C.YUUKA_OP_FLAG_PREFILL_ATTENTION_TILED) | uint32(C.YUUKA_OP_FLAG_PREFILL_BLAS) | uint32(C.YUUKA_OP_FLAG_PREFILL_SPLIT_4) | uint32(C.YUUKA_OP_FLAG_TAIL),
+	uint64(C.YUUKA_OP_RECURRENT_CHUNK)<<32 | uint64(C.YUUKA_ROUTE_GDN_ROWSPLIT):              uint32(C.YUUKA_OP_FLAG_SSM_CONV_APPLIED) | uint32(C.YUUKA_OP_FLAG_TAIL),
 	uint64(C.YUUKA_OP_MOE_ROUTE)<<32 | uint64(C.YUUKA_ROUTE_MOE_ROUTE_SELECTED):              uint32(C.YUUKA_OP_FLAG_MOE_LEGACY_SCATTER) | uint32(C.YUUKA_OP_FLAG_TAIL),
 	uint64(C.YUUKA_OP_MOE_GATE_UP)<<32 | uint64(C.YUUKA_ROUTE_MOE_GROUPED_WS):                uint32(C.YUUKA_OP_FLAG_MOE_COMPACT_ACT) | uint32(C.YUUKA_OP_FLAG_MOE_F16_REFERENCE) | uint32(C.YUUKA_OP_FLAG_MOE_F16_TILES) | uint32(C.YUUKA_OP_FLAG_MOE_F16_WIDE) | uint32(C.YUUKA_OP_FLAG_MOE_SELECTED_FP32) | uint32(C.YUUKA_OP_FLAG_TAIL),
 	uint64(C.YUUKA_OP_MOE_GATE_UP)<<32 | uint64(C.YUUKA_ROUTE_MOE_Q8):                        uint32(C.YUUKA_OP_FLAG_MOE_COMPACT_ACT) | uint32(C.YUUKA_OP_FLAG_MOE_F16_REFERENCE) | uint32(C.YUUKA_OP_FLAG_MOE_F16_TILES) | uint32(C.YUUKA_OP_FLAG_MOE_F16_WIDE) | uint32(C.YUUKA_OP_FLAG_MOE_SELECTED_FP32) | uint32(C.YUUKA_OP_FLAG_TAIL),
@@ -618,6 +632,10 @@ var opRouteFlagMasks = map[uint64]uint32{
 	uint64(C.YUUKA_OP_MOE_DOWN)<<32 | uint64(C.YUUKA_ROUTE_MOE_F16):                          uint32(C.YUUKA_OP_FLAG_MOE_COMPACT_ACT) | uint32(C.YUUKA_OP_FLAG_MOE_F16_REFERENCE) | uint32(C.YUUKA_OP_FLAG_MOE_F16_TILES) | uint32(C.YUUKA_OP_FLAG_MOE_F16_WIDE) | uint32(C.YUUKA_OP_FLAG_MOE_OUT_BF16) | uint32(C.YUUKA_OP_FLAG_MOE_OUT_F16) | uint32(C.YUUKA_OP_FLAG_MOE_SELECTED_FP32) | uint32(C.YUUKA_OP_FLAG_TAIL),
 	uint64(C.YUUKA_OP_MOE_DOWN)<<32 | uint64(C.YUUKA_ROUTE_MOE_SELECTED):                     uint32(C.YUUKA_OP_FLAG_MOE_COMPACT_ACT) | uint32(C.YUUKA_OP_FLAG_MOE_F16_REFERENCE) | uint32(C.YUUKA_OP_FLAG_MOE_F16_TILES) | uint32(C.YUUKA_OP_FLAG_MOE_F16_WIDE) | uint32(C.YUUKA_OP_FLAG_MOE_OUT_BF16) | uint32(C.YUUKA_OP_FLAG_MOE_OUT_F16) | uint32(C.YUUKA_OP_FLAG_MOE_SELECTED_FP32) | uint32(C.YUUKA_OP_FLAG_TAIL),
 	uint64(C.YUUKA_OP_LM_HEAD)<<32 | uint64(C.YUUKA_ROUTE_LM_HEAD_WIDE):                      uint32(C.YUUKA_OP_FLAG_TAIL),
+	uint64(C.YUUKA_OP_PREFILL_Q8_0_PAIR)<<32 | uint64(C.YUUKA_ROUTE_PREFILL_PAIR_WIDE):       uint32(C.YUUKA_OP_FLAG_TAIL),
+	uint64(C.YUUKA_OP_QSA_ATTENTION)<<32 | uint64(C.YUUKA_ROUTE_QSA_LEGACY):                  uint32(C.YUUKA_OP_FLAG_QSA_SINGLE_ROW) | uint32(C.YUUKA_OP_FLAG_TAIL),
+	uint64(C.YUUKA_OP_QSA_ATTENTION)<<32 | uint64(C.YUUKA_ROUTE_QSA_PIPE_UNSPLIT):            uint32(C.YUUKA_OP_FLAG_QSA_SINGLE_ROW) | uint32(C.YUUKA_OP_FLAG_TAIL),
+	uint64(C.YUUKA_OP_HC_UP_READ_MIX)<<32 | uint64(C.YUUKA_ROUTE_HC_MIX_LEGACY):              uint32(C.YUUKA_OP_FLAG_HC_INJECT_Q8) | uint32(C.YUUKA_OP_FLAG_HC_INPUT_F16) | uint32(C.YUUKA_OP_FLAG_HC_NORM_BF16) | uint32(C.YUUKA_OP_FLAG_HC_NORM_SCALES) | uint32(C.YUUKA_OP_FLAG_MOE_OUT_F16) | uint32(C.YUUKA_OP_FLAG_Q8_TILED_OUT) | uint32(C.YUUKA_OP_FLAG_TAIL),
 }
 
 // opBaseSlotRO and opBaseSlotRW hold the declared per-slot access masks
@@ -753,7 +771,9 @@ var opRouteSlotRO = map[uint64]uint32{
 	uint64(C.YUUKA_OP_KV_WRITE)<<32 | uint64(C.YUUKA_ROUTE_KV_WRITE_PAGED):                   0x13,
 	uint64(C.YUUKA_OP_KV_WRITE)<<32 | uint64(C.YUUKA_ROUTE_KV_WRITE_PAGED_BATCH):             0x13,
 	uint64(C.YUUKA_OP_RMSNORM_HEADS)<<32 | uint64(C.YUUKA_ROUTE_RMSNORM_HEADS_BATCH):         0x3,
+	uint64(C.YUUKA_OP_GEMM)<<32 | uint64(C.YUUKA_ROUTE_GEMM_F16_LEGACY):                      0x13,
 	uint64(C.YUUKA_OP_ATTENTION_PREFILL)<<32 | uint64(C.YUUKA_ROUTE_ATTENTION_PREFILL_PAGED): 0x17,
+	uint64(C.YUUKA_OP_RECURRENT_CHUNK)<<32 | uint64(C.YUUKA_ROUTE_GDN_ROWSPLIT):              0x3cc,
 	uint64(C.YUUKA_OP_MOE_ROUTE)<<32 | uint64(C.YUUKA_ROUTE_MOE_ROUTE_SELECTED):              0x1,
 	uint64(C.YUUKA_OP_MOE_GATE_UP)<<32 | uint64(C.YUUKA_ROUTE_MOE_GROUPED_WS):                0x13f,
 	uint64(C.YUUKA_OP_MOE_GATE_UP)<<32 | uint64(C.YUUKA_ROUTE_MOE_Q8):                        0x27f,
@@ -766,6 +786,10 @@ var opRouteSlotRO = map[uint64]uint32{
 	uint64(C.YUUKA_OP_MOE_DOWN)<<32 | uint64(C.YUUKA_ROUTE_MOE_F16):                          0xdf,
 	uint64(C.YUUKA_OP_MOE_DOWN)<<32 | uint64(C.YUUKA_ROUTE_MOE_SELECTED):                     0x7,
 	uint64(C.YUUKA_OP_LM_HEAD)<<32 | uint64(C.YUUKA_ROUTE_LM_HEAD_WIDE):                      0x3,
+	uint64(C.YUUKA_OP_PREFILL_Q8_0_PAIR)<<32 | uint64(C.YUUKA_ROUTE_PREFILL_PAIR_WIDE):       0x7,
+	uint64(C.YUUKA_OP_QSA_ATTENTION)<<32 | uint64(C.YUUKA_ROUTE_QSA_LEGACY):                  0x37,
+	uint64(C.YUUKA_OP_QSA_ATTENTION)<<32 | uint64(C.YUUKA_ROUTE_QSA_PIPE_UNSPLIT):            0x37,
+	uint64(C.YUUKA_OP_HC_UP_READ_MIX)<<32 | uint64(C.YUUKA_ROUTE_HC_MIX_LEGACY):              0xe7,
 }
 
 var opRouteSlotRW = map[uint64]uint32{
@@ -778,7 +802,9 @@ var opRouteSlotRW = map[uint64]uint32{
 	uint64(C.YUUKA_OP_KV_WRITE)<<32 | uint64(C.YUUKA_ROUTE_KV_WRITE_PAGED):                   0xc,
 	uint64(C.YUUKA_OP_KV_WRITE)<<32 | uint64(C.YUUKA_ROUTE_KV_WRITE_PAGED_BATCH):             0xc,
 	uint64(C.YUUKA_OP_RMSNORM_HEADS)<<32 | uint64(C.YUUKA_ROUTE_RMSNORM_HEADS_BATCH):         0x4,
+	uint64(C.YUUKA_OP_GEMM)<<32 | uint64(C.YUUKA_ROUTE_GEMM_F16_LEGACY):                      0xc,
 	uint64(C.YUUKA_OP_ATTENTION_PREFILL)<<32 | uint64(C.YUUKA_ROUTE_ATTENTION_PREFILL_PAGED): 0x68,
+	uint64(C.YUUKA_OP_RECURRENT_CHUNK)<<32 | uint64(C.YUUKA_ROUTE_GDN_ROWSPLIT):              0x3c33,
 	uint64(C.YUUKA_OP_MOE_ROUTE)<<32 | uint64(C.YUUKA_ROUTE_MOE_ROUTE_SELECTED):              0x6,
 	uint64(C.YUUKA_OP_MOE_GATE_UP)<<32 | uint64(C.YUUKA_ROUTE_MOE_GROUPED_WS):                0xc0,
 	uint64(C.YUUKA_OP_MOE_GATE_UP)<<32 | uint64(C.YUUKA_ROUTE_MOE_Q8):                        0x180,
@@ -791,6 +817,10 @@ var opRouteSlotRW = map[uint64]uint32{
 	uint64(C.YUUKA_OP_MOE_DOWN)<<32 | uint64(C.YUUKA_ROUTE_MOE_F16):                          0x20,
 	uint64(C.YUUKA_OP_MOE_DOWN)<<32 | uint64(C.YUUKA_ROUTE_MOE_SELECTED):                     0x8,
 	uint64(C.YUUKA_OP_LM_HEAD)<<32 | uint64(C.YUUKA_ROUTE_LM_HEAD_WIDE):                      0x4,
+	uint64(C.YUUKA_OP_PREFILL_Q8_0_PAIR)<<32 | uint64(C.YUUKA_ROUTE_PREFILL_PAIR_WIDE):       0x18,
+	uint64(C.YUUKA_OP_QSA_ATTENTION)<<32 | uint64(C.YUUKA_ROUTE_QSA_LEGACY):                  0x48,
+	uint64(C.YUUKA_OP_QSA_ATTENTION)<<32 | uint64(C.YUUKA_ROUTE_QSA_PIPE_UNSPLIT):            0x48,
+	uint64(C.YUUKA_OP_HC_UP_READ_MIX)<<32 | uint64(C.YUUKA_ROUTE_HC_MIX_LEGACY):              0x18,
 }
 
 // opBaseSlotCounts holds the number of declared buffer slots per op code.
@@ -864,7 +894,9 @@ var opRouteSlotCounts = map[uint64]uint8{
 	uint64(C.YUUKA_OP_KV_WRITE)<<32 | uint64(C.YUUKA_ROUTE_KV_WRITE_PAGED):                   5,
 	uint64(C.YUUKA_OP_KV_WRITE)<<32 | uint64(C.YUUKA_ROUTE_KV_WRITE_PAGED_BATCH):             5,
 	uint64(C.YUUKA_OP_RMSNORM_HEADS)<<32 | uint64(C.YUUKA_ROUTE_RMSNORM_HEADS_BATCH):         3,
+	uint64(C.YUUKA_OP_GEMM)<<32 | uint64(C.YUUKA_ROUTE_GEMM_F16_LEGACY):                      5,
 	uint64(C.YUUKA_OP_ATTENTION_PREFILL)<<32 | uint64(C.YUUKA_ROUTE_ATTENTION_PREFILL_PAGED): 7,
+	uint64(C.YUUKA_OP_RECURRENT_CHUNK)<<32 | uint64(C.YUUKA_ROUTE_GDN_ROWSPLIT):              14,
 	uint64(C.YUUKA_OP_MOE_ROUTE)<<32 | uint64(C.YUUKA_ROUTE_MOE_ROUTE_SELECTED):              3,
 	uint64(C.YUUKA_OP_MOE_GATE_UP)<<32 | uint64(C.YUUKA_ROUTE_MOE_GROUPED_WS):                9,
 	uint64(C.YUUKA_OP_MOE_GATE_UP)<<32 | uint64(C.YUUKA_ROUTE_MOE_Q8):                        10,
@@ -877,6 +909,10 @@ var opRouteSlotCounts = map[uint64]uint8{
 	uint64(C.YUUKA_OP_MOE_DOWN)<<32 | uint64(C.YUUKA_ROUTE_MOE_F16):                          8,
 	uint64(C.YUUKA_OP_MOE_DOWN)<<32 | uint64(C.YUUKA_ROUTE_MOE_SELECTED):                     4,
 	uint64(C.YUUKA_OP_LM_HEAD)<<32 | uint64(C.YUUKA_ROUTE_LM_HEAD_WIDE):                      3,
+	uint64(C.YUUKA_OP_PREFILL_Q8_0_PAIR)<<32 | uint64(C.YUUKA_ROUTE_PREFILL_PAIR_WIDE):       5,
+	uint64(C.YUUKA_OP_QSA_ATTENTION)<<32 | uint64(C.YUUKA_ROUTE_QSA_LEGACY):                  7,
+	uint64(C.YUUKA_OP_QSA_ATTENTION)<<32 | uint64(C.YUUKA_ROUTE_QSA_PIPE_UNSPLIT):            7,
+	uint64(C.YUUKA_OP_HC_UP_READ_MIX)<<32 | uint64(C.YUUKA_ROUTE_HC_MIX_LEGACY):              8,
 }
 
 // opSpecRegistry maps every active op code to a zero spec of its base row.
@@ -951,7 +987,9 @@ var opRouteSpecRegistry = map[uint64]OpSpec{
 	uint64(C.YUUKA_OP_KV_WRITE)<<32 | uint64(C.YUUKA_ROUTE_KV_WRITE_PAGED):                   KVWritePagedSpec{},
 	uint64(C.YUUKA_OP_KV_WRITE)<<32 | uint64(C.YUUKA_ROUTE_KV_WRITE_PAGED_BATCH):             KVWriteBatchPagedSpec{},
 	uint64(C.YUUKA_OP_RMSNORM_HEADS)<<32 | uint64(C.YUUKA_ROUTE_RMSNORM_HEADS_BATCH):         RMSNormHeadsBatchSpec{},
+	uint64(C.YUUKA_OP_GEMM)<<32 | uint64(C.YUUKA_ROUTE_GEMM_F16_LEGACY):                      GemmF16LegacySpec{},
 	uint64(C.YUUKA_OP_ATTENTION_PREFILL)<<32 | uint64(C.YUUKA_ROUTE_ATTENTION_PREFILL_PAGED): AttentionPrefillPagedSpec{},
+	uint64(C.YUUKA_OP_RECURRENT_CHUNK)<<32 | uint64(C.YUUKA_ROUTE_GDN_ROWSPLIT):              RecurrentChunkRowsplitSpec{},
 	uint64(C.YUUKA_OP_MOE_ROUTE)<<32 | uint64(C.YUUKA_ROUTE_MOE_ROUTE_SELECTED):              MoERouteSelectedSpec{},
 	uint64(C.YUUKA_OP_MOE_GATE_UP)<<32 | uint64(C.YUUKA_ROUTE_MOE_GROUPED_WS):                MoEGateUpGroupedWSSpec{},
 	uint64(C.YUUKA_OP_MOE_GATE_UP)<<32 | uint64(C.YUUKA_ROUTE_MOE_Q8):                        MoEGateUpQ8Spec{},
@@ -964,6 +1002,10 @@ var opRouteSpecRegistry = map[uint64]OpSpec{
 	uint64(C.YUUKA_OP_MOE_DOWN)<<32 | uint64(C.YUUKA_ROUTE_MOE_F16):                          MoEDownF16Spec{},
 	uint64(C.YUUKA_OP_MOE_DOWN)<<32 | uint64(C.YUUKA_ROUTE_MOE_SELECTED):                     MoEDownSelectedSpec{},
 	uint64(C.YUUKA_OP_LM_HEAD)<<32 | uint64(C.YUUKA_ROUTE_LM_HEAD_WIDE):                      LMHeadWSSpec{},
+	uint64(C.YUUKA_OP_PREFILL_Q8_0_PAIR)<<32 | uint64(C.YUUKA_ROUTE_PREFILL_PAIR_WIDE):       PrefillQ8PairWideSpec{},
+	uint64(C.YUUKA_OP_QSA_ATTENTION)<<32 | uint64(C.YUUKA_ROUTE_QSA_LEGACY):                  QSAAttentionLegacySpec{},
+	uint64(C.YUUKA_OP_QSA_ATTENTION)<<32 | uint64(C.YUUKA_ROUTE_QSA_PIPE_UNSPLIT):            QSAAttentionPipeUnsplitSpec{},
+	uint64(C.YUUKA_OP_HC_UP_READ_MIX)<<32 | uint64(C.YUUKA_ROUTE_HC_MIX_LEGACY):              HCUpReadMixLegacySpec{},
 }
 
 // Generated op specs: one typed struct per base and route schema row plus its
@@ -2426,6 +2468,45 @@ func (s RMSNormHeadsBatchSpec) opRecord() opRecord {
 	return rec
 }
 
+// GemmF16LegacySpec is the generated op spec for gemm route 1 (gemm_f16_legacy).
+// Field names and slot order come from the ops.def route schema row.
+type GemmF16LegacySpec struct {
+	NIn               uint64
+	NOut              uint64
+	Rows              uint64
+	LayoutOrScratch   uint64
+	HeadStride        uint64
+	RotDimOrBlock     uint64
+	Dtype             tensor.DType
+	Path              uint32
+	TileOrSchedule    uint32
+	ThreadsOrPool     uint32
+	ScaleOrEps        float32
+	RopeBase          float32
+	TokenDisplacement float32
+	Slots             [5]BufferSlot
+	Flags             uint32
+}
+
+func (s GemmF16LegacySpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_GEMM), route: uint32(C.YUUKA_ROUTE_GEMM_F16_LEGACY), flags: s.Flags}
+	rec.n[0] = s.NIn
+	rec.n[1] = s.NOut
+	rec.n[2] = s.Rows
+	rec.n[3] = s.LayoutOrScratch
+	rec.n[4] = s.HeadStride
+	rec.n[5] = s.RotDimOrBlock
+	rec.u[0] = uint32(s.Dtype)
+	rec.u[1] = s.Path
+	rec.u[2] = s.TileOrSchedule
+	rec.u[3] = s.ThreadsOrPool
+	rec.f[0] = s.ScaleOrEps
+	rec.f[1] = s.RopeBase
+	rec.f[2] = s.TokenDisplacement
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
 // AttentionPrefillPagedSpec is the generated op spec for attention_prefill route 1 (attention_prefill_paged).
 // Field names and slot order come from the ops.def route schema row.
 type AttentionPrefillPagedSpec struct {
@@ -2463,6 +2544,43 @@ func (s AttentionPrefillPagedSpec) opRecord() opRecord {
 	rec.f[1] = s.WmmaMinRows
 	rec.f[2] = s.RouteMinPrefix
 	rec.f[3] = s.WmmaQ8MinPosition
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// RecurrentChunkRowsplitSpec is the generated op spec for recurrent_chunk route 1 (recurrent_chunk_rowsplit).
+// Field names and slot order come from the ops.def route schema row.
+type RecurrentChunkRowsplitSpec struct {
+	Rows           uint64
+	Groups         uint64
+	Heads          uint64
+	StateSize      uint64
+	ConvDim        uint64
+	Inner          uint64
+	KernelSize     uint32
+	GateMode       uint32
+	DisableRowPair bool
+	Reserved       uint32
+	Eps            float32
+	QScale         float32
+	Slots          [14]BufferSlot
+	Flags          uint32
+}
+
+func (s RecurrentChunkRowsplitSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_RECURRENT_CHUNK), route: uint32(C.YUUKA_ROUTE_GDN_ROWSPLIT), flags: s.Flags}
+	rec.n[0] = s.Rows
+	rec.n[1] = s.Groups
+	rec.n[2] = s.Heads
+	rec.n[3] = s.StateSize
+	rec.n[4] = s.ConvDim
+	rec.n[5] = s.Inner
+	rec.u[0] = s.KernelSize
+	rec.u[1] = s.GateMode
+	rec.u[2] = boolU32(s.DisableRowPair)
+	rec.u[3] = s.Reserved
+	rec.f[0] = s.Eps
+	rec.f[1] = s.QScale
 	copy(rec.slots[:], s.Slots[:])
 	return rec
 }
@@ -2765,6 +2883,124 @@ func (s LMHeadWSSpec) opRecord() opRecord {
 	return rec
 }
 
+// PrefillQ8PairWideSpec is the generated op spec for prefill_q8_0_pair route 1 (prefill_q8_0_pair_wide).
+// Field names and slot order come from the ops.def route schema row.
+type PrefillQ8PairWideSpec struct {
+	NIn    uint64
+	NOut   uint64
+	Rows   uint64
+	DtypeA tensor.DType
+	DtypeB tensor.DType
+	Slots  [5]BufferSlot
+	Flags  uint32
+}
+
+func (s PrefillQ8PairWideSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_PREFILL_Q8_0_PAIR), route: uint32(C.YUUKA_ROUTE_PREFILL_PAIR_WIDE), flags: s.Flags}
+	rec.n[0] = s.NIn
+	rec.n[1] = s.NOut
+	rec.n[2] = s.Rows
+	rec.u[0] = uint32(s.DtypeA)
+	rec.u[1] = uint32(s.DtypeB)
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// QSAAttentionLegacySpec is the generated op spec for qsa_attention route 1 (qsa_attention_legacy).
+// Field names and slot order come from the ops.def route schema row.
+type QSAAttentionLegacySpec struct {
+	KvHeads      uint64
+	Heads        uint64
+	HeadDim      uint64
+	Ratio        uint64
+	Budget       uint64
+	Rows         uint64
+	BlockSize    uint32
+	Capacity     uint32
+	PoolDtype    tensor.DType
+	Displacement uint32
+	Scale        float32
+	FastFlag     float32
+	Slots        [7]BufferSlot
+	Flags        uint32
+}
+
+func (s QSAAttentionLegacySpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_QSA_ATTENTION), route: uint32(C.YUUKA_ROUTE_QSA_LEGACY), flags: s.Flags}
+	rec.n[0] = s.KvHeads
+	rec.n[1] = s.Heads
+	rec.n[2] = s.HeadDim
+	rec.n[3] = s.Ratio
+	rec.n[4] = s.Budget
+	rec.n[5] = s.Rows
+	rec.u[0] = s.BlockSize
+	rec.u[1] = s.Capacity
+	rec.u[2] = uint32(s.PoolDtype)
+	rec.u[3] = s.Displacement
+	rec.f[0] = s.Scale
+	rec.f[1] = s.FastFlag
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// QSAAttentionPipeUnsplitSpec is the generated op spec for qsa_attention route 2 (qsa_attention_pipe_unsplit).
+// Field names and slot order come from the ops.def route schema row.
+type QSAAttentionPipeUnsplitSpec struct {
+	KvHeads      uint64
+	Heads        uint64
+	HeadDim      uint64
+	Ratio        uint64
+	Budget       uint64
+	Rows         uint64
+	BlockSize    uint32
+	Capacity     uint32
+	PoolDtype    tensor.DType
+	Displacement uint32
+	Scale        float32
+	FastFlag     float32
+	Slots        [7]BufferSlot
+	Flags        uint32
+}
+
+func (s QSAAttentionPipeUnsplitSpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_QSA_ATTENTION), route: uint32(C.YUUKA_ROUTE_QSA_PIPE_UNSPLIT), flags: s.Flags}
+	rec.n[0] = s.KvHeads
+	rec.n[1] = s.Heads
+	rec.n[2] = s.HeadDim
+	rec.n[3] = s.Ratio
+	rec.n[4] = s.Budget
+	rec.n[5] = s.Rows
+	rec.u[0] = s.BlockSize
+	rec.u[1] = s.Capacity
+	rec.u[2] = uint32(s.PoolDtype)
+	rec.u[3] = s.Displacement
+	rec.f[0] = s.Scale
+	rec.f[1] = s.FastFlag
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
+// HCUpReadMixLegacySpec is the generated op spec for hc_up_read_mix route 1 (hc_up_read_mix_legacy).
+// Field names and slot order come from the ops.def route schema row.
+type HCUpReadMixLegacySpec struct {
+	Rank  uint64
+	Width uint64
+	Mixes uint64
+	Rows  uint64
+	Slots [8]BufferSlot
+	Flags uint32
+}
+
+func (s HCUpReadMixLegacySpec) opRecord() opRecord {
+	rec := opRecord{code: uint32(C.YUUKA_OP_HC_UP_READ_MIX), route: uint32(C.YUUKA_ROUTE_HC_MIX_LEGACY), flags: s.Flags}
+	rec.n[0] = s.Rank
+	rec.n[1] = s.Width
+	rec.n[2] = s.Mixes
+	rec.n[3] = s.Rows
+	copy(rec.slots[:], s.Slots[:])
+	return rec
+}
+
 // opBaseParamSchemas holds the base parameter schema for each active op code.
 var opBaseParamSchemas = [MaxOpCode + 1]OpParamSchema{
 	1:  {NCount: 2, N: [6]OpField{{Name: "n_in", Type: OpFieldTypeU64}, {Name: "n_out", Type: OpFieldTypeU64}}, UCount: 1, U: [4]OpField{{Name: "dtype", Type: OpFieldTypeDType}}},
@@ -2837,7 +3073,9 @@ var opRouteParamSchemas = map[uint64]OpParamSchema{
 	uint64(C.YUUKA_OP_KV_WRITE)<<32 | uint64(C.YUUKA_ROUTE_KV_WRITE_PAGED):                   {NCount: 1, N: [6]OpField{{Name: "kv_dim", Type: OpFieldTypeU64}}, UCount: 3, U: [4]OpField{{Name: "block_size", Type: OpFieldTypeU32}, {Name: "capacity", Type: OpFieldTypeU32}, {Name: "pool_dtype", Type: OpFieldTypeDType}}},
 	uint64(C.YUUKA_OP_KV_WRITE)<<32 | uint64(C.YUUKA_ROUTE_KV_WRITE_PAGED_BATCH):             {NCount: 2, N: [6]OpField{{Name: "kv_dim", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}, UCount: 3, U: [4]OpField{{Name: "block_size", Type: OpFieldTypeU32}, {Name: "capacity", Type: OpFieldTypeU32}, {Name: "pool_dtype", Type: OpFieldTypeDType}}},
 	uint64(C.YUUKA_OP_RMSNORM_HEADS)<<32 | uint64(C.YUUKA_ROUTE_RMSNORM_HEADS_BATCH):         {NCount: 4, N: [6]OpField{{Name: "size", Type: OpFieldTypeU64}, {Name: "heads", Type: OpFieldTypeU64}, {Name: "stride", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}, FCount: 1, F: [4]OpField{{Name: "eps", Type: OpFieldTypeF32}}},
+	uint64(C.YUUKA_OP_GEMM)<<32 | uint64(C.YUUKA_ROUTE_GEMM_F16_LEGACY):                      {NCount: 6, N: [6]OpField{{Name: "n_in", Type: OpFieldTypeU64}, {Name: "n_out", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}, {Name: "layout_or_scratch", Type: OpFieldTypeU64}, {Name: "head_stride", Type: OpFieldTypeU64}, {Name: "rot_dim_or_block", Type: OpFieldTypeU64}}, UCount: 4, U: [4]OpField{{Name: "dtype", Type: OpFieldTypeDType}, {Name: "path", Type: OpFieldTypeU32}, {Name: "tile_or_schedule", Type: OpFieldTypeU32}, {Name: "threads_or_pool", Type: OpFieldTypeU32}}, FCount: 3, F: [4]OpField{{Name: "scale_or_eps", Type: OpFieldTypeF32}, {Name: "rope_base", Type: OpFieldTypeF32}, {Name: "token_displacement", Type: OpFieldTypeF32}}},
 	uint64(C.YUUKA_OP_ATTENTION_PREFILL)<<32 | uint64(C.YUUKA_ROUTE_ATTENTION_PREFILL_PAGED): {NCount: 6, N: [6]OpField{{Name: "kv_heads", Type: OpFieldTypeU64}, {Name: "heads", Type: OpFieldTypeU64}, {Name: "head_dim", Type: OpFieldTypeU64}, {Name: "kv_dim", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}, {Name: "displacement", Type: OpFieldTypeU64}}, UCount: 4, U: [4]OpField{{Name: "block_size", Type: OpFieldTypeU32}, {Name: "capacity", Type: OpFieldTypeU32}, {Name: "pool_dtype", Type: OpFieldTypeDType}, {Name: "dense_layout", Type: OpFieldTypeBool}}, FCount: 4, F: [4]OpField{{Name: "scale", Type: OpFieldTypeF32}, {Name: "wmma_min_rows", Type: OpFieldTypeF32}, {Name: "route_min_prefix", Type: OpFieldTypeF32}, {Name: "wmma_q8_min_position", Type: OpFieldTypeF32}}},
+	uint64(C.YUUKA_OP_RECURRENT_CHUNK)<<32 | uint64(C.YUUKA_ROUTE_GDN_ROWSPLIT):              {NCount: 6, N: [6]OpField{{Name: "rows", Type: OpFieldTypeU64}, {Name: "groups", Type: OpFieldTypeU64}, {Name: "heads", Type: OpFieldTypeU64}, {Name: "state_size", Type: OpFieldTypeU64}, {Name: "conv_dim", Type: OpFieldTypeU64}, {Name: "inner", Type: OpFieldTypeU64}}, UCount: 4, U: [4]OpField{{Name: "kernel_size", Type: OpFieldTypeU32}, {Name: "gate_mode", Type: OpFieldTypeU32}, {Name: "disable_row_pair", Type: OpFieldTypeBool}, {Name: "reserved", Type: OpFieldTypeU32}}, FCount: 2, F: [4]OpField{{Name: "eps", Type: OpFieldTypeF32}, {Name: "q_scale", Type: OpFieldTypeF32}}},
 	uint64(C.YUUKA_OP_MOE_ROUTE)<<32 | uint64(C.YUUKA_ROUTE_MOE_ROUTE_SELECTED):              {NCount: 3, N: [6]OpField{{Name: "rows", Type: OpFieldTypeU64}, {Name: "experts", Type: OpFieldTypeU64}, {Name: "used", Type: OpFieldTypeU64}}},
 	uint64(C.YUUKA_OP_MOE_GATE_UP)<<32 | uint64(C.YUUKA_ROUTE_MOE_GROUPED_WS):                {NCount: 5, N: [6]OpField{{Name: "hidden", Type: OpFieldTypeU64}, {Name: "ffn", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}, {Name: "experts", Type: OpFieldTypeU64}, {Name: "used", Type: OpFieldTypeU64}}, UCount: 1, U: [4]OpField{{Name: "dtype", Type: OpFieldTypeDType}}},
 	uint64(C.YUUKA_OP_MOE_GATE_UP)<<32 | uint64(C.YUUKA_ROUTE_MOE_Q8):                        {NCount: 5, N: [6]OpField{{Name: "hidden", Type: OpFieldTypeU64}, {Name: "ffn", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}, {Name: "experts", Type: OpFieldTypeU64}, {Name: "used", Type: OpFieldTypeU64}}, UCount: 1, U: [4]OpField{{Name: "dtype", Type: OpFieldTypeDType}}},
@@ -2850,4 +3088,8 @@ var opRouteParamSchemas = map[uint64]OpParamSchema{
 	uint64(C.YUUKA_OP_MOE_DOWN)<<32 | uint64(C.YUUKA_ROUTE_MOE_F16):                          {NCount: 5, N: [6]OpField{{Name: "ffn", Type: OpFieldTypeU64}, {Name: "hidden", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}, {Name: "experts", Type: OpFieldTypeU64}, {Name: "used", Type: OpFieldTypeU64}}, UCount: 1, U: [4]OpField{{Name: "dtype", Type: OpFieldTypeDType}}},
 	uint64(C.YUUKA_OP_MOE_DOWN)<<32 | uint64(C.YUUKA_ROUTE_MOE_SELECTED):                     {NCount: 5, N: [6]OpField{{Name: "ffn", Type: OpFieldTypeU64}, {Name: "hidden", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}, {Name: "used", Type: OpFieldTypeU64}, {Name: "experts", Type: OpFieldTypeU64}}, UCount: 1, U: [4]OpField{{Name: "dtype", Type: OpFieldTypeDType}}},
 	uint64(C.YUUKA_OP_LM_HEAD)<<32 | uint64(C.YUUKA_ROUTE_LM_HEAD_WIDE):                      {NCount: 3, N: [6]OpField{{Name: "n_in", Type: OpFieldTypeU64}, {Name: "n_out", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}, UCount: 1, U: [4]OpField{{Name: "dtype", Type: OpFieldTypeDType}}},
+	uint64(C.YUUKA_OP_PREFILL_Q8_0_PAIR)<<32 | uint64(C.YUUKA_ROUTE_PREFILL_PAIR_WIDE):       {NCount: 3, N: [6]OpField{{Name: "n_in", Type: OpFieldTypeU64}, {Name: "n_out", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}, UCount: 2, U: [4]OpField{{Name: "dtype_a", Type: OpFieldTypeDType}, {Name: "dtype_b", Type: OpFieldTypeDType}}},
+	uint64(C.YUUKA_OP_QSA_ATTENTION)<<32 | uint64(C.YUUKA_ROUTE_QSA_LEGACY):                  {NCount: 6, N: [6]OpField{{Name: "kv_heads", Type: OpFieldTypeU64}, {Name: "heads", Type: OpFieldTypeU64}, {Name: "head_dim", Type: OpFieldTypeU64}, {Name: "ratio", Type: OpFieldTypeU64}, {Name: "budget", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}, UCount: 4, U: [4]OpField{{Name: "block_size", Type: OpFieldTypeU32}, {Name: "capacity", Type: OpFieldTypeU32}, {Name: "pool_dtype", Type: OpFieldTypeDType}, {Name: "displacement", Type: OpFieldTypeU32}}, FCount: 2, F: [4]OpField{{Name: "scale", Type: OpFieldTypeF32}, {Name: "fast_flag", Type: OpFieldTypeF32}}},
+	uint64(C.YUUKA_OP_QSA_ATTENTION)<<32 | uint64(C.YUUKA_ROUTE_QSA_PIPE_UNSPLIT):            {NCount: 6, N: [6]OpField{{Name: "kv_heads", Type: OpFieldTypeU64}, {Name: "heads", Type: OpFieldTypeU64}, {Name: "head_dim", Type: OpFieldTypeU64}, {Name: "ratio", Type: OpFieldTypeU64}, {Name: "budget", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}, UCount: 4, U: [4]OpField{{Name: "block_size", Type: OpFieldTypeU32}, {Name: "capacity", Type: OpFieldTypeU32}, {Name: "pool_dtype", Type: OpFieldTypeDType}, {Name: "displacement", Type: OpFieldTypeU32}}, FCount: 2, F: [4]OpField{{Name: "scale", Type: OpFieldTypeF32}, {Name: "fast_flag", Type: OpFieldTypeF32}}},
+	uint64(C.YUUKA_OP_HC_UP_READ_MIX)<<32 | uint64(C.YUUKA_ROUTE_HC_MIX_LEGACY):              {NCount: 4, N: [6]OpField{{Name: "rank", Type: OpFieldTypeU64}, {Name: "width", Type: OpFieldTypeU64}, {Name: "mixes", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}},
 }
