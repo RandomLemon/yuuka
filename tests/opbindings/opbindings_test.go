@@ -77,22 +77,6 @@ func TestEveryOpcodeHasGoBinding(t *testing.T) {
 		if !ok {
 			return true
 		}
-		call, ok := kv.Key.(*ast.CallExpr)
-		if !ok || len(call.Args) != 1 {
-			return true
-		}
-		fun, ok := call.Fun.(*ast.Ident)
-		if !ok || fun.Name != "uint32" {
-			return true
-		}
-		arg, ok := call.Args[0].(*ast.SelectorExpr)
-		if !ok {
-			return true
-		}
-		pkg, ok := arg.X.(*ast.Ident)
-		if !ok || pkg.Name != "C" || !strings.HasPrefix(arg.Sel.Name, "YUUKA_OP_") {
-			return true
-		}
 		lit, ok := kv.Value.(*ast.CompositeLit)
 		if !ok {
 			return true
@@ -101,7 +85,25 @@ func TestEveryOpcodeHasGoBinding(t *testing.T) {
 		if !ok {
 			return true
 		}
-		opcodeBySpec[typ.Name] = arg.Sel.Name
+		// The base registry keys on uint32(C.YUUKA_OP_X) and the route registry
+		// on uint64(C.YUUKA_OP_X)<<32 | uint64(C.YUUKA_ROUTE_Y); either way the
+		// key names the opcode.
+		opName := ""
+		ast.Inspect(kv.Key, func(inner ast.Node) bool {
+			sel, ok := inner.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			pkg, ok := sel.X.(*ast.Ident)
+			if ok && pkg.Name == "C" && strings.HasPrefix(sel.Sel.Name, "YUUKA_OP_") &&
+				!strings.HasPrefix(sel.Sel.Name, "YUUKA_OP_FLAG_") {
+				opName = sel.Sel.Name
+			}
+			return true
+		})
+		if opName != "" {
+			opcodeBySpec[typ.Name] = opName
+		}
 		return true
 	})
 	if len(opcodeBySpec) == 0 {

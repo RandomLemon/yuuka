@@ -17,59 +17,53 @@ import (
 )
 
 func (p *Plan) AddAttention(q, kCache, vCache, out, scores *Buffer, kvHeads, heads, headDim, kvDim, capacity int, scale float32) error {
-	if err := p.check(q, kCache, vCache, out, scores); err != nil {
-		return err
-	}
-	op := C.yuuka_op{code: C.YUUKA_OP_ATTENTION}
-	op.buf[0] = q.ptr
-	op.buf[1] = kCache.ptr
-	op.buf[2] = vCache.ptr
-	op.buf[3] = out.ptr
-	op.buf[4] = scores.ptr
-	op.n[0] = C.uint64_t(kvHeads)
-	op.n[1] = C.uint64_t(heads)
-	op.n[2] = C.uint64_t(headDim)
-	op.n[3] = C.uint64_t(kvDim)
-	op.u[0] = C.uint32_t(capacity)
-	op.f[0] = C.float(scale)
-	return p.add(op)
+	return p.AddOp(AttentionSpec{
+		KvHeads:  uint64(kvHeads),
+		Heads:    uint64(heads),
+		HeadDim:  uint64(headDim),
+		KvDim:    uint64(kvDim),
+		Capacity: uint32(capacity),
+		Scale:    scale,
+		Slots: [5]BufferSlot{
+			{Buf: q},
+			{Buf: kCache},
+			{Buf: vCache},
+			{Buf: out},
+			{Buf: scores},
+		},
+	})
 }
 
 func (p *Plan) AddConv1D(state, weights, qkv, out *Buffer, channels, kernel int) error {
-	if err := p.check(state, weights, qkv, out); err != nil {
-		return err
-	}
-	op := C.yuuka_op{code: C.YUUKA_OP_CONV1D}
-	op.buf[0] = state.ptr
-	op.buf[1] = weights.ptr
-	op.buf[2] = qkv.ptr
-	op.buf[3] = out.ptr
-	op.n[0] = C.uint64_t(channels)
-	op.n[1] = C.uint64_t(kernel)
-	return p.add(op)
+	return p.AddOp(Conv1DSpec{
+		Channels: uint64(channels),
+		Kernel:   uint64(kernel),
+		Slots: [4]BufferSlot{
+			{Buf: state},
+			{Buf: weights},
+			{Buf: qkv},
+			{Buf: out},
+		},
+	})
 }
 
 func (p *Plan) AddGDNAt(state, q *Buffer, qOff uint64, k *Buffer, kOff uint64, v *Buffer, vOff uint64, alpha, beta, dt, a, out *Buffer, groups, heads, stateSize int) error {
-	if err := p.check(state, q, k, v, alpha, beta, dt, a, out); err != nil {
-		return err
-	}
-	op := C.yuuka_op{code: C.YUUKA_OP_GDN}
-	op.off[1] = C.uint64_t(qOff)
-	op.off[2] = C.uint64_t(kOff)
-	op.off[3] = C.uint64_t(vOff)
-	op.buf[0] = state.ptr
-	op.buf[1] = q.ptr
-	op.buf[2] = k.ptr
-	op.buf[3] = v.ptr
-	op.buf[4] = alpha.ptr
-	op.buf[5] = beta.ptr
-	op.buf[6] = dt.ptr
-	op.buf[7] = a.ptr
-	op.buf[8] = out.ptr
-	op.n[0] = C.uint64_t(groups)
-	op.n[1] = C.uint64_t(heads)
-	op.n[2] = C.uint64_t(stateSize)
-	return p.add(op)
+	return p.AddOp(GDNSpec{
+		Groups:    uint64(groups),
+		Heads:     uint64(heads),
+		StateSize: uint64(stateSize),
+		Slots: [9]BufferSlot{
+			{Buf: state},
+			{Buf: q, Off: qOff},
+			{Buf: k, Off: kOff},
+			{Buf: v, Off: vOff},
+			{Buf: alpha},
+			{Buf: beta},
+			{Buf: dt},
+			{Buf: a},
+			{Buf: out},
+		},
+	})
 }
 
 // AddConvL2Norm appends the fused short convolution and L2 norm of a gated
@@ -80,22 +74,21 @@ func (p *Plan) AddGDNAt(state, q *Buffer, qOff uint64, k *Buffer, kOff uint64, v
 // multiples of 256 and stateSize must be 128; other shapes are rejected by the
 // bridge with YUUKA_ERR_UNSUPPORTED.
 func (p *Plan) AddConvL2Norm(convState, weights, qkv, out *Buffer, channels, kernel, qkChannels, qChannels, stateSize int, eps, qScale float32) error {
-	if err := p.check(convState, weights, qkv, out); err != nil {
-		return err
-	}
-	op := C.yuuka_op{code: C.YUUKA_OP_CONV_L2NORM}
-	op.buf[0] = convState.ptr
-	op.buf[1] = weights.ptr
-	op.buf[2] = qkv.ptr
-	op.buf[3] = out.ptr
-	op.n[0] = C.uint64_t(channels)
-	op.n[1] = C.uint64_t(kernel)
-	op.n[2] = C.uint64_t(qkChannels)
-	op.n[3] = C.uint64_t(qChannels)
-	op.n[4] = C.uint64_t(stateSize)
-	op.f[0] = C.float(eps)
-	op.f[1] = C.float(qScale)
-	return p.add(op)
+	return p.AddOp(ConvL2NormSpec{
+		Channels:   uint64(channels),
+		Kernel:     uint64(kernel),
+		QkChannels: uint64(qkChannels),
+		QChannels:  uint64(qChannels),
+		StateSize:  uint64(stateSize),
+		Eps:        eps,
+		QScale:     qScale,
+		Slots: [4]BufferSlot{
+			{Buf: convState},
+			{Buf: weights},
+			{Buf: qkv},
+			{Buf: out},
+		},
+	})
 }
 
 // AddRecurrentTokenAt appends one token of a gated delta-net layer with the
@@ -112,58 +105,51 @@ func (p *Plan) AddRecurrentTokenAt(state, q *Buffer, qOff uint64, k *Buffer, kOf
 
 // AddRecurrentTokenWithGate is AddRecurrentTokenAt with an explicit output gate activation.
 func (p *Plan) AddRecurrentTokenWithGate(state, q *Buffer, qOff uint64, k *Buffer, kOff uint64, v *Buffer, vOff uint64, alpha, beta, dt, a, out, normWeight, gate *Buffer, groups, heads, stateSize int, eps float32, mode uint32) error {
-	if err := p.check(state, q, k, v, alpha, beta, dt, a, out, normWeight, gate); err != nil {
-		return err
-	}
-	op := C.yuuka_op{code: C.YUUKA_OP_RECURRENT_TOKEN}
-	op.u[0] = C.uint32_t(mode)
-	op.buf[0] = state.ptr
-	op.buf[1] = q.ptr
-	op.buf[2] = k.ptr
-	op.buf[3] = v.ptr
-	op.buf[4] = alpha.ptr
-	op.buf[5] = beta.ptr
-	op.buf[6] = dt.ptr
-	op.buf[7] = a.ptr
-	op.buf[8] = out.ptr
-	op.buf[9] = normWeight.ptr
-	op.buf[10] = gate.ptr
-	op.off[1] = C.uint64_t(qOff)
-	op.off[2] = C.uint64_t(kOff)
-	op.off[3] = C.uint64_t(vOff)
-	op.n[0] = C.uint64_t(groups)
-	op.n[1] = C.uint64_t(heads)
-	op.n[2] = C.uint64_t(stateSize)
-	op.f[0] = C.float(eps)
-	return p.add(op)
+	return p.AddOp(RecurrentTokenSpec{
+		Groups:    uint64(groups),
+		Heads:     uint64(heads),
+		StateSize: uint64(stateSize),
+		GateMode:  mode,
+		Eps:       eps,
+		Slots: [11]BufferSlot{
+			{Buf: state},
+			{Buf: q, Off: qOff},
+			{Buf: k, Off: kOff},
+			{Buf: v, Off: vOff},
+			{Buf: alpha},
+			{Buf: beta},
+			{Buf: dt},
+			{Buf: a},
+			{Buf: out},
+			{Buf: normWeight},
+			{Buf: gate},
+		},
+	})
 }
 
-// AddAttentionPrefillAt appends causal tiled attention for a prompt chunk.
+// AddAttentionPrefillAt appends causal tiled attention for a prompt chunk. The
+// dimension rules are the native validator's; the head-width capability stays
+// here so an unsupported shape is rejected before the plan is touched, as the
+// paged forms do.
 func (p *Plan) AddAttentionPrefillAt(q *Buffer, qOff uint64, kCache, vCache, out *Buffer, outOff uint64, kvHeads, heads, headDim, kvDim, rows, capacity int, scale float32) error {
-	if rows <= 0 || heads <= 0 || kvHeads <= 0 || headDim <= 0 || heads%kvHeads != 0 || kvDim != kvHeads*headDim || capacity < rows {
-		return errors.New("hip: invalid prefill attention dimensions")
-	}
 	if headDim > 256 {
 		return fmt.Errorf("hip: prefill attention head dimension %d exceeds 256: %w", headDim, ErrUnsupported)
 	}
-	if err := p.check(q, kCache, vCache, out); err != nil {
-		return err
-	}
-	op := C.yuuka_op{code: C.YUUKA_OP_ATTENTION_PREFILL}
-	op.buf[0] = q.ptr
-	op.buf[1] = kCache.ptr
-	op.buf[2] = vCache.ptr
-	op.buf[3] = out.ptr
-	op.off[0] = C.uint64_t(qOff)
-	op.off[3] = C.uint64_t(outOff)
-	op.n[0] = C.uint64_t(kvHeads)
-	op.n[1] = C.uint64_t(heads)
-	op.n[2] = C.uint64_t(headDim)
-	op.n[3] = C.uint64_t(kvDim)
-	op.n[4] = C.uint64_t(rows)
-	op.u[0] = C.uint32_t(capacity)
-	op.f[0] = C.float(scale)
-	return p.add(op)
+	return p.AddOp(AttentionPrefillSpec{
+		KvHeads:  uint64(kvHeads),
+		Heads:    uint64(heads),
+		HeadDim:  uint64(headDim),
+		KvDim:    uint64(kvDim),
+		Rows:     uint64(rows),
+		Capacity: uint32(capacity),
+		Scale:    scale,
+		Slots: [4]BufferSlot{
+			{Buf: q, Off: qOff},
+			{Buf: kCache},
+			{Buf: vCache},
+			{Buf: out, Off: outOff},
+		},
+	})
 }
 
 // KVRowBytes returns the stored byte size of one KV row for dtype.
@@ -212,23 +198,30 @@ func (p *Plan) addKVWritePaged(k, v, kPool, vPool, table *Buffer, kvDim, rows, c
 	if err := checkKVDType(dtype, kvDim); err != nil {
 		return err
 	}
-	if err := p.check(k, v, kPool, vPool, table); err != nil {
-		return err
+	slots := [5]BufferSlot{
+		{Buf: k},
+		{Buf: v},
+		{Buf: kPool},
+		{Buf: vPool},
+		{Buf: table},
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_KV_WRITE, route: C.uint32_t(route)}
-	op.buf[0] = k.ptr
-	op.buf[1] = v.ptr
-	op.buf[2] = kPool.ptr
-	op.buf[3] = vPool.ptr
-	op.buf[4] = table.ptr
-	op.n[0] = C.uint64_t(kvDim)
 	if route == RouteKVWritePagedBatch {
-		op.n[1] = C.uint64_t(rows)
+		return p.AddOp(KVWriteBatchPagedSpec{
+			KvDim:     uint64(kvDim),
+			Rows:      uint64(rows),
+			BlockSize: uint32(blockSize),
+			Capacity:  uint32(capacity),
+			PoolDtype: dtype,
+			Slots:     slots,
+		})
 	}
-	op.u[0] = C.uint32_t(blockSize)
-	op.u[1] = C.uint32_t(capacity)
-	op.u[2] = C.uint32_t(dtype)
-	return p.add(op)
+	return p.AddOp(KVWritePagedSpec{
+		KvDim:     uint64(kvDim),
+		BlockSize: uint32(blockSize),
+		Capacity:  uint32(capacity),
+		PoolDtype: dtype,
+		Slots:     slots,
+	})
 }
 
 // AddAttentionPagedAt appends single-token attention through a block table.
@@ -260,29 +253,26 @@ func (p *Plan) addAttentionPaged(q, kPool, vPool, out, scores, table *Buffer, kv
 	if err := checkKVDType(dtype, int64(kvDim)); err != nil {
 		return err
 	}
-	if err := p.check(q, kPool, vPool, out, scores, table); err != nil {
-		return err
-	}
-	op := C.yuuka_op{code: C.YUUKA_OP_ATTENTION, route: C.uint32_t(RouteAttentionPaged)}
-	op.buf[0] = q.ptr
-	op.buf[1] = kPool.ptr
-	op.buf[2] = vPool.ptr
-	op.buf[3] = out.ptr
-	op.buf[4] = scores.ptr
-	op.buf[5] = table.ptr
-	op.n[0] = C.uint64_t(kvHeads)
-	op.n[1] = C.uint64_t(heads)
-	op.n[2] = C.uint64_t(headDim)
-	op.n[3] = C.uint64_t(kvDim)
-	op.n[4] = C.uint64_t(scoreStride)
-	op.u[0] = C.uint32_t(blockSize)
-	op.u[1] = C.uint32_t(capacity)
-	op.u[2] = C.uint32_t(dtype)
-	if dense {
-		op.u[3] = 1
-	}
-	op.f[0] = C.float(scale)
-	return p.add(op)
+	return p.AddOp(AttentionPagedSpec{
+		KvHeads:     uint64(kvHeads),
+		Heads:       uint64(heads),
+		HeadDim:     uint64(headDim),
+		KvDim:       uint64(kvDim),
+		ScoreStride: uint64(scoreStride),
+		BlockSize:   uint32(blockSize),
+		Capacity:    uint32(capacity),
+		PoolDtype:   dtype,
+		DenseLayout: dense,
+		Scale:       scale,
+		Slots: [6]BufferSlot{
+			{Buf: q},
+			{Buf: kPool},
+			{Buf: vPool},
+			{Buf: out},
+			{Buf: scores},
+			{Buf: table},
+		},
+	})
 }
 
 // AddAttentionPrefillPagedAt appends causal tiled attention over a prompt chunk
@@ -309,21 +299,31 @@ func (p *Plan) AddAttentionPrefillPagedBlasOffsetFormatAt(q *Buffer, qOff uint64
 	if scratch.bytes < want {
 		return fmt.Errorf("hip: BLAS attention scratch %d < %d", scratch.bytes, want)
 	}
-	// The plan declares both routes: rocBLAS when the prefix threshold in f[2]
-	// is met, and the tiled route otherwise. Declaring the fallback keeps the
-	// dispatch from choosing a route the plan never asked for.
-	op := C.yuuka_op{code: C.YUUKA_OP_ATTENTION_PREFILL, route: C.uint32_t(RouteAttentionPrefillPaged),
-		flags: C.YUUKA_OP_FLAG_PREFILL_BLAS | C.YUUKA_OP_FLAG_PREFILL_ATTENTION_TILED}
-	op.buf[0], op.buf[1], op.buf[2], op.buf[3], op.buf[4], op.buf[5] =
-		q.ptr, kPool.ptr, vPool.ptr, out.ptr, table.ptr, scratch.ptr
-	op.off[0], op.off[3] = C.uint64_t(qOff), C.uint64_t(outOff)
-	op.n[0], op.n[1], op.n[2], op.n[3], op.n[4] =
-		C.uint64_t(kvHeads), C.uint64_t(heads), C.uint64_t(headDim), C.uint64_t(kvDim), C.uint64_t(rows)
-	op.n[5] = C.uint64_t(displacement)
-	op.u[0], op.u[1], op.u[2] = C.uint32_t(blockSize), C.uint32_t(capacity), C.uint32_t(tensor.F16)
-	op.f[0] = C.float(scale)
-	op.f[2] = C.float(AttentionPrefillBLASMinPrefix)
-	return p.add(op)
+	// The plan declares both routes: rocBLAS when the prefix threshold in
+	// RouteMinPrefix is met, and the tiled route otherwise. Declaring the
+	// fallback keeps the dispatch from choosing a route the plan never asked for.
+	return p.AddOp(AttentionPrefillPagedSpec{
+		KvHeads:        uint64(kvHeads),
+		Heads:          uint64(heads),
+		HeadDim:        uint64(headDim),
+		KvDim:          uint64(kvDim),
+		Rows:           uint64(rows),
+		Displacement:   uint64(displacement),
+		BlockSize:      uint32(blockSize),
+		Capacity:       uint32(capacity),
+		PoolDtype:      tensor.F16,
+		Scale:          scale,
+		RouteMinPrefix: AttentionPrefillBLASMinPrefix,
+		Flags:          uint32(C.YUUKA_OP_FLAG_PREFILL_BLAS) | PrefillFlagAttentionTiled,
+		Slots: [7]BufferSlot{
+			{Buf: q, Off: qOff},
+			{Buf: kPool},
+			{Buf: vPool},
+			{Buf: out, Off: outOff},
+			{Buf: table},
+			{Buf: scratch},
+		},
+	})
 }
 
 // AddAttentionPrefillPagedFormatAt appends causal tiled attention with an
@@ -398,47 +398,49 @@ func (p *Plan) addAttentionPrefillPagedFlag(q *Buffer, qOff uint64, kPool, vPool
 	if err := p.check(q, kPool, vPool, out, table); err != nil {
 		return err
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_ATTENTION_PREFILL, route: C.uint32_t(RouteAttentionPrefillPaged), flags: C.uint32_t(splitFlag)}
-	op.buf[0] = q.ptr
-	op.buf[1] = kPool.ptr
-	op.buf[2] = vPool.ptr
-	op.buf[3] = out.ptr
-	op.buf[4] = table.ptr
 	if partial != nil {
 		if err := p.check(partial); err != nil {
 			return err
 		}
-		op.buf[6] = partial.ptr
-	}
-	op.off[0] = C.uint64_t(qOff)
-	op.off[3] = C.uint64_t(outOff)
-	op.n[OpAttentionPrefillKvHeads] = C.uint64_t(kvHeads)
-	op.n[OpAttentionPrefillHeads] = C.uint64_t(heads)
-	op.n[OpAttentionPrefillHeadDim] = C.uint64_t(headDim)
-	op.n[OpAttentionPrefillKvDim] = C.uint64_t(kvDim)
-	op.n[OpAttentionPrefillRows] = C.uint64_t(rows)
-	op.n[5] = C.uint64_t(displacement)
-	op.u[0] = C.uint32_t(blockSize)
-	op.u[1] = C.uint32_t(capacity)
-	op.u[2] = C.uint32_t(dtype)
-	if dense {
-		op.u[3] = 1
 	}
 	// The planner resolves the WMMA route: a caller-forced tiled route, or a
 	// geometry the FP16 MMA kernel does not cover, sets the tiled flag. The
 	// position thresholds the dispatch compares against the execution position
-	// travel in f[1..3], so no measured constant stays in native code.
+	// travel in the threshold fields, so no measured constant stays in native
+	// code.
+	flags := splitFlag
 	if tiled || !AttentionPrefillWMMAEligible(int64(heads), int64(kvHeads), int64(headDim),
 		int64(blockSize), dtype, false) {
-		op.flags |= C.YUUKA_OP_FLAG_PREFILL_ATTENTION_TILED
+		flags |= PrefillFlagAttentionTiled
 	}
 	minRows, minPrefix, q8MinPosition := AttentionPrefillWMMAThresholds(dtype,
 		int64(rows)+int64(displacement))
-	op.f[0] = C.float(scale)
-	op.f[1] = C.float(minRows)
-	op.f[2] = C.float(minPrefix)
-	op.f[3] = C.float(q8MinPosition)
-	return p.add(op)
+	return p.AddOp(AttentionPrefillPagedSpec{
+		KvHeads:           uint64(kvHeads),
+		Heads:             uint64(heads),
+		HeadDim:           uint64(headDim),
+		KvDim:             uint64(kvDim),
+		Rows:              uint64(rows),
+		Displacement:      uint64(displacement),
+		BlockSize:         uint32(blockSize),
+		Capacity:          uint32(capacity),
+		PoolDtype:         dtype,
+		DenseLayout:       dense,
+		Scale:             scale,
+		WmmaMinRows:       float32(minRows),
+		RouteMinPrefix:    float32(minPrefix),
+		WmmaQ8MinPosition: float32(q8MinPosition),
+		Flags:             flags,
+		Slots: [7]BufferSlot{
+			{Buf: q, Off: qOff},
+			{Buf: kPool},
+			{Buf: vPool},
+			{Buf: out, Off: outOff},
+			{Buf: table},
+			{},
+			{Buf: partial},
+		},
+	})
 }
 
 // GDNVariant selects the RECURRENT_CHUNK route for a 128-wide recurrence.
@@ -555,44 +557,56 @@ func (p *Plan) AddRecurrentChunkWithGate(a RecurrentChunkArgs, mode uint32) erro
 			return err
 		}
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_RECURRENT_CHUNK}
-	op.route = C.uint32_t(a.Variant)
-	op.u[1] = C.uint32_t(mode)
+	slots := [14]BufferSlot{
+		{Buf: a.ConvState},
+		{Buf: a.State},
+		{Buf: a.QKV, Off: a.QKVOff},
+		{Buf: a.Z, Off: a.ZOff},
+		{Buf: a.Alpha},
+		{Buf: a.Beta},
+		{Buf: a.ConvWeights},
+		{Buf: a.DT},
+		{Buf: a.A},
+		{Buf: a.Norm},
+		{Buf: a.Out, Off: a.OutOff},
+		{Buf: a.Conv},
+		{Buf: a.Scratch},
+		{Buf: a.Prepared},
+	}
+	var flags uint32
 	if a.ConvApplied {
-		op.flags |= C.YUUKA_OP_FLAG_SSM_CONV_APPLIED
+		flags |= uint32(C.YUUKA_OP_FLAG_SSM_CONV_APPLIED)
 	}
-	op.buf[0] = a.ConvState.ptr
-	op.buf[1] = a.State.ptr
-	op.buf[2] = a.QKV.ptr
-	op.buf[3] = a.Z.ptr
-	op.buf[4] = a.Alpha.ptr
-	op.buf[5] = a.Beta.ptr
-	op.buf[6] = a.ConvWeights.ptr
-	op.buf[7] = a.DT.ptr
-	op.buf[8] = a.A.ptr
-	op.buf[9] = a.Norm.ptr
-	op.buf[10] = a.Out.ptr
-	op.buf[11] = a.Conv.ptr
-	op.off[2] = C.uint64_t(a.QKVOff)
-	op.off[3] = C.uint64_t(a.ZOff)
-	op.off[10] = C.uint64_t(a.OutOff)
-	if a.Scratch != nil {
-		op.buf[12] = a.Scratch.ptr
+	if a.Variant == GDNRowSplit {
+		return p.AddOp(RecurrentChunkRowsplitSpec{
+			Rows:           uint64(a.Rows),
+			Groups:         uint64(a.Groups),
+			Heads:          uint64(a.Heads),
+			StateSize:      uint64(a.StateSize),
+			ConvDim:        uint64(a.ConvDim),
+			Inner:          uint64(a.Inner),
+			KernelSize:     uint32(a.Kernel),
+			GateMode:       mode,
+			DisableRowPair: a.DisableRowPairConv,
+			Eps:            a.Eps,
+			QScale:         a.QScale,
+			Flags:          flags,
+			Slots:          slots,
+		})
 	}
-	if a.Prepared != nil {
-		op.buf[13] = a.Prepared.ptr
-	}
-	op.n[0] = C.uint64_t(a.Rows)
-	op.n[1] = C.uint64_t(a.Groups)
-	op.n[2] = C.uint64_t(a.Heads)
-	op.n[3] = C.uint64_t(a.StateSize)
-	op.n[4] = C.uint64_t(a.ConvDim)
-	op.n[5] = C.uint64_t(a.Inner)
-	op.u[0] = C.uint32_t(a.Kernel)
-	if a.DisableRowPairConv {
-		op.u[2] = 1
-	}
-	op.f[0] = C.float(a.Eps)
-	op.f[1] = C.float(a.QScale)
-	return p.add(op)
+	return p.AddOp(RecurrentChunkSpec{
+		Rows:           uint64(a.Rows),
+		Groups:         uint64(a.Groups),
+		Heads:          uint64(a.Heads),
+		StateSize:      uint64(a.StateSize),
+		ConvDim:        uint64(a.ConvDim),
+		Inner:          uint64(a.Inner),
+		KernelSize:     uint32(a.Kernel),
+		GateMode:       mode,
+		DisableRowPair: a.DisableRowPairConv,
+		Eps:            a.Eps,
+		QScale:         a.QScale,
+		Flags:          flags,
+		Slots:          slots,
+	})
 }

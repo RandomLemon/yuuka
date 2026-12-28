@@ -708,11 +708,23 @@ Work items:
    those builders duplicated are gone: the native validators already reject the
    same zero dimensions, dtypes, and row layouts; only `AddCopyAt` keeps its
    offset-alignment and overlap checks, which no native check covers.
+   The attention family migrated too: its 18 methods build generated specs
+   (`AttentionSpec`, `AttentionPagedSpec`, `AttentionPrefillSpec`,
+   `AttentionPrefillPagedSpec`, `Conv1DSpec`, `ConvL2NormSpec`, `GDNSpec`,
+   `RecurrentTokenSpec`, `KVWritePagedSpec`, `KVWriteBatchPagedSpec`, and the
+   two `RecurrentChunk` rows the GDN variant selects) and call `Plan.AddOp`.
+   Only the prefill dimension rules moved to the native validator, which already
+   enforces them; the head-width capability check stays in Go because
+   `TestAttentionHeadDimUnsupported` pins it as a builder-level rejection, and
+   the paged, BLAS, and recurrent-chunk pre-checks stay because they encode
+   rules no native validator covers (block size against capacity, scratch
+   sizing, variant rules). `tests/opbindings` now counts route specs as
+   bindings as well.
    Still open in this item: `AddQSAAttention` still builds its record by hand
    even though its two A/B routes now have specs; the QSA builders keep their
    Args-struct wrappers because they carry derived values (the default strip
-   rows) that a spec does not express; the attention, HC, MoE, and GEMV families
-   are untouched.
+   rows) that a spec does not express; the HC, MoE, and GEMV families are
+   untouched.
 6. **C6, one rule set.** Derive the Go capability and shape checks from the
    shared traits or generated metadata instead of hand-written switches, or
    drop the duplicated Go pre-checks and let `yuuka_plan_add` be the single
