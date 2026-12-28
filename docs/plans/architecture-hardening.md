@@ -148,7 +148,7 @@ maintainability, or governance.
 | C8 | Handle locks are held across device waits in `Stream.Synchronize`, `Event.Wait`, and `Device.Alloc`. | `backend/hip/hip_device.go:183-197`, `:429-439`, `:488-498` | 3 |
 | C9 | `route_policy.go` mixes a table with full measurement provenance and bare threshold predicates with none. | `backend/hip/route_policy.go:145-148` vs `:226-305` | 5 |
 | C10 | The shared hyper-connection builder writes the full `(hidden, streams, rows)` triple for every HC opcode, so `HC_SCALE_SILU` carries two `n[]` slots its schema does not declare. The dispatcher never reads them and no check detects the mismatch. | `backend/hip/hip_plan_hc.go:437-466`; `backend/hip/bridge/ops.def:97`; `backend/hip/bridge/bridge_hc.cpp:779-781`; pinned by `engine/gpu/qwen4exp/plan_schema_test.go` | 3 |
-| C11 | Submission paths dereference stream and event handles with no lifetime guard, so a `Close` concurrent with a submission can free the native handle underneath it; only buffers are reference-counted natively. | `backend/hip/hip_device.go` (`Memset`, `CopyBuffer`, `SetDynamic`); `backend/hip/hip_plan.go` (`Execute`, `ExecuteParallel`, `executeProfiled`, `CaptureGraph`, `Graph.Replay`); `backend/hip/bridge/bridge_internal.h:43-60` | 3 (follow-up) |
+| C11 | Submission paths dereference stream and event handles with no lifetime guard, so a `Close` concurrent with a submission can free the native handle underneath it; only buffers are reference-counted natively. | `backend/hip/hip_device.go` (`Memset`, `CopyBuffer`, `SetDynamic`); `backend/hip/hip_plan.go` (`Execute`, `ExecuteParallel`, `executeProfiled`, `CaptureGraph`, `Graph.Replay`); `backend/hip/bridge/bridge_internal.h:43-60` | 3 |
 
 ### 3.4 ABI surface and versioning (P1, P2)
 
@@ -644,8 +644,16 @@ Work items:
    count, so the gate is also what keeps a concurrent `Close` from freeing a
    handle underneath an admitted call. No ABI change: the closed-handle errors
    are unchanged, and a second `Close` still waits for the first destroy and
-   reports nil. Finding C11, the submission paths that dereference stream and
-   event handles without the gate, is a follow-up (section 16, Q11).
+   reports nil.
+   The follow-up landed as well (finding C11, section 16, Q11): `Memset`,
+   `CopyBuffer`, `SetDynamic`, `Plan.Execute*`, `Plan.executeProfiled`,
+   `CaptureGraph*`, and `Graph.Replay` now admit the stream and event handles
+   they dereference, with the lock order plan or graph lock, then stream gate,
+   then event gate, and `TestSubmissionPathsAdmitHandlesBeforeDereference` fails
+   when a submission path skips the gate. The gate protects the handle, not
+   work already queued on a stream that is then destroyed: that work completes
+   asynchronously, so its buffers must stay alive until the submission's
+   completion event is observed.
 9. Update `docs/architecture.md` section 6.1 and `docs/kernels.md` for every
    field that becomes explicit, and `docs/abi-changelog.md` if the ABI changes.
 
@@ -970,8 +978,9 @@ Risks: low.
 ## 16. Decisions and open questions
 
 A decision is recorded here and in the owning document with the change it
-unblocks. Questions 1 to 4 are decided; the rest remain open and block the
-named work item until decided.
+unblocks. Questions 1 to 4 and 11 are decided; the rest remain open and block
+the named work item until decided. Question numbers are stable identifiers and
+do not follow the list positions.
 
 ### Decided
 
@@ -1006,6 +1015,16 @@ named work item until decided.
    server configuration derives the pool from the context, so only an
    explicitly under-provisioned pool is affected.
 
+5. **Q11 (phase 3, follow-up to item 8): submission-path handle lifetime — the
+   gate is extended to the submission paths.** `Memset`, `CopyBuffer`,
+   `SetDynamic`, `Plan.Execute*`, `Plan.executeProfiled`, `CaptureGraph*`, and
+   `Graph.Replay` admit the stream and event handles before they dereference
+   them, with the lock order plan or graph lock, then stream gate, then event
+   gate. Recorded because streams and events have no native reference count, so
+   a `Close` concurrent with a submission could otherwise free the handle
+   underneath it, and because the alternative — a documented "close only after
+   submission" contract — relies on every caller.
+
 ### Open
 
 5. **Q5 (phase 3, item 2): fixed-shape direct cell.** Move the predicate into a
@@ -1029,13 +1048,6 @@ named work item until decided.
     acceptable inside the oracle boundary, or must the oracle own a private
     copy of the numeric kernels? A private copy costs maintenance and risks
     divergence; a shared copy keeps the oracle and the CPU fallback identical.
-11. **Q11 (phase 3, follow-up to item 8): submission-path handle lifetime.**
-    Extend the in-flight gate to `Memset`, `CopyBuffer`, `SetDynamic`,
-    `Plan.Execute*`, `CaptureGraph*`, and `Graph.Replay`, or document that a
-    stream or event may only be closed after its submissions have completed?
-    The gate makes the handle safe under any caller order but needs a lock
-    order against the plan and graph locks; the documented contract is cheaper
-    and relies on every caller.
 
 ## 17. Deferred items
 

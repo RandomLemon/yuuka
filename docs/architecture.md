@@ -949,11 +949,22 @@ cleanup, `yuuka_dynamic_set`, and handle/buffer lifetime rules are specified in
   `NewEvent`, `NewPlan`) still runs under the handle lock because it does not
   wait on device work, so `Close` cannot overlap it. Only buffers are
   reference-counted natively, so this gate is what keeps a concurrent `Close`
-  from freeing a stream or event underneath an admitted call. The submission
-  paths (`Memset`, `CopyBuffer`, `SetDynamic`, `Plan.Execute*`,
-  `CaptureGraph*`, `Graph.Replay`) still dereference stream and event handles
-  without the gate; that gap is recorded as finding C11 in
-  [plans/architecture-hardening.md](plans/architecture-hardening.md).
+  from freeing a stream or event underneath an admitted call.
+  The submission paths (`Memset`, `CopyBuffer`, `SetDynamic`, `Plan.Execute*`,
+  `Plan.executeProfiled`, `CaptureGraph*`, `Graph.Replay`) admit the stream and
+  event handles they dereference the same way, with the lock order plan or
+  graph lock, then stream gate, then event gate. The gate lock is a leaf: it is
+  never held while another lock is taken, so a submission that starts after
+  `Close` fails with the same closed-handle error as before instead of blocking
+  behind the drain. `backend/hip` enforces the rule with a source check
+  (`TestSubmissionPathsAdmitHandlesBeforeDereference`): a function that
+  dereferences a stream or event handle must admit it, except the destroy paths
+  inside `Close`. Buffer handles keep their native reference count and
+  `released` flag, so they are validated rather than gated.
+  The gate protects the handle, not work already queued on it: HIP completes a
+  destroyed stream's queued work asynchronously, so a buffer that work
+  references must stay alive until completion is observed through the
+  submission's completion event.
 
 ### 6.3 Target abstractions
 

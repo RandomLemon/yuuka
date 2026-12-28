@@ -603,3 +603,192 @@ func TestDeviceAllocConcurrentWithClose(t *testing.T) {
 		}
 	}
 }
+
+// TestSubmissionConcurrentWithStreamClose races plan execution, graph replay,
+// and a buffered copy against Close on the stream they submit to. Every
+// submission in the loop records the completion event, so waiting on that event
+// afterwards proves the queued work finished before the buffers are freed; the
+// stream is destroyed by then and cannot be synchronized.
+func TestSubmissionConcurrentWithStreamClose(t *testing.T) {
+	dev, err := Open(0)
+	if err != nil {
+		t.Skipf("no HIP device: %v", err)
+	}
+	defer dev.Close()
+	const bytes = 1 << 20
+	for round := 0; round < 8; round++ {
+		stream, err := dev.NewStream()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ev, err := dev.NewEvent()
+		if err != nil {
+			t.Fatal(err)
+		}
+		src, err := dev.Alloc(bytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dst, err := dev.Alloc(bytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dyn, err := dev.Alloc(8)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := dev.NewPlan()
+		if err != nil {
+			t.Fatal(err)
+		}
+		// AddCopy counts FP32 elements, not bytes.
+		if err := p.AddCopy(dst, src, int64(bytes/4)); err != nil {
+			t.Fatal(err)
+		}
+		g, err := p.CaptureGraph(stream, dyn, false)
+		if err != nil {
+			t.Fatalf("capture graph: %v", err)
+		}
+
+		done := make(chan error, 1)
+		go func() {
+			for i := 0; i < 64; i++ {
+				if err := dev.CopyBuffer(stream, dst, 0, src, 0, bytes, ev); err != nil {
+					done <- err
+					return
+				}
+				if err := p.Execute(stream, 0, 0, false, ev); err != nil {
+					done <- err
+					return
+				}
+				if err := g.Replay(stream, ev); err != nil {
+					done <- err
+					return
+				}
+			}
+			done <- nil
+		}()
+
+		if err := stream.Close(); err != nil {
+			t.Fatalf("stream close: %v", err)
+		}
+		if err := <-done; err != nil && !strings.Contains(err.Error(), "stream is closed") {
+			t.Fatalf("submission concurrent with stream close: %v", err)
+		}
+		if err := ev.Wait(); err != nil {
+			t.Fatalf("completion event after stream close: %v", err)
+		}
+
+		// A submission that starts after Close must still fail explicitly.
+		for name, submit := range map[string]func() error{
+			"memset":      func() error { return dev.Memset(stream, dst, 0, bytes) },
+			"copy":        func() error { return dev.CopyBuffer(stream, dst, 0, src, 0, bytes, ev) },
+			"set dynamic": func() error { return dev.SetDynamic(stream, dyn, 1, 1) },
+			"execute":     func() error { return p.Execute(stream, 0, 0, false, ev) },
+			"replay":      func() error { return g.Replay(stream, ev) },
+		} {
+			if err := submit(); err == nil || !strings.Contains(err.Error(), "stream is closed") {
+				t.Fatalf("%s after stream close = %v, want a closed-stream error", name, err)
+			}
+		}
+
+		if err := g.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := ev.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := src.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := dst.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := dyn.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestSubmissionConcurrentWithEventClose races plan execution against Close on
+// the completion event it records. The stream stays open, so its synchronize
+// proves the queued work finished before the buffers are freed.
+func TestSubmissionConcurrentWithEventClose(t *testing.T) {
+	dev, err := Open(0)
+	if err != nil {
+		t.Skipf("no HIP device: %v", err)
+	}
+	defer dev.Close()
+	const bytes = 1 << 20
+	for round := 0; round < 8; round++ {
+		stream, err := dev.NewStream()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ev, err := dev.NewEvent()
+		if err != nil {
+			t.Fatal(err)
+		}
+		src, err := dev.Alloc(bytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dst, err := dev.Alloc(bytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := dev.NewPlan()
+		if err != nil {
+			t.Fatal(err)
+		}
+		// AddCopy counts FP32 elements, not bytes.
+		if err := p.AddCopy(dst, src, int64(bytes/4)); err != nil {
+			t.Fatal(err)
+		}
+
+		done := make(chan error, 1)
+		go func() {
+			for i := 0; i < 64; i++ {
+				if err := p.Execute(stream, 0, 0, false, ev); err != nil {
+					done <- err
+					return
+				}
+			}
+			done <- nil
+		}()
+
+		if err := ev.Close(); err != nil {
+			t.Fatalf("event close: %v", err)
+		}
+		if err := <-done; err != nil && !strings.Contains(err.Error(), "event is closed") {
+			t.Fatalf("submission concurrent with event close: %v", err)
+		}
+		if err := stream.Synchronize(); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.Execute(stream, 0, 0, false, ev); err == nil ||
+			!strings.Contains(err.Error(), "event is closed") {
+			t.Fatalf("execute after event close = %v, want a closed-event error", err)
+		}
+		if err := dev.CopyBuffer(stream, dst, 0, src, 0, bytes, ev); err == nil ||
+			!strings.Contains(err.Error(), "event is closed") {
+			t.Fatalf("copy after event close = %v, want a closed-event error", err)
+		}
+
+		if err := p.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := stream.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := src.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := dst.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

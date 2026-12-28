@@ -332,14 +332,20 @@ func (d *Device) Download(dst []byte, src *Buffer) error {
 	return statusError(status, "memcpy_d2h")
 }
 
-// Memset fills a device buffer on a stream.
+// Memset fills a device buffer on a stream. The stream handle is admitted for
+// the submission, so a Close that starts while it is in flight waits for it
+// instead of destroying the stream underneath it.
 func (d *Device) Memset(stream *Stream, dst *Buffer, value int, bytes uint64) error {
 	if d.isClosed() {
 		return errors.New("hip: device is closed")
 	}
-	if stream == nil || stream.isClosed() {
+	if stream == nil {
 		return errors.New("hip: stream is closed")
 	}
+	if !stream.acquire() {
+		return errors.New("hip: stream is closed")
+	}
+	defer stream.release()
 	if stream.device != d {
 		return fmt.Errorf("%w: hip: stream belongs to a different device", ErrInvalidArgument)
 	}
@@ -349,14 +355,20 @@ func (d *Device) Memset(stream *Stream, dst *Buffer, value int, bytes uint64) er
 	return status(C.yuuka_memset(stream.ptr, dst.ptr, C.int(value), C.uint64_t(bytes)), "memset")
 }
 
-// CopyBuffer submits an asynchronous device-to-device copy.
+// CopyBuffer submits an asynchronous device-to-device copy. The stream and
+// event handles are admitted for the submission, so a Close that starts while
+// it is in flight waits for it instead of destroying them underneath it.
 func (d *Device) CopyBuffer(stream *Stream, dst *Buffer, dstOff uint64, src *Buffer, srcOff uint64, bytes uint64, event *Event) error {
 	if d.isClosed() {
 		return errors.New("hip: device is closed")
 	}
-	if stream == nil || stream.isClosed() {
+	if stream == nil {
 		return errors.New("hip: stream is closed")
 	}
+	if !stream.acquire() {
+		return errors.New("hip: stream is closed")
+	}
+	defer stream.release()
 	if stream.device != d {
 		return fmt.Errorf("%w: hip: stream belongs to a different device", ErrInvalidArgument)
 	}
@@ -368,9 +380,10 @@ func (d *Device) CopyBuffer(stream *Stream, dst *Buffer, dstOff uint64, src *Buf
 	}
 	var ev *C.yuuka_event
 	if event != nil {
-		if event.isClosed() {
+		if !event.acquire() {
 			return fmt.Errorf("%w: hip: event is closed", ErrInvalidArgument)
 		}
+		defer event.release()
 		if event.device != d {
 			return fmt.Errorf("%w: hip: event belongs to a different device", ErrInvalidArgument)
 		}
@@ -387,9 +400,13 @@ func (d *Device) SetDynamic(stream *Stream, dynamic *Buffer, token int32, positi
 	if d.isClosed() {
 		return errors.New("hip: device is closed")
 	}
-	if stream == nil || stream.isClosed() {
+	if stream == nil {
 		return errors.New("hip: stream is closed")
 	}
+	if !stream.acquire() {
+		return errors.New("hip: stream is closed")
+	}
+	defer stream.release()
 	if dynamic == nil || dynamic.isClosed() {
 		return errors.New("hip: dynamic buffer is closed")
 	}
