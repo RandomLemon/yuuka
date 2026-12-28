@@ -124,7 +124,9 @@ func TestTinyGPUGraphLaunchFallbackAndStreamCompletion(t *testing.T) {
 					if wantGraph {
 						err = r.model.event.Close()
 					} else {
-						err = r.session.graph.Close()
+						// Close the installed handle behind the session's back so
+						// the next replay is rejected at launch.
+						err = r.session.graphPolicy.Graph().Close()
 					}
 					if err != nil {
 						t.Fatal(err)

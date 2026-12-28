@@ -180,41 +180,62 @@ func TestQwen4MTPCancellationConsistentState(t *testing.T) {
 	}
 }
 
+// TestQwen4GraphCaptureStateMachine pins the capture and replay transitions of
+// the decode graph policy a qwen4exp session configures: one transient retry,
+// an immediate retirement for an unsupported capture, a success that installs
+// the graph, and a replay failure that retires capture. The state machine
+// itself lives in engine/gpu/core; this test pins the qwen4exp configuration.
 func TestQwen4GraphCaptureStateMachine(t *testing.T) {
-	s := &Qwen4Session{}
+	newPolicy := func() *core.GraphPolicy {
+		p := core.NewGraphPolicy(true, 1, qwen4GraphMaxCaptureRetries, true)
+		return &p
+	}
+	s := newPolicy()
 	transient := errors.New("temporary capture failure")
-	// First transient failure keeps graphTried false so one retry can happen.
-	s.noteGraphCaptureLocked(nil, transient)
-	if s.graphTried || s.graphRetries != 1 || !errors.Is(s.graphLastErr, transient) {
-		t.Fatalf("after first transient failure: tried=%v retries=%d err=%v", s.graphTried, s.graphRetries, s.graphLastErr)
+	// First transient failure keeps capture possible so one retry can happen.
+	s.NoteCapture(nil, transient)
+	d := s.Diagnostics()
+	if d.Retired || d.Retries != 1 || !errors.Is(d.LastErr, transient) {
+		t.Fatalf("after first transient failure: retired=%v retries=%d err=%v", d.Retired, d.Retries, d.LastErr)
 	}
 	// Second transient failure exhausts retry budget and records reason.
-	s.noteGraphCaptureLocked(nil, transient)
-	if !s.graphTried || s.graphDisabledReason == "" || !errors.Is(s.graphLastErr, transient) {
-		t.Fatalf("after retry exhaustion: tried=%v reason=%q err=%v", s.graphTried, s.graphDisabledReason, s.graphLastErr)
+	s.NoteCapture(nil, transient)
+	d = s.Diagnostics()
+	if !d.Retired || d.DisabledReason == "" || !errors.Is(d.LastErr, transient) {
+		t.Fatalf("after retry exhaustion: retired=%v reason=%q err=%v", d.Retired, d.DisabledReason, d.LastErr)
 	}
 
 	// Unsupported failure disables immediately without retry.
-	s2 := &Qwen4Session{}
+	s2 := newPolicy()
 	uns := fmt.Errorf("%w: position-dependent op", hip.ErrUnsupported)
-	s2.noteGraphCaptureLocked(nil, uns)
-	if !s2.graphTried || !strings.Contains(s2.graphDisabledReason, "unsupported") || !errors.Is(s2.graphLastErr, hip.ErrUnsupported) {
-		t.Fatalf("unsupported capture state: tried=%v reason=%q err=%v", s2.graphTried, s2.graphDisabledReason, s2.graphLastErr)
+	s2.NoteCapture(nil, uns)
+	d = s2.Diagnostics()
+	if !d.Retired || !strings.Contains(d.DisabledReason, "unsupported") || !errors.Is(d.LastErr, hip.ErrUnsupported) {
+		t.Fatalf("unsupported capture state: retired=%v reason=%q err=%v", d.Retired, d.DisabledReason, d.LastErr)
 	}
 
 	// Success installs graph and clears disabled reason/error.
 	g := new(hip.Graph)
-	s.noteGraphCaptureLocked(g, nil)
-	if s.graph != g || !s.graphTried || s.graphLastErr != nil || s.graphDisabledReason != "" {
-		t.Fatalf("after success: graph=%v tried=%v lastErr=%v reason=%q", s.graph, s.graphTried, s.graphLastErr, s.graphDisabledReason)
+	s.NoteCapture(g, nil)
+	d = s.Diagnostics()
+	if s.Graph() != g || !d.Retired || d.LastErr != nil || d.DisabledReason != "" {
+		t.Fatalf("after success: graph=%v retired=%v lastErr=%v reason=%q", s.Graph(), d.Retired, d.LastErr, d.DisabledReason)
 	}
 
 	// Replay failure transition records error and clears graph handle reference.
-	s.graph = g
 	replayErr := errors.New("replay launch failed")
-	s.noteGraphReplayFailureLocked(replayErr)
-	if s.graph != nil || s.graphTried != true || !errors.Is(s.graphLastErr, replayErr) || s.graphDisabledReason == "" {
-		t.Fatalf("replay failure transition: graph=%v tried=%v lastErr=%v reason=%q", s.graph, s.graphTried, s.graphLastErr, s.graphDisabledReason)
+	s.Retire()
+	s.NoteReplayFailure(replayErr)
+	d = s.Diagnostics()
+	if d.Active || !d.Retired || !errors.Is(d.LastErr, replayErr) || d.DisabledReason == "" {
+		t.Fatalf("replay failure transition: active=%v retired=%v lastErr=%v reason=%q",
+			d.Active, d.Retired, d.LastErr, d.DisabledReason)
+	}
+
+	// The session configuration re-arms after a reset with no live graph.
+	s.Reset()
+	if s.Diagnostics().Retired || s.ShouldCapture(0) != true {
+		t.Fatal("reset did not re-arm the qwen4exp capture budget")
 	}
 }
 

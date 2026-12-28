@@ -102,7 +102,7 @@ func TestSessionGraphModeOverridesModelOnDevice(t *testing.T) {
 	qwen4OK(t, err)
 	_, err = s.Decode(6)
 	qwen4OK(t, err)
-	if s.graphEnabled || s.GraphActive() {
+	if s.graphPolicy.Enabled() || s.GraphActive() {
 		t.Fatal("core.GraphModeForceOff failed to override model EnableGraph=true")
 	}
 	qwen4OK(t, s.Close())
@@ -120,8 +120,9 @@ func TestSessionGraphModeOverridesModelOnDevice(t *testing.T) {
 	qwen4OK(t, err)
 	_, err = s2.Decode(6)
 	qwen4OK(t, err)
-	if !s2.graphEnabled || !s2.GraphActive() {
-		t.Fatalf("core.GraphModeForceOn did not enable graph: enabled=%v active=%v", s2.graphEnabled, s2.GraphActive())
+	if !s2.graphPolicy.Enabled() || !s2.GraphActive() {
+		t.Fatalf("core.GraphModeForceOn did not enable graph: enabled=%v active=%v",
+			s2.graphPolicy.Enabled(), s2.GraphActive())
 	}
 
 	// Invalid core.GraphMode is rejected by NewSession.

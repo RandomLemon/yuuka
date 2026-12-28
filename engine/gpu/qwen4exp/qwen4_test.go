@@ -488,7 +488,7 @@ func TestQwen4GPUReplayFallback(t *testing.T) {
 		fail func(*Qwen4Session) error
 	}{
 		{"parameters", func(s *Qwen4Session) error { return s.dyn.Close() }},
-		{"launch", func(s *Qwen4Session) error { return s.graph.Close() }},
+		{"launch", func(s *Qwen4Session) error { return s.graphPolicy.Graph().Close() }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := NewQwen4RuntimeWithOptions(model, capacity, core.Options{EnableGraph: true, PrefillChunk: 1}, Qwen4ExpOptions{})

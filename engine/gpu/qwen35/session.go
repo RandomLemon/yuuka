@@ -34,11 +34,11 @@ type Session struct {
 	logitsPlan   *hip.Plan
 	logitsRows   int
 
-	graph        *hip.Graph
-	graphTried   bool
-	graphEnabled bool
-	graphMin     int
-	decodeSteps  int
+	// graphPolicy owns the decode-graph capture and replay state machine:
+	// whether a step may capture, what a capture or replay outcome means, and
+	// the diagnostics. The session keeps the plan, stream, and replay.
+	graphPolicy core.GraphPolicy
+	decodeSteps int
 
 	logits []float32
 	// gate owns the closed state and the sticky failure: once a
@@ -108,12 +108,10 @@ func (m *Model) NewSession(table *memory.Table, position int, state []byte, opts
 		conv:         make([]*hip.Buffer, m.config.BlockCount),
 		recState:     make([]*hip.Buffer, m.config.BlockCount),
 		prefillPlans: make(map[int]*hip.Plan),
-		graphEnabled: graphEnabled,
-		graphMin:     opts.GraphMinSteps,
-		logits:       make([]float32, m.config.VocabSize),
-	}
-	if s.graphMin <= 0 {
-		s.graphMin = 1
+		// qwen35 keeps its current behavior by configuration: one capture
+		// attempt and no re-arm after a reset.
+		graphPolicy: core.NewGraphPolicy(graphEnabled, opts.GraphMinSteps, 0, false),
+		logits:      make([]float32, m.config.VocabSize),
 	}
 	defer func() {
 		if err != nil {
@@ -214,7 +212,20 @@ func (s *Session) GraphActive() bool {
 	}
 	s.model.stepMu.Lock()
 	defer s.model.stepMu.Unlock()
-	return s.graph != nil
+	return s.graphPolicy.Active()
+}
+
+// GraphDiagnostics reports graph activity, whether capture is retired for this
+// session, the last disable reason, and the last capture/replay error recorded.
+// Safe for concurrent callers (acquires model.stepMu).
+func (s *Session) GraphDiagnostics() (active, tried bool, disabledReason string, lastErr error) {
+	if s == nil || s.model == nil {
+		return false, false, "", nil
+	}
+	s.model.stepMu.Lock()
+	defer s.model.stepMu.Unlock()
+	d := s.graphPolicy.Diagnostics()
+	return d.Active, d.Retired, d.DisabledReason, d.LastErr
 }
 
 // syncFailure is the synchronization every recorded failure performs, so
@@ -421,7 +432,7 @@ func (s *Session) Decode(token int32) ([]float32, error) {
 	}
 	defer func() { s.decodeSteps++ }()
 
-	if s.graph != nil {
+	if s.graphPolicy.Active() {
 		ok, err := s.replayGraph(token)
 		if err != nil {
 			return nil, err
@@ -430,13 +441,10 @@ func (s *Session) Decode(token int32) ([]float32, error) {
 			return s.logits, nil
 		}
 	}
-	if s.graph == nil && !s.graphTried && s.graphEnabled && s.decodeSteps+1 >= s.graphMin {
-		s.graphTried = true
-		graph, err := s.plan.CaptureGraph(s.model.stream, s.dyn, true)
-		if err != nil {
-			s.graphEnabled = false
-		} else {
-			s.graph = graph
+	if s.graphPolicy.ShouldCapture(s.decodeSteps) {
+		graph, captureErr := s.plan.CaptureGraph(s.model.stream, s.dyn, true)
+		s.graphPolicy.NoteCapture(graph, captureErr)
+		if captureErr == nil {
 			ok, replayErr := s.replayGraph(token)
 			if replayErr != nil {
 				return nil, replayErr
@@ -467,7 +475,7 @@ func (s *Session) Decode(token int32) ([]float32, error) {
 func (s *Session) replayGraph(token int32) (bool, error) {
 	needed := (s.position + 1 + s.model.blockSize - 1) / s.model.blockSize
 	if needed > s.table.Len() {
-		if err := s.dropGraph(); err != nil {
+		if err := s.dropGraph(nil); err != nil {
 			// dropGraph already synchronized, so the failure is recorded without
 			// a second synchronization.
 			return false, fmt.Errorf("gpu: graph drop synchronize failed: %w", s.gate.Record(err))
@@ -477,10 +485,10 @@ func (s *Session) replayGraph(token int32) (bool, error) {
 	m := s.model
 	err := m.device.SetDynamic(m.stream, s.dyn, token, uint32(s.position))
 	if err == nil {
-		err = s.graph.Replay(m.stream, nil)
+		err = s.graphPolicy.Graph().Replay(m.stream, nil)
 	}
 	if err != nil {
-		if cleanup := s.dropGraph(); cleanup != nil {
+		if cleanup := s.dropGraph(err); cleanup != nil {
 			return false, s.gate.Record(fmt.Errorf("gpu: graph cleanup failed; reset is required: %w",
 				errors.Join(err, cleanup)))
 		}
@@ -490,18 +498,28 @@ func (s *Session) replayGraph(token int32) (bool, error) {
 		err = m.device.DownloadFloats(s.logits, m.act.logits)
 	}
 	if err != nil {
+		cleanup := s.dropGraph(err)
 		return false, s.gate.Record(fmt.Errorf("gpu: graph completion failed; reset is required: %w",
-			errors.Join(err, s.dropGraph())))
+			errors.Join(err, cleanup)))
 	}
 	s.position++
 	return true, nil
 }
 
-func (s *Session) dropGraph() error {
+// dropGraph retires the captured graph and closes it after synchronizing the
+// model stream. reason is why capture stops: a non-nil reason is recorded as a
+// replay failure, and a nil reason is a deliberate drop because the block table
+// no longer covers the next position.
+func (s *Session) dropGraph(reason error) error {
 	err := s.model.stream.Synchronize()
-	err = errors.Join(err, s.graph.Close())
-	s.graph = nil
-	s.graphEnabled = false
+	if g := s.graphPolicy.Retire(); g != nil {
+		err = errors.Join(err, g.Close())
+	}
+	if reason != nil {
+		s.graphPolicy.NoteReplayFailure(reason)
+	} else {
+		s.graphPolicy.Disable("graph dropped: the block table no longer covers the next position")
+	}
 	return err
 }
 
@@ -622,6 +640,7 @@ func (s *Session) Reset() error {
 	}
 	s.position = 0
 	s.decodeSteps = 0
+	s.graphPolicy.Reset()
 	s.gate.Clear()
 	return nil
 }
@@ -732,9 +751,8 @@ func (s *Session) release() error {
 	if s.model != nil && s.model.stream != nil {
 		err = errors.Join(err, s.model.stream.Synchronize())
 	}
-	if s.graph != nil {
-		err = errors.Join(err, s.graph.Close())
-		s.graph = nil
+	if g := s.graphPolicy.Retire(); g != nil {
+		err = errors.Join(err, g.Close())
 	}
 	for _, plan := range []*hip.Plan{s.plan, s.tracePlan, s.logitsPlan} {
 		err = errors.Join(err, plan.Close())

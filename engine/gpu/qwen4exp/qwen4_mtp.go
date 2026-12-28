@@ -345,7 +345,7 @@ func (s *Qwen4Session) mtpDraftChainLocked(limit int) ([]int32, *qwen4MTPCheckpo
 		s.mtpPlan = plan
 		s.mtpNextn = make([]float32, m.width.hc)
 	}
-	if s.graphEnabled {
+	if s.graphPolicy.Enabled() {
 		if err := s.ensureMTPGraphLocked(); err != nil {
 			return nil, nil, err
 		}
@@ -373,7 +373,7 @@ func (s *Qwen4Session) mtpDraftChainLocked(limit int) ([]int32, *qwen4MTPCheckpo
 // MTP draft chain when graph replay is enabled. Capture failure falls back to
 // the plain draft plans without failing the request.
 func (s *Qwen4Session) ensureMTPGraphLocked() error {
-	if s.mtpGraphTried || !s.graphEnabled {
+	if s.mtpGraphTried || !s.graphPolicy.Enabled() {
 		return nil
 	}
 	s.mtpGraphTried = true

@@ -430,6 +430,17 @@ Work items:
    `hip.ErrUnsupported`, a re-arm rule, and diagnostics (B3). `qwen35` keeps its
    current behavior by configuration (no retries) and gains the diagnostics
    accessor; `qwen4exp` keeps its current budget.
+   Landed as `core.GraphPolicy`: it owns the capture decision, the capture and
+   replay transitions, the retry budget, the permanent disable for
+   `hip.ErrUnsupported`, the re-arm rule, and the diagnostics, while the
+   sessions keep the plan, the streams, the dynamic buffer, and the replay
+   itself. `qwen35` configures one attempt and no re-arm and gains
+   `GraphDiagnostics`; `qwen4exp` keeps its one-retry budget and re-arm. Two
+   deliberate exceptions: the `qwen4exp` MTP draft graph keeps its own
+   single-attempt state because it owns a graph and a plan as one unit (it reads
+   the policy's enable flag), and `ShouldCapture` additionally requires that no
+   graph is installed, a condition the previous predicate implied through
+   `graphTried`.
 3. Move the plan cache into `core` as a generic cache keyed by a caller type,
    with generation-based invalidation, close-all, and an isolated diagnostic
    variant (B4). `qwen35` adopts the structured key.

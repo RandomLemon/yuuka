@@ -22,62 +22,62 @@ type qwen4StatePart struct {
 // owns its non-paged sequence state. The caller keeps the table's pages
 // reserved until Close, with private pages wherever it will write.
 type Qwen4Session struct {
-	model                    *Qwen4Model
-	capacity, position       int
-	tableBlocks              int
-	tableBuf, dyn            *hip.Buffer
-	conv, recState, idxTail  []*hip.Buffer
-	pleConv                  []*hip.Buffer
-	plePrev                  []int32
-	pleRowIDs                []uint64
-	pleGatherScratch         []qwen4PLEGatherScratch
-	pleStageHost             []byte
-	pleStageHostAlt          []byte
-	plePrevStaged            [2][]int32
-	stateParts               []qwen4StatePart
-	codec                    *modelqwen4exp.SnapshotCodec
-	buffers                  []*hip.Buffer
-	traceBufs                []*hip.Buffer
-	qsaSelTrace              []*hip.Buffer
-	plan, tracePlan          *hip.Plan
-	mtpPlan                  *hip.Plan
-	mtpChainPlan             *hip.Plan
-	mtpGraphPlan             *hip.Plan
-	mtpGraph                 *hip.Graph
-	mtpGraphTried            bool
-	mtpSrc                   *hip.Buffer
-	mtpPrevDev               *hip.Buffer
-	mtpPendingDev            *hip.Buffer
-	mtpTargetDev             *hip.Buffer
-	mtpDraftTail             *hip.Buffer
-	mtpArgmax                *hip.Buffer
-	mtpTokenIn               *hip.Buffer
-	mtpDraftTokens           *hip.Buffer
-	verifyArgmax             *hip.Buffer
-	mtpCkpt                  *hip.Buffer
-	mtpSavePlan              *hip.Plan
-	mtpRestorePlan           *hip.Plan
-	mtpCkptPLE               []int32
-	mtpCkptPos               int
-	mtpCkptMTPPos            int
-	mtpPos                   int
-	mtpPromptStarted         bool
-	mtpReady                 bool
-	mtpDecodePrepared        bool
-	mtpPrefixResume          bool
-	mtpNextn                 []float32
-	mtpPending               []float32
-	mtpTargetPending         []float32
-	mtpLastToken             int32
-	prefillPlans             map[prefillPlanKey]*hip.Plan
-	diagPlans                map[diagPlanKey]*hip.Plan
-	prefillGen               uint64
-	graph                    *hip.Graph
-	graphTried, graphEnabled bool
-	graphRetries             int
-	graphLastErr             error
-	graphDisabledReason      string
-	graphMin, decodeSteps    int
+	model                   *Qwen4Model
+	capacity, position      int
+	tableBlocks             int
+	tableBuf, dyn           *hip.Buffer
+	conv, recState, idxTail []*hip.Buffer
+	pleConv                 []*hip.Buffer
+	plePrev                 []int32
+	pleRowIDs               []uint64
+	pleGatherScratch        []qwen4PLEGatherScratch
+	pleStageHost            []byte
+	pleStageHostAlt         []byte
+	plePrevStaged           [2][]int32
+	stateParts              []qwen4StatePart
+	codec                   *modelqwen4exp.SnapshotCodec
+	buffers                 []*hip.Buffer
+	traceBufs               []*hip.Buffer
+	qsaSelTrace             []*hip.Buffer
+	plan, tracePlan         *hip.Plan
+	mtpPlan                 *hip.Plan
+	mtpChainPlan            *hip.Plan
+	mtpGraphPlan            *hip.Plan
+	mtpGraph                *hip.Graph
+	mtpGraphTried           bool
+	mtpSrc                  *hip.Buffer
+	mtpPrevDev              *hip.Buffer
+	mtpPendingDev           *hip.Buffer
+	mtpTargetDev            *hip.Buffer
+	mtpDraftTail            *hip.Buffer
+	mtpArgmax               *hip.Buffer
+	mtpTokenIn              *hip.Buffer
+	mtpDraftTokens          *hip.Buffer
+	verifyArgmax            *hip.Buffer
+	mtpCkpt                 *hip.Buffer
+	mtpSavePlan             *hip.Plan
+	mtpRestorePlan          *hip.Plan
+	mtpCkptPLE              []int32
+	mtpCkptPos              int
+	mtpCkptMTPPos           int
+	mtpPos                  int
+	mtpPromptStarted        bool
+	mtpReady                bool
+	mtpDecodePrepared       bool
+	mtpPrefixResume         bool
+	mtpNextn                []float32
+	mtpPending              []float32
+	mtpTargetPending        []float32
+	mtpLastToken            int32
+	prefillPlans            map[prefillPlanKey]*hip.Plan
+	diagPlans               map[diagPlanKey]*hip.Plan
+	prefillGen              uint64
+	// graphPolicy owns the decode-graph capture and replay state machine: the
+	// retry budget, the permanent disable for an unsupported capture, the
+	// re-arm rule, and the diagnostics. The session keeps the plan, the streams,
+	// the dynamic buffer, and the replay.
+	graphPolicy core.GraphPolicy
+	decodeSteps int
 	// stateSeq increments on reset/restore/close to detect session state
 	// changes made by reentrant calls during unlocked callback windows.
 	stateSeq uint64
@@ -116,6 +116,10 @@ func (m *Qwen4Model) NewSession(table *memory.Table, position int, state []byte,
 	if err != nil {
 		return nil, err
 	}
+	graphMinSteps := opts.GraphMinSteps
+	if graphMinSteps <= 0 {
+		graphMinSteps = m.opts.GraphMinSteps
+	}
 	s := &Qwen4Session{
 		gate: core.NewSessionGate("gpu: qwen4exp session is closed",
 			"gpu: qwen4exp session needs reset or restore after execution failure",
@@ -123,11 +127,11 @@ func (m *Qwen4Model) NewSession(table *memory.Table, position int, state []byte,
 		model: m, capacity: capacity, tableBlocks: (capacity-1)/m.blockSize + 1,
 		conv: make([]*hip.Buffer, n), recState: make([]*hip.Buffer, n),
 		idxTail: make([]*hip.Buffer, n), pleConv: make([]*hip.Buffer, n),
-		graphEnabled: graphEnabled, graphMin: opts.GraphMinSteps,
+		// qwen4exp keeps its current budget: one transient capture retry and a
+		// fresh budget after a session reset.
+		graphPolicy: core.NewGraphPolicy(graphEnabled, graphMinSteps,
+			qwen4GraphMaxCaptureRetries, true),
 		logits: make([]float32, m.config.VocabSize),
-	}
-	if s.graphMin <= 0 {
-		s.graphMin = max(1, m.opts.GraphMinSteps)
 	}
 	defer func() {
 		if err != nil {
@@ -150,7 +154,7 @@ func (m *Qwen4Model) NewSession(table *memory.Table, position int, state []byte,
 	if err := m.device.UploadInt32(s.tableBuf, ids); err != nil {
 		return nil, err
 	}
-	if s.graphEnabled {
+	if s.graphPolicy.Enabled() {
 		if s.dyn, err = s.alloc(8); err != nil {
 			return nil, err
 		}
@@ -269,7 +273,7 @@ func (s *Qwen4Session) Position() int {
 func (s *Qwen4Session) GraphActive() bool {
 	s.model.stepMu.Lock()
 	defer s.model.stepMu.Unlock()
-	return s.graph != nil
+	return s.graphPolicy.Active()
 }
 
 // syncBothStreams synchronizes the main and the side model stream. It is a
@@ -350,7 +354,7 @@ func (s *Qwen4Session) runStep(token int32, plan *hip.Plan, tail, profile bool) 
 		return nil, err
 	}
 	decode := plan == s.plan && tail && !profile
-	if decode && s.graphEnabled && !s.graphTried && s.decodeSteps+1 >= s.graphMin {
+	if decode && s.graphPolicy.ShouldCapture(s.decodeSteps) {
 		// Capture does not execute the plan. Direct execution is safe if
 		// capture is unavailable, using the same already-staged PLE rows.
 		var g *hip.Graph
@@ -360,12 +364,12 @@ func (s *Qwen4Session) runStep(token int32, plan *hip.Plan, tail, profile bool) 
 		} else {
 			g, captureErr = plan.CaptureGraph(m.stream, s.dyn, true)
 		}
-		s.noteGraphCaptureLocked(g, captureErr)
+		s.graphPolicy.NoteCapture(g, captureErr)
 	}
 	var times []hip.OpTime
 	var err error
 	replayed := false
-	if decode && s.graph != nil {
+	if decode && s.graphPolicy.Active() {
 		replayed, err = s.replayGraph(token)
 	}
 	if !replayed && err == nil {
@@ -416,78 +420,39 @@ func (s *Qwen4Session) replayGraph(token int32) (bool, error) {
 	m := s.model
 	err := m.device.SetDynamic(m.stream, s.dyn, token, uint32(s.position))
 	if err == nil {
-		err = s.graph.Replay(m.stream, nil)
+		err = s.graphPolicy.Graph().Replay(m.stream, nil)
 		if err == nil {
 			return true, m.stream.Synchronize()
 		}
 	}
-	cleanupErr := errors.Join(s.graph.Close(), m.stream.Synchronize())
-	s.graph = nil
+	// The policy hands the handle back before it is closed, so no dangling
+	// handle stays installed while the direct fallback runs.
+	var closeErr error
+	if g := s.graphPolicy.Retire(); g != nil {
+		closeErr = g.Close()
+	}
+	cleanupErr := errors.Join(closeErr, m.stream.Synchronize())
 	if cleanupErr != nil {
-		s.noteGraphReplayFailureLocked(errors.Join(err, cleanupErr))
+		s.graphPolicy.NoteReplayFailure(errors.Join(err, cleanupErr))
 		return false, errors.Join(err, cleanupErr)
 	}
-	s.noteGraphReplayFailureLocked(err)
+	s.graphPolicy.NoteReplayFailure(err)
 	return false, nil
 }
 
+// qwen4GraphMaxCaptureRetries is the transient capture-failure budget of the
+// qwen4exp decode graph: one retry, then capture is retired for the session
+// until a reset starts a fresh budget.
 const qwen4GraphMaxCaptureRetries = 1
 
-// noteGraphCaptureLocked applies the decode graph capture state transition
-// under m.stepMu. State machine:
-//   - capture succeeded (g != nil, err == nil): install g, set graphTried so no
-//     recapture happens while a live graph exists, clear error/reason;
-//   - capture returned hip.ErrUnsupported: permanent capability limitation, set
-//     graphTried immediately and record graphDisabledReason (no retry);
-//   - other (possibly transient) error: keep graphTried false and increment
-//     graphRetries until qwen4GraphMaxCaptureRetries is exceeded, then set
-//     graphTried and record graphDisabledReason permanently for the session.
-//
-// graphTried is only set once capture will no longer be attempted; a failed
-// capture never installs a partial graph. Direct plan execution remains the
-// fallback in all failure cases.
-func (s *Qwen4Session) noteGraphCaptureLocked(g *hip.Graph, err error) {
-	if err == nil && g != nil {
-		s.graph = g
-		s.graphTried = true
-		s.graphLastErr = nil
-		s.graphDisabledReason = ""
-		return
-	}
-	if err == nil {
-		err = errors.New("graph capture returned nil graph without error")
-	}
-	s.graphLastErr = err
-	if errors.Is(err, hip.ErrUnsupported) {
-		s.graphTried = true
-		s.graphDisabledReason = fmt.Sprintf("graph capture unsupported: %v", err)
-		return
-	}
-	if s.graphRetries >= qwen4GraphMaxCaptureRetries {
-		s.graphTried = true
-		s.graphDisabledReason = fmt.Sprintf("graph capture failed after %d attempts: %v", s.graphRetries+1, err)
-		return
-	}
-	s.graphRetries++
-	s.graphTried = false
-}
-
-// noteGraphReplayFailureLocked retires the graph handle after a failed replay
-// and records the failure for diagnostics; subsequent steps run direct plans.
-func (s *Qwen4Session) noteGraphReplayFailureLocked(err error) {
-	s.graph = nil
-	s.graphTried = true
-	s.graphLastErr = err
-	s.graphDisabledReason = fmt.Sprintf("graph replay failed; retired graph and fell back to direct plan: %v", err)
-}
-
 // GraphDiagnostics reports graph activity, whether capture is retired for this
-// session (graphTried), the last disable reason, and the last capture/replay
-// error recorded. Safe for concurrent callers (acquires m.stepMu).
+// session, the last disable reason, and the last capture/replay error recorded.
+// Safe for concurrent callers (acquires m.stepMu).
 func (s *Qwen4Session) GraphDiagnostics() (active, tried bool, disabledReason string, lastErr error) {
 	s.model.stepMu.Lock()
 	defer s.model.stepMu.Unlock()
-	return s.graph != nil, s.graphTried, s.graphDisabledReason, s.graphLastErr
+	d := s.graphPolicy.Diagnostics()
+	return d.Active, d.Retired, d.DisabledReason, d.LastErr
 }
 
 // Decode consumes one token and returns logits owned by the session.
@@ -808,9 +773,8 @@ func (s *Qwen4Session) Close() error {
 func (s *Qwen4Session) release() error {
 	s.gate.Close()
 	err := errors.Join(s.model.synchronizeStreams(), s.closePrefillPlans())
-	if s.graph != nil {
-		err = errors.Join(err, s.graph.Close())
-		s.graph = nil
+	if g := s.graphPolicy.Retire(); g != nil {
+		err = errors.Join(err, g.Close())
 	}
 	if s.mtpGraph != nil {
 		err = errors.Join(err, s.mtpGraph.Close())
@@ -986,11 +950,6 @@ func (s *Qwen4Session) reset() error {
 	s.mtpPromptStarted, s.mtpReady, s.mtpDecodePrepared, s.mtpPrefixResume = false, false, false, false
 	s.stateSeq++
 	// A session reset starts a fresh capture budget when no live graph exists.
-	if s.graph == nil {
-		s.graphTried = false
-		s.graphRetries = 0
-		s.graphDisabledReason = ""
-		s.graphLastErr = nil
-	}
+	s.graphPolicy.Reset()
 	return nil
 }
