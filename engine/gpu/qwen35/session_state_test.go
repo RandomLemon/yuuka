@@ -43,7 +43,7 @@ func TestSessionStickyFailureResetAndRestore(t *testing.T) {
 	sentinel := errors.New("injected post-submit failure")
 
 	s.model.stepMu.Lock()
-	failedErr := s.failLocked(sentinel)
+	failedErr := s.gate.Fail(sentinel, s.syncFailure)
 	s.model.stepMu.Unlock()
 	if !errors.Is(failedErr, sentinel) {
 		t.Fatalf("failLocked error = %v, want wrapped sentinel", failedErr)
@@ -88,7 +88,7 @@ func TestSessionStickyFailureResetAndRestore(t *testing.T) {
 	}
 
 	s.model.stepMu.Lock()
-	s.failLocked(sentinel)
+	s.gate.Fail(sentinel, s.syncFailure)
 	s.model.stepMu.Unlock()
 	if err := s.Restore(snap); err != nil {
 		t.Fatalf("Restore recovery failed: %v", err)

@@ -38,14 +38,14 @@ type Session struct {
 	graphTried   bool
 	graphEnabled bool
 	graphMin     int
-	// failed is sticky: once set by a submission/completion/transfer failure,
-	// public operations return it until Reset or Restore succeeds. Guarded by
-	// model.stepMu like position, closed, and decodeSteps.
-	failed      error
-	decodeSteps int
+	decodeSteps  int
 
 	logits []float32
-	closed bool
+	// gate owns the closed state and the sticky failure: once a
+	// submission/completion/transfer failure is recorded, public operations
+	// return it until Reset or Restore succeeds. Guarded by model.stepMu like
+	// position and decodeSteps.
+	gate core.SessionGate
 }
 
 // NewSession allocates per-request state and builds the decode plan.
@@ -99,6 +99,8 @@ func (m *Model) NewSession(table *memory.Table, position int, state []byte, opts
 		return nil, err
 	}
 	s := &Session{
+		gate: core.NewSessionGate("gpu: session is closed",
+			"gpu: session needs Reset after failure", "gpu: session failed"),
 		model:        m,
 		table:        table,
 		capacity:     capacity,
@@ -215,36 +217,11 @@ func (s *Session) GraphActive() bool {
 	return s.graph != nil
 }
 
-// checkOpenLocked requires model.stepMu held.
-func (s *Session) checkOpenLocked() error {
-	if s.closed {
-		return fmt.Errorf("gpu: session is closed")
-	}
-	return nil
-}
-
-// checkReadyLocked requires model.stepMu held and rejects closed or sticky
-// failed sessions.
-func (s *Session) checkReadyLocked() error {
-	if err := s.checkOpenLocked(); err != nil {
-		return err
-	}
-	if s.failed != nil {
-		return fmt.Errorf("gpu: session needs Reset after failure: %w", s.failed)
-	}
-	return nil
-}
-
-// failLocked records a sticky session failure after synchronizing the model
-// stream so in-flight device work of the failed submission has finished before
-// callers Close, Reset, or reuse KV/state buffers. model.stepMu must be held.
-func (s *Session) failLocked(err error) error {
-	syncErr := s.model.stream.Synchronize()
-	s.failed = errors.Join(err, syncErr)
-	if s.failed == nil {
-		s.failed = errors.New("gpu: session failed")
-	}
-	return fmt.Errorf("gpu: session needs Reset after failure: %w", s.failed)
+// syncFailure is the synchronization every recorded failure performs, so
+// in-flight device work of the failed submission has finished before callers
+// Close, Reset, or reuse KV/state buffers. core.SessionGate injects it.
+func (s *Session) syncFailure() error {
+	return s.model.stream.Synchronize()
 }
 
 // Prefill processes prompt tokens. final selects whether the output logits are
@@ -263,7 +240,7 @@ func (s *Session) Prefill(tokens []int32, final bool) ([]float32, error) {
 	}
 	s.model.stepMu.Lock()
 	defer s.model.stepMu.Unlock()
-	if err := s.checkReadyLocked(); err != nil {
+	if err := s.gate.CheckReady(); err != nil {
 		return nil, err
 	}
 	if s.position+len(tokens) > s.capacity {
@@ -282,14 +259,17 @@ func (s *Session) Prefill(tokens []int32, final bool) ([]float32, error) {
 			return nil, fmt.Errorf("build prefill plan for %d rows: %w", n, err)
 		}
 		if err := s.model.device.UploadInt32(s.model.prefill.tokens, tokens[start:start+n]); err != nil {
-			return nil, s.failLocked(err)
+			s.gate.Fail(err, s.syncFailure)
+			return nil, s.gate.Err()
 		}
 		last := final && start+n == len(tokens)
 		if err := plan.Execute(s.model.stream, 0, uint32(s.position), last, s.model.event); err != nil {
-			return nil, s.failLocked(err)
+			s.gate.Fail(err, s.syncFailure)
+			return nil, s.gate.Err()
 		}
 		if err := s.model.event.Wait(); err != nil {
-			return nil, s.failLocked(err)
+			s.gate.Fail(err, s.syncFailure)
+			return nil, s.gate.Err()
 		}
 		s.position += n
 		start += n
@@ -298,7 +278,8 @@ func (s *Session) Prefill(tokens []int32, final bool) ([]float32, error) {
 		return nil, nil
 	}
 	if err := s.model.device.DownloadFloats(s.logits, s.model.act.logits); err != nil {
-		return nil, s.failLocked(err)
+		s.gate.Fail(err, s.syncFailure)
+		return nil, s.gate.Err()
 	}
 	return s.logits, nil
 }
@@ -326,7 +307,7 @@ func (s *Session) PrefillLogits(tokens []int32) ([][]float32, error) {
 	}
 	s.model.stepMu.Lock()
 	defer s.model.stepMu.Unlock()
-	if err := s.checkReadyLocked(); err != nil {
+	if err := s.gate.CheckReady(); err != nil {
 		return nil, err
 	}
 	if s.position+len(tokens) > s.capacity {
@@ -350,13 +331,16 @@ func (s *Session) PrefillLogits(tokens []int32) ([][]float32, error) {
 		s.logitsRows = len(tokens)
 	}
 	if err := s.model.device.UploadInt32(s.model.prefill.tokens, tokens); err != nil {
-		return nil, s.failLocked(err)
+		s.gate.Fail(err, s.syncFailure)
+		return nil, s.gate.Err()
 	}
 	if err := s.logitsPlan.Execute(s.model.stream, 0, uint32(s.position), true, s.model.event); err != nil {
-		return nil, s.failLocked(err)
+		s.gate.Fail(err, s.syncFailure)
+		return nil, s.gate.Err()
 	}
 	if err := s.model.event.Wait(); err != nil {
-		return nil, s.failLocked(err)
+		s.gate.Fail(err, s.syncFailure)
+		return nil, s.gate.Err()
 	}
 	s.position += len(tokens)
 	out := make([][]float32, len(tokens))
@@ -364,7 +348,8 @@ func (s *Session) PrefillLogits(tokens []int32) ([][]float32, error) {
 	for row := range tokens {
 		offset := uint64(row) * uint64(s.model.config.VocabSize) * 4
 		if err := s.model.device.DownloadFloatsAt(buf, s.model.specLogits, offset); err != nil {
-			return nil, s.failLocked(err)
+			s.gate.Fail(err, s.syncFailure)
+			return nil, s.gate.Err()
 		}
 		out[row] = append([]float32(nil), buf...)
 	}
@@ -379,7 +364,7 @@ func (s *Session) SetPosition(position int) error {
 	}
 	s.model.stepMu.Lock()
 	defer s.model.stepMu.Unlock()
-	if err := s.checkReadyLocked(); err != nil {
+	if err := s.gate.CheckReady(); err != nil {
 		return err
 	}
 	if position < 0 || position > s.capacity {
@@ -428,7 +413,7 @@ func (s *Session) Decode(token int32) ([]float32, error) {
 	}
 	s.model.stepMu.Lock()
 	defer s.model.stepMu.Unlock()
-	if err := s.checkReadyLocked(); err != nil {
+	if err := s.gate.CheckReady(); err != nil {
 		return nil, err
 	}
 	if s.position >= s.capacity {
@@ -462,14 +447,17 @@ func (s *Session) Decode(token int32) ([]float32, error) {
 		}
 	}
 	if err := s.plan.Execute(s.model.stream, token, uint32(s.position), true, s.model.event); err != nil {
-		return nil, s.failLocked(err)
+		s.gate.Fail(err, s.syncFailure)
+		return nil, s.gate.Err()
 	}
 	if err := s.model.event.Wait(); err != nil {
-		return nil, s.failLocked(err)
+		s.gate.Fail(err, s.syncFailure)
+		return nil, s.gate.Err()
 	}
 	s.position++
 	if err := s.model.device.DownloadFloats(s.logits, s.model.act.logits); err != nil {
-		return nil, s.failLocked(err)
+		s.gate.Fail(err, s.syncFailure)
+		return nil, s.gate.Err()
 	}
 	return s.logits, nil
 }
@@ -480,8 +468,9 @@ func (s *Session) replayGraph(token int32) (bool, error) {
 	needed := (s.position + 1 + s.model.blockSize - 1) / s.model.blockSize
 	if needed > s.table.Len() {
 		if err := s.dropGraph(); err != nil {
-			s.failed = err
-			return false, fmt.Errorf("gpu: graph drop synchronize failed: %w", s.failed)
+			// dropGraph already synchronized, so the failure is recorded without
+			// a second synchronization.
+			return false, fmt.Errorf("gpu: graph drop synchronize failed: %w", s.gate.Record(err))
 		}
 		return false, nil
 	}
@@ -492,8 +481,8 @@ func (s *Session) replayGraph(token int32) (bool, error) {
 	}
 	if err != nil {
 		if cleanup := s.dropGraph(); cleanup != nil {
-			s.failed = fmt.Errorf("gpu: graph cleanup failed; reset is required: %w", errors.Join(err, cleanup))
-			return false, s.failed
+			return false, s.gate.Record(fmt.Errorf("gpu: graph cleanup failed; reset is required: %w",
+				errors.Join(err, cleanup)))
 		}
 		return false, nil
 	}
@@ -501,8 +490,8 @@ func (s *Session) replayGraph(token int32) (bool, error) {
 		err = m.device.DownloadFloats(s.logits, m.act.logits)
 	}
 	if err != nil {
-		s.failed = fmt.Errorf("gpu: graph completion failed; reset is required: %w", errors.Join(err, s.dropGraph()))
-		return false, s.failed
+		return false, s.gate.Record(fmt.Errorf("gpu: graph completion failed; reset is required: %w",
+			errors.Join(err, s.dropGraph())))
 	}
 	s.position++
 	return true, nil
@@ -523,7 +512,7 @@ func (s *Session) Snapshot() ([]byte, error) {
 	}
 	s.model.stepMu.Lock()
 	defer s.model.stepMu.Unlock()
-	if err := s.checkReadyLocked(); err != nil {
+	if err := s.gate.CheckReady(); err != nil {
 		return nil, err
 	}
 	total := 0
@@ -544,7 +533,8 @@ func (s *Session) Snapshot() ([]byte, error) {
 			}
 			size := int(buf.Bytes())
 			if err := s.model.device.Download(data[offset:offset+size], buf); err != nil {
-				return nil, s.failLocked(err)
+				s.gate.Fail(err, s.syncFailure)
+				return nil, s.gate.Err()
 			}
 			offset += size
 		}
@@ -565,7 +555,7 @@ func (s *Session) Restore(data []byte) error {
 
 // restoreLocked requires model.stepMu held.
 func (s *Session) restoreLocked(data []byte) error {
-	if err := s.checkOpenLocked(); err != nil {
+	if err := s.gate.CheckOpen(); err != nil {
 		return err
 	}
 	expected := 0
@@ -588,12 +578,13 @@ func (s *Session) restoreLocked(data []byte) error {
 			}
 			size := int(buf.Bytes())
 			if err := s.model.device.Upload(buf, data[offset:offset+size]); err != nil {
-				return s.failLocked(err)
+				s.gate.Fail(err, s.syncFailure)
+				return s.gate.Err()
 			}
 			offset += size
 		}
 	}
-	s.failed = nil
+	s.gate.Clear()
 	return nil
 }
 
@@ -606,7 +597,7 @@ func (s *Session) Reset() error {
 	}
 	s.model.stepMu.Lock()
 	defer s.model.stepMu.Unlock()
-	if err := s.checkOpenLocked(); err != nil {
+	if err := s.gate.CheckOpen(); err != nil {
 		return err
 	}
 	m := s.model
@@ -616,20 +607,22 @@ func (s *Session) Reset() error {
 	for i := range s.conv {
 		if s.conv[i] != nil {
 			if err := m.device.Memset(m.stream, s.conv[i], 0, convBytes); err != nil {
-				return s.failLocked(err)
+				s.gate.Fail(err, s.syncFailure)
+				return s.gate.Err()
 			}
 			if err := m.device.Memset(m.stream, s.recState[i], 0, recBytes); err != nil {
-				return s.failLocked(err)
+				s.gate.Fail(err, s.syncFailure)
+				return s.gate.Err()
 			}
 		}
 	}
 	if err := m.stream.Synchronize(); err != nil {
-		s.failed = err
-		return err
+		// The synchronization itself failed, so the failure is recorded as it is.
+		return s.gate.Record(err)
 	}
 	s.position = 0
 	s.decodeSteps = 0
-	s.failed = nil
+	s.gate.Clear()
 	return nil
 }
 
@@ -652,7 +645,7 @@ func (s *Session) ForwardTrace(tokens []int32) ([]float32, [][]float32, error) {
 	}
 	s.model.stepMu.Lock()
 	defer s.model.stepMu.Unlock()
-	if err := s.checkReadyLocked(); err != nil {
+	if err := s.gate.CheckReady(); err != nil {
 		return nil, nil, err
 	}
 	if s.position+len(tokens) > s.capacity {
@@ -660,21 +653,25 @@ func (s *Session) ForwardTrace(tokens []int32) ([]float32, [][]float32, error) {
 	}
 	for i, token := range tokens {
 		if err := s.tracePlan.Execute(s.model.stream, token, uint32(s.position), i == len(tokens)-1, s.model.event); err != nil {
-			return nil, nil, s.failLocked(err)
+			s.gate.Fail(err, s.syncFailure)
+			return nil, nil, s.gate.Err()
 		}
 		if err := s.model.event.Wait(); err != nil {
-			return nil, nil, s.failLocked(err)
+			s.gate.Fail(err, s.syncFailure)
+			return nil, nil, s.gate.Err()
 		}
 		s.position++
 	}
 	if err := s.model.device.DownloadFloats(s.logits, s.model.act.logits); err != nil {
-		return nil, nil, s.failLocked(err)
+		s.gate.Fail(err, s.syncFailure)
+		return nil, nil, s.gate.Err()
 	}
 	traces := make([][]float32, len(s.traceBufs))
 	for i, buf := range s.traceBufs {
 		trace := make([]float32, s.model.config.HiddenSize)
 		if err := s.model.device.DownloadFloats(trace, buf); err != nil {
-			return nil, nil, s.failLocked(err)
+			s.gate.Fail(err, s.syncFailure)
+			return nil, nil, s.gate.Err()
 		}
 		traces[i] = trace
 	}
@@ -691,7 +688,7 @@ func (s *Session) ProfileStep(token int32) ([]hip.OpTime, error) {
 	}
 	s.model.stepMu.Lock()
 	defer s.model.stepMu.Unlock()
-	if err := s.checkReadyLocked(); err != nil {
+	if err := s.gate.CheckReady(); err != nil {
 		return nil, err
 	}
 	if s.position >= s.capacity {
@@ -699,10 +696,12 @@ func (s *Session) ProfileStep(token int32) ([]hip.OpTime, error) {
 	}
 	times, err := s.plan.ExecuteProfiled(s.model.stream, token, uint32(s.position), true, s.model.event)
 	if err != nil {
-		return nil, s.failLocked(err)
+		s.gate.Fail(err, s.syncFailure)
+		return nil, s.gate.Err()
 	}
 	if err := s.model.event.Wait(); err != nil {
-		return nil, s.failLocked(err)
+		s.gate.Fail(err, s.syncFailure)
+		return nil, s.gate.Err()
 	}
 	s.position++
 	return times, nil
@@ -719,7 +718,7 @@ func (s *Session) Close() error {
 	m := s.model
 	m.stepMu.Lock()
 	defer m.stepMu.Unlock()
-	if s.closed {
+	if s.gate.Closed() {
 		return nil
 	}
 	m.active--
@@ -728,7 +727,7 @@ func (s *Session) Close() error {
 
 // release tears down session resources. Caller must hold model.stepMu.
 func (s *Session) release() error {
-	s.closed = true
+	s.gate.Close()
 	var err error
 	if s.model != nil && s.model.stream != nil {
 		err = errors.Join(err, s.model.stream.Synchronize())

@@ -7,10 +7,10 @@ import (
 	"testing"
 )
 
-// TestQwen4FailLockedRecordsAndSynchronizesBothStreams pins the sticky-failure
-// contract: recording a failure goes through one helper, that helper
-// synchronizes both model streams exactly once, and the recorded failure keeps
-// the original error reachable through errors.Is.
+// TestQwen4FailRecordsAndSynchronizesBothStreams pins the sticky-failure
+// contract: recording a failure goes through the shared session gate, that
+// recording synchronizes both model streams exactly once, and the recorded
+// failure keeps the original error reachable through errors.Is.
 func TestQwen4FailLockedRecordsAndSynchronizesBothStreams(t *testing.T) {
 	qwen4RequireHIP(t)
 	_, model := qwen4Fixture(t)
@@ -29,33 +29,36 @@ func TestQwen4FailLockedRecordsAndSynchronizesBothStreams(t *testing.T) {
 
 	sentinel := errors.New("injected failure")
 	s.model.stepMu.Lock()
-	got := s.failLocked(sentinel)
+	got := s.gate.Fail(sentinel, s.syncFailure)
 	s.model.stepMu.Unlock()
 
 	if calls != 1 {
-		t.Fatalf("failLocked synchronized %d times, want exactly 1", calls)
+		t.Fatalf("recording a failure synchronized %d times, want exactly 1", calls)
 	}
 	if !errors.Is(got, sentinel) {
-		t.Fatalf("failLocked returned %v, want an error wrapping the sentinel", got)
+		t.Fatalf("recording a failure returned %v, want an error wrapping the sentinel", got)
 	}
-	if !errors.Is(s.failed, sentinel) {
-		t.Fatalf("recorded failure %v does not wrap the sentinel", s.failed)
+	if !errors.Is(s.gate.Raw(), sentinel) {
+		t.Fatalf("recorded failure %v does not wrap the sentinel", s.gate.Raw())
 	}
-	if err := s.stickyLocked(); err == nil || !errors.Is(err, sentinel) {
-		t.Fatalf("stickyLocked = %v, want an error wrapping the sentinel", err)
+	if err := s.gate.Err(); err == nil || !errors.Is(err, sentinel) {
+		t.Fatalf("sticky error = %v, want an error wrapping the sentinel", err)
+	}
+	if err := s.gate.CheckReady(); err == nil || !errors.Is(err, sentinel) {
+		t.Fatalf("CheckReady = %v, want an error wrapping the sentinel", err)
 	}
 
 	// A second failure keeps the contract: one more synchronization and the
 	// new error stays reachable.
 	second := errors.New("second failure")
 	s.model.stepMu.Lock()
-	_ = s.failLocked(second)
+	_ = s.gate.Fail(second, s.syncFailure)
 	s.model.stepMu.Unlock()
 	if calls != 2 {
 		t.Fatalf("second failure synchronized %d times in total, want 2", calls)
 	}
-	if !errors.Is(s.failed, second) {
-		t.Fatalf("recorded failure %v does not wrap the second sentinel", s.failed)
+	if !errors.Is(s.gate.Raw(), second) {
+		t.Fatalf("recorded failure %v does not wrap the second sentinel", s.gate.Raw())
 	}
 }
 

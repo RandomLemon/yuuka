@@ -136,7 +136,7 @@ func MTPPrefixSnapshotReady(state []byte) bool {
 func (s *Qwen4Session) SnapshotMTP() ([]byte, error) {
 	s.model.stepMu.Lock()
 	defer s.model.stepMu.Unlock()
-	if s.closed || s.failed != nil {
+	if s.gate.Closed() || s.gate.Failed() {
 		return nil, fmt.Errorf("gpu: qwen4exp session has no valid snapshot state")
 	}
 	if !s.mtpReady {
@@ -172,42 +172,39 @@ func (s *Qwen4Session) resumeMTPPrefixLocked() error {
 		return fmt.Errorf("gpu: MTP prefix resume needs a multi-row prefill allocation")
 	}
 	if err := s.ensureMTPBuffersLocked(); err != nil {
-		s.failed = s.failLocked(err)
+		s.gate.Fail(err, s.syncFailure)
 		return err
 	}
 	if err := m.device.UploadFloats(s.mtpPendingDev, s.mtpPending); err != nil {
-		s.failed = s.failLocked(err)
+		s.gate.Fail(err, s.syncFailure)
 		return err
 	}
 	if err := m.device.UploadFloats(s.mtpTargetDev, s.mtpTargetPending); err != nil {
-		s.failed = s.failLocked(err)
+		s.gate.Fail(err, s.syncFailure)
 		return err
 	}
 	rowBytes := uint64(m.width.hc) * 4
 	if err := m.device.CopyBuffer(m.stream, m.prefill.mtpSource, 0, s.mtpPendingDev, 0, rowBytes, nil); err != nil {
-		s.failed = s.failLocked(err)
-		return s.failed
+		return s.gate.Fail(err, s.syncFailure)
 	}
 	if err := m.device.UploadInt32(m.prefill.tokens, []int32{s.mtpLastToken}); err != nil {
-		s.failed = s.failLocked(err)
+		s.gate.Fail(err, s.syncFailure)
 		return err
 	}
 	plan, err := s.mtpPrefillPlan(1)
 	if err != nil {
-		s.failed = s.failLocked(err)
+		s.gate.Fail(err, s.syncFailure)
 		return err
 	}
 	if err := plan.Execute(m.stream, 0, uint32(s.mtpPos), false, m.event); err != nil {
-		s.failed = s.failLocked(err)
-		return s.failed
+		return s.gate.Fail(err, s.syncFailure)
 	}
 	if err := m.event.Wait(); err != nil {
-		s.failed = s.failLocked(err)
+		s.gate.Fail(err, s.syncFailure)
 		return err
 	}
 	if err := m.device.CopyBuffer(m.stream, s.mtpPrevDev, 0, s.mtpTargetDev, 0, rowBytes, nil); err != nil {
-		s.failed = s.failLocked(err)
-		return s.failed
+		return s.gate.Fail(err, s.syncFailure)
 	}
 	s.mtpPos = s.position
 	s.mtpPromptStarted = true

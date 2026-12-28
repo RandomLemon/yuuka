@@ -157,7 +157,8 @@ func TestQwen4MTPCancellationConsistentState(t *testing.T) {
 	}
 
 	// Cancel mid-cycle from the first callback: MTPDecodeEmit returns ctx.Err()
-	// and does not poison s.failed (session remains usable for a fresh reset run).
+	// and does not poison the sticky failure (session remains usable for a fresh
+	// reset run).
 	cctx, ccancel := context.WithCancel(context.Background())
 	_, _, _, _, err = s.MTPDecodeEmit(cctx, []int32{5, 9, 3, 7}, 6, 3, func(tok int32) (bool, error) {
 		ccancel()
@@ -167,7 +168,7 @@ func TestQwen4MTPCancellationConsistentState(t *testing.T) {
 		t.Fatalf("mid-cycle cancelled MTPDecodeEmit error = %v, want context.Canceled", err)
 	}
 	s.model.stepMu.Lock()
-	failed := s.failed
+	failed := s.gate.Raw()
 	s.model.stepMu.Unlock()
 	if failed != nil {
 		t.Fatalf("ctx cancellation marked session failed: %v", failed)
