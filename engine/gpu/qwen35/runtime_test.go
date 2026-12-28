@@ -4,6 +4,7 @@ package qwen35
 
 import (
 	"context"
+	"github.com/yuuka-ai/yuuka/engine/gpu/internal/gputest"
 	qwen35ref "github.com/yuuka-ai/yuuka/model/qwen35/ref"
 	"math"
 	"os"
@@ -73,8 +74,8 @@ func TestGPUMatchesCPU(t *testing.T) {
 	if maxDiff > 5.0 {
 		t.Fatalf("GPU/CPU logits diverge: max abs diff %.3f", maxDiff)
 	}
-	cpuTop := argmax(cpuLogits)
-	gpuTop := argmax(gpuLogits)
+	cpuTop := gputest.Argmax(cpuLogits)
+	gpuTop := gputest.Argmax(gpuLogits)
 	if cpuTop != gpuTop {
 		t.Fatalf("first token differs: cpu=%d gpu=%d (max logit diff %.3f)", cpuTop, gpuTop, maxDiff)
 	}
@@ -85,9 +86,9 @@ func TestGPUMatchesCPU(t *testing.T) {
 	gpuTokens := make([]int32, 0, 6)
 	cpuLogitsCopy := append([]float32(nil), cpuLogits...)
 	for i := 0; i < 6; i++ {
-		cpuToken := argmax(cpuLogitsCopy)
+		cpuToken := gputest.Argmax(cpuLogitsCopy)
 		cpuTokens = append(cpuTokens, cpuToken)
-		gpuToken := argmax(gpuLogits)
+		gpuToken := gputest.Argmax(gpuLogits)
 		gpuTokens = append(gpuTokens, gpuToken)
 		if i+1 < 6 {
 			cpuLogitsCopy, err = qwen35ref.Step(model, cpuToken, cpuState)
@@ -143,8 +144,8 @@ func TestGPUDecodePathMatchesCPU(t *testing.T) {
 	if maxDiff > 1e-3 {
 		t.Fatalf("decode-path logits differ by %.6g", maxDiff)
 	}
-	if argmax(cpuLogits) != argmax(gpuLogits) {
-		t.Fatalf("decode-path top-1 differs: cpu=%d gpu=%d", argmax(cpuLogits), argmax(gpuLogits))
+	if gputest.Argmax(cpuLogits) != gputest.Argmax(gpuLogits) {
+		t.Fatalf("decode-path top-1 differs: cpu=%d gpu=%d", gputest.Argmax(cpuLogits), gputest.Argmax(gpuLogits))
 	}
 	t.Logf("decode-path first-step max logit diff %.6g", maxDiff)
 }
@@ -159,7 +160,7 @@ func TestGPUReset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	firstToken := argmax(first)
+	firstToken := gputest.Argmax(first)
 	if err := rt.Reset(); err != nil {
 		t.Fatal(err)
 	}
@@ -167,14 +168,12 @@ func TestGPUReset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if argmax(second) != firstToken {
-		t.Fatalf("reset changed output: %d vs %d", firstToken, argmax(second))
+	if gputest.Argmax(second) != firstToken {
+		t.Fatalf("reset changed output: %d vs %d", firstToken, gputest.Argmax(second))
 	}
 }
 
 // argmax is the shared engine helper under the name the GPU tests use.
-func argmax(values []float32) int32 { return engine.Argmax(values) }
-
 func TestGPUGoldenPrompts(t *testing.T) {
 	_, tok, model, _ := goldenPrompt(t)
 	qwen35RequireHIP(t)
@@ -203,7 +202,7 @@ func TestGPUGoldenPrompts(t *testing.T) {
 		}
 		got := make([]int32, 0, len(tc.want))
 		for i := 0; i < len(tc.want); i++ {
-			token := argmax(logits)
+			token := gputest.Argmax(logits)
 			got = append(got, token)
 			if i+1 < len(tc.want) {
 				logits, err = rt.Step(token)
@@ -274,7 +273,7 @@ func TestGPURealModelKVFormats(t *testing.T) {
 		}
 		tokens := make([]int32, 0, 6)
 		for i := 0; i < 6; i++ {
-			token := argmax(logits)
+			token := gputest.Argmax(logits)
 			tokens = append(tokens, token)
 			if i+1 < 6 {
 				logits, err = rt.Step(token)

@@ -501,6 +501,13 @@ Work items:
 8. Create one internal GPU test-helper package owning the device probe, the
    fatal assertion, and the shared comparison and benchmark-text helpers (B8);
    shrink both packages' local helpers to architecture-specific fixtures.
+   Landed as `engine/gpu/internal/gputest` (`RequireHIP`, `OK`, `BenchmarkText`,
+   `MaxDiff`, `Top1`, `Argmax`) plus `core.ProfileLeafName`, which replaces the
+   production helper that had been copied verbatim into a `qwen35` test file.
+   Two consequences: `qwen4exp`'s probe now runs once per process instead of
+   opening a device per test, and both packages keep their existing
+   `*OK`/`*RequireHIP` names as one-line delegations so their ~700 call sites
+   stay stable - the implementations, not the names, were the duplication.
 9. Fix the small divergences (B9, B10): remove the architecture-specific
    constant from `core`, define the default prefill chunk once, remove the dead
    `qwen35` runtime field and take the model field under its lock, align the

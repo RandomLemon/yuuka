@@ -4,6 +4,7 @@ package qwen35
 
 import (
 	"github.com/yuuka-ai/yuuka/engine/gpu/core"
+	"github.com/yuuka-ai/yuuka/engine/gpu/internal/gputest"
 	qwen35ref "github.com/yuuka-ai/yuuka/model/qwen35/ref"
 	"math"
 	"os"
@@ -78,10 +79,10 @@ func TestGPUMoEGoldenGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	diff := maxDiff(cpuLogits, gpuLogits)
-	if top1(cpuLogits) != top1(gpuLogits) {
+	diff := gputest.MaxDiff(cpuLogits, gpuLogits)
+	if gputest.Top1(cpuLogits) != gputest.Top1(gpuLogits) {
 		t.Fatalf("first token differs: cpu %d gpu %d (max logit diff %.6g)",
-			top1(cpuLogits), top1(gpuLogits), diff)
+			gputest.Top1(cpuLogits), gputest.Top1(gpuLogits), diff)
 	}
 	if diff > 0.1 {
 		t.Fatalf("max logit diff %.6g exceeds 0.1", diff)
@@ -89,7 +90,7 @@ func TestGPUMoEGoldenGeneration(t *testing.T) {
 
 	gpuTokens := make([]int32, 0, 4)
 	for i := range 4 {
-		best := int32(top1(gpuLogits))
+		best := int32(gputest.Top1(gpuLogits))
 		gpuTokens = append(gpuTokens, best)
 		if i+1 < 4 {
 			gpuLogits, err = rt.Step(best)
@@ -101,7 +102,7 @@ func TestGPUMoEGoldenGeneration(t *testing.T) {
 	cpuTokens := make([]int32, 0, 4)
 	cpuNext := cpuLogits
 	for i := range 4 {
-		best := int32(top1(cpuNext))
+		best := int32(gputest.Top1(cpuNext))
 		cpuTokens = append(cpuTokens, best)
 		if i+1 < 4 {
 			cpuNext, err = qwen35ref.Step(model, best, cpuState)
@@ -187,10 +188,10 @@ func TestGPUMoEChunkedPrefill(t *testing.T) {
 		if err != nil {
 			t.Fatalf("chunk %d: %v", chunk, err)
 		}
-		diff := maxDiff(cpuLogits, gpuLogits)
-		if top1(cpuLogits) != top1(gpuLogits) {
+		diff := gputest.MaxDiff(cpuLogits, gpuLogits)
+		if gputest.Top1(cpuLogits) != gputest.Top1(gpuLogits) {
 			t.Fatalf("chunk %d: top-1 token differs: cpu %d gpu %d (max diff %.6g)",
-				chunk, top1(cpuLogits), top1(gpuLogits), diff)
+				chunk, gputest.Top1(cpuLogits), gputest.Top1(gpuLogits), diff)
 		}
 		if diff > prefillLogitTolerance {
 			t.Fatalf("chunk %d: max logit diff %.6g exceeds %.1f",
@@ -204,7 +205,7 @@ func TestGPUMoEChunkedPrefill(t *testing.T) {
 	const continuation = 4
 	gpuTokens := make([]int32, 0, continuation)
 	for i := range continuation {
-		best := int32(top1(gpuLogits))
+		best := int32(gputest.Top1(gpuLogits))
 		gpuTokens = append(gpuTokens, best)
 		if i+1 < continuation {
 			gpuLogits, err = rt.Step(best)
@@ -216,7 +217,7 @@ func TestGPUMoEChunkedPrefill(t *testing.T) {
 	cpuTokens := make([]int32, 0, continuation)
 	next := cpuLogits
 	for i := range continuation {
-		best := int32(top1(next))
+		best := int32(gputest.Top1(next))
 		cpuTokens = append(cpuTokens, best)
 		if i+1 < continuation {
 			next, err = qwen35ref.Step(model, best, cpuState)
@@ -244,7 +245,7 @@ func TestGPUMoEPrefillGreedyContinuity(t *testing.T) {
 	const chunk = 512
 	const continuation = 3
 	const tolerance = moeAttentionRouteLogitTolerance
-	ids, err := tok.Encode(strings.Repeat(moePrefillBenchmarkText, length))
+	ids, err := tok.Encode(strings.Repeat(gputest.BenchmarkText, length))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +277,7 @@ func TestGPUMoEPrefillGreedyContinuity(t *testing.T) {
 			if err != nil {
 				t.Fatalf("prefix %d: %v", n, err)
 			}
-			result := routeResult{tokens: []int32{int32(top1(logits))}}
+			result := routeResult{tokens: []int32{int32(gputest.Top1(logits))}}
 			result.rows = append(result.rows, append([]float32(nil), logits...))
 			token := result.tokens[0]
 			for range continuation {
@@ -284,7 +285,7 @@ func TestGPUMoEPrefillGreedyContinuity(t *testing.T) {
 				if err != nil {
 					t.Fatalf("prefix %d decode: %v", n, err)
 				}
-				token = int32(top1(logits))
+				token = int32(gputest.Top1(logits))
 				result.tokens = append(result.tokens, token)
 				result.rows = append(result.rows, append([]float32(nil), logits...))
 			}
@@ -308,8 +309,8 @@ func TestGPUMoEPrefillGreedyContinuity(t *testing.T) {
 		}
 		worst := 0.0
 		for row := range got.rows {
-			if got.tokens[row] != int32(top1(got.rows[row])) ||
-				want.tokens[row] != int32(top1(want.rows[row])) {
+			if got.tokens[row] != int32(gputest.Top1(got.rows[row])) ||
+				want.tokens[row] != int32(gputest.Top1(want.rows[row])) {
 				t.Errorf("prefix %d row %d top-1 does not match the greedy token", n, row)
 				failed = true
 			}

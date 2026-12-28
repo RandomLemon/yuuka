@@ -3,8 +3,8 @@
 package qwen35
 
 import (
+	"github.com/yuuka-ai/yuuka/engine/gpu/internal/gputest"
 	qwen35ref "github.com/yuuka-ai/yuuka/model/qwen35/ref"
-	"math"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -48,27 +48,6 @@ func tinyPrefillFixture(t *testing.T, capacity int) (*gguf.Reader, *modelqwen35.
 	return reader, model, tok, ids
 }
 
-func maxDiff(a, b []float32) float64 {
-	worst := 0.0
-	for i := range a {
-		diff := math.Abs(float64(a[i] - b[i]))
-		if diff > worst {
-			worst = diff
-		}
-	}
-	return worst
-}
-
-func top1(values []float32) int {
-	best := 0
-	for i, v := range values {
-		if v > values[best] {
-			best = i
-		}
-	}
-	return best
-}
-
 // TestTinyGPUChunkedPrefillMatchesCPU checks that chunk sizes that select the
 // batched GEMV and WMMA paths both reproduce the CPU reference logits and
 // greedy token, including partial final chunks.
@@ -100,10 +79,10 @@ func TestTinyGPUChunkedPrefillMatchesCPU(t *testing.T) {
 		if err != nil {
 			t.Fatalf("chunk %d: %v", chunk, err)
 		}
-		diff := maxDiff(cpuLogits, got)
-		if top1(cpuLogits) != top1(got) {
+		diff := gputest.MaxDiff(cpuLogits, got)
+		if gputest.Top1(cpuLogits) != gputest.Top1(got) {
 			t.Fatalf("chunk %d: top-1 token differs: cpu %d gpu %d (max diff %.6g)",
-				chunk, top1(cpuLogits), top1(got), diff)
+				chunk, gputest.Top1(cpuLogits), gputest.Top1(got), diff)
 		}
 		if diff > 2e-3 {
 			t.Fatalf("chunk %d: max logit diff %.6g exceeds 2e-3", chunk, diff)
@@ -148,8 +127,8 @@ func TestTinyGPUChunkedDecodeMatchesCPU(t *testing.T) {
 		if err != nil {
 			t.Fatalf("chunk %d step: %v", chunk, err)
 		}
-		diff := maxDiff(cpuStep, got)
-		if top1(cpuStep) != top1(got) {
+		diff := gputest.MaxDiff(cpuStep, got)
+		if gputest.Top1(cpuStep) != gputest.Top1(got) {
 			t.Fatalf("chunk %d: decode top-1 differs (max diff %.6g)", chunk, diff)
 		}
 		if diff > 2e-3 {

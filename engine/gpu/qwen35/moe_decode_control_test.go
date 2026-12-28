@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"github.com/yuuka-ai/yuuka/engine/gpu/core"
+	"github.com/yuuka-ai/yuuka/engine/gpu/internal/gputest"
 	"io"
 	"math"
 	"os"
@@ -48,7 +49,7 @@ func TestGPUMoEDecodeMatchesControl(t *testing.T) {
 	reader, tok, model := openMoEModel(t)
 	const length = 8320
 	const steps = 128
-	ids, err := tok.Encode(strings.Repeat(moePrefillBenchmarkText, length))
+	ids, err := tok.Encode(strings.Repeat(gputest.BenchmarkText, length))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,8 +309,8 @@ func verifyDecodeRows(t *testing.T, reader *gguf.Reader, model *modelqwen35.Mode
 				t.Fatalf("decode step %d logit %d is not finite", j, i)
 			}
 		}
-		if top1(got) != top1(want) {
-			t.Fatalf("decode step %d top-1 %d, control %d", j, top1(got), top1(want))
+		if gputest.Top1(got) != gputest.Top1(want) {
+			t.Fatalf("decode step %d top-1 %d, control %d", j, gputest.Top1(got), gputest.Top1(want))
 		}
 		if diff, equal := compareControlRow(got, want); !equal &&
 			diff > moeDecodeControlTolerance {
@@ -347,7 +348,7 @@ func compareControlRow(got, want []float32) (float64, bool) {
 func TestGPUMoEGoldenDecodePrefixes(t *testing.T) {
 	_, tok, model := openMoEModel(t)
 	const length = 8320
-	ids, err := tok.Encode(strings.Repeat(moePrefillBenchmarkText, length))
+	ids, err := tok.Encode(strings.Repeat(gputest.BenchmarkText, length))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -381,7 +382,7 @@ func TestGPUMoEGoldenDecodePrefixes(t *testing.T) {
 		}
 		tokens := make([]int32, 0, continuation)
 		for range continuation {
-			tokens = append(tokens, int32(top1(logits)))
+			tokens = append(tokens, int32(gputest.Top1(logits)))
 			if len(tokens) == continuation {
 				break
 			}

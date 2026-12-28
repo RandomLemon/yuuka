@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"github.com/yuuka-ai/yuuka/engine/gpu/core"
+	"github.com/yuuka-ai/yuuka/engine/gpu/internal/gputest"
 	qwen4ref "github.com/yuuka-ai/yuuka/model/qwen4exp/ref"
 	"math"
 	"os"
@@ -23,12 +24,10 @@ import (
 	"github.com/yuuka-ai/yuuka/tests/fixture"
 )
 
-func qwen4OK(t *testing.T, err error) {
-	t.Helper()
-	if err != nil {
-		t.Fatal(err)
-	}
-}
+// qwen4OK is the shared fatal assertion under this package's name. The
+// implementation is gputest.OK: a model-open, weight-upload, allocation, or ABI
+// failure fails the test instead of skipping it.
+func qwen4OK(t *testing.T, err error) { gputest.OK(t, err) }
 
 // qwen4ExpertRouteEnv returns the routed-expert prefill route selected by
 // YUUKA_QWEN4_EXPERT_ROUTE for benchmark and differential runs. The empty
@@ -53,14 +52,10 @@ func qwen4ExpertRouteEnv(t testing.TB) hip.MoEPrefillRoute {
 	}
 }
 
-func qwen4RequireHIP(t *testing.T) {
-	t.Helper()
-	dev, err := hip.Open(0)
-	if err != nil {
-		t.Skipf("HIP device unavailable: %v", err)
-	}
-	qwen4OK(t, dev.Close())
-}
+// qwen4RequireHIP is the shared device probe under this package's name. The
+// implementation is gputest.RequireHIP, the only place a GPU test may skip on
+// an error; it probes once per process instead of once per test.
+func qwen4RequireHIP(t *testing.T) { gputest.RequireHIP(t) }
 
 func qwen4Load(t *testing.T, path string) (*gguf.Reader, *modelqwen4exp.Model) {
 	t.Helper()

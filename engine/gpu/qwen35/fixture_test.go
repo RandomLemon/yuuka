@@ -3,6 +3,7 @@
 package qwen35
 
 import (
+	"github.com/yuuka-ai/yuuka/engine/gpu/internal/gputest"
 	qwen35ref "github.com/yuuka-ai/yuuka/model/qwen35/ref"
 	"math"
 	"path/filepath"
@@ -65,9 +66,9 @@ func TestTinyGPUMatchesCPU(t *testing.T) {
 	if maxDiff > 1e-3 {
 		t.Fatalf("tiny fixture GPU/CPU max abs diff %.6g", maxDiff)
 	}
-	if argmax(cpuLogits) != argmax(gpuLogits) {
+	if gputest.Argmax(cpuLogits) != gputest.Argmax(gpuLogits) {
 		t.Fatalf("tiny fixture top-1 differs: cpu=%d gpu=%d",
-			argmax(cpuLogits), argmax(gpuLogits))
+			gputest.Argmax(cpuLogits), gputest.Argmax(gpuLogits))
 	}
 
 	if err := rt.Reset(); err != nil {
@@ -77,7 +78,7 @@ func TestTinyGPUMatchesCPU(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if argmax(again) != argmax(gpuLogits) {
+	if gputest.Argmax(again) != gputest.Argmax(gpuLogits) {
 		t.Fatal("tiny fixture GPU reset changed the top-1 token")
 	}
 }
@@ -115,7 +116,7 @@ func TestTinyGPUKVFormats(t *testing.T) {
 		}
 		tokens := make([]int32, 0, 4)
 		for range 4 {
-			token := argmax(logits)
+			token := gputest.Argmax(logits)
 			tokens = append(tokens, token)
 			if len(tokens) < 4 {
 				logits, err = rt.Step(token)

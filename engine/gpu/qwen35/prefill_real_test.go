@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/yuuka-ai/yuuka/engine/gpu/core"
+	"github.com/yuuka-ai/yuuka/engine/gpu/internal/gputest"
 	qwen35ref "github.com/yuuka-ai/yuuka/model/qwen35/ref"
 	"math"
 	"os"
@@ -89,8 +90,8 @@ func checkPrefillCPU(t *testing.T, rt *Runtime, model *modelqwen35.Model, state 
 	}
 	t.Logf("prefill max logit diff %.6g", diff)
 	for step := 0; step <= 8; step++ {
-		wantToken := argmax(want)
-		if gotToken := argmax(got); gotToken != wantToken {
+		wantToken := gputest.Argmax(want)
+		if gotToken := gputest.Argmax(got); gotToken != wantToken {
 			t.Fatalf("step %d greedy token %d, want %d", step, gotToken, wantToken)
 		}
 		if step == 8 {
@@ -231,7 +232,7 @@ func checkPrefillAgainstControl(t *testing.T, control string, prompts []int, tol
 			}
 			t.Logf("prefill max logit diff %.6g", diff)
 			for step, token := range baseline.Greedy {
-				if gotToken := argmax(got); gotToken != token {
+				if gotToken := gputest.Argmax(got); gotToken != token {
 					t.Fatalf("step %d greedy token %d, want %d", step, gotToken, token)
 				}
 				if step+1 < len(baseline.Greedy) {
@@ -302,21 +303,21 @@ func TestGPUChunkedPrefillLongContext(t *testing.T) {
 		}
 		if reference == nil {
 			reference = append([]float32(nil), got...)
-			t.Logf("chunk %d reference top1=%d", chunk, top1(got))
+			t.Logf("chunk %d reference top1=%d", chunk, gputest.Top1(got))
 			continue
 		}
 		diff := 0.0
 		for i := range got {
 			diff = math.Max(diff, math.Abs(float64(got[i]-reference[i])))
 		}
-		if top1(got) != top1(reference) {
+		if gputest.Top1(got) != gputest.Top1(reference) {
 			t.Fatalf("chunk %d top-1 %d differs from reference %d (max diff %.6g)",
-				chunk, top1(got), top1(reference), diff)
+				chunk, gputest.Top1(got), gputest.Top1(reference), diff)
 		}
 		if diff > 0.05 {
 			t.Fatalf("chunk %d max logit diff %.6g exceeds 0.05", chunk, diff)
 		}
-		t.Logf("chunk %d top1=%d max diff %.6g", chunk, top1(got), diff)
+		t.Logf("chunk %d top1=%d max diff %.6g", chunk, gputest.Top1(got), diff)
 	}
 }
 
@@ -432,7 +433,7 @@ func TestGPUFinalPrefillMatchesFullRows(t *testing.T) {
 				}
 				result := [][]float32{append([]float32(nil), logits...)}
 				for range 3 {
-					logits, err = s.Decode(int32(top1(logits)))
+					logits, err = s.Decode(int32(gputest.Top1(logits)))
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -452,10 +453,10 @@ func TestGPUFinalPrefillMatchesFullRows(t *testing.T) {
 				for j := range want[i] {
 					diff = math.Max(diff, math.Abs(float64(got[i][j]-want[i][j])))
 				}
-				if math.IsNaN(diff) || diff > 0.05 || top1(got[i]) != top1(want[i]) {
-					t.Fatalf("step %d: max logit diff %.6g, top-1 %d vs %d", i, diff, top1(got[i]), top1(want[i]))
+				if math.IsNaN(diff) || diff > 0.05 || gputest.Top1(got[i]) != gputest.Top1(want[i]) {
+					t.Fatalf("step %d: max logit diff %.6g, top-1 %d vs %d", i, diff, gputest.Top1(got[i]), gputest.Top1(want[i]))
 				}
-				t.Logf("step %d: max logit diff %.6g, top-1 %d", i, diff, top1(got[i]))
+				t.Logf("step %d: max logit diff %.6g, top-1 %d", i, diff, gputest.Top1(got[i]))
 			}
 		})
 	}

@@ -5,6 +5,7 @@ package qwen35
 import (
 	"fmt"
 	"github.com/yuuka-ai/yuuka/engine/gpu/core"
+	"github.com/yuuka-ai/yuuka/engine/gpu/internal/gputest"
 	"os"
 	"sort"
 	"strings"
@@ -120,11 +121,11 @@ func TestGPUProfileDecode(t *testing.T) {
 	// One unprofiled decode step warms the decode-only weight rows and the KV
 	// pages, so the attribution does not carry the first-touch fault of
 	// blk.0.ssm_beta, which is otherwise the slowest single operation.
-	warm, err := rt.Step(argmax(logits))
+	warm, err := rt.Step(gputest.Argmax(logits))
 	if err != nil {
 		t.Fatal(err)
 	}
-	token := argmax(warm)
+	token := gputest.Argmax(warm)
 	times, err := rt.ProfileStep(token)
 	if err != nil {
 		t.Fatal(err)
@@ -276,21 +277,6 @@ func decodeSamples(shadow []hip.OpInfo, times []hip.OpTime, names map[uintptr]st
 // by its weights, a stateful operation by its state, and an elementwise
 // operation by its output.
 
-// profileLeafName removes the per-layer "blk.N." prefix so every layer's copy
-// of one projection aggregates into one row.
-func qwen4ProfileLeafName(name string) string {
-	if bracket := strings.IndexByte(name, '['); bracket >= 0 {
-		return name[:bracket]
-	}
-	if !strings.HasPrefix(name, "blk.") {
-		return name
-	}
-	if dot := strings.Index(name[len("blk."):], "."); dot >= 0 {
-		return name[len("blk.")+dot+1:]
-	}
-	return name
-}
-
 func resolveOperationNames(info hip.OpInfo, names map[uintptr]string) (tensorName, role string) {
 	priority := []hip.OpRole{
 		hip.RoleWeight, hip.RoleState, hip.RoleOutput, hip.RoleAccumulator,
@@ -303,7 +289,7 @@ func resolveOperationNames(info hip.OpInfo, names map[uintptr]string) (tensorNam
 				continue
 			}
 			if name := names[info.Bufs[slot]]; name != "" {
-				return qwen4ProfileLeafName(name), name
+				return core.ProfileLeafName(name), name
 			}
 		}
 	}

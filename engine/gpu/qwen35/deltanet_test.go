@@ -4,6 +4,7 @@ package qwen35
 
 import (
 	"github.com/yuuka-ai/yuuka/engine/gpu/core"
+	"github.com/yuuka-ai/yuuka/engine/gpu/internal/gputest"
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
@@ -89,7 +90,7 @@ func TestGPUFusedDeltaNetMatchesLegacy(t *testing.T) {
 	tokens := make([]int32, 0, steps)
 	worst := 0.0
 	for range steps {
-		fusedToken, legacyToken := argmax(fusedLogits), argmax(legacyLogits)
+		fusedToken, legacyToken := gputest.Argmax(fusedLogits), gputest.Argmax(legacyLogits)
 		if fusedToken != legacyToken {
 			t.Fatalf("step %d: the plans pick different tokens %d and %d", len(tokens),
 				fusedToken, legacyToken)

@@ -3,6 +3,7 @@
 package qwen35
 
 import (
+	"github.com/yuuka-ai/yuuka/engine/gpu/internal/gputest"
 	qwen35ref "github.com/yuuka-ai/yuuka/model/qwen35/ref"
 	"path/filepath"
 	"strings"
@@ -74,10 +75,10 @@ func TestTinyGPUMoEMatchesCPU(t *testing.T) {
 		if err != nil {
 			t.Fatalf("pass %d: %v", pass, err)
 		}
-		diff := maxDiff(cpuLogits, got)
-		if top1(cpuLogits) != top1(got) {
+		diff := gputest.MaxDiff(cpuLogits, got)
+		if gputest.Top1(cpuLogits) != gputest.Top1(got) {
 			t.Fatalf("pass %d: top-1 token differs: cpu %d gpu %d (max diff %.6g)",
-				pass, top1(cpuLogits), top1(got), diff)
+				pass, gputest.Top1(cpuLogits), gputest.Top1(got), diff)
 		}
 		if diff > 2e-3 {
 			t.Fatalf("pass %d: max logit diff %.6g exceeds 2e-3", pass, diff)
@@ -103,11 +104,11 @@ func TestTinyGPUMoEMatchesCPU(t *testing.T) {
 		t.Fatal(err)
 	}
 	for step := range 4 {
-		if top1(cpuLogits) != top1(got) {
+		if gputest.Top1(cpuLogits) != gputest.Top1(got) {
 			t.Fatalf("step %d: top-1 token differs: cpu %d gpu %d", step,
-				top1(cpuLogits), top1(got))
+				gputest.Top1(cpuLogits), gputest.Top1(got))
 		}
-		token := int32(top1(got))
+		token := int32(gputest.Top1(got))
 		got, err = rt.Step(token)
 		if err != nil {
 			t.Fatalf("step %d: %v", step, err)
@@ -116,10 +117,10 @@ func TestTinyGPUMoEMatchesCPU(t *testing.T) {
 		if err != nil {
 			t.Fatalf("step %d cpu: %v", step, err)
 		}
-		diff := maxDiff(cpuLogits, got)
-		if top1(cpuLogits) != top1(got) {
+		diff := gputest.MaxDiff(cpuLogits, got)
+		if gputest.Top1(cpuLogits) != gputest.Top1(got) {
 			t.Fatalf("step %d: top-1 token differs: cpu %d gpu %d (max diff %.6g)",
-				step, top1(cpuLogits), top1(got), diff)
+				step, gputest.Top1(cpuLogits), gputest.Top1(got), diff)
 		}
 		if diff > 2e-3 {
 			t.Fatalf("step %d: max logit diff %.6g exceeds 2e-3", step, diff)
@@ -165,10 +166,10 @@ func TestTinyGPUChunkedPrefillMoEMatchesCPU(t *testing.T) {
 		if err != nil {
 			t.Fatalf("chunk %d: %v", chunk, err)
 		}
-		diff := maxDiff(cpuLogits, got)
-		if top1(cpuLogits) != top1(got) {
+		diff := gputest.MaxDiff(cpuLogits, got)
+		if gputest.Top1(cpuLogits) != gputest.Top1(got) {
 			t.Fatalf("chunk %d: top-1 token differs: cpu %d gpu %d (max diff %.6g)",
-				chunk, top1(cpuLogits), top1(got), diff)
+				chunk, gputest.Top1(cpuLogits), gputest.Top1(got), diff)
 		}
 		if diff > 2e-3 {
 			t.Fatalf("chunk %d: max logit diff %.6g exceeds 2e-3", chunk, diff)

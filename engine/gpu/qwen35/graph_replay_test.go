@@ -4,6 +4,7 @@ package qwen35
 
 import (
 	"github.com/yuuka-ai/yuuka/engine/gpu/core"
+	"github.com/yuuka-ai/yuuka/engine/gpu/internal/gputest"
 	"slices"
 	"testing"
 	"time"
@@ -35,7 +36,7 @@ func TestGPUGraphReplayMatchesAndTimes(t *testing.T) {
 		tokens := make([]int32, 0, steps)
 		started := time.Now()
 		for range steps {
-			token := int32(argmax(logits))
+			token := int32(gputest.Argmax(logits))
 			tokens = append(tokens, token)
 			if logits, err = rt.Step(token); err != nil {
 				t.Fatal(err)

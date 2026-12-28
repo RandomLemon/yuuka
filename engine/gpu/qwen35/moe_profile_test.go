@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"github.com/yuuka-ai/yuuka/engine/gpu/core"
+	"github.com/yuuka-ai/yuuka/engine/gpu/internal/gputest"
 	"math"
 	"os"
 	"sort"
@@ -110,7 +111,7 @@ func TestGPUProfileMoEPrefillLong(t *testing.T) {
 	_, tok, model := openMoEModel(t)
 	const length = 8192
 	const chunk = 512
-	ids, err := tok.Encode(strings.Repeat(moePrefillBenchmarkText, length))
+	ids, err := tok.Encode(strings.Repeat(gputest.BenchmarkText, length))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -408,7 +409,7 @@ func TestGPUProfileMoEDecodeContexts(t *testing.T) {
 	_, tok, model := openMoEModel(t)
 	const length = 8320
 	const decodeSteps = 128
-	ids, err := tok.Encode(strings.Repeat(moePrefillBenchmarkText, length))
+	ids, err := tok.Encode(strings.Repeat(gputest.BenchmarkText, length))
 	if err != nil {
 		t.Fatal(err)
 	}

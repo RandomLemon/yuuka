@@ -4,6 +4,7 @@ package qwen4exp
 
 import (
 	"fmt"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"io"
 	"sort"
 	"strings"
@@ -29,7 +30,7 @@ func (s *Qwen4Session) qwen4VerifyProfileNames() map[uintptr]string {
 			return
 		}
 		if id := b.ID(); id != 0 {
-			names[id] = qwen4ProfileLeafName(name)
+			names[id] = core.ProfileLeafName(name)
 		}
 	}
 	for name, w := range m.weights {
@@ -42,21 +43,6 @@ func (s *Qwen4Session) qwen4VerifyProfileNames() map[uintptr]string {
 		add(buf, name)
 	}
 	return names
-}
-
-// qwen4ProfileLeafName removes the per-layer "blk.N." prefix so every layer's
-// copy of one projection aggregates into one row.
-func qwen4ProfileLeafName(name string) string {
-	if bracket := strings.IndexByte(name, '['); bracket >= 0 {
-		return name[:bracket]
-	}
-	if !strings.HasPrefix(name, "blk.") {
-		return name
-	}
-	if dot := strings.Index(name[len("blk."):], "."); dot >= 0 {
-		return name[len("blk.")+dot+1:]
-	}
-	return name
 }
 
 // qwen4VerifyProfileDType reports whether an opcode's u[0] carries a weight

@@ -5,6 +5,7 @@ package qwen35
 import (
 	"fmt"
 	"github.com/yuuka-ai/yuuka/engine/gpu/core"
+	"github.com/yuuka-ai/yuuka/engine/gpu/internal/gputest"
 	"math"
 	"os"
 	"strings"
@@ -111,13 +112,13 @@ func TestGPUAttentionPathsAgree(t *testing.T) {
 			}
 		}
 		t.Logf("model %s attention vs tiled: top1=%d/%d max_diff=%.6g", a.name,
-			top1(got), top1(baseline), maxDiff)
+			gputest.Top1(got), gputest.Top1(baseline), maxDiff)
 		// The arms share everything but the attention kernel. The short-prompt
 		// gate matches the tolerance the KV-format test uses; the long-prompt
 		// gate matches the Q8_1 route's measured sensitivity, which moves logits
 		// by the same amount as changing the KV storage format on one kernel.
 		// The measurements are recorded in docs/benchmarks/qwen3.5_4b.md.
-		if top1(got) != top1(baseline) || maxDiff > gate {
+		if gputest.Top1(got) != gputest.Top1(baseline) || maxDiff > gate {
 			t.Fatalf("%s attention exceeds the %g model-level logit gate (%.6g)",
 				a.name, gate, maxDiff)
 		}
@@ -225,7 +226,7 @@ func prefillAndGreedyLogits(t *testing.T, rt *Runtime, ids []int32) [][]float32 
 	}
 	result := [][]float32{append([]float32(nil), logits...)}
 	for range 3 {
-		logits, err = rt.session.Decode(int32(top1(logits)))
+		logits, err = rt.session.Decode(int32(gputest.Top1(logits)))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -241,11 +242,11 @@ func checkAttentionLogits(t *testing.T, got, want [][]float32, tolerance float64
 		for i, v := range got[step] {
 			maxDiff = math.Max(maxDiff, math.Abs(float64(v-want[step][i])))
 		}
-		if math.IsNaN(maxDiff) || maxDiff > tolerance || top1(got[step]) != top1(want[step]) {
+		if math.IsNaN(maxDiff) || maxDiff > tolerance || gputest.Top1(got[step]) != gputest.Top1(want[step]) {
 			t.Fatalf("step %d: max logit diff %.6g, top-1 %d vs %d",
-				step, maxDiff, top1(got[step]), top1(want[step]))
+				step, maxDiff, gputest.Top1(got[step]), gputest.Top1(want[step]))
 		}
-		t.Logf("step %d: max logit diff %.6g, top-1 %d", step, maxDiff, top1(got[step]))
+		t.Logf("step %d: max logit diff %.6g, top-1 %d", step, maxDiff, gputest.Top1(got[step]))
 	}
 }
 

@@ -4,6 +4,7 @@ package qwen35
 
 import (
 	"github.com/yuuka-ai/yuuka/engine/gpu/core"
+	"github.com/yuuka-ai/yuuka/engine/gpu/internal/gputest"
 	"math"
 	"testing"
 
@@ -75,7 +76,7 @@ func TestGPUStreamingDecodeMatchesGemv(t *testing.T) {
 	perRowTokens := make([]int32, 0, steps)
 	maxDiff := 0.0
 	for range steps {
-		streamToken, perRowToken := argmax(streamLogits), argmax(perRowLogits)
+		streamToken, perRowToken := gputest.Argmax(streamLogits), gputest.Argmax(perRowLogits)
 		streamTokens = append(streamTokens, streamToken)
 		perRowTokens = append(perRowTokens, perRowToken)
 		if streamLogits, err = streaming.Step(streamToken); err != nil {
@@ -173,7 +174,7 @@ func logitDiff(a, b []float32) (float64, int) {
 			maxDiff = diff
 		}
 	}
-	ia, ib := argmax(a), argmax(b)
+	ia, ib := gputest.Argmax(a), gputest.Argmax(b)
 	if ia > ib {
 		return maxDiff, int(ia - ib)
 	}
@@ -211,7 +212,7 @@ func TestGPUInt8MatvecMatchesFp32(t *testing.T) {
 	refTokens := make([]int32, 0, steps)
 	refSteps := make([][]float32, 0, steps)
 	for range steps {
-		refToken := argmax(refLogits)
+		refToken := gputest.Argmax(refLogits)
 		refTokens = append(refTokens, refToken)
 		refSteps = append(refSteps, append([]float32(nil), refLogits...))
 		if refLogits, err = fp32RT.Step(refToken); err != nil {
@@ -252,7 +253,7 @@ func TestGPUInt8MatvecMatchesFp32(t *testing.T) {
 		}
 		maxDiff := 0.0
 		for step := range steps {
-			token := argmax(logits)
+			token := gputest.Argmax(logits)
 			if token != refTokens[step] {
 				int8RT.Close()
 				t.Fatalf("%s token %d: int8 route %d, fp32 route %d", tc.name, step,

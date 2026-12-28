@@ -10,13 +10,6 @@ import (
 	"testing"
 )
 
-// moePrefillBenchmarkText is the fixed benchmark stream the prefill comparison
-// driver tokenizes, so the attribution covers the same prefixes the release
-// score uses. It is repeated rather than loaded from the driver's token file so
-// the profile stays self-contained; the prefixes are identical because BPE
-// encoding is deterministic for a leading token prefix.
-const moePrefillBenchmarkText = "The quick brown fox jumps over the lazy dog. "
-
 // qwen4ModelOpts merges the shared and qwen4exp-only option sets for the
 // internal Qwen4Model literals built by tests.
 func qwen4ModelOpts(opts core.Options, q4 Qwen4ExpOptions) qwen4ModelOptions {

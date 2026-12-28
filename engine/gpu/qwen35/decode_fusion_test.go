@@ -4,6 +4,7 @@ package qwen35
 
 import (
 	"github.com/yuuka-ai/yuuka/engine/gpu/core"
+	"github.com/yuuka-ai/yuuka/engine/gpu/internal/gputest"
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
@@ -68,7 +69,7 @@ func TestGPUDecodeFusionsMatchUnfused(t *testing.T) {
 	tokens := make([]int32, 0, steps)
 	worst := 0.0
 	for range steps {
-		fusedToken, plainToken := argmax(fusedLogits), argmax(plainLogits)
+		fusedToken, plainToken := gputest.Argmax(fusedLogits), gputest.Argmax(plainLogits)
 		if fusedToken != plainToken {
 			t.Fatalf("step %d: fused picks %d, unfused picks %d", len(tokens), fusedToken,
 				plainToken)

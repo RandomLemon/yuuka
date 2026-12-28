@@ -4,6 +4,7 @@ package qwen35
 
 import (
 	"github.com/yuuka-ai/yuuka/engine/gpu/core"
+	"github.com/yuuka-ai/yuuka/engine/gpu/internal/gputest"
 	"math"
 	"os"
 	"slices"
@@ -77,7 +78,7 @@ func TestGPUMoEMmqMatchesQ8(t *testing.T) {
 		results[route] = append([]float32(nil), logits...)
 		got := make([]int32, 0, continuation)
 		for i := range continuation {
-			best := int32(top1(logits))
+			best := int32(gputest.Top1(logits))
 			got = append(got, best)
 			if i+1 == continuation {
 				break
@@ -97,8 +98,8 @@ func TestGPUMoEMmqMatchesQ8(t *testing.T) {
 		}
 	}
 	q8, mmq := results["q8"], results["mmq"]
-	if top1(q8) != top1(mmq) {
-		t.Fatalf("top-1 token differs: q8 %d mmq %d", top1(q8), top1(mmq))
+	if gputest.Top1(q8) != gputest.Top1(mmq) {
+		t.Fatalf("top-1 token differs: q8 %d mmq %d", gputest.Top1(q8), gputest.Top1(mmq))
 	}
 	diff := 0.0
 	for i := range q8 {
@@ -107,6 +108,6 @@ func TestGPUMoEMmqMatchesQ8(t *testing.T) {
 	if diff > 0.05 {
 		t.Fatalf("max logit diff between the expert routes %.6g exceeds 0.05", diff)
 	}
-	t.Logf("mmq vs q8: top-1 %d, max logit diff %.6g, tokens %v", top1(mmq), diff,
+	t.Logf("mmq vs q8: top-1 %d, max logit diff %.6g, tokens %v", gputest.Top1(mmq), diff,
 		tokens["mmq"])
 }

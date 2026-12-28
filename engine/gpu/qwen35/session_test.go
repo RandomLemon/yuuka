@@ -4,6 +4,7 @@ package qwen35
 
 import (
 	"github.com/yuuka-ai/yuuka/engine/gpu/core"
+	"github.com/yuuka-ai/yuuka/engine/gpu/internal/gputest"
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/memory"
@@ -58,8 +59,8 @@ func TestGraphFallbackOnDynamicFailure(t *testing.T) {
 		refTable.Release()
 	}()
 
-	first := int32(top1(graphPrefill))
-	if int32(top1(refPrefill)) != first {
+	first := int32(gputest.Top1(graphPrefill))
+	if int32(gputest.Top1(refPrefill)) != first {
 		t.Fatalf("prefill tokens differ")
 	}
 
@@ -74,10 +75,10 @@ func TestGraphFallbackOnDynamicFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if diff := maxDiff(graphedLogits, refLogits); diff > 2e-3 {
+	if diff := gputest.MaxDiff(graphedLogits, refLogits); diff > 2e-3 {
 		t.Fatalf("graph replay logits differ by %g", diff)
 	}
-	second := int32(top1(graphedLogits))
+	second := int32(gputest.Top1(graphedLogits))
 
 	// Invalidate the dynamic parameter buffer. Replay must be abandoned and the
 	// stream fallback must still match a plain session.
@@ -95,10 +96,10 @@ func TestGraphFallbackOnDynamicFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if diff := maxDiff(fallbackLogits, refStepLogits); diff > 2e-3 {
+	if diff := gputest.MaxDiff(fallbackLogits, refStepLogits); diff > 2e-3 {
 		t.Fatalf("fallback logits differ by %g", diff)
 	}
-	if top1(fallbackLogits) != top1(refStepLogits) {
+	if gputest.Top1(fallbackLogits) != gputest.Top1(refStepLogits) {
 		t.Fatal("fallback produced a different token")
 	}
 }
@@ -133,7 +134,7 @@ func TestSessionBuffersAreNotRetainedByModel(t *testing.T) {
 			table.Release()
 			t.Fatal(err)
 		}
-		if _, err := session.Decode(int32(top1(logits))); err != nil {
+		if _, err := session.Decode(int32(gputest.Top1(logits))); err != nil {
 			session.Close()
 			table.Release()
 			t.Fatal(err)
