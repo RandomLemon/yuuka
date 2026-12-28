@@ -525,6 +525,9 @@ Work items:
    architectures.
 10. Update `docs/architecture.md` section 11 to describe what `core` owns after
     this phase, and record any item that is deliberately not shared.
+    Done: section 11 now lists the shared components as one list, states the
+    common session surface (including the nil-receiver contract), and records
+    the five items that stay architecture-specific with the reason for each.
 
 Verification:
 

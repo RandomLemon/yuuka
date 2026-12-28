@@ -1112,31 +1112,57 @@ dependency under `-tags hip` (enforced by static gates and `go list`). Root
 pinned by `tests/kernelpolicy`.
 
 The HIP Go engine is split into `engine/gpu/core`, `engine/gpu/qwen35`, and
-`engine/gpu/qwen4exp`, all constrained to `//go:build hip && linux`. `core`
-owns the shared `Options`, `SessionOptions`, graph-mode resolution, the
-decode-graph capture and replay policy (capture decision, retry budget,
-permanent disable for an unsupported capture, re-arm rule, and diagnostics),
-prefill and speculative row constants, `BufferSpec`, buffer/plan cleanup and
-stream synchronization helpers, page-table binding (allocator identity, page
-range, uniqueness, id-buffer allocation, and upload), allocation-with-rollback
-over a `BufferSpec` list and the atomic workspace swap (synchronize, install
-and advance the plan generation, then close the replaced set), memory admission
-(host-available reader, reserve policy, footprint check) and the bounded weight
-uploader (a reusable host chunk plus an optional device staging buffer), the
-plan cache (a caller-keyed cache with generation-based invalidation, close-all,
-and an isolated diagnostic cache), the
-session gate (closed state plus the sticky-failure contract: record the failure,
-synchronize through an injected function, report the recovery message, and clear
-only on reset or restore), and dense/MoE matrix capability checks. Both architectures expose the same session
-diagnostics surface (`GraphActive`, `GraphDiagnostics`). `qwen35` owns
-`Model`, `Session`, `Runtime`, `Qwen35Options`, and the dense/hybrid plan
-builders. `qwen4exp` owns `Qwen4Model`, `Qwen4Session`, `Qwen4Runtime`,
-`Qwen4ExpOptions`, MTP/snapshot policy, and the qwen4exp plan builders. The
-dependency direction is architecture package -> `core` -> `backend/hip`; the
-architecture packages do not import each other, `serving`, `internal/modelload`,
-`gguf`, `backend/cpu`, `backend/npu`, or the other architecture's root model
-package. `tests/kernelpolicy` pins these imports, the build constraints, and the
-no-`Getenv` rule across all three packages.
+`engine/gpu/qwen4exp`, all constrained to `//go:build hip && linux`. `core` owns
+the scaffolding both architectures share:
+
+- `Options`, `SessionOptions`, graph-mode resolution, the speculative row
+  constant, and the shared default prefill chunk (`prefill.DefaultChunk`);
+- the session gate: the closed state plus the sticky-failure contract (record
+  the failure, synchronize through an injected function, report the recovery
+  message, clear only on reset or restore);
+- the decode-graph policy: the capture decision, the retry budget, the permanent
+  disable for an unsupported capture, the re-arm rule, and the diagnostics;
+- page-table binding: allocator identity, page coverage, range, uniqueness,
+  id-buffer allocation, and upload;
+- allocation-with-rollback over a `BufferSpec` list and the atomic workspace
+  swap (synchronize, install and advance the plan generation, then close the
+  replaced set);
+- memory admission (host-available reader, reserve policy, footprint check) and
+  the bounded weight uploader (a reusable host chunk plus an optional device
+  staging buffer);
+- the plan cache: a caller-keyed cache with generation-based invalidation,
+  close-all, and an isolated diagnostic cache;
+- buffer/plan cleanup, stream synchronization, dense/MoE matrix capability
+  checks, and the profile leaf name.
+
+Both architectures expose the same session surface: `Position`, `Capacity`,
+`GraphActive`, `GraphDiagnostics`, and an error - never a panic - from every
+public entry point on a nil receiver. `qwen35` owns `Model`, `Session`,
+`Runtime`, `Qwen35Options`, and the dense/hybrid plan builders. `qwen4exp` owns
+`Qwen4Model`, `Qwen4Session`, `Qwen4Runtime`, `Qwen4ExpOptions`, MTP/snapshot
+policy, and the qwen4exp plan builders. The dependency direction is architecture
+package -> `core` -> `backend/hip`; the architecture packages do not import each
+other, `serving`, `internal/modelload`, `gguf`, `backend/cpu`, `backend/npu`, or
+the other architecture's root model package. `tests/kernelpolicy` pins these
+imports, the build constraints, the no-`Getenv` rule, and the single owner of
+the sticky-failure state across all three packages.
+
+Deliberately not shared, because the architectures differ there rather than
+duplicate:
+
+- the prefill chunk ceiling: `qwen35` clamps at 4096 rows, `qwen4exp` at its own
+  measured 16384 (`qwen4MaxPrefillChunk`);
+- the MTP draft graph: it owns a graph and a plan as one unit, so it keeps its
+  own single-attempt state and reads the shared policy's enable flag;
+- `qwen4exp`'s memory accounting: its usage breakdown, its optional packed
+  HC-down and prefill re-encode copies, and its incremental resize admission
+  stay in the package and call the shared policy;
+- the plan keys and the spec tables: each architecture keys its plans by the
+  inputs that select its own topologies, and each builds its own weight,
+  activation, pool, and workspace spec tables;
+- the test-helper names: both packages keep their `*OK` and `*RequireHIP` names
+  as one-line delegations to `engine/gpu/internal/gputest`, which owns the probe,
+  the fatal assertion, the benchmark stream, and the comparison helpers.
 
 The root `engine` package depends only on stdlib, `tokenizer`, and stop/sampling
 types — `go list -deps ./engine` contains no `model/*`, `engine/cpu`, or
