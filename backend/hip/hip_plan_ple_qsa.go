@@ -37,9 +37,6 @@ type QSAIndexerWriteArgs struct {
 }
 
 // AddQSAIndexerWrite appends indexer block compression and tail maintenance.
-// The spec declares seven slots because ops.def maps this opcode, QSA_SELECT,
-// and QSA_ATTENTION to one dispatcher that switches on the op code; the slots
-// this operation does not use stay unbound.
 func (p *Plan) AddQSAIndexerWrite(a QSAIndexerWriteArgs) error {
 	if a.Dim <= 0 || a.RotDim <= 0 || a.Rows <= 0 || a.Paging.Ratio < 2 {
 		return errors.New("hip: invalid QSA indexer dimensions")
@@ -55,7 +52,7 @@ func (p *Plan) AddQSAIndexerWrite(a QSAIndexerWriteArgs) error {
 		PoolDtype:    a.Paging.DType,
 		Eps:          a.Epsilon,
 		RopeBase:     a.RoPEBase,
-		Slots: [7]BufferSlot{
+		Slots: [5]BufferSlot{
 			{Buf: a.RawK, Off: a.RawOff},
 			{Buf: a.Norm, Off: a.NormOff},
 			{Buf: a.Tail, Off: a.TailOff},
@@ -97,7 +94,7 @@ func (p *Plan) AddQSASelect(a QSASelectArgs) error {
 		Capacity:     a.Paging.Capacity,
 		PoolDtype:    a.Paging.DType,
 		StripRows:    strip,
-		Slots: [7]BufferSlot{
+		Slots: [5]BufferSlot{
 			{Buf: a.Query, Off: a.QueryOff},
 			{Buf: a.Pool, Off: a.PoolOff},
 			{Buf: a.Table, Off: a.TableOff},

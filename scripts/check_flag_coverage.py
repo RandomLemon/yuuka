@@ -20,6 +20,9 @@ Scope and limitations:
 * The call graph is resolved by name across backend/hip/bridge/*.cpp,
   backend/hip/bridge/*.h, and kernels/hip/**, with comments stripped. Same-named
   functions are unioned, which can only over-approximate what a path mentions.
+  Paths are scoped to one op code through scripts/bridge_paths.py, so a shared
+  dispatcher that switches on `op.code` no longer contributes another opcode's
+  flags.
 * A shared validator that switches on `op.code` contributes every branch to
   every opcode it serves, so a declaration derived from it is a superset of what
   one opcode needs. Tightening those rows needs a per-code branch analysis.
@@ -38,23 +41,14 @@ import os
 import re
 import sys
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BRIDGE = os.path.join(ROOT, "backend", "hip", "bridge")
-KERNELS = os.path.join(ROOT, "kernels", "hip")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bridge_paths  # noqa: E402
+
+BRIDGE = bridge_paths.BRIDGE
 
 FLAG_DEF_RE = re.compile(r"#define\s+(YUUKA_OP_FLAG_[A-Z0-9_]+)\s+(0x[0-9a-fA-F]+|\d+)u?")
-ROUTE_DEF_RE = re.compile(r"^\s*(YUUKA_ROUTE_[A-Z0-9_]+)\s*=\s*(\d+)", re.M)
-FN_RE = re.compile(
-    r"^(?:static\s+|inline\s+|constexpr\s+|template\s*<[^>]*>\s*)*"
-    r"[A-Za-z_][A-Za-z0-9_:<>,\s\*&]*?\b([A-Za-z_][A-Za-z0-9_]*)\s*\(([^;{)]*)\)\s*(?:const\s*)?\{",
-    re.M,
-)
 MASK_RE = re.compile(r"flags\s*&\s*~\s*(\([^)]*\)|YUUKA_OP_FLAG_[A-Z0-9_]+)")
 FLAG_RE = re.compile(r"YUUKA_OP_FLAG_[A-Z0-9_]+")
-CALL_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(")
-ROUTE_CASE_RE = re.compile(
-    r"case\s+(YUUKA_ROUTE_[A-Z0-9_]+)\s*:\s*return\s+([A-Za-z_][A-Za-z0-9_]*)\s*\("
-)
 OP_DESC_RE = re.compile(
     r'YUUKA_OP_DESC\((\d+),\s*[^,]+,\s*[^,]+,\s*"([^"]*)",\s*([A-Za-z0-9_]+),\s*([A-Za-z0-9_]+),'
 )
@@ -75,11 +69,6 @@ BRIDGE_LEVEL = {
 }
 
 
-def strip_comments(text: str) -> str:
-    text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
-    return re.sub(r"//[^\n]*", " ", text)
-
-
 def read_flags() -> dict[str, int]:
     flags: dict[str, int] = {}
     for line in open(os.path.join(BRIDGE, "yuuka_types.h")):
@@ -89,91 +78,33 @@ def read_flags() -> dict[str, int]:
     return flags
 
 
-def read_route_values() -> dict[str, int]:
-    text = open(os.path.join(BRIDGE, "yuuka_hip.h")).read()
-    return {m.group(1): int(m.group(2)) for m in ROUTE_DEF_RE.finditer(text)}
+def local_flags(body: str, flags: dict[str, int]) -> tuple[int, int, bool]:
+    """Return (allowed bits, mentioned bits, has an allowed mask) for one body."""
+    allowed = mentioned = 0
+    has_mask = False
+    spans: list[tuple[int, int]] = []
+    for match in MASK_RE.finditer(body):
+        spans.append(match.span())
+        has_mask = True
+        for flag in FLAG_RE.findall(match.group(1)):
+            allowed |= flags.get(flag, 0)
+    for match in FLAG_RE.finditer(body):
+        if any(a <= match.start() < b for a, b in spans):
+            continue
+        mentioned |= flags.get(match.group(0), 0)
+    return allowed, mentioned, has_mask
 
 
-def source_paths() -> list[str]:
-    paths = [
-        os.path.join(BRIDGE, name)
-        for name in sorted(os.listdir(BRIDGE))
-        if name.endswith((".cpp", ".h"))
-    ]
-    for base, _dirs, files in os.walk(KERNELS):
-        for name in sorted(files):
-            if name.endswith((".hip", ".cuh", ".h", ".cpp")):
-                paths.append(os.path.join(base, name))
-    return paths
+def merge_flags(a: tuple[int, int, bool], b: tuple[int, int, bool]) -> tuple[int, int, bool]:
+    return a[0] | b[0], a[1] | b[1], a[2] or b[2]
 
 
-def function_bodies() -> dict[str, list[str]]:
-    bodies: dict[str, list[str]] = collections.defaultdict(list)
-    for path in source_paths():
-        text = strip_comments(open(path, errors="replace").read())
-        for match in FN_RE.finditer(text):
-            fn, start = match.group(1), match.end() - 1
-            depth, index = 0, start
-            while index < len(text):
-                if text[index] == "{":
-                    depth += 1
-                elif text[index] == "}":
-                    depth -= 1
-                    if depth == 0:
-                        break
-                index += 1
-            bodies[fn].append(text[start : index + 1])
-    return bodies
-
-
-class Paths:
-    """Resolves the allowed-mask bits and mentioned bits of a function path."""
-
-    def __init__(self, bodies: dict[str, list[str]], flags: dict[str, int]):
-        self.bodies = bodies
-        self.flags = flags
-        self.local: dict[str, tuple[int, int, bool]] = {}
-
-    def local_sets(self, name: str) -> tuple[int, int, bool]:
-        if name in self.local:
-            return self.local[name]
-        allowed = mentioned = 0
-        has_mask = False
-        for body in self.bodies[name]:
-            spans = []
-            for match in MASK_RE.finditer(body):
-                spans.append(match.span())
-                has_mask = True
-                for flag in FLAG_RE.findall(match.group(1)):
-                    allowed |= self.flags.get(flag, 0)
-            for match in FLAG_RE.finditer(body):
-                if any(a <= match.start() < b for a, b in spans):
-                    continue
-                mentioned |= self.flags.get(match.group(0), 0)
-        self.local[name] = (allowed, mentioned, has_mask)
-        return self.local[name]
-
-    def resolve(self, name: str, seen: set[str] | None = None) -> tuple[int, int, bool]:
-        seen = seen if seen is not None else set()
-        if name in seen or name not in self.bodies:
-            return 0, 0, False
-        seen.add(name)
-        allowed, mentioned, has_mask = self.local_sets(name)
-        for body in self.bodies[name]:
-            for callee in set(CALL_RE.findall(body)):
-                if callee in self.bodies and callee != name:
-                    a, m, hm = self.resolve(callee, seen)
-                    allowed |= a
-                    mentioned |= m
-                    has_mask |= hm
-        return allowed, mentioned, has_mask
-
-    def route_cases(self, name: str) -> dict[str, list[str]]:
-        out: dict[str, list[str]] = collections.defaultdict(list)
-        for body in self.bodies.get(name, []):
-            for route, callee in ROUTE_CASE_RE.findall(body):
-                out[route].append(callee)
-        return out
+def resolve_flags(bodies, name: str, flags: dict[str, int], code_enum: str | None):
+    """Return the flag facts of a function path, scoped to one op code."""
+    fact = bridge_paths.resolve(
+        bodies, name, lambda body: local_flags(body, flags), merge_flags, code_enum
+    )
+    return fact if fact is not None else (0, 0, False)
 
 
 def names_for(bits: int, flags: dict[str, int]) -> str:
@@ -239,8 +170,11 @@ def parse_declarations(flags: dict[str, int]):
 
 def main() -> int:
     flags = read_flags()
-    route_value = read_route_values()
-    paths = Paths(function_bodies(), flags)
+    route_value = bridge_paths.route_values()
+    enums = bridge_paths.opcode_enums()
+    bodies = bridge_paths.function_bodies(
+        bridge_paths.bridge_sources() + bridge_paths.kernel_sources()
+    )
     ops, routes, base_flags, route_flags, problems = parse_declarations(flags)
 
     active = {code for code, _base, _validate, _dispatch in ops}
@@ -255,9 +189,9 @@ def main() -> int:
         problems.append(f"YUUKA_ROUTE_FLAGS row {key} has no YUUKA_ROUTE_OP row")
 
     bridge_bits = 0
-    for name in paths.bodies:
+    for name in bodies:
         if name in BRIDGE_LEVEL or name.startswith(("run_plan", "execute")):
-            _, mentioned, _ = paths.resolve(name)
+            _, mentioned, _ = resolve_flags(bodies, name, flags, None)
             bridge_bits |= mentioned
 
     declared_any = 0
@@ -272,10 +206,11 @@ def main() -> int:
     no_mask: list[str] = []
     rows = 0
     for code, base_name, validate_fn, dispatch_fn in ops:
-        v_arms = paths.route_cases(validate_fn)
-        d_arms = paths.route_cases(dispatch_fn)
+        v_arms = bridge_paths.route_cases(bodies, validate_fn)
+        d_arms = bridge_paths.route_cases(bodies, dispatch_fn)
+        code_enum = enums.get(code)
         code_routes = [(0, None)] + [(route, enum) for c, route, enum in routes if c == code]
-        _, base_dispatch, _ = paths.resolve(dispatch_fn)
+        _, base_dispatch, _ = resolve_flags(bodies, dispatch_fn, flags, code_enum)
         for route, enum in code_routes:
             rows += 1
             if route:
@@ -289,12 +224,12 @@ def main() -> int:
             allowed = mentioned = 0
             has_mask = False
             for validator in validators:
-                a, m, hm = paths.resolve(validator)
+                a, m, hm = resolve_flags(bodies, validator, flags, code_enum)
                 allowed |= a
                 mentioned |= m
                 has_mask |= hm
             for dispatcher in dispatchers:
-                _, m, _ = paths.resolve(dispatcher)
+                _, m, _ = resolve_flags(bodies, dispatcher, flags, code_enum)
                 mentioned |= m
             mentioned |= base_dispatch | bridge_bits
             label = f"code {code:>2} route {route} {base_name}"

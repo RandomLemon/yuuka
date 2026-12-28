@@ -86,9 +86,8 @@ yuuka_status validate_qsa_plan_op(const yuuka_op & op) {
     if (ratio == 0 || block_size == 0 || block_size % ratio != 0 ||
         block_size > INT32_MAX ||
         capacity == 0 || capacity > INT32_MAX || rows == 0 ||
-        rows > capacity || displacement > capacity - rows ||
-        (op.flags & ~(YUUKA_OP_FLAG_TAIL | YUUKA_OP_FLAG_QSA_SINGLE_ROW)) != 0) {
-        return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid QSA paging, row dimensions, or flags");
+        rows > capacity || displacement > capacity - rows) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid QSA paging or row dimensions");
     }
     if (!kv_dtype_ok(dtype) || (!main_kv && dtype == YUUKA_DTYPE_Q8_0)) {
         return fail(YUUKA_ERR_UNSUPPORTED, "unsupported QSA pool dtype %u", dtype);
@@ -107,6 +106,11 @@ yuuka_status validate_qsa_plan_op(const yuuka_op & op) {
 
     switch (op.code) {
         case YUUKA_OP_QSA_INDEXER_WRITE: {
+            // The single-row A/B flag belongs to attention only, so the indexer
+            // write accepts the tail flag and nothing else.
+            if ((op.flags & ~YUUKA_OP_FLAG_TAIL) != 0) {
+                return fail(YUUKA_ERR_INVALID_ARGUMENT, "QSA indexer write accepts only the tail flag");
+            }
             const uint64_t dim = op.n[0], rot = op.n[1];
             uint64_t raw = 0, norm = 0, tail = 0, pool = 0;
             if (ratio < 2 || capacity < block_size || rot == 0 || rot > dim ||
@@ -122,6 +126,9 @@ yuuka_status validate_qsa_plan_op(const yuuka_op & op) {
                                             {pool, pool_alignment, true}, {table_bytes, 4}});
         }
         case YUUKA_OP_QSA_SELECT: {
+            if ((op.flags & ~YUUKA_OP_FLAG_TAIL) != 0) {
+                return fail(YUUKA_ERR_INVALID_ARGUMENT, "QSA select accepts only the tail flag");
+            }
             const uint64_t heads = op.n[0], dim = op.n[1], budget = op.n[3], strip = op.u[3];
             uint64_t query = 0, pool = 0, selected = 0, scores = 0;
             if (capacity % ratio != 0 || heads == 0 || heads > INT32_MAX ||
@@ -137,6 +144,9 @@ yuuka_status validate_qsa_plan_op(const yuuka_op & op) {
                                             {selected, 4, true}, {scores, 4, true}});
         }
         case YUUKA_OP_QSA_ATTENTION: {
+            if ((op.flags & ~(YUUKA_OP_FLAG_TAIL | YUUKA_OP_FLAG_QSA_SINGLE_ROW)) != 0) {
+                return fail(YUUKA_ERR_INVALID_ARGUMENT, "invalid QSA attention flags");
+            }
             const uint64_t kv_heads = op.n[0], heads = op.n[1], dim = op.n[2], budget = op.n[4];
             const bool split = op.buf[6] != nullptr;
             uint64_t kv_dim = 0, grid_bound = 0, query = 0, pool = 0, out = 0, selected = 0;

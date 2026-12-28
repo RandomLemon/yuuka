@@ -576,8 +576,8 @@ var opBaseFlagMasks = [MaxOpCode + 1]uint32{
 	58: uint32(C.YUUKA_OP_FLAG_TAIL),
 	59: uint32(C.YUUKA_OP_FLAG_TAIL),
 	60: uint32(C.YUUKA_OP_FLAG_TAIL),
-	61: uint32(C.YUUKA_OP_FLAG_QSA_SINGLE_ROW) | uint32(C.YUUKA_OP_FLAG_TAIL),
-	62: uint32(C.YUUKA_OP_FLAG_QSA_SINGLE_ROW) | uint32(C.YUUKA_OP_FLAG_TAIL),
+	61: uint32(C.YUUKA_OP_FLAG_TAIL),
+	62: uint32(C.YUUKA_OP_FLAG_TAIL),
 	63: uint32(C.YUUKA_OP_FLAG_QSA_SINGLE_ROW) | uint32(C.YUUKA_OP_FLAG_TAIL),
 	64: uint32(C.YUUKA_OP_FLAG_TAIL),
 	65: uint32(C.YUUKA_OP_FLAG_HC_INJECT_Q8) | uint32(C.YUUKA_OP_FLAG_HC_INPUT_F16) | uint32(C.YUUKA_OP_FLAG_HC_NORM_BF16) | uint32(C.YUUKA_OP_FLAG_HC_NORM_SCALES) | uint32(C.YUUKA_OP_FLAG_HC_PACKED_INPUT) | uint32(C.YUUKA_OP_FLAG_MOE_OUT_F16) | uint32(C.YUUKA_OP_FLAG_Q8_TILED_OUT) | uint32(C.YUUKA_OP_FLAG_TAIL),
@@ -664,9 +664,9 @@ var opBaseSlotRO = [MaxOpCode + 1]uint32{
 	58: 0x1,
 	59: 0x7,
 	60: 0x16,
-	61: 0x23,
-	62: 0x23,
-	63: 0x23,
+	61: 0x13,
+	62: 0x7,
+	63: 0x37,
 	64: 0x1,
 	65: 0x4e,
 	66: 0xe7,
@@ -724,9 +724,9 @@ var opBaseSlotRW = [MaxOpCode + 1]uint32{
 	58: 0x2,
 	59: 0x8,
 	60: 0x9,
-	61: 0x5c,
-	62: 0x5c,
-	63: 0x5c,
+	61: 0xc,
+	62: 0x18,
+	63: 0x48,
 	64: 0x2,
 	65: 0x1b1,
 	66: 0x18,
@@ -836,8 +836,8 @@ var opBaseSlotCounts = [MaxOpCode + 1]uint8{
 	58: 2,
 	59: 4,
 	60: 5,
-	61: 7,
-	62: 7,
+	61: 5,
+	62: 5,
 	63: 7,
 	64: 2,
 	65: 9,
@@ -1858,7 +1858,7 @@ type QSAIndexerWriteSpec struct {
 	PoolDtype    tensor.DType
 	Eps          float32
 	RopeBase     float32
-	Slots        [7]BufferSlot
+	Slots        [5]BufferSlot
 	Flags        uint32
 }
 
@@ -1891,7 +1891,7 @@ type QSASelectSpec struct {
 	Capacity     uint32
 	PoolDtype    tensor.DType
 	StripRows    uint32
-	Slots        [7]BufferSlot
+	Slots        [5]BufferSlot
 	Flags        uint32
 }
 

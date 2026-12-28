@@ -22,6 +22,9 @@ Scope and limitations:
 * The call graph is resolved by name across backend/hip/bridge/*.cpp,
   backend/hip/bridge/*.h, and kernels/hip/**, with comments stripped. Same-named
   functions are unioned, which can only over-approximate what a path touches.
+  Paths are scoped to one op code through scripts/bridge_paths.py, so a shared
+  dispatcher that switches on `op.code` no longer contributes another opcode's
+  slots.
 * `op.buf[i]` counts as a mutable touch: a dispatcher that passes the handle on
   may write through it, so the declaration stays conservative.
 * A row whose dispatcher path indexes a slot with a non-literal expression
@@ -37,20 +40,11 @@ import os
 import re
 import sys
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BRIDGE = os.path.join(ROOT, "backend", "hip", "bridge")
-KERNELS = os.path.join(ROOT, "kernels", "hip")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bridge_paths  # noqa: E402
 
-ROUTE_DEF_RE = re.compile(r"^\s*(YUUKA_ROUTE_[A-Z0-9_]+)\s*=\s*(\d+)", re.M)
-FN_RE = re.compile(
-    r"^(?:static\s+|inline\s+|constexpr\s+|template\s*<[^>]*>\s*)*"
-    r"[A-Za-z_][A-Za-z0-9_:<>,\s\*&]*?\b([A-Za-z_][A-Za-z0-9_]*)\s*\(([^;{)]*)\)\s*(?:const\s*)?\{",
-    re.M,
-)
-CALL_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(")
-ROUTE_CASE_RE = re.compile(
-    r"case\s+(YUUKA_ROUTE_[A-Z0-9_]+)\s*:\s*return\s+([A-Za-z_][A-Za-z0-9_]*)\s*\("
-)
+BRIDGE = bridge_paths.BRIDGE
+
 PTR_RE = re.compile(r"op_ptr<\s*(const\s+)?[A-Za-z0-9_]+\s*>\s*\(\s*op\s*,\s*(\d+)\s*\)")
 PTR_NONLIT_RE = re.compile(
     r"op_ptr<\s*(?:const\s+)?[A-Za-z0-9_]+\s*>\s*\(\s*op\s*,\s*([A-Za-z_][A-Za-z0-9_]*)\s*[,)]"
@@ -71,96 +65,29 @@ ROUTE_SLOTS_RE = re.compile(
 SLOT_CAP = 16  # YUUKA_OP_BUF_SLOTS
 
 
-def strip_comments(text: str) -> str:
-    text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
-    return re.sub(r"//[^\n]*", " ", text)
+def local_slots(body: str) -> tuple[set[int], set[int], bool]:
+    """Return (read-only slots, mutable slots, uses a non-literal slot index)."""
+    const: set[int] = set()
+    mut: set[int] = set()
+    for match in PTR_RE.finditer(body):
+        if match.group(1):
+            const.add(int(match.group(2)))
+        else:
+            mut.add(int(match.group(2)))
+    for match in BUF_RE.finditer(body):
+        mut.add(int(match.group(1)))
+    nonliteral = bool(PTR_NONLIT_RE.search(body) or BUF_NONLIT_RE.search(body))
+    return const, mut, nonliteral
 
 
-def read_route_values() -> dict[str, int]:
-    text = open(os.path.join(BRIDGE, "yuuka_hip.h")).read()
-    return {m.group(1): int(m.group(2)) for m in ROUTE_DEF_RE.finditer(text)}
+def merge_slots(a: tuple[set[int], set[int], bool], b: tuple[set[int], set[int], bool]):
+    return a[0] | b[0], a[1] | b[1], a[2] or b[2]
 
 
-def source_paths() -> list[str]:
-    paths = [
-        os.path.join(BRIDGE, name)
-        for name in sorted(os.listdir(BRIDGE))
-        if name.endswith((".cpp", ".h"))
-    ]
-    for base, _dirs, files in os.walk(KERNELS):
-        for name in sorted(files):
-            if name.endswith((".hip", ".cuh", ".h", ".cpp")):
-                paths.append(os.path.join(base, name))
-    return paths
-
-
-def function_bodies() -> dict[str, list[str]]:
-    bodies: dict[str, list[str]] = collections.defaultdict(list)
-    for path in source_paths():
-        text = strip_comments(open(path, errors="replace").read())
-        for match in FN_RE.finditer(text):
-            fn, start = match.group(1), match.end() - 1
-            depth, index = 0, start
-            while index < len(text):
-                if text[index] == "{":
-                    depth += 1
-                elif text[index] == "}":
-                    depth -= 1
-                    if depth == 0:
-                        break
-                index += 1
-            bodies[fn].append(text[start : index + 1])
-    return bodies
-
-
-class Paths:
-    """Resolves the read-only and mutable slot touches of a function path."""
-
-    def __init__(self, bodies: dict[str, list[str]]):
-        self.bodies = bodies
-        self.local: dict[str, tuple[set[int], set[int], bool]] = {}
-
-    def local_sets(self, name: str) -> tuple[set[int], set[int], bool]:
-        if name in self.local:
-            return self.local[name]
-        const: set[int] = set()
-        mut: set[int] = set()
-        nonliteral = False
-        for body in self.bodies[name]:
-            for match in PTR_RE.finditer(body):
-                if match.group(1):
-                    const.add(int(match.group(2)))
-                else:
-                    mut.add(int(match.group(2)))
-            for match in BUF_RE.finditer(body):
-                mut.add(int(match.group(1)))
-            if PTR_NONLIT_RE.search(body) or BUF_NONLIT_RE.search(body):
-                nonliteral = True
-        self.local[name] = (const, mut, nonliteral)
-        return self.local[name]
-
-    def resolve(self, name: str, seen: set[str] | None = None) -> tuple[set[int], set[int], bool]:
-        seen = seen if seen is not None else set()
-        if name in seen or name not in self.bodies:
-            return set(), set(), False
-        seen.add(name)
-        const, mut, nonliteral = self.local_sets(name)
-        const, mut = set(const), set(mut)
-        for body in self.bodies[name]:
-            for callee in set(CALL_RE.findall(body)):
-                if callee in self.bodies and callee != name:
-                    c, m, nl = self.resolve(callee, seen)
-                    const |= c
-                    mut |= m
-                    nonliteral |= nl
-        return const, mut, nonliteral
-
-    def route_cases(self, name: str) -> dict[str, list[str]]:
-        out: dict[str, list[str]] = collections.defaultdict(list)
-        for body in self.bodies.get(name, []):
-            for route, callee in ROUTE_CASE_RE.findall(body):
-                out[route].append(callee)
-        return out
+def resolve_slots(bodies, name: str, code_enum: str | None):
+    """Return the slot facts of a function path, scoped to one op code."""
+    fact = bridge_paths.resolve(bodies, name, local_slots, merge_slots, code_enum)
+    return fact if fact is not None else (set(), set(), False)
 
 
 def parse_declarations():
@@ -225,8 +152,11 @@ def describe(bits: int) -> str:
 
 
 def main() -> int:
-    route_value = read_route_values()
-    paths = Paths(function_bodies())
+    route_value = bridge_paths.route_values()
+    enums = bridge_paths.opcode_enums()
+    bodies = bridge_paths.function_bodies(
+        bridge_paths.bridge_sources() + bridge_paths.kernel_sources()
+    )
     ops, routes, base_slots, route_slots, problems = parse_declarations()
 
     active = {code for code, _base, _validate, _dispatch in ops}
@@ -245,7 +175,8 @@ def main() -> int:
     skipped: list[str] = []
     rows = 0
     for code, base_name, validate_fn, dispatch_fn in ops:
-        d_arms = paths.route_cases(dispatch_fn)
+        d_arms = bridge_paths.route_cases(bodies, dispatch_fn)
+        code_enum = enums.get(code)
         for route, enum in [(0, None)] + [(r, e) for c, r, e in routes if c == code]:
             rows += 1
             if route:
@@ -260,7 +191,7 @@ def main() -> int:
             mut: set[int] = set()
             nonliteral = False
             for dispatcher in dispatchers:
-                c, m, nl = paths.resolve(dispatcher)
+                c, m, nl = resolve_slots(bodies, dispatcher, code_enum)
                 const |= c
                 mut |= m
                 nonliteral |= nl

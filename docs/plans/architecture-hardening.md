@@ -639,6 +639,12 @@ Work items:
    expression, so every row is checked. `tests/opbindings` checks row
    completeness and syntax, and `docs/architecture.md` section 6.1 carries the
    declarations.
+   The flag and slot gates are code-aware as well, so a shared dispatcher no
+   longer contributes another opcode's slots or flags. That tightened the QSA
+   rows: QSA_INDEXER_WRITE and QSA_SELECT declare `TAIL` only, their validators
+   reject the attention-only single-row flag they previously accepted and
+   ignored, and their slot sets are per-code exact (five slots each) instead of
+   the union of the three QSA opcodes.
    Still open in this item: slot roles past the first three, optional slots, slot
    names, and native rejection of a buffer bound in an undeclared slot. Roles
    need a per-family classification of 179 slots that no gate can verify;
