@@ -653,8 +653,15 @@ Work items:
    reject the attention-only single-row flag they previously accepted and
    ignored, and their slot sets are per-code exact (five slots each) instead of
    the union of the three QSA opcodes.
-   Still open in this item: slot roles past the first three, optional slots, slot
-   names, and native rejection of a buffer bound in an undeclared slot. Roles
+   `yuuka_plan_add` now rejects a buffer bound in a slot the row does not
+   declare; a declared slot may stay unbound, because ops.def does not declare
+   which slots are optional. The producer audit that made it safe is the builder
+   gate: 86 builder units report no undeclared binding, and the three builders
+   that bind through a loop were checked by hand. The native plan fixtures bind
+   only declared slots through `tests/hip/slot_schema.h`, and
+   `tests/hip/plan_validation_test.cpp` pins the rejection.
+   Still open in this item: slot roles past the first three, optional slots, and
+   slot names. Roles
    need a per-family classification of 179 slots that no gate can verify;
    optional is decided inside validators and cannot be derived statically;
    rejection needs a producer audit because validators read slots through

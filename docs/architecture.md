@@ -805,7 +805,11 @@ touches as `slot:mode`, where `mode` is `ro` (read only) or `rw` (read and
 written); a slot the pair does not touch is omitted. The declaration is the
 authority for which slots exist and how they are accessed, and
 `scripts/check_slot_coverage.py` fails when it disagrees with the dispatcher
-path. Slot roles stay on the first three slots (`buf[0..2]` roles above).
+path. `yuuka_plan_add` rejects a buffer bound in a slot the row does not
+declare, so a binding nothing reads can no longer enter a plan; a declared slot
+may stay unbound, because ops.def does not declare which slots are optional.
+`scripts/check_builder_fields.py` applies the same rule to the Go builders.
+Slot roles stay on the first three slots (`buf[0..2]` roles above).
 
 A builder may construct an operation through the generated op spec of its
 `(opcode, route)` row plus `Plan.AddOp`, the single adder: the spec carries the

@@ -571,7 +571,6 @@ int main() {
             op.buf[1] = k_pool;
             op.buf[2] = v_pool;
             op.buf[3] = out;
-            op.buf[4] = scores;
             op.n[0] = kKVHeads;
             op.n[1] = kHeads;
             op.n[2] = kHeadDim;

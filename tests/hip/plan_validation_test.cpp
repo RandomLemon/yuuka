@@ -1,6 +1,7 @@
 // Verifies that every legacy single-token plan operation is validated before it
 // enters the plan. Undersized buffers must fail at yuuka_plan_add instead of
 // reaching execution.
+#include "slot_schema.h"
 #include "yuuka_hip.h"
 
 #include <cstdio>
@@ -63,10 +64,32 @@ yuuka_op make_op(uint32_t code, yuuka_buffer * buf, uint32_t route = YUUKA_ROUTE
     yuuka_op op{};
     op.code = code;
     op.route = route;
-    for (int i = 0; i < 12; ++i) op.buf[i] = buf;
+    bind_declared_slots(op, buf);
     return op;
 }
 
+
+// test_declared_slot_binding pins the slot contract: an operation may bind only
+// the buffer slots ops.def declares for its (code, route) pair.
+bool test_declared_slot_binding(yuuka_plan * plan, yuuka_buffer * roomy) {
+    bool ok = true;
+    yuuka_op op = make_op(YUUKA_OP_RMSNORM, roomy);
+    op.n[0] = 8;
+    op.f[0] = 1e-6f;
+    ok = expect(yuuka_plan_add(plan, &op), YUUKA_OK, "declared slots accepted") && ok;
+
+    yuuka_op extra = op;
+    extra.buf[3] = roomy;  // RMSNORM declares slots 0 to 2
+    const yuuka_status status = yuuka_plan_add(plan, &extra);
+    ok = expect(status, YUUKA_ERR_INVALID_ARGUMENT, "undeclared slot binding rejected") && ok;
+    const char * message = yuuka_last_error();
+    if (message == nullptr || std::strstr(message, "does not declare") == nullptr) {
+        std::fprintf(stderr, "undeclared slot rejection message %s does not name the schema\n",
+                     message != nullptr ? message : "(null)");
+        ok = false;
+    }
+    return ok;
+}
 
 bool test_qsa_split_span(yuuka_device * device, yuuka_plan * plan) {
     // The split scratch holds one accumulator, maximum, and normalizer per
@@ -965,6 +988,11 @@ bool test_every_opcode_rejection(yuuka_device * device) {
 
         // Disjoint slots, so an overlap check cannot mask the dtype decision.
         for (int i = 0; i < YUUKA_OP_BUF_SLOTS; ++i) {
+            if (!declared_slot(op.code, op.route, i)) {
+                op.buf[i] = nullptr;
+                op.off[i] = 0;
+                continue;
+            }
             op.buf[i] = roomy;
             op.off[i] = uint64_t(i) * 4096;
         }
@@ -1586,6 +1614,7 @@ int main() {
     }
 
     ok = test_plan_path_guards(device, roomy) && ok;
+    ok = test_declared_slot_binding(plan, roomy) && ok;
     ok = test_every_opcode_rejection(device) && ok;
     ok = test_dynamic_advance_graph(device) && ok;
     ok = test_router_flag_validation(device) && ok;

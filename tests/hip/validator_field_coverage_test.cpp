@@ -9,6 +9,7 @@
 // Every case has a control with a valid field, so a rejection cannot pass for
 // the wrong reason.
 
+#include "slot_schema.h"
 #include "yuuka_hip.h"
 
 #include <cmath>
@@ -127,9 +128,7 @@ bool attention_scale(yuuka_plan * plan, yuuka_buffer * roomy) {
     bool ok = true;
     yuuka_op op{};
     op.code = YUUKA_OP_ATTENTION;
-    for (int slot = 0; slot < 6; ++slot) {
-        op.buf[slot] = roomy;
-    }
+    bind_declared_slots(op, roomy);
     op.n[0] = 2;
     op.n[1] = 4;
     op.n[2] = 32;

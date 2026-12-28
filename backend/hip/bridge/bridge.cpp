@@ -2067,6 +2067,22 @@ YUUKA_API yuuka_status yuuka_plan_add(yuuka_plan * plan, const yuuka_op * op) {
                         "op %u route %u sets flag bits %#x that ops.def does not declare (declared %#x)",
                         op->code, op->route, op->flags & ~declared_flags, declared_flags);
         }
+        // The declared slot mask is the outer contract for bindings: a buffer in
+        // a slot the row does not declare is a binding nothing reads. A declared
+        // slot may stay unbound, because ops.def does not declare which slots
+        // are optional.
+        const yuuka::OpSlotAccess declared_slots = yuuka::op_slot_access(op->code, op->route);
+        const uint32_t declared_mask = declared_slots.ro | declared_slots.rw;
+        for (int i = 0; i < YUUKA_OP_BUF_SLOTS; ++i) {
+            if (op->buf[i] == nullptr || op->buf[i]->ptr == nullptr) {
+                continue;
+            }
+            if (((declared_mask >> i) & 1u) == 0u) {
+                return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                            "op %u route %u binds slot %d, which ops.def does not declare (declared %#x)",
+                            op->code, op->route, i, declared_mask);
+            }
+        }
         if (packed_input) {
             if (plan->ops.empty()) {
                 return fail(YUUKA_ERR_INVALID_ARGUMENT, "packed HC input has no preceding norm");

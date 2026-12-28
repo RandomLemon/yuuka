@@ -25,9 +25,9 @@ Scope and limitations:
 * The slice-binding helpers (`setOpFields`, `addWithBuffers`,
   `addBufferSlots`) are resolved from their call site: a variadic buffer list
   binds slots 0..n-1 and a slice literal contributes that many field positions.
-  A slice whose length is not a literal, and a write through a variable slot
-  index, cannot be resolved; those functions are reported for manual review
-  instead of checked.
+  A slice whose length is not a literal, and a write through a slot index that
+  is neither a literal nor a generated field-index constant, cannot be resolved;
+  those functions are reported for manual review instead of checked.
 * A function that names several opcodes is checked against the union of their
   rows, which can hide a write that only one of them allows.
 * Only backend/hip/hip_plan*.go is scanned; a builder that lives elsewhere is
@@ -70,9 +70,9 @@ GO_ROUTE_CONST_RE = re.compile(
 GO_FN_RE = re.compile(r"^func\s+(?:\([^)]*\)\s*)?([A-Za-z0-9_]+)\s*\(", re.M)
 GO_CALL_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(")
 ASSIGN_RE = re.compile(r"(?<![=!<>])=(?!=)")
-FIELD_RE = re.compile(r"\bop\.([nuf])\[(\d+)\]")
-SLOT_RE = re.compile(r"\bop\.buf\[(\d+)\]")
-VAR_INDEX_RE = re.compile(r"\bop\.(?:[nuf]|buf)\[\s*[A-Za-z_]")
+FIELD_RE = re.compile(r"\bop\.([nuf])\[\s*([A-Za-z0-9_]+)\s*\]")
+SLOT_RE = re.compile(r"\bop\.buf\[\s*([A-Za-z0-9_]+)\s*\]")
+GO_FIELD_CONST_RE = re.compile(r"^\t([A-Za-z][A-Za-z0-9_]*)\s*=\s*(\d+)$", re.M)
 FLAG_RE = re.compile(r"C\.(YUUKA_OP_FLAG_[A-Z0-9_]+)")
 CODE_RE = re.compile(r"C\.(YUUKA_OP_[A-Z0-9_]+)")
 ROUTE_LITERAL_RE = re.compile(r"route:\s*C\.uint32_t\(\s*([A-Za-z0-9_.]+)\s*\)")
@@ -222,6 +222,12 @@ def go_route_constants() -> dict[str, int]:
     return out
 
 
+def go_field_constants() -> dict[str, int]:
+    """Return the generated field-index constants, e.g. OpGemmNIn = 0."""
+    text = open(os.path.join(GO_DIR, "opinfo_gen.go")).read()
+    return {name: int(value) for name, value in GO_FIELD_CONST_RE.findall(text)}
+
+
 def go_function_bodies() -> dict[str, list[str]]:
     bodies: dict[str, list[str]] = collections.defaultdict(list)
     for name in sorted(os.listdir(GO_DIR)):
@@ -365,7 +371,15 @@ def plumbing_facts(body: str):
     return fields, slots, notes
 
 
-def local_facts(body: str, enum_to_code: dict[str, int], route_consts: dict[str, int]):
+def resolve_index(token: str, consts: dict[str, int]):
+    """Return the slot index a token names, or None when it is not a constant."""
+    if token.isdigit():
+        return int(token)
+    return consts.get(token)
+
+
+def local_facts(body: str, enum_to_code: dict[str, int], route_consts: dict[str, int],
+                field_consts: dict[str, int]):
     codes: set[int] = set()
     for name in CODE_RE.findall(body):
         if name.startswith("YUUKA_OP_FLAG_"):
@@ -381,29 +395,30 @@ def local_facts(body: str, enum_to_code: dict[str, int], route_consts: dict[str,
             unknown_route = True
     fields: dict[str, set[int]] = collections.defaultdict(set)
     slots: set[int] = set()
+    notes: list[str] = []
     for line in body.split("\n"):
         match = ASSIGN_RE.search(line)
         if not match:
             continue
         lhs = line[: match.start()]
-        for slot, index in FIELD_RE.findall(lhs):
-            fields[slot].add(int(index))
-        for index in SLOT_RE.findall(lhs):
-            slots.add(int(index))
+        for slot, token in FIELD_RE.findall(lhs):
+            index = resolve_index(token, field_consts)
+            if index is None:
+                notes.append(f"writes {slot}[] through a variable index")
+                continue
+            fields[slot].add(index)
+        for token in SLOT_RE.findall(lhs):
+            index = resolve_index(token, field_consts)
+            if index is None:
+                notes.append("binds a slot through a variable index")
+                continue
+            slots.add(index)
     flags = set(FLAG_RE.findall(body))
-    notes: list[str] = []
-    if VAR_INDEX_RE.search(body):
-        notes.append("writes through a variable slot index")
     plumbing_fields, plumbing_slots, plumbing_notes = plumbing_facts(body)
     for slot, indices in plumbing_fields.items():
         fields[slot] |= indices
     slots |= plumbing_slots
     notes += plumbing_notes
-    for helper in SLICE_HELPERS:
-        if re.search(rf"\b{helper}\s*\(", body) and not any(
-            note.startswith(helper) for note in plumbing_notes
-        ):
-            notes.append(f"binds through {helper}")
     calls = {name for name in GO_CALL_RE.findall(body) if name not in ("C",)}
     return codes, routes, unknown_route, fields, slots, flags, notes, calls
 
@@ -414,6 +429,7 @@ def main() -> int:
     route_consts = go_route_constants()
     bodies = go_function_bodies()
 
+    field_consts = go_field_constants()
     facts = {}
     for fn, body_list in bodies.items():
         merged = {
@@ -423,7 +439,7 @@ def main() -> int:
         }
         for body in body_list:
             codes, route_numbers, unknown, fields, slots, flag_names, notes, calls = local_facts(
-                body, enum_to_code, route_consts
+                body, enum_to_code, route_consts, field_consts
             )
             merged["codes"] |= codes
             merged["routes"] |= route_numbers
