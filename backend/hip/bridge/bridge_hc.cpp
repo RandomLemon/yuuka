@@ -142,7 +142,7 @@ yuuka_status validate_qsa_plan_op(const yuuka_op & op) {
             uint64_t kv_dim = 0, grid_bound = 0, query = 0, pool = 0, out = 0, selected = 0;
             if (kv_heads == 0 || heads == 0 || heads > INT32_MAX || heads % kv_heads != 0 ||
                 dim == 0 || dim > INT32_MAX || budget == 0 || budget > INT32_MAX ||
-                !std::isfinite(op.f[0]) || (split && rows != 1) ||
+                !std::isfinite(op.f[0]) || !std::isfinite(op.f[1]) || (split && rows != 1) ||
                 !checked_product(grid_bound, {rows, heads, (dim + 255) / 256}) || grid_bound > INT32_MAX ||
                 !checked_product(kv_dim, {kv_heads, dim}) ||
                 !checked_product(query, {rows, heads, dim, 2, 4}) ||

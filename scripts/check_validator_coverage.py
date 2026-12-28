@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Report op parameter slots the schema declares that no validator reads.
+"""Report op parameter slots the schema and the dispatchers disagree about.
 
 Every opcode in backend/hip/bridge/ops.def names one validator and one
 dispatcher. The C++ validators are the authority for pointer, offset, span,
@@ -8,11 +8,18 @@ and no validator ever reads is a hole: the kernel consumes a value nothing
 checked. This script pairs the two functions through ops.def and reports, per
 opcode, every n[], u[], and f[] slot that gap covers.
 
-It also checks the other direction of the schema: every field the generated
-schema declares for an opcode or one of its routes must be read by the
-validator that serves it, so a declared field no validator constrains cannot
-sit in the contract unnoticed. A route row that names a route the validator
-does not serve is reported as well.
+It also checks the schema in both directions:
+
+* every field the generated schema declares for an opcode or one of its routes
+  must be read by the validator that serves it, so a declared field no validator
+  constrains cannot sit in the contract unnoticed;
+* every field a dispatcher reads must be declared by the row that serves it, so
+  a field the kernel consumes cannot sit outside the schema. A route row that
+  names a route the validator does not serve is reported as well.
+
+Paths are scoped to one op code through scripts/bridge_paths.py, so a shared
+dispatcher that switches on `op.code` no longer contributes the fields of the
+other opcodes it serves.
 
 Scope and limitations:
 
@@ -23,8 +30,7 @@ Scope and limitations:
   bridge_internal.h, quant_traits.h, and yuuka_types.h. Only functions that
   take the op record are indexed, so a helper that reads op slots through a
   struct return (qsa_dimensions) is followed like any other callee. Same-named
-  overloads are unioned, which can only over-approximate what a validator
-  reads.
+  overloads are unioned, which can only over-approximate what a validator reads.
 * A read through an alias of the op record is not detected; the bridge does not
   use one today.
 * It reports reads, not whether the value a validator reads is actually
@@ -32,7 +38,8 @@ Scope and limitations:
 * Route-specific validators are resolved from the `case YUUKA_ROUTE_*: return
   fn(...)` arms of the opcode's route validator and route dispatcher.
 
-Exit status is 1 when any opcode has a gap or any declared field is unread.
+Exit status is 1 when any opcode has a gap, any declared field is unread, or any
+dispatcher reads an undeclared field.
 """
 
 from __future__ import annotations
@@ -42,20 +49,11 @@ import os
 import re
 import sys
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BRIDGE = os.path.join(ROOT, "backend", "hip", "bridge")
-SOURCES = sorted(f for f in os.listdir(BRIDGE) if f.endswith(".cpp"))
-SOURCES += ["bridge_internal.h", "quant_traits.h", "yuuka_types.h"]
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bridge_paths  # noqa: E402
 
-# Any function that takes the op record, whatever it returns: a helper such as
-# qsa_dimensions returns a struct and still reads op slots.
-FN_RE = re.compile(
-    r"^(?:static\s+|inline\s+|constexpr\s+)*[A-Za-z_][A-Za-z0-9_:<>,\s\*&]*?"
-    r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)\s*\{",
-    re.M,
-)
+BRIDGE = bridge_paths.BRIDGE
 READ_RE = re.compile(r"\bop(?:->|\.)([nuf])\s*\[\s*(\d+)\s*\]")
-CALL_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(")
 OP_DESC_RE = re.compile(
     r'YUUKA_OP_DESC\((\d+),\s*[^,]+,\s*[^,]+,\s*"[^"]*",\s*([A-Za-z0-9_]+),\s*([A-Za-z0-9_]+),'
 )
@@ -67,50 +65,27 @@ ROUTE_FIELDS_RE = re.compile(
     r'YUUKA_ROUTE_FIELDS\((\d+),\s*(\d+),\s*[A-Za-z0-9_]+,\s*[A-Za-z0-9_]+,\s*'
     r'"([^"]*)",\s*"([^"]*)",\s*"([^"]*)"\)'
 )
-ROUTE_CASE_RE = re.compile(
-    r"case\s+(YUUKA_ROUTE_[A-Z0-9_]+)\s*:\s*return\s+([A-Za-z_][A-Za-z0-9_]*)\s*\("
-)
 
 
-def function_bodies() -> dict[str, list[str]]:
-    bodies: dict[str, list[str]] = collections.defaultdict(list)
-    for name in SOURCES:
-        path = os.path.join(BRIDGE, name)
-        if not os.path.exists(path):
-            continue
-        text = open(path, errors="replace").read()
-        for match in FN_RE.finditer(text):
-            if "yuuka_op" not in match.group(2):
-                continue
-            fn, start = match.group(1), match.end() - 1
-            depth, index = 0, start
-            while index < len(text):
-                if text[index] == "{":
-                    depth += 1
-                elif text[index] == "}":
-                    depth -= 1
-                    if depth == 0:
-                        break
-                index += 1
-            bodies[fn].append(text[start : index + 1])
-    return bodies
-
-
-def reads(bodies: dict[str, list[str]], name: str, seen: set[str] | None = None):
-    """Return the {slot: set(indices)} a function reads, following its calls."""
-    seen = seen if seen is not None else set()
-    if name in seen or name not in bodies:
-        return collections.defaultdict(set)
-    seen.add(name)
+def field_reads(body: str) -> dict[str, set[int]]:
     out: dict[str, set[int]] = collections.defaultdict(set)
-    for body in bodies[name]:
-        for slot, index in READ_RE.findall(body):
-            out[slot].add(int(index))
-        for callee in set(CALL_RE.findall(body)):
-            if callee in bodies:
-                for slot, indices in reads(bodies, callee, seen).items():
-                    out[slot] |= indices
+    for slot, index in READ_RE.findall(body):
+        out[slot].add(int(index))
     return out
+
+
+def merge_reads(a: dict[str, set[int]], b: dict[str, set[int]]) -> dict[str, set[int]]:
+    out: dict[str, set[int]] = collections.defaultdict(set)
+    for source in (a, b):
+        for slot, indices in source.items():
+            out[slot] |= indices
+    return out
+
+
+def reads(bodies: dict[str, list[str]], name: str, code_enum: str | None):
+    """Return the {slot: set(indices)} a function reads, following its calls."""
+    fact = bridge_paths.resolve(bodies, name, field_reads, merge_reads, code_enum)
+    return fact if fact is not None else collections.defaultdict(set)
 
 
 def opcodes() -> list[tuple[int, str, str]]:
@@ -124,15 +99,6 @@ def opcodes() -> list[tuple[int, str, str]]:
 
 def declared_slots(spec: str) -> set[int]:
     return {index for index, _ in enumerate(spec.split(";")) if spec.strip()}
-
-
-def route_cases(bodies: dict[str, list[str]], name: str) -> dict[str, str]:
-    """Return the {route enum: callee} arms of a route switch function."""
-    out: dict[str, str] = {}
-    for body in bodies.get(name, []):
-        for route, callee in ROUTE_CASE_RE.findall(body):
-            out[route] = callee
-    return out
 
 
 def schemas() -> tuple[dict[int, dict[str, set[int]]], dict[tuple[int, int], dict[str, set[int]]],
@@ -165,15 +131,22 @@ def schemas() -> tuple[dict[int, dict[str, set[int]]], dict[tuple[int, int], dic
 
 
 def main() -> int:
-    bodies = function_bodies()
+    sources = [path for path in bridge_paths.bridge_sources() if path.endswith(".cpp")]
+    sources += [
+        os.path.join(BRIDGE, name)
+        for name in ("bridge_internal.h", "quant_traits.h", "yuuka_types.h")
+    ]
+    bodies = bridge_paths.function_bodies(sources, require_op_param=True)
+    enums = bridge_paths.opcode_enums()
+    route_value = bridge_paths.route_values()
     pairs = opcodes()
     unresolved = [p for p in pairs if p[1] not in bodies or p[2] not in bodies]
     gaps = []
     for code, validate_fn, dispatch_fn in pairs:
         if validate_fn not in bodies or dispatch_fn not in bodies:
             continue
-        validated = reads(bodies, validate_fn)
-        dispatched = reads(bodies, dispatch_fn)
+        validated = reads(bodies, validate_fn, enums.get(code))
+        dispatched = reads(bodies, dispatch_fn, enums.get(code))
         for slot in ("n", "u", "f"):
             missing = sorted(dispatched[slot] - validated[slot])
             if missing:
@@ -192,42 +165,93 @@ def main() -> int:
     base_schema, route_schema, route_enums = schemas()
     unread = []
     unserved = []
+    unserved_dispatch = []
+    undeclared = []
     for code, validate_fn, dispatch_fn in pairs:
-        if validate_fn not in bodies:
+        if validate_fn not in bodies or dispatch_fn not in bodies:
             continue
-        validate_routes = route_cases(bodies, validate_fn)
+        code_enum = enums.get(code)
+        validate_routes = bridge_paths.route_cases(bodies, validate_fn)
+        dispatch_routes = bridge_paths.route_cases(bodies, dispatch_fn)
         declared = base_schema.get(code)
         if declared is None:
             unread.append((code, "base", validate_fn, "schema", ["no base field row"]))
-            continue
-        for slot in ("n", "u", "f"):
-            missing = sorted(declared[slot] - reads(bodies, validate_fn)[slot])
-            if missing:
-                unread.append((code, "base", validate_fn, slot, missing))
+        else:
+            for slot in ("n", "u", "f"):
+                missing = sorted(declared[slot] - reads(bodies, validate_fn, code_enum)[slot])
+                if missing:
+                    unread.append((code, "base", validate_fn, slot, missing))
+        # The validator side of a route row: a declared route field must be read
+        # by the validator arm that serves the route.
         for (row_code, route), schema in sorted(route_schema.items()):
             if row_code != code:
                 continue
             enum = route_enums.get((row_code, route))
-            callee = validate_routes.get(enum) if enum else None
-            if callee is None:
+            callees = validate_routes.get(enum) if enum else None
+            if not callees:
                 unserved.append((code, route, enum or "?"))
                 continue
+            read: dict[str, set[int]] = collections.defaultdict(set)
+            for callee in callees:
+                for slot, indices in reads(bodies, callee, code_enum).items():
+                    read[slot] |= indices
             for slot in ("n", "u", "f"):
-                missing = sorted(schema[slot] - reads(bodies, callee)[slot])
+                missing = sorted(schema[slot] - read[slot])
                 if missing:
-                    unread.append((code, f"route {route}", callee, slot, missing))
+                    unread.append((code, f"route {route}", ", ".join(callees), slot, missing))
+
+        # The dispatcher side: a route row resolves through the route arm whose
+        # enum value matches, and route 0 through the arm for value 0.
+        rows = [(0, None, declared)] + [
+            (route, route_enums.get((code, route)), schema)
+            for (row_code, route), schema in sorted(route_schema.items())
+            if row_code == code
+        ]
+        for route, enum, schema in rows:
+            if schema is None:
+                continue
+            if route:
+                callees = dispatch_routes.get(enum)
+                if not callees:
+                    unserved_dispatch.append((code, route, enum or "?"))
+                    continue
+            else:
+                callees = [
+                    name
+                    for arm_enum, names in dispatch_routes.items()
+                    if route_value.get(arm_enum) == 0
+                    for name in names
+                ] or [dispatch_fn]
+            dispatched = collections.defaultdict(set)
+            for callee in callees:
+                for slot, indices in reads(bodies, callee, code_enum).items():
+                    dispatched[slot] |= indices
+            for slot in ("n", "u", "f"):
+                missing = sorted(dispatched[slot] - schema[slot])
+                if missing:
+                    undeclared.append((code, route, slot, missing, sorted(schema[slot])))
 
     print(f"declared fields no validator reads: {len(unread)}")
     for code, where, fn, slot, missing in unread:
         print(f"  code {code:>2} {where}: {slot}{missing} declared, validator {fn} does not read it")
+    print(f"rows whose dispatcher reads a field the row does not declare: {len(undeclared)}")
+    for code, route, slot, missing, declared_slots in undeclared:
+        print(
+            f"  code {code:>2} route {route}: dispatcher reads {slot}{missing}, "
+            f"row declares {slot}{declared_slots}"
+        )
     print(f"route rows naming a route the validator does not serve: {len(unserved)}")
     for code, route, enum in unserved:
         print(f"  code {code:>2} route {route} ({enum}) has no validator arm")
+    print(f"route rows naming a route the dispatcher does not serve: {len(unserved_dispatch)}")
+    for code, route, enum in unserved_dispatch:
+        print(f"  code {code:>2} route {route} ({enum}) has no dispatcher arm")
 
-    if unresolved or gaps or unread or unserved:
+    if unresolved or gaps or unread or undeclared or unserved or unserved_dispatch:
         return 1
     print("every dispatcher-read parameter slot is read by its validator")
     print("every declared field is read by the validator that serves it")
+    print("every field a dispatcher reads is declared by its row")
     return 0
 
 

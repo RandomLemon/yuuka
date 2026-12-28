@@ -171,6 +171,7 @@ const (
 	OpAttentionPrefillKvDim               = 3
 	OpAttentionPrefillRows                = 4
 	OpAttentionPrefillCapacity            = 0
+	OpAttentionPrefillScale               = 0
 	OpRecurrentChunkRows                  = 0
 	OpRecurrentChunkGroups                = 1
 	OpRecurrentChunkHeads                 = 2
@@ -1270,6 +1271,7 @@ type AttentionPrefillSpec struct {
 	KvDim    uint64
 	Rows     uint64
 	Capacity uint32
+	Scale    float32
 	Slots    [4]BufferSlot
 	Flags    uint32
 }
@@ -1282,6 +1284,7 @@ func (s AttentionPrefillSpec) opRecord() opRecord {
 	rec.n[3] = s.KvDim
 	rec.n[4] = s.Rows
 	rec.u[0] = s.Capacity
+	rec.f[0] = s.Scale
 	copy(rec.slots[:], s.Slots[:])
 	return rec
 }
@@ -2194,7 +2197,7 @@ var opBaseParamSchemas = [MaxOpCode + 1]OpParamSchema{
 	14: {NCount: 1, N: [6]OpField{{Name: "kv_dim", Type: OpFieldTypeU64}}},
 	15: {NCount: 3, N: [6]OpField{{Name: "size", Type: OpFieldTypeU64}, {Name: "heads", Type: OpFieldTypeU64}, {Name: "stride", Type: OpFieldTypeU64}}, FCount: 1, F: [4]OpField{{Name: "eps", Type: OpFieldTypeF32}}},
 	16: {NCount: 6, N: [6]OpField{{Name: "n_in", Type: OpFieldTypeU64}, {Name: "n_out", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}, {Name: "layout_or_scratch", Type: OpFieldTypeU64}, {Name: "head_stride", Type: OpFieldTypeU64}, {Name: "rot_dim_or_block", Type: OpFieldTypeU64}}, UCount: 4, U: [4]OpField{{Name: "dtype", Type: OpFieldTypeDType}, {Name: "path", Type: OpFieldTypeU32}, {Name: "tile_or_schedule", Type: OpFieldTypeU32}, {Name: "threads_or_pool", Type: OpFieldTypeU32}}, FCount: 3, F: [4]OpField{{Name: "scale_or_eps", Type: OpFieldTypeF32}, {Name: "rope_base", Type: OpFieldTypeF32}, {Name: "token_displacement", Type: OpFieldTypeF32}}},
-	22: {NCount: 5, N: [6]OpField{{Name: "kv_heads", Type: OpFieldTypeU64}, {Name: "heads", Type: OpFieldTypeU64}, {Name: "head_dim", Type: OpFieldTypeU64}, {Name: "kv_dim", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}, UCount: 1, U: [4]OpField{{Name: "capacity", Type: OpFieldTypeU32}}},
+	22: {NCount: 5, N: [6]OpField{{Name: "kv_heads", Type: OpFieldTypeU64}, {Name: "heads", Type: OpFieldTypeU64}, {Name: "head_dim", Type: OpFieldTypeU64}, {Name: "kv_dim", Type: OpFieldTypeU64}, {Name: "rows", Type: OpFieldTypeU64}}, UCount: 1, U: [4]OpField{{Name: "capacity", Type: OpFieldTypeU32}}, FCount: 1, F: [4]OpField{{Name: "scale", Type: OpFieldTypeF32}}},
 	23: {NCount: 6, N: [6]OpField{{Name: "rows", Type: OpFieldTypeU64}, {Name: "groups", Type: OpFieldTypeU64}, {Name: "heads", Type: OpFieldTypeU64}, {Name: "state_size", Type: OpFieldTypeU64}, {Name: "conv_dim", Type: OpFieldTypeU64}, {Name: "inner", Type: OpFieldTypeU64}}, UCount: 4, U: [4]OpField{{Name: "kernel_size", Type: OpFieldTypeU32}, {Name: "gate_mode", Type: OpFieldTypeU32}, {Name: "disable_row_pair", Type: OpFieldTypeBool}, {Name: "reserved", Type: OpFieldTypeU32}}, FCount: 2, F: [4]OpField{{Name: "eps", Type: OpFieldTypeF32}, {Name: "q_scale", Type: OpFieldTypeF32}}},
 	25: {NCount: 1, N: [6]OpField{{Name: "elements", Type: OpFieldTypeU64}}},
 	30: {NCount: 3, N: [6]OpField{{Name: "rows", Type: OpFieldTypeU64}, {Name: "experts", Type: OpFieldTypeU64}, {Name: "used", Type: OpFieldTypeU64}}},

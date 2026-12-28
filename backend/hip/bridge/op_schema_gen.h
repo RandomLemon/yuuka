@@ -40,7 +40,7 @@ inline constexpr OpFieldSchemaDesc kOpFieldSchemas[] = {
     {14u, 0u, 1, 0, 0, "kv_dim:u64", "", ""},
     {15u, 0u, 3, 0, 1, "size:u64;heads:u64;stride:u64", "", "eps:f32"},
     {16u, 0u, 6, 4, 3, "n_in:u64;n_out:u64;rows:u64;layout_or_scratch:u64;head_stride:u64;rot_dim_or_block:u64", "dtype:dtype;path:u32;tile_or_schedule:u32;threads_or_pool:u32", "scale_or_eps:f32;rope_base:f32;token_displacement:f32"},
-    {22u, 0u, 5, 1, 0, "kv_heads:u64;heads:u64;head_dim:u64;kv_dim:u64;rows:u64", "capacity:u32", ""},
+    {22u, 0u, 5, 1, 1, "kv_heads:u64;heads:u64;head_dim:u64;kv_dim:u64;rows:u64", "capacity:u32", "scale:f32"},
     {23u, 0u, 6, 4, 2, "rows:u64;groups:u64;heads:u64;state_size:u64;conv_dim:u64;inner:u64", "kernel_size:u32;gate_mode:u32;disable_row_pair:bool;reserved:u32", "eps:f32;q_scale:f32"},
     {25u, 0u, 1, 0, 0, "elements:u64", "", ""},
     {30u, 0u, 3, 0, 0, "rows:u64;experts:u64;used:u64", "", ""},
