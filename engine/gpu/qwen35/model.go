@@ -657,36 +657,26 @@ func (m *Model) configurePrefill(rows int) error {
 	if m.prefillAllocHook != nil {
 		allocFn = m.prefillAllocHook
 	}
-	nextAll := make([]*hip.Buffer, 0, len(entries))
-	for _, entry := range entries {
-		buf, err := allocFn(entry.Bytes)
-		if err != nil {
-			closeErr := core.CloseBuffers(nextAll)
-			return fmt.Errorf("allocate prefill chunk buffer: %w", errors.Join(err, closeErr))
-		}
-		*entry.Target = buf
-		nextAll = append(nextAll, buf)
+	nextAll, allocErr := core.AllocSpecs(entries, allocFn)
+	if allocErr != nil {
+		return fmt.Errorf("allocate prefill chunk buffer: %w", allocErr)
 	}
-	// Sync model stream before releasing old buffers (old cached plans are
-	// invalidated by prefillGen only once new workspace is swapped in).
-	if err := m.stream.Synchronize(); err != nil {
-		return errors.Join(err, core.CloseBuffers(nextAll))
-	}
-	oldAll := m.prefillAll
-	m.prefill = next
-	m.prefillAll = nextAll
-	m.attentionBlasEnabled = nextBlasEnabled
-	m.prefillRows = rows
-	m.prefillGen++
-
-	var closeErr error
-	for i := len(oldAll) - 1; i >= 0; i-- {
-		closeErr = errors.Join(closeErr, oldAll[i].Close())
-	}
-	if closeErr != nil {
-		return fmt.Errorf("prefill resize committed but closing old prefill buffers failed: %w", closeErr)
-	}
-	return nil
+	// The swap synchronizes the model stream before releasing the old buffers,
+	// because old cached plans are invalidated by prefillGen only once the new
+	// workspace is swapped in.
+	return core.WorkspaceSwap{
+		Next: nextAll,
+		Old:  m.prefillAll,
+		Sync: m.stream.Synchronize,
+		Install: func() {
+			m.prefill = next
+			m.prefillAll = nextAll
+			m.attentionBlasEnabled = nextBlasEnabled
+			m.prefillRows = rows
+			m.prefillGen++
+		},
+		CommittedError: "prefill resize committed but closing old prefill buffers failed",
+	}.Commit()
 }
 
 // lmHeadWeightName returns the bound LM head key from model output metadata.

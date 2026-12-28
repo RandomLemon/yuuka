@@ -237,14 +237,9 @@ func (m *Qwen4Model) allocPrefillInto(rows int, allocLogits bool, specs []core.B
 	if m.prefillAllocHook != nil {
 		allocFn = m.prefillAllocHook
 	}
-	for _, spec := range internal {
-		buf, aerr := allocFn(spec.Bytes)
-		if aerr != nil {
-			return bufs, nil, nil, fmt.Errorf("gpu: allocate qwen4exp prefill: %w",
-				errors.Join(aerr, core.CloseBuffers(list)))
-		}
-		*spec.Target = buf
-		list = append(list, buf)
+	list, err = core.AllocSpecs(internal, allocFn)
+	if err != nil {
+		return bufs, nil, nil, fmt.Errorf("gpu: allocate qwen4exp prefill: %w", err)
 	}
 	// The grouped gate rows also hold the one-row selected expert output.
 	bufs.moeAct = bufs.moeGate
@@ -341,34 +336,34 @@ func (m *Qwen4Model) SetPrefillChunk(rows int) error {
 	if err != nil {
 		return err
 	}
-	// Synchronize before releasing old buffers so in-flight GPU work on the old
-	// workspace completes before its memory is freed or swapped out.
-	if err := m.synchronizeStreams(); err != nil {
-		return errors.Join(err, core.CloseBuffers(nextList, nextLogits))
+	// Old cached session plans are invalidated by prefillGen on their next use,
+	// which the swap advances only after the new workspace is live; the swap
+	// also synchronizes before it releases the old buffers, so in-flight GPU
+	// work on them completes before their memory is freed.
+	var extraOld []*hip.Buffer
+	if rows <= 1 && m.specLogits != nil {
+		extraOld = []*hip.Buffer{m.specLogits}
 	}
-	oldBufs := m.prefillBufs
-	oldLogits := m.specLogits
-	m.prefill = nextBufs
-	m.prefillBufs = nextList
-	m.prefillRows = rows
-	if nextLogits != nil {
-		m.specLogits = nextLogits
-	} else if rows <= 1 {
-		m.specLogits = nil
-	}
-	m.usage = next
-	m.prefillGen++
-
-	// Old cached session plans are invalidated by prefillGen on their next use;
-	// close old buffers only after the swap and generation advance.
-	closeErr := core.CloseBuffers(oldBufs)
-	if rows <= 1 && oldLogits != nil {
-		closeErr = errors.Join(closeErr, oldLogits.Close())
-	}
-	if closeErr != nil {
-		return fmt.Errorf("gpu: prefill resize committed but closing old buffers failed: %w", closeErr)
-	}
-	return nil
+	return core.WorkspaceSwap{
+		Next:      nextList,
+		Old:       m.prefillBufs,
+		ExtraNext: []*hip.Buffer{nextLogits},
+		ExtraOld:  extraOld,
+		Sync:      m.synchronizeStreams,
+		Install: func() {
+			m.prefill = nextBufs
+			m.prefillBufs = nextList
+			m.prefillRows = rows
+			if nextLogits != nil {
+				m.specLogits = nextLogits
+			} else if rows <= 1 {
+				m.specLogits = nil
+			}
+			m.usage = next
+			m.prefillGen++
+		},
+		CommittedError: "gpu: prefill resize committed but closing old buffers failed",
+	}.Commit()
 }
 
 func checkQwen4PrefillResize(old, next Qwen4MemoryUsage, available, deviceTotal uint64) error {

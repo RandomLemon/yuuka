@@ -468,6 +468,15 @@ Work items:
 5. Add `core` helpers for allocation-with-rollback over a `BufferSpec` list and
    for the atomic resize sequence (allocate, synchronize, swap, bump the
    generation, close the old set). Migrate both prefill workspaces.
+   Landed as `core.AllocSpecs` and `core.WorkspaceSwap`. `AllocSpecs` allocates
+   in spec order, releases everything it allocated on the first failure, and
+   clears the targets it wrote, so a partial workspace can never be mistaken
+   for a live one. `WorkspaceSwap` fixes the sequence - synchronize, install
+   (which makes the new set live and advances the plan generation), then close
+   the replaced set - and reports a close failure after a successful swap as a
+   committed resize with a cleanup error, because the new workspace is already
+   live. `qwen4exp`'s separate logits buffer rides along as an extra buffer;
+   its usage accounting and resize admission stay in the architecture package.
 6. Add `core` memory admission and bounded upload: a host-available reader, a
    budget check with the existing reserve policy, and a chunked upload through
    a reusable staging buffer (B5). `qwen35` opts in; `qwen4exp` keeps its richer

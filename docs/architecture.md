@@ -1118,7 +1118,9 @@ decode-graph capture and replay policy (capture decision, retry budget,
 permanent disable for an unsupported capture, re-arm rule, and diagnostics),
 prefill and speculative row constants, `BufferSpec`, buffer/plan cleanup and
 stream synchronization helpers, page-table binding (allocator identity, page
-range, uniqueness, id-buffer allocation, and upload), the plan cache (a
+range, uniqueness, id-buffer allocation, and upload), allocation-with-rollback
+over a `BufferSpec` list and the atomic workspace swap (synchronize, install
+and advance the plan generation, then close the replaced set), the plan cache (a
 caller-keyed cache with generation-based invalidation, close-all, and an
 isolated diagnostic cache), the
 session gate (closed state plus the sticky-failure contract: record the failure,
