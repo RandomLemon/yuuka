@@ -444,6 +444,16 @@ Work items:
 3. Move the plan cache into `core` as a generic cache keyed by a caller type,
    with generation-based invalidation, close-all, and an isolated diagnostic
    variant (B4). `qwen35` adopts the structured key.
+   Landed as `core.PlanCache[K]` plus `core.PlanCacheSet[K, D]`: generation-based
+   invalidation, close-all, get-or-build, and an isolated diagnostic cache under
+   the same generation. `qwen35` adopts the structured key `{Mode, Rows}`, so
+   its all-logits plan is an ordinary cache entry instead of a second
+   single-slot cache and plans for several speculative row counts coexist until
+   the generation advances or the session closes; `qwen4exp` keeps its
+   `{Mode, Slot, Rows, MTP}` key and its diagnostic key. The first `Sync` adopts
+   the generation and drops anything cached before the cache had a baseline,
+   which no session path can reach because every build syncs first. The op
+   fields of every plan are unchanged; only `qwen35`'s cache key changed.
 4. Add one `core` helper that binds a page table: it validates allocator
    identity, page range, and uniqueness, allocates the id buffer, and uploads
    it. Both `NewSession` implementations call it.

@@ -53,11 +53,12 @@ func TestPlanFieldsStayInsideGeneratedSchema(t *testing.T) {
 	plans := map[string]*hip.Plan{
 		"decode": s.plan,
 		"trace":  s.tracePlan,
-		"logits": s.logitsPlan,
 	}
-	for rows, plan := range s.prefillPlans {
-		plans[fmt.Sprintf("prefill-%d", rows)] = plan
-	}
+	// Every cached prefill plan, including the all-logits plan the speculative
+	// path built, is keyed by output mode and row count.
+	s.plans.Range(func(key prefillPlanKey, plan *hip.Plan) {
+		plans[fmt.Sprintf("prefill-%+v", key)] = plan
+	})
 
 	covered := map[string]int{}
 	inspected := 0

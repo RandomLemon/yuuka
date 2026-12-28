@@ -1117,10 +1117,11 @@ owns the shared `Options`, `SessionOptions`, graph-mode resolution, the
 decode-graph capture and replay policy (capture decision, retry budget,
 permanent disable for an unsupported capture, re-arm rule, and diagnostics),
 prefill and speculative row constants, `BufferSpec`, buffer/plan cleanup and
-stream synchronization helpers, the session gate (closed state plus the
-sticky-failure contract: record the failure, synchronize through an injected
-function, report the recovery message, and clear only on reset or restore), and
-dense/MoE matrix capability checks. Both architectures expose the same session
+stream synchronization helpers, the plan cache (a caller-keyed cache with
+generation-based invalidation, close-all, and an isolated diagnostic cache), the
+session gate (closed state plus the sticky-failure contract: record the failure,
+synchronize through an injected function, report the recovery message, and clear
+only on reset or restore), and dense/MoE matrix capability checks. Both architectures expose the same session
 diagnostics surface (`GraphActive`, `GraphDiagnostics`). `qwen35` owns
 `Model`, `Session`, `Runtime`, `Qwen35Options`, and the dense/hybrid plan
 builders. `qwen4exp` owns `Qwen4Model`, `Qwen4Session`, `Qwen4Runtime`,

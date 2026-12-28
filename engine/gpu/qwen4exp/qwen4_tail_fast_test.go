@@ -253,7 +253,7 @@ func TestRealQwen4ExpPrefillFastTailNumerics(t *testing.T) {
 	standalone, err := r.session.Prefill(stream[:65], true)
 	qwen4OK(t, err)
 	standalone = slices.Clone(standalone)
-	if countPlanKeys(r.session.prefillPlans, prefillTailLogit, -1) != 0 {
+	if countPlanKeys(r.session.plans.Production(), prefillTailLogit, -1) != 0 {
 		t.Fatal("standalone 65-row prompt built a fast tail plan")
 	}
 	r.model.opts.Tuning.Prefill.DisableTailFast = true

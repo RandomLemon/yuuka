@@ -189,7 +189,7 @@ type Model struct {
 	int8Act      *hip.Buffer
 	int8ActWidth int64
 	prefillRows  int
-	prefillGen   int64
+	prefillGen   uint64
 	prefillAll   []*hip.Buffer
 	// prefillAllocHook is a test-only fault-injection hook for configurePrefill
 	// buffer allocations (nil uses allocTransient/device.Alloc).

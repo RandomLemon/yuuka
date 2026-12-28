@@ -59,9 +59,9 @@ func TestQwen4PlanFieldsStayInsideGeneratedSchema(t *testing.T) {
 		"decode": s.plan,
 		"trace":  s.tracePlan,
 	}
-	for key, plan := range s.prefillPlans {
+	s.plans.Production().Range(func(key prefillPlanKey, plan *hip.Plan) {
 		plans[fmt.Sprintf("prefill-%+v", key)] = plan
-	}
+	})
 
 	covered := map[string]int{}
 	inspected := 0

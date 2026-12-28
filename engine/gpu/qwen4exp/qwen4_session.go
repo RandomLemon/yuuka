@@ -69,9 +69,10 @@ type Qwen4Session struct {
 	mtpPending              []float32
 	mtpTargetPending        []float32
 	mtpLastToken            int32
-	prefillPlans            map[prefillPlanKey]*hip.Plan
-	diagPlans               map[diagPlanKey]*hip.Plan
-	prefillGen              uint64
+	// plans caches production prefill plans by (mode, slot, rows, MTP) and keeps
+	// diagnostic plans in an isolated cache, both invalidated together when the
+	// model prefill generation advances.
+	plans core.PlanCacheSet[prefillPlanKey, diagPlanKey]
 	// graphPolicy owns the decode-graph capture and replay state machine: the
 	// retry budget, the permanent disable for an unsupported capture, the
 	// re-arm rule, and the diagnostics. The session keeps the plan, the streams,

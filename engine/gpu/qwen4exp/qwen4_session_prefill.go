@@ -10,7 +10,6 @@ import (
 	"sync/atomic"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
-	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 )
 
 const (
@@ -89,19 +88,11 @@ func (p *qwen4PLEPool) run(items []qwen4PLEWorkItem) {
 }
 
 func (s *Qwen4Session) closePrefillPlans() error {
-	err := core.ClosePlans(s.prefillPlans)
-	err = errors.Join(err, core.ClosePlans(s.diagPlans))
-	s.prefillPlans = nil
-	s.diagPlans = nil
-	return err
+	return s.plans.Close()
 }
 
 func (s *Qwen4Session) syncPrefillPlans() error {
-	if s.prefillGen == s.model.prefillGen {
-		return nil
-	}
-	s.prefillGen = s.model.prefillGen
-	return s.closePrefillPlans()
+	return s.plans.Sync(s.model.prefillGen)
 }
 
 // prefillPlan returns the cached plan for the exact (mode, slot, rows) key. Every
@@ -125,41 +116,21 @@ func (s *Qwen4Session) prefillPlan(n int, mode prefillOutput, slot int) (*hip.Pl
 	})
 }
 
-// cachedOrBuildPlan looks up key in production prefillPlans or, when model.moeDiag
-// is set, in the isolated diagPlans map, building and caching via build on miss.
+// cachedOrBuildPlan looks up key in the production cache or, when model.moeDiag
+// is set, in the isolated diagnostic cache, building and caching via build on
+// miss. A diagnostic build never reads or writes the production cache.
 func (s *Qwen4Session) cachedOrBuildPlan(key prefillPlanKey, build func(*qwen4PlanBuildContext) (*hip.Plan, error)) (*hip.Plan, error) {
-	diag := s.model.moeDiag
-	if diag != nil {
+	if diag := s.model.moeDiag; diag != nil {
 		dkey := diagPlanKey{
 			key: key, dumpLayer: diag.dumpLayer, dumpActive: diag.dumpActive, countsBuf: diag.countsDst,
 		}
-		if p := s.diagPlans[dkey]; p != nil {
-			return p, nil
-		}
-		bc := &qwen4PlanBuildContext{Mode: key.Mode, Slot: key.Slot, Rows: key.Rows, Diag: diag}
-		p, err := build(bc)
-		if err != nil {
-			return nil, err
-		}
-		if s.diagPlans == nil {
-			s.diagPlans = make(map[diagPlanKey]*hip.Plan)
-		}
-		s.diagPlans[dkey] = p
-		return p, nil
+		return s.plans.Diagnostic().GetOrBuild(dkey, func() (*hip.Plan, error) {
+			return build(&qwen4PlanBuildContext{Mode: key.Mode, Slot: key.Slot, Rows: key.Rows, Diag: diag})
+		})
 	}
-	if p := s.prefillPlans[key]; p != nil {
-		return p, nil
-	}
-	bc := &qwen4PlanBuildContext{Mode: key.Mode, Slot: key.Slot, Rows: key.Rows}
-	p, err := build(bc)
-	if err != nil {
-		return nil, err
-	}
-	if s.prefillPlans == nil {
-		s.prefillPlans = make(map[prefillPlanKey]*hip.Plan)
-	}
-	s.prefillPlans[key] = p
-	return p, nil
+	return s.plans.Production().GetOrBuild(key, func() (*hip.Plan, error) {
+		return build(&qwen4PlanBuildContext{Mode: key.Mode, Slot: key.Slot, Rows: key.Rows})
+	})
 }
 
 func (s *Qwen4Session) mtpPrefillPlan(rows int) (*hip.Plan, error) {

@@ -156,19 +156,21 @@ func TestQwen4PrefillLargeChunkAdmissionAndPlanCache(t *testing.T) {
 	k0Chunk := prefillPlanKey{Mode: prefillLastLogit, Slot: 0, Rows: 1024}
 	k0Tail := prefillPlanKey{Mode: prefillLastLogit, Slot: 0, Rows: 256}
 	k1Chunk := prefillPlanKey{Mode: prefillLastLogit, Slot: 1, Rows: 1024}
-	if r.session.prefillPlans[k0Chunk] == nil || r.session.prefillPlans[k0Tail] == nil ||
-		r.session.prefillPlans[k1Chunk] == nil || len(r.session.prefillPlans) != 3 || len(r.session.diagPlans) != 0 {
-		t.Fatalf("unexpected cached chunk plans: keys=%v diag=%d", planKeys(r.session.prefillPlans), len(r.session.diagPlans))
+	plans := r.session.plans.Production()
+	if plans.Get(k0Chunk) == nil || plans.Get(k0Tail) == nil ||
+		plans.Get(k1Chunk) == nil || plans.Len() != 3 || r.session.plans.Diagnostic().Len() != 0 {
+		t.Fatalf("unexpected cached chunk plans: keys=%v diag=%d",
+			planKeys(plans), r.session.plans.Diagnostic().Len())
 	}
-	slot0Chunk, tail := r.session.prefillPlans[k0Chunk], r.session.prefillPlans[k0Tail]
-	slot1Chunk := r.session.prefillPlans[k1Chunk]
+	slot0Chunk, tail := plans.Get(k0Chunk), plans.Get(k0Tail)
+	slot1Chunk := plans.Get(k1Chunk)
 
 	qwen4OK(t, r.session.Reset())
 	again, err := r.Forward(prompt)
 	qwen4OK(t, err)
 	qwen4Bitwise(t, again, firstLogits)
-	if r.session.prefillPlans[k0Chunk] != slot0Chunk || r.session.prefillPlans[k0Tail] != tail ||
-		r.session.prefillPlans[k1Chunk] != slot1Chunk || len(r.session.prefillPlans) != 3 {
+	if plans.Get(k0Chunk) != slot0Chunk || plans.Get(k0Tail) != tail ||
+		plans.Get(k1Chunk) != slot1Chunk || plans.Len() != 3 {
 		t.Fatal("repeated chunked prefill rebuilt a cached plan or grew the cache")
 	}
 
@@ -185,11 +187,11 @@ func TestQwen4PrefillLargeChunkAdmissionAndPlanCache(t *testing.T) {
 	qwen4Bitwise(t, resized, firstLogits)
 	k0NewChunk := prefillPlanKey{Mode: prefillLastLogit, Slot: 0, Rows: 2048}
 	k1NewTail := prefillPlanKey{Mode: prefillLastLogit, Slot: 1, Rows: 256}
-	if r.session.prefillPlans[k0NewChunk] == nil || r.session.prefillPlans[k1NewTail] == nil ||
-		r.session.prefillPlans[k0Chunk] != nil || len(r.session.prefillPlans) != 2 {
-		t.Fatalf("resized plans keys = %v, want exactly 2048-slot0 and 256-slot1", planKeys(r.session.prefillPlans))
+	if plans.Get(k0NewChunk) == nil || plans.Get(k1NewTail) == nil ||
+		plans.Get(k0Chunk) != nil || plans.Len() != 2 {
+		t.Fatalf("resized plans keys = %v, want exactly 2048-slot0 and 256-slot1", planKeys(plans))
 	}
-	if r.session.prefillPlans[k0NewChunk] == slot0Chunk {
+	if plans.Get(k0NewChunk) == slot0Chunk {
 		t.Fatal("resize retained a stale cached plan")
 	}
 
@@ -197,7 +199,7 @@ func TestQwen4PrefillLargeChunkAdmissionAndPlanCache(t *testing.T) {
 	// plans unchanged.
 	usage = r.MemoryUsage()
 	work := r.model.specLogits
-	oldPlan := r.session.prefillPlans[k0NewChunk]
+	oldPlan := plans.Get(k0NewChunk)
 	r.model.usage.TotalDeviceBytes = r.model.device.Info().TotalMemory
 	resizeErr := r.SetPrefillChunk(8192)
 	r.model.usage = usage
@@ -205,7 +207,7 @@ func TestQwen4PrefillLargeChunkAdmissionAndPlanCache(t *testing.T) {
 		t.Fatalf("denied resize error = %v", resizeErr)
 	}
 	if r.PrefillChunk() != 2048 || r.model.specLogits != work ||
-		r.session.prefillPlans[k0NewChunk] != oldPlan || r.MemoryUsage() != usage {
+		plans.Get(k0NewChunk) != oldPlan || r.MemoryUsage() != usage {
 		t.Fatal("denied resize changed the active workspace or cached plans")
 	}
 
@@ -218,7 +220,7 @@ func TestQwen4PrefillLargeChunkAdmissionAndPlanCache(t *testing.T) {
 	qwen4OK(t, r.session.Reset())
 	_, err = r.Forward(prompt[:2])
 	qwen4OK(t, err)
-	if r.session.prefillPlans != nil || r.session.diagPlans != nil {
+	if plans.Len() != 0 || r.session.plans.Diagnostic().Len() != 0 {
 		t.Fatal("single-row submission did not drop the cached multi-row plans")
 	}
 	if err := r.SetPrefillChunk(0); err == nil {
@@ -226,11 +228,11 @@ func TestQwen4PrefillLargeChunkAdmissionAndPlanCache(t *testing.T) {
 	}
 }
 
-func planKeys(plans map[prefillPlanKey]*hip.Plan) []prefillPlanKey {
-	keys := make([]prefillPlanKey, 0, len(plans))
-	for k := range plans {
+func planKeys(plans *core.PlanCache[prefillPlanKey]) []prefillPlanKey {
+	keys := make([]prefillPlanKey, 0, plans.Len())
+	plans.Range(func(k prefillPlanKey, _ *hip.Plan) {
 		keys = append(keys, k)
-	}
+	})
 	slices.SortFunc(keys, func(a, b prefillPlanKey) int {
 		if a.Mode != b.Mode {
 			return int(a.Mode) - int(b.Mode)

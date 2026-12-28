@@ -383,11 +383,8 @@ func TestGPUFinalPrefillMatchesFullRows(t *testing.T) {
 				// Remove both previously built plans and stale KV before
 				// running the other graph on the same model.
 				s.syncPrefillPlans()
-				for rows, plan := range s.prefillPlans {
-					if err := plan.Close(); err != nil {
-						t.Fatal(err)
-					}
-					delete(s.prefillPlans, rows)
+				if err := s.plans.Close(); err != nil {
+					t.Fatal(err)
 				}
 				for _, buf := range kv {
 					if err := m.device.Memset(m.stream, buf, 0, buf.Bytes()); err != nil {
@@ -399,14 +396,18 @@ func TestGPUFinalPrefillMatchesFullRows(t *testing.T) {
 				}
 				if fullRows {
 					for _, n := range []int{min(chunk, tc.n), tc.n % chunk} {
-						if n == 0 || s.prefillPlans[n] != nil {
+						// Inject the full-FFN reference graph under the key the
+						// session looks up for its last-logit prefill, so the run
+						// below executes that graph instead of the production one.
+						key := prefillPlanKey{Mode: prefillLastLogit, Rows: n}
+						if n == 0 || s.plans.Get(key) != nil {
 							continue
 						}
 						plan, err := m.buildPrefillPlan(s, n, prefillLastLogitFullFFN)
 						if err != nil {
 							t.Fatal(err)
 						}
-						s.prefillPlans[n] = plan
+						s.plans.Put(key, plan)
 					}
 				}
 				if tc.split > 0 {

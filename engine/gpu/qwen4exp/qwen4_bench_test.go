@@ -886,7 +886,9 @@ func BenchmarkRealQwen4GPUAttribution(b *testing.B) {
 				if prefix > 0 {
 					label = fmt.Sprintf("%s_at_%d", label, prefix)
 				}
-				logProfile(label, rows, ops, r.session.prefillPlans[prefillPlanKey{Mode: prefillLastLogit, Slot: 0, Rows: rows}], wall, perLayerCounts)
+				logProfile(label, rows, ops,
+					r.session.plans.Production().Get(prefillPlanKey{Mode: prefillLastLogit, Slot: 0, Rows: rows}),
+					wall, perLayerCounts)
 				if rowIdx == len(rowsForPrefix(prefix))-1 {
 					start = time.Now()
 					ops, err = r.ProfileStep(next)

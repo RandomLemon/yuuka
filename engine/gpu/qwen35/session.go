@@ -29,10 +29,10 @@ type Session struct {
 	tracePlan *hip.Plan
 	traceBufs []*hip.Buffer
 
-	prefillPlans map[int]*hip.Plan
-	prefillGen   int64
-	logitsPlan   *hip.Plan
-	logitsRows   int
+	// plans caches every prefill plan the session built, keyed by output mode
+	// and row count, and drops the whole set when the model generation
+	// advances.
+	plans core.PlanCache[prefillPlanKey]
 
 	// graphPolicy owns the decode-graph capture and replay state machine:
 	// whether a step may capture, what a capture or replay outcome means, and
@@ -101,13 +101,12 @@ func (m *Model) NewSession(table *memory.Table, position int, state []byte, opts
 	s := &Session{
 		gate: core.NewSessionGate("gpu: session is closed",
 			"gpu: session needs Reset after failure", "gpu: session failed"),
-		model:        m,
-		table:        table,
-		capacity:     capacity,
-		position:     position,
-		conv:         make([]*hip.Buffer, m.config.BlockCount),
-		recState:     make([]*hip.Buffer, m.config.BlockCount),
-		prefillPlans: make(map[int]*hip.Plan),
+		model:    m,
+		table:    table,
+		capacity: capacity,
+		position: position,
+		conv:     make([]*hip.Buffer, m.config.BlockCount),
+		recState: make([]*hip.Buffer, m.config.BlockCount),
 		// qwen35 keeps its current behavior by configuration: one capture
 		// attempt and no re-arm after a reset.
 		graphPolicy: core.NewGraphPolicy(graphEnabled, opts.GraphMinSteps, 0, false),
@@ -327,25 +326,18 @@ func (s *Session) PrefillLogits(tokens []int32) ([][]float32, error) {
 	if err := s.syncPrefillPlans(); err != nil {
 		return nil, err
 	}
-	if s.logitsPlan == nil || s.logitsRows != len(tokens) {
-		if s.logitsPlan != nil {
-			if err := s.logitsPlan.Close(); err != nil {
-				return nil, fmt.Errorf("close speculative prefill plan: %w", err)
-			}
-			s.logitsPlan = nil
-		}
-		plan, err := s.model.buildPrefillPlan(s, len(tokens), prefillAllLogits)
-		if err != nil {
-			return nil, err
-		}
-		s.logitsPlan = plan
-		s.logitsRows = len(tokens)
+	logitsPlan, err := s.plans.GetOrBuild(prefillPlanKey{Mode: prefillAllLogits, Rows: len(tokens)},
+		func() (*hip.Plan, error) {
+			return s.model.buildPrefillPlan(s, len(tokens), prefillAllLogits)
+		})
+	if err != nil {
+		return nil, err
 	}
 	if err := s.model.device.UploadInt32(s.model.prefill.tokens, tokens); err != nil {
 		s.gate.Fail(err, s.syncFailure)
 		return nil, s.gate.Err()
 	}
-	if err := s.logitsPlan.Execute(s.model.stream, 0, uint32(s.position), true, s.model.event); err != nil {
+	if err := logitsPlan.Execute(s.model.stream, 0, uint32(s.position), true, s.model.event); err != nil {
 		s.gate.Fail(err, s.syncFailure)
 		return nil, s.gate.Err()
 	}
@@ -386,30 +378,14 @@ func (s *Session) SetPosition(position int) error {
 }
 
 func (s *Session) syncPrefillPlans() error {
-	if s.prefillGen == s.model.prefillGen {
-		return nil
-	}
-	err := core.ClosePlans(s.prefillPlans)
-	s.prefillPlans = make(map[int]*hip.Plan)
-	if s.logitsPlan != nil {
-		err = errors.Join(err, s.logitsPlan.Close())
-		s.logitsPlan = nil
-		s.logitsRows = 0
-	}
-	s.prefillGen = s.model.prefillGen
-	return err
+	return s.plans.Sync(s.model.prefillGen)
 }
 
 func (s *Session) prefillPlan(rows int) (*hip.Plan, error) {
-	if plan, ok := s.prefillPlans[rows]; ok {
-		return plan, nil
-	}
-	plan, err := s.model.buildPrefillPlan(s, rows, prefillLastLogit)
-	if err != nil {
-		return nil, err
-	}
-	s.prefillPlans[rows] = plan
-	return plan, nil
+	return s.plans.GetOrBuild(prefillPlanKey{Mode: prefillLastLogit, Rows: rows},
+		func() (*hip.Plan, error) {
+			return s.model.buildPrefillPlan(s, rows, prefillLastLogit)
+		})
 }
 
 // Decode feeds one token and returns next-position logits. Graph replay is
@@ -754,12 +730,11 @@ func (s *Session) release() error {
 	if g := s.graphPolicy.Retire(); g != nil {
 		err = errors.Join(err, g.Close())
 	}
-	for _, plan := range []*hip.Plan{s.plan, s.tracePlan, s.logitsPlan} {
+	for _, plan := range []*hip.Plan{s.plan, s.tracePlan} {
 		err = errors.Join(err, plan.Close())
 	}
-	s.plan, s.tracePlan, s.logitsPlan = nil, nil, nil
-	err = errors.Join(err, core.ClosePlans(s.prefillPlans))
-	s.prefillPlans = nil
+	s.plan, s.tracePlan = nil, nil
+	err = errors.Join(err, s.plans.Close())
 	for i := len(s.traceBufs) - 1; i >= 0; i-- {
 		if s.traceBufs[i] != nil {
 			err = errors.Join(err, s.traceBufs[i].Close())

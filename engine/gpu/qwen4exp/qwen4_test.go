@@ -416,7 +416,7 @@ func TestQwen4FusedMTPPrefillMatchesCPU(t *testing.T) {
 	qwen4OK(t, err)
 	qwen4Compare(t, got, want, 5e-3)
 	planned := 0
-	for key, plan := range gpu.session.prefillPlans {
+	for key, plan := range planEntries(gpu.session.plans.Production()) {
 		if key.Rows > qwen4PrefillRowCap {
 			t.Fatalf("%d-row plan exceeds the prefill cap", key.Rows)
 		}
@@ -698,12 +698,12 @@ func TestQwen4GPUChunkedPrefillMatrix(t *testing.T) {
 					}
 				})
 			}
-			oldPlan := r.session.prefillPlans[prefillPlanKey{Mode: prefillLastLogit, Slot: 0, Rows: r.PrefillChunk()}]
+			oldPlan := r.session.plans.Production().Get(prefillPlanKey{Mode: prefillLastLogit, Slot: 0, Rows: r.PrefillChunk()})
 			qwen4OK(t, r.SetPrefillChunk(1))
 			qwen4OK(t, r.session.Reset())
 			wantRows, err := r.PrefillLogits(prompt[:17])
 			qwen4OK(t, err)
-			if oldPlan == nil || r.session.prefillPlans != nil || r.MemoryUsage().PrefillBytes != 0 {
+			if oldPlan == nil || r.session.plans.Production().Len() != 0 || r.MemoryUsage().PrefillBytes != 0 {
 				t.Fatal("resize did not release the multi-row workspace and invalidate cached plans")
 			}
 			qwen4OK(t, r.SetPrefillChunk(16))
@@ -937,7 +937,7 @@ func TestQwen4PrefillReencodeQ8(t *testing.T) {
 	for _, w := range reencoded.model.prefillWeights {
 		reencodedIDs[w.buf.ID()] = true
 	}
-	prefillPlan := reencoded.session.prefillPlans[prefillPlanKey{Mode: prefillLastLogit, Slot: 0, Rows: qwen4FastPrefillMinRows}]
+	prefillPlan := reencoded.session.plans.Production().Get(prefillPlanKey{Mode: prefillLastLogit, Slot: 0, Rows: qwen4FastPrefillMinRows})
 	if prefillPlan == nil {
 		t.Fatal("missing cached prefill plan")
 	}

@@ -30,10 +30,10 @@ func TestQwen4ResizeFailureAtomicPreservesPlansUsageAndBuffers(t *testing.T) {
 	usage0 := r.MemoryUsage()
 	rows0 := m.PrefillChunk()
 	gen0 := m.prefillGen
-	snapPlans := make(map[prefillPlanKey]*hip.Plan, len(s.prefillPlans))
-	for k, p := range s.prefillPlans {
+	snapPlans := make(map[prefillPlanKey]*hip.Plan, s.plans.Production().Len())
+	s.plans.Production().Range(func(k prefillPlanKey, p *hip.Plan) {
 		snapPlans[k] = p
-	}
+	})
 
 	// Inject allocation failure on the 3rd workspace buffer allocation of resize.
 	var allocCalls int
@@ -53,11 +53,12 @@ func TestQwen4ResizeFailureAtomicPreservesPlansUsageAndBuffers(t *testing.T) {
 		t.Fatalf("failed resize mutated model state: rows=%d/%d gen=%d/%d usageEqual=%v",
 			m.PrefillChunk(), rows0, m.prefillGen, gen0, r.MemoryUsage() == usage0)
 	}
-	if len(s.prefillPlans) != len(snapPlans) {
-		t.Fatalf("failed resize invalidated cached plans: len=%d want %d", len(s.prefillPlans), len(snapPlans))
+	if s.plans.Production().Len() != len(snapPlans) {
+		t.Fatalf("failed resize invalidated cached plans: len=%d want %d",
+			s.plans.Production().Len(), len(snapPlans))
 	}
 	for k, p := range snapPlans {
-		if s.prefillPlans[k] != p {
+		if s.plans.Production().Get(k) != p {
 			t.Fatalf("cached plan pointer changed for key %+v after failed resize", k)
 		}
 	}
@@ -98,7 +99,7 @@ func TestPrefillPlanKeyCoversModeSlotRowsAndDiagIsolation(t *testing.T) {
 	qwen4OK(t, err)
 	p1, err := s.prefillPlan(16, prefillLastLogit, 1)
 	qwen4OK(t, err)
-	if p0 == p1 || s.prefillPlans[k0] != p0 || s.prefillPlans[k1] != p1 {
+	if p0 == p1 || s.plans.Production().Get(k0) != p0 || s.plans.Production().Get(k1) != p1 {
 		t.Fatalf("slot-specific plans not keyed distinctly: p0=%p p1=%p", p0, p1)
 	}
 	// All-logits mode with slot 1 must not collide with slot 0 in cache.
@@ -109,15 +110,17 @@ func TestPrefillPlanKeyCoversModeSlotRowsAndDiagIsolation(t *testing.T) {
 	if la0 == la1 {
 		t.Fatal("all-logits plan with slot 1 reused slot-0 plan from cache")
 	}
-	prodCount := len(s.prefillPlans)
-	// Diagnostic build must land in diagPlans and never overwrite production keys.
+	prodCount := s.plans.Production().Len()
+	// Diagnostic build must land in the isolated cache and never overwrite
+	// production keys.
 	m.moeDiag = &qwen4MoEDiag{dumpLayer: 0, dumpActive: true}
 	pd, err := s.prefillPlan(16, prefillLastLogit, 0)
 	qwen4OK(t, err)
 	m.moeDiag = nil
-	if pd == p0 || len(s.diagPlans) == 0 || len(s.prefillPlans) != prodCount || s.prefillPlans[k0] != p0 {
+	if pd == p0 || s.plans.Diagnostic().Len() == 0 ||
+		s.plans.Production().Len() != prodCount || s.plans.Production().Get(k0) != p0 {
 		t.Fatalf("diag plan polluted production cache: pd==p0=%v diagLen=%d prodLen=%d/%d",
-			pd == p0, len(s.diagPlans), len(s.prefillPlans), prodCount)
+			pd == p0, s.plans.Diagnostic().Len(), s.plans.Production().Len(), prodCount)
 	}
 }
 

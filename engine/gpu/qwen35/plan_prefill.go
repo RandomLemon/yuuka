@@ -19,6 +19,20 @@ const (
 	prefillLastLogitFullFFN // Full-row reference for correctness comparisons.
 )
 
+// prefillPlanKey is the identity of a cached qwen35 prefill plan. Every input
+// that selects a distinct plan topology or bound buffer is part of it:
+//
+//   - Mode: prompt-last-logit vs all-logits vs the full-FFN reference graph;
+//   - Rows: the exact row count the plan's buffers and kernel launch shapes use.
+//
+// Model-level route flags and prefill workspace geometry are guarded by
+// model.prefillGen: a resize bumps it and the session drops its cached plans on
+// its next submission.
+type prefillPlanKey struct {
+	Mode prefillOutput
+	Rows int
+}
+
 // buildPrefillPlan constructs the chunked prompt graph for one session.
 func (m *Model) buildPrefillPlan(s *Session, rows int, outputMode prefillOutput) (*hip.Plan, error) {
 	plan, err := m.device.NewPlan()

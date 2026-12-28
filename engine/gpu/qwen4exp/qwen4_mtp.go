@@ -977,7 +977,8 @@ func (s *Qwen4Session) mtpCycleLocked(ctx context.Context, anchor int32, limit i
 	}
 	if len(verifyOps) != 0 {
 		prof.profiledVerify = true
-		printQwen4VerifyProfile(os.Stderr, s, len(drafts), verifyOps, s.prefillPlans[prefillPlanKey{Mode: prefillAllLogits, Slot: 0, Rows: len(drafts)}])
+		printQwen4VerifyProfile(os.Stderr, s, len(drafts), verifyOps,
+			s.plans.Production().Get(prefillPlanKey{Mode: prefillAllLogits, Slot: 0, Rows: len(drafts)}))
 	}
 	prof.tVerify += time.Since(ts)
 	a, correction := 0, int32(-1)
