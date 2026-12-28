@@ -61,9 +61,6 @@ func (m *Model) NewSession(table *memory.Table, position int, state []byte, opts
 	if table == nil {
 		return nil, fmt.Errorf("gpu: block table is required")
 	}
-	if table.Allocator() != m.alloc {
-		return nil, fmt.Errorf("gpu: block table must come from the model allocator")
-	}
 	capacity := opts.Capacity
 	if capacity <= 0 {
 		capacity = table.Bytes()
@@ -79,20 +76,6 @@ func (m *Model) NewSession(table *memory.Table, position int, state []byte, opts
 	}
 	if position != 0 && len(state) == 0 {
 		return nil, fmt.Errorf("gpu: position %d requires a state snapshot", position)
-	}
-	nblocks := (capacity + m.blockSize - 1) / m.blockSize
-	blocks := table.Blocks()
-	if len(blocks) < nblocks {
-		return nil, fmt.Errorf("gpu: block table maps %d blocks, need %d", len(blocks), nblocks)
-	}
-	ids := make([]int32, nblocks)
-	seen := make(map[int]bool, nblocks)
-	for i := range ids {
-		id := blocks[i]
-		if id < 0 || id >= m.blocks || seen[id] {
-			return nil, fmt.Errorf("gpu: invalid or repeated page %d", id)
-		}
-		ids[i], seen[id] = int32(id), true
 	}
 	graphEnabled, err := core.ResolveSessionGraphMode(false, opts)
 	if err != nil {
@@ -117,15 +100,14 @@ func (m *Model) NewSession(table *memory.Table, position int, state []byte, opts
 			err = errors.Join(err, s.release())
 		}
 	}()
+	// Bind the page table before any other session allocation, so a rejected
+	// table costs no device memory. The helper owns the id buffer until it
+	// returns without error.
+	if s.tableBuf, err = core.BindPageTable(m.device, table, m.alloc, m.blocks,
+		m.blockSize, capacity, m.allocTransient); err != nil {
+		return nil, err
+	}
 	if err := s.allocState(); err != nil {
-		return nil, err
-	}
-	buf, err := m.allocTransient(uint64(len(ids)) * 4)
-	if err != nil {
-		return nil, err
-	}
-	s.tableBuf = buf
-	if err := m.device.UploadInt32(buf, ids); err != nil {
 		return nil, err
 	}
 	dyn, err := m.allocTransient(8)

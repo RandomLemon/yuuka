@@ -457,6 +457,14 @@ Work items:
 4. Add one `core` helper that binds a page table: it validates allocator
    identity, page range, and uniqueness, allocates the id buffer, and uploads
    it. Both `NewSession` implementations call it.
+   Landed as `core.BindPageTable` plus `core.PageBlocksForCapacity`. The helper
+   owns the id buffer until it returns without error and closes it on any
+   failure, so no caller releases a partial binding. Three consequences:
+   `qwen4exp` now rejects a table that maps fewer pages than the capacity needs
+   instead of indexing past its block list, the two architectures report the
+   same rejection text for a foreign allocator or a repeated page, and the
+   allocator check now runs after each package's own capacity and position
+   checks, so a doubly invalid request reports the capacity error.
 5. Add `core` helpers for allocation-with-rollback over a `BufferSpec` list and
    for the atomic resize sequence (allocate, synchronize, swap, bump the
    generation, close the old set). Migrate both prefill workspaces.

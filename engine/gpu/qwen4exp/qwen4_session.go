@@ -101,8 +101,11 @@ func (m *Qwen4Model) NewSession(table *memory.Table, position int, state []byte,
 	}
 	m.stepMu.Lock()
 	defer m.stepMu.Unlock()
-	if m.closed || table == nil || table.Allocator() != m.alloc {
-		return nil, fmt.Errorf("gpu: qwen4exp needs a live model and a table from its allocator")
+	if m.closed {
+		return nil, fmt.Errorf("gpu: qwen4exp model is closed")
+	}
+	if table == nil {
+		return nil, fmt.Errorf("gpu: block table is required")
 	}
 	capacity := opts.Capacity
 	if capacity == 0 {
@@ -125,8 +128,9 @@ func (m *Qwen4Model) NewSession(table *memory.Table, position int, state []byte,
 		gate: core.NewSessionGate("gpu: qwen4exp session is closed",
 			"gpu: qwen4exp session needs reset or restore after execution failure",
 			"gpu: qwen4exp session failed"),
-		model: m, capacity: capacity, tableBlocks: (capacity-1)/m.blockSize + 1,
-		conv: make([]*hip.Buffer, n), recState: make([]*hip.Buffer, n),
+		model: m, capacity: capacity,
+		tableBlocks: core.PageBlocksForCapacity(capacity, m.blockSize),
+		conv:        make([]*hip.Buffer, n), recState: make([]*hip.Buffer, n),
 		idxTail: make([]*hip.Buffer, n), pleConv: make([]*hip.Buffer, n),
 		// qwen4exp keeps its current budget: one transient capture retry and a
 		// fresh budget after a session reset.
@@ -139,22 +143,14 @@ func (m *Qwen4Model) NewSession(table *memory.Table, position int, state []byte,
 			err = errors.Join(err, s.release())
 		}
 	}()
-	blocks := table.Blocks()
-	ids := make([]int32, s.tableBlocks)
-	seen := make(map[int]bool, len(ids))
-	for i := range ids {
-		id := blocks[i]
-		if id < 0 || id >= m.blocks || seen[id] {
-			return nil, fmt.Errorf("gpu: invalid or repeated qwen4exp page %d", id)
-		}
-		ids[i], seen[id] = int32(id), true
-	}
-	if s.tableBuf, err = s.alloc(uint64(len(ids)) * 4); err != nil {
+	// Bind the page table before any other session allocation, so a rejected
+	// table costs no device memory. The helper owns the id buffer until it
+	// returns without error, so it is tracked only after it succeeded.
+	if s.tableBuf, err = core.BindPageTable(m.device, table, m.alloc, m.blocks,
+		m.blockSize, capacity, m.device.Alloc); err != nil {
 		return nil, err
 	}
-	if err := m.device.UploadInt32(s.tableBuf, ids); err != nil {
-		return nil, err
-	}
+	s.buffers = append(s.buffers, s.tableBuf)
 	if s.graphPolicy.Enabled() {
 		if s.dyn, err = s.alloc(8); err != nil {
 			return nil, err
