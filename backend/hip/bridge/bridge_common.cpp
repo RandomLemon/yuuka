@@ -5,6 +5,8 @@
 // functions, and the shared library is built with hidden visibility.
 #include "bridge_internal.h"
 
+#include "op_field_attrs.h"
+#include "op_schema_gen.h"
 #include "quant_traits.h"
 
 #include <cmath>
@@ -349,6 +351,44 @@ bool range_elements(const yuuka_buffer * buf, uint64_t offset, uint64_t rows,
 // would preempt the more specific validation a caller needs to see.
 bool float_finite(float value) {
     return std::isfinite(value);
+}
+
+// check_op_field_attr applies one declared per-field encoding attribute. The
+// rules live in op_field_attrs.h; this maps a violation to a status and a
+// message.
+yuuka_status check_op_field_attr(const yuuka_op & op, const yuuka::OpFieldAttrDesc & attr) {
+    switch (yuuka::op_field_attr_violation(op, attr)) {
+    case yuuka::OpFieldAttrViolation::None:
+        return YUUKA_OK;
+    case yuuka::OpFieldAttrViolation::RequiredSentinel:
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "op %u route %u field %s is required and may not carry its unset sentinel",
+                    op.code, op.route, attr.name);
+    case yuuka::OpFieldAttrViolation::NotFinite:
+        return fail(YUUKA_ERR_INVALID_ARGUMENT, "op %u route %u field %s is not finite",
+                    op.code, op.route, attr.name);
+    case yuuka::OpFieldAttrViolation::BelowMin:
+    case yuuka::OpFieldAttrViolation::AboveMax:
+        if (attr.block == 2u) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                        "op %u route %u field %s = %g is outside its declared range",
+                        op.code, op.route, attr.name,
+                        static_cast<double>(yuuka::op_field_attr_f_value(op, attr)));
+        }
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "op %u route %u field %s = %llu is outside its declared range",
+                    op.code, op.route, attr.name,
+                    static_cast<unsigned long long>(yuuka::op_field_attr_u_value(op, attr)));
+    }
+    return YUUKA_OK;
+}
+
+yuuka_status check_op_field_attrs(const yuuka_op & op) {
+    const yuuka::OpFieldAttrDesc * attr = nullptr;
+    if (yuuka::op_field_attrs_violation(op, &attr) == yuuka::OpFieldAttrViolation::None) {
+        return YUUKA_OK;
+    }
+    return check_op_field_attr(op, *attr);
 }
 
 uint64_t paged_blocks(uint64_t capacity, uint64_t block_size) {

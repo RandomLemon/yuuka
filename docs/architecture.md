@@ -815,6 +815,17 @@ a route row on another opcode cannot make the route legal here, and the builder
 gate fails a builder that names a route constant without a declared row. Slot
 roles stay on the first three slots (`buf[0..2]` roles above).
 
+A row may also declare per-field encoding attributes for the fields it declares:
+`min`, `max`, `sentinel`, and `required`. `min` and `max` are inclusive bounds
+on the field value, `sentinel` is the value that means the field is not set and
+is exempt from the bounds, and `required` rejects that sentinel. A field without
+attributes stays unconstrained, and a route row replaces the base attributes
+exactly as it replaces the base fields. The rules live in
+`backend/hip/bridge/op_field_attrs.h`, and `yuuka_plan_add` applies them after
+the validator ran, so a validator keeps its own status and message while a
+field it reads and never constrains can no longer carry a value outside the
+declared range. A bounded `f[]` field also rejects a NaN and an infinity.
+
 Every builder constructs its operation through the generated op spec of its
 `(opcode, route)` row plus `Plan.AddOp`, the single adder: the spec carries the
 schema fields by name, the slots as `BufferSlot` values, and the flag bits.

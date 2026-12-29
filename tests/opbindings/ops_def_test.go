@@ -120,6 +120,56 @@ func parseHeaderFlagValues(t *testing.T, root string) map[string]uint32 {
 	return values
 }
 
+var opsAttrNameRE = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+
+// parseOpsAttrSpec parses one quoted attribute declaration: ";"-separated
+// "name:ATTRS" entries whose attributes are "|"-separated min, max, sentinel,
+// and required tokens. It checks the syntax only; the field names are checked
+// against the field schema of the row by the test that has the repository root.
+func parseOpsAttrSpec(t *testing.T, line int, raw string) []string {
+	t.Helper()
+	spec := unquoteField(t, raw)
+	if spec == "" {
+		t.Fatalf("ops.def:%d declares no attributes", line)
+	}
+	var names []string
+	seen := map[string]bool{}
+	for _, entry := range strings.Split(spec, ";") {
+		name, attrs, ok := strings.Cut(entry, ":")
+		if !ok || !opsAttrNameRE.MatchString(name) || attrs == "" {
+			t.Fatalf("ops.def:%d bad attribute entry %q", line, entry)
+		}
+		if seen[name] {
+			t.Fatalf("ops.def:%d repeats attributes for field %q", line, name)
+		}
+		seen[name] = true
+		keys := map[string]bool{}
+		for _, attr := range strings.Split(attrs, "|") {
+			key := attr
+			if k, value, ok := strings.Cut(attr, "="); ok {
+				key = k
+				if value == "" {
+					t.Fatalf("ops.def:%d field %q attribute %q has no value", line, name, attr)
+				}
+			}
+			switch key {
+			case "min", "max", "sentinel", "required":
+			default:
+				t.Fatalf("ops.def:%d field %q has unknown attribute %q", line, name, attr)
+			}
+			if keys[key] {
+				t.Fatalf("ops.def:%d field %q repeats attribute %q", line, name, key)
+			}
+			keys[key] = true
+		}
+		if keys["required"] && !keys["sentinel"] {
+			t.Fatalf("ops.def:%d field %q is required but declares no sentinel", line, name)
+		}
+		names = append(names, name)
+	}
+	return names
+}
+
 var opsSlotTokens = map[string]bool{"ro": true, "rw": true, "-": true}
 
 // parseOpsSlotSpec parses one quoted ";".-separated slot declaration: one
@@ -271,6 +321,25 @@ func readOpsDef(t *testing.T, root string) ([]opsDefRow, map[int]int) {
 				t.Fatalf("ops.def:%d bad route flag declaration route: %v", i+1, err)
 			}
 			parseOpsFlagSpec(t, i+1, parts[4])
+		case "YUUKA_OP_FIELD_ATTRS":
+			if len(parts) != 2 {
+				t.Fatalf("ops.def:%d YUUKA_OP_FIELD_ATTRS expects 2 args, got %d", i+1, len(parts))
+			}
+			if _, err := strconv.Atoi(parts[0]); err != nil {
+				t.Fatalf("ops.def:%d bad attribute opcode: %v", i+1, err)
+			}
+			parseOpsAttrSpec(t, i+1, parts[1])
+		case "YUUKA_ROUTE_FIELD_ATTRS":
+			if len(parts) != 5 {
+				t.Fatalf("ops.def:%d YUUKA_ROUTE_FIELD_ATTRS expects 5 args, got %d", i+1, len(parts))
+			}
+			if _, err := strconv.Atoi(parts[0]); err != nil {
+				t.Fatalf("ops.def:%d bad attribute opcode: %v", i+1, err)
+			}
+			if _, err := strconv.Atoi(parts[1]); err != nil {
+				t.Fatalf("ops.def:%d bad attribute route: %v", i+1, err)
+			}
+			parseOpsAttrSpec(t, i+1, parts[4])
 		case "YUUKA_OP_SLOTS":
 			if len(parts) != 2 {
 				t.Fatalf("ops.def:%d YUUKA_OP_SLOTS expects 2 args, got %d", i+1, len(parts))
@@ -454,6 +523,41 @@ func TestOpsDefMatchesHeaderAndGeneratedGo(t *testing.T) {
 	}
 	if len(baseSchemas) != len(opDescByNum) {
 		t.Fatalf("ops.def base field schemas = %d, active opcodes = %d", len(baseSchemas), len(opDescByNum))
+	}
+
+	// Every attribute row names fields the schema of its own row declares.
+	declaredNames := func(schema opsFieldSchema) map[string]bool {
+		out := map[string]bool{}
+		for _, name := range append(append(append([]string{}, schema.n...), schema.u...), schema.f...) {
+			out[name] = true
+		}
+		return out
+	}
+	for _, r := range rows {
+		var schema opsFieldSchema
+		var present bool
+		var names []string
+		switch r.macro {
+		case "YUUKA_OP_FIELD_ATTRS":
+			n, _ := strconv.Atoi(r.args[0])
+			schema, present = baseSchemas[n]
+			names = parseOpsAttrSpec(t, r.line, r.args[1])
+		case "YUUKA_ROUTE_FIELD_ATTRS":
+			schema, present = routeSchemas[r.args[0]+"/"+r.args[1]]
+			names = parseOpsAttrSpec(t, r.line, r.args[4])
+		default:
+			continue
+		}
+		if !present {
+			t.Errorf("ops.def:%d attribute row has no field schema", r.line)
+			continue
+		}
+		declared := declaredNames(schema)
+		for _, name := range names {
+			if !declared[name] {
+				t.Errorf("ops.def:%d attribute row names field %q, which its schema does not declare", r.line, name)
+			}
+		}
 	}
 
 	// Flag declarations cover every active opcode and every route row exactly

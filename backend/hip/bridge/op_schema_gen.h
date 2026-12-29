@@ -113,6 +113,57 @@ inline constexpr OpFieldSchemaDesc kOpFieldSchemas[] = {
 inline constexpr size_t kOpFieldSchemaCount =
     sizeof(kOpFieldSchemas) / sizeof(kOpFieldSchemas[0]);
 
+// op_field_row_declared reports whether ops.def declares its own field
+// schema for (code, route). A route with its own row replaces the base
+// row, so the attributes of that row replace the base attributes too.
+constexpr bool op_field_row_declared(uint32_t code, uint32_t route) {
+    for (size_t i = 0; i < kOpFieldSchemaCount; ++i) {
+        if (kOpFieldSchemas[i].code == code && kOpFieldSchemas[i].route == route) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// One declared per-field encoding attribute of an ops.def row. block selects
+// the parameter block (0 = n[], 1 = u[], 2 = f[]), index the slot inside it,
+// and flags carries bit0 min, bit1 max, bit2 sentinel, and bit3 required.
+// The *_u fields hold the bounds and the sentinel of an integral field, the
+// *_f fields those of an f[] field; the other set stays zero.
+struct OpFieldAttrDesc {
+    uint32_t code;
+    uint32_t route;
+    uint8_t block;
+    uint8_t index;
+    uint8_t flags;
+    const char * name;
+    uint64_t min_u;
+    uint64_t max_u;
+    uint64_t sentinel_u;
+    float min_f;
+    float max_f;
+    float sentinel_f;
+};
+
+inline constexpr OpFieldAttrDesc kOpFieldAttrs[] = {
+    {2u, 0u, 2, 0, 1u, "eps", 0ull, 0ull, 0ull, 0.0f, 0.0f, 0.0f},
+    {6u, 0u, 1, 0, 14u, "capacity", 0ull, 2147483647ull, 0ull, 0.0f, 0.0f, 0.0f},
+    {9u, 0u, 0, 0, 1u, "elements", 1ull, 0ull, 0ull, 0.0f, 0.0f, 0.0f},
+    {10u, 0u, 0, 0, 1u, "elements", 1ull, 0ull, 0ull, 0.0f, 0.0f, 0.0f},
+    {11u, 0u, 0, 0, 1u, "elements", 1ull, 0ull, 0ull, 0.0f, 0.0f, 0.0f},
+    {12u, 0u, 0, 0, 1u, "elements", 1ull, 0ull, 0ull, 0.0f, 0.0f, 0.0f},
+    {25u, 0u, 0, 0, 1u, "elements", 1ull, 0ull, 0ull, 0.0f, 0.0f, 0.0f},
+    {36u, 0u, 0, 0, 1u, "width", 1ull, 0ull, 0ull, 0.0f, 0.0f, 0.0f},
+    {36u, 0u, 0, 1, 1u, "rows", 1ull, 0ull, 0ull, 0.0f, 0.0f, 0.0f},
+    {2u, 1u, 2, 0, 1u, "eps", 0ull, 0ull, 0ull, 0.0f, 0.0f, 0.0f},
+    {14u, 2u, 1, 0, 2u, "block_size", 0ull, 2147483647ull, 0ull, 0.0f, 0.0f, 0.0f},
+    {14u, 2u, 1, 1, 2u, "capacity", 0ull, 2147483647ull, 0ull, 0.0f, 0.0f, 0.0f},
+    {14u, 3u, 1, 0, 2u, "block_size", 0ull, 2147483647ull, 0ull, 0.0f, 0.0f, 0.0f},
+    {14u, 3u, 1, 1, 2u, "capacity", 0ull, 2147483647ull, 0ull, 0.0f, 0.0f, 0.0f},
+};
+inline constexpr size_t kOpFieldAttrCount =
+    sizeof(kOpFieldAttrs) / sizeof(kOpFieldAttrs[0]);
+
 // One declared flag mask for an opcode (route 0) or an (opcode, route) pair.
 struct OpFlagMaskDesc {
     uint32_t code;

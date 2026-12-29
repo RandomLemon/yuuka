@@ -271,6 +271,9 @@ if(YUUKA_ENABLE_HIP)
                            hip_validator_field_coverage
                            tests/hip/validator_field_coverage_test.cpp)
 
+        yuuka_add_hip_test(yuuka_hip_op_field_attr_test hip_op_field_attr
+                           tests/hip/op_field_attr_test.cpp)
+
         yuuka_add_hip_test(yuuka_hip_attention_wmma_eligibility_test
                            hip_attention_wmma_eligibility
                            tests/hip/attention_wmma_eligibility_test.cpp)

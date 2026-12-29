@@ -24,6 +24,8 @@
 //   YUUKA_ROUTE_FLAGS(CODE_NUM, ROUTE_NUM, C_CODE_ENUM, C_ROUTE_ENUM, "FLAG_SPEC")
 //   YUUKA_OP_SLOTS(NUM, "SLOT_SPEC")
 //   YUUKA_ROUTE_SLOTS(CODE_NUM, ROUTE_NUM, C_CODE_ENUM, C_ROUTE_ENUM, "SLOT_SPEC")
+//   YUUKA_OP_FIELD_ATTRS(NUM, "ATTR_SPEC")
+//   YUUKA_ROUTE_FIELD_ATTRS(CODE_NUM, ROUTE_NUM, C_CODE_ENUM, C_ROUTE_ENUM, "ATTR_SPEC")
 //
 // FLAG_SPEC lists the YUUKA_OP_FLAG_* names (without the prefix, separated by
 // '|') that the opcode, or that (opcode, route) pair, accepts. yuuka_plan_add
@@ -35,6 +37,18 @@
 // string means the pair touches no buffer. Trailing "-" tokens are omitted. The
 // declaration covers the slots a dispatcher takes through op_ptr or op.buf;
 // role stays on the first three slots in YUUKA_OP_DESC / YUUKA_ROUTE_OP.
+//
+// ATTR_SPEC declares the encoding attributes of the fields of one row:
+// semicolon-separated "name:ATTRS" entries, where ATTRS is a "|"-separated list
+// of min=<value>, max=<value>, sentinel=<value>, and the bare flag required.
+// min and max are inclusive bounds on the field value; sentinel is the value
+// that means the field is not set, which exempts it from the bounds and is
+// rejected only when required is also declared. A field without attributes
+// stays unconstrained, and a route row replaces the base attributes exactly as
+// it replaces the base fields. yuuka_plan_add applies the attributes of the
+// row that serves the operation after the validator ran, so a validator keeps
+// its own status and message while a value it never constrains can no longer
+// pass.
 
 // unassigned slot 0
 YUUKA_OP_HOLE(0)
@@ -464,3 +478,21 @@ YUUKA_ROUTE_SLOTS(52, 1, YUUKA_OP_PREFILL_Q8_0_PAIR, YUUKA_ROUTE_PREFILL_PAIR_WI
 YUUKA_ROUTE_SLOTS(63, 1, YUUKA_OP_QSA_ATTENTION, YUUKA_ROUTE_QSA_LEGACY, "ro;ro;ro;rw;ro;ro;rw")
 YUUKA_ROUTE_SLOTS(63, 2, YUUKA_OP_QSA_ATTENTION, YUUKA_ROUTE_QSA_PIPE_UNSPLIT, "ro;ro;ro;rw;ro;ro;rw")
 YUUKA_ROUTE_SLOTS(73, 1, YUUKA_OP_HC_UP_READ_MIX_Q8, YUUKA_ROUTE_HC_MIX_LEGACY, "rw;ro;ro;ro;ro;ro")
+
+// Per-field encoding attributes. Most rows here restate a rule a validator
+// already enforces, so they are a backstop for a validator that stops
+// checking. Two tighten the contract: the dense-attention capacity maximum,
+// because the dense validator requires a non-zero capacity but never bounded
+// it, and the RMSNorm epsilon minimum, because the validator only requires a
+// finite epsilon and a negative one cannot come from model metadata.
+YUUKA_OP_FIELD_ATTRS(2, "eps:min=0")
+YUUKA_ROUTE_FIELD_ATTRS(2, 1, YUUKA_OP_RMSNORM, YUUKA_ROUTE_RMSNORM_BATCH, "eps:min=0")
+YUUKA_OP_FIELD_ATTRS(6, "capacity:sentinel=0|required|max=2147483647")
+YUUKA_OP_FIELD_ATTRS(9, "elements:min=1")
+YUUKA_OP_FIELD_ATTRS(10, "elements:min=1")
+YUUKA_OP_FIELD_ATTRS(11, "elements:min=1")
+YUUKA_OP_FIELD_ATTRS(12, "elements:min=1")
+YUUKA_OP_FIELD_ATTRS(25, "elements:min=1")
+YUUKA_OP_FIELD_ATTRS(36, "width:min=1;rows:min=1")
+YUUKA_ROUTE_FIELD_ATTRS(14, 2, YUUKA_OP_KV_WRITE, YUUKA_ROUTE_KV_WRITE_PAGED, "block_size:max=2147483647;capacity:max=2147483647")
+YUUKA_ROUTE_FIELD_ATTRS(14, 3, YUUKA_OP_KV_WRITE, YUUKA_ROUTE_KV_WRITE_PAGED_BATCH, "block_size:max=2147483647;capacity:max=2147483647")

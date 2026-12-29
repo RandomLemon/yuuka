@@ -15,6 +15,7 @@ Usage:
 
 from __future__ import annotations
 
+import math
 import re
 import subprocess
 import sys
@@ -50,6 +51,14 @@ FIELD_CAP = {"n": 6, "u": 4, "f": 4}
 
 SLOT_TOKENS = {"ro", "rw", "-"}
 SLOT_CAP = 16  # YUUKA_OP_BUF_SLOTS
+
+ATTR_NUMERIC = ("min", "max", "sentinel")
+ATTR_FLAGS = ("required",)
+ATTR_BLOCKS = ("n", "u", "f")
+ATTR_BLOCK_INDEX = {"n": 0, "u": 1, "f": 2}
+ATTR_FLAG_BITS = {"min": 1, "max": 2, "sentinel": 4, "required": 8}
+UINT64_MAX = (1 << 64) - 1
+UINT32_MAX = (1 << 32) - 1
 
 
 def parse_slot_spec(path: Path, lineno: int, spec: str, label: str) -> list[str]:
@@ -131,6 +140,126 @@ def parse_spec(path: Path, lineno: int, spec: str, slot: str, code: int) -> list
     return fields
 
 
+def parse_attr_spec(path: Path, lineno: int, spec: str, label: str) -> list[tuple[str, dict[str, str]]]:
+    """Parse one ATTR_SPEC into [(field name, {attribute: value})] entries."""
+    if spec == "":
+        raise SystemExit(f"{path}:{lineno}: {label} declares no attributes")
+    entries: list[tuple[str, dict[str, str]]] = []
+    for item in spec.split(";"):
+        name, sep, attrs = item.partition(":")
+        if sep != ":" or not re.fullmatch(r"[a-z][a-z0-9_]*", name):
+            raise SystemExit(f"{path}:{lineno}: {label} bad attribute entry {item!r}")
+        if not attrs:
+            raise SystemExit(f"{path}:{lineno}: {label} field {name} declares no attributes")
+        parsed: dict[str, str] = {}
+        for token in attrs.split("|"):
+            if token in ATTR_FLAGS:
+                key = token
+                if key in parsed:
+                    raise SystemExit(f"{path}:{lineno}: {label} field {name} repeats {key}")
+                parsed[key] = "1"
+                continue
+            key, sep2, value = token.partition("=")
+            if sep2 != "=" or key not in ATTR_NUMERIC:
+                raise SystemExit(
+                    f"{path}:{lineno}: {label} field {name} has unknown attribute {token!r}"
+                )
+            if key in parsed:
+                raise SystemExit(f"{path}:{lineno}: {label} field {name} repeats {key}")
+            if not value:
+                raise SystemExit(f"{path}:{lineno}: {label} field {name} attribute {key} has no value")
+            parsed[key] = value
+        entries.append((name, parsed))
+    return entries
+
+
+def resolve_field_attrs(
+    path: Path,
+    op_fields: dict[int, tuple[list[tuple[str, str]], ...]],
+    route_fields: dict[tuple[int, int], tuple[str, str, tuple[list[tuple[str, str]], ...]]],
+    op_attrs: dict[int, list[tuple[str, dict[str, str]]]],
+    route_attrs: dict[tuple[int, int], list[tuple[str, dict[str, str]]]],
+) -> list[tuple[int, int, str, int, str, dict[str, object]]]:
+    """Resolve every attribute row against the field schema it names.
+
+    Returns [(code, route, block, index, name, attrs)] in row order, with the
+    numeric attributes parsed into the domain of their block.
+    """
+    resolved: list[tuple[int, int, str, int, str, dict[str, object]]] = []
+    rows: list[tuple[int, int, str, tuple[list[tuple[str, str]], ...], list[tuple[str, dict[str, str]]]]] = []
+    for num, entries in sorted(op_attrs.items()):
+        if num not in op_fields:
+            raise SystemExit(f"{path}: attribute row for op {num} has no field schema")
+        rows.append((num, 0, f"op {num}", op_fields[num], entries))
+    for (code, route), entries in sorted(route_attrs.items()):
+        if (code, route) not in route_fields:
+            raise SystemExit(f"{path}: attribute row for route {code}/{route} has no field schema")
+        rows.append((code, route, f"route {code}/{route}", route_fields[(code, route)][2], entries))
+    for code, route, label, fields, entries in rows:
+        seen: set[str] = set()
+        for name, attrs in entries:
+            if name in seen:
+                raise SystemExit(f"{path}: {label} declares attributes for {name} twice")
+            seen.add(name)
+            located: tuple[str, int] | None = None
+            for block in ATTR_BLOCKS:
+                for index, (field_name, _typ) in enumerate(fields[ATTR_BLOCK_INDEX[block]]):
+                    if field_name == name:
+                        located = (block, index)
+                        break
+                if located is not None:
+                    break
+            if located is None:
+                declared = ", ".join(
+                    field_name
+                    for block in ATTR_BLOCKS
+                    for field_name, _typ in fields[ATTR_BLOCK_INDEX[block]]
+                )
+                raise SystemExit(
+                    f"{path}: {label} declares attributes for {name}, which its schema does not "
+                    f"declare (declared: {declared})"
+                )
+            block, index = located
+            if "required" in attrs and "sentinel" not in attrs:
+                raise SystemExit(
+                    f"{path}: {label} field {name} is required but declares no sentinel value"
+                )
+            parsed: dict[str, object] = {}
+            for key in ATTR_NUMERIC:
+                if key not in attrs:
+                    continue
+                raw = attrs[key]
+                if block == "f":
+                    try:
+                        parsed[key] = float(raw)
+                    except ValueError as exc:
+                        raise SystemExit(
+                            f"{path}: {label} field {name} attribute {key}={raw!r} is not a float"
+                        ) from exc
+                    if not math.isfinite(parsed[key]):
+                        raise SystemExit(
+                            f"{path}: {label} field {name} attribute {key}={raw!r} must be finite"
+                        )
+                else:
+                    if not re.fullmatch(r"[0-9]+", raw):
+                        raise SystemExit(
+                            f"{path}: {label} field {name} attribute {key}={raw!r} is not an unsigned integer"
+                        )
+                    value = int(raw)
+                    limit = UINT64_MAX if block == "n" else UINT32_MAX
+                    if value > limit:
+                        raise SystemExit(
+                            f"{path}: {label} field {name} attribute {key}={raw} does not fit {block}[]"
+                        )
+                    parsed[key] = value
+            if "min" in parsed and "max" in parsed and parsed["min"] > parsed["max"]:
+                raise SystemExit(f"{path}: {label} field {name} declares min above max")
+            if "required" in attrs:
+                parsed["required"] = True
+            resolved.append((code, route, block, index, name, parsed))
+    return resolved
+
+
 def parse_def(path: Path):
     holes: dict[int, None] = {}
     op_rows: list[list[str]] = []
@@ -143,6 +272,8 @@ def parse_def(path: Path):
     route_flags: dict[tuple[int, int], tuple[str, str, list[str]]] = {}
     op_slots: dict[int, list[str]] = {}
     route_slots: dict[tuple[int, int], tuple[str, str, list[str]]] = {}
+    op_attrs: dict[int, list[tuple[str, dict[str, str]]]] = {}
+    route_attrs: dict[tuple[int, int], list[tuple[str, dict[str, str]]]] = {}
     for lineno, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         line = raw.strip()
         if not line or line.startswith("//") or line.startswith("#"):
@@ -187,6 +318,25 @@ def parse_def(path: Path):
                     if role not in ROLE_GO:
                         raise ValueError(f"unknown role token {role!r}")
                 routes_op.append([str(code_num), str(route_num), args[2], args[3], short_name[1:-1], *args[5:]])
+            elif macro == "YUUKA_OP_FIELD_ATTRS":
+                if len(args) != 2:
+                    raise ValueError(f"expected 2 fields, got {len(args)}")
+                num = int(args[0])
+                spec = unquote(path, lineno, args[1], f"op {num} attribute spec")
+                if num in op_attrs:
+                    raise ValueError(f"duplicate attribute row for op {num}")
+                op_attrs[num] = parse_attr_spec(path, lineno, spec, f"op {num}")
+            elif macro == "YUUKA_ROUTE_FIELD_ATTRS":
+                if len(args) != 5:
+                    raise ValueError(f"expected 5 fields, got {len(args)}")
+                code_num, route_num = int(args[0]), int(args[1])
+                key = (code_num, route_num)
+                spec = unquote(path, lineno, args[4], f"route {code_num}/{route_num} attribute spec")
+                if key in route_attrs:
+                    raise ValueError(f"duplicate attribute row for {key}")
+                route_attrs[key] = parse_attr_spec(
+                    path, lineno, spec, f"route {code_num}/{route_num}"
+                )
             elif macro == "YUUKA_OP_FIELDS":
                 if len(args) != 4:
                     raise ValueError(f"expected 4 fields, got {len(args)}")
@@ -301,6 +451,8 @@ def parse_def(path: Path):
         if row[2] != c_code or row[3] != c_route:
             raise SystemExit(f"ops.def route slot declaration {key} enum mismatch: {c_code}/{c_route} vs {row[2]}/{row[3]}")
 
+    field_attrs = resolve_field_attrs(path, op_fields, route_fields, op_attrs, route_attrs)
+
     return (
         op_rows,
         routes_const,
@@ -311,6 +463,7 @@ def parse_def(path: Path):
         route_flags,
         op_slots,
         route_slots,
+        field_attrs,
     )
 
 
@@ -459,6 +612,7 @@ def render_go() -> str:
         route_flags,
         op_slots,
         route_slots,
+        _field_attrs,
     ) = parse_def(DEF_PATH)
     max_num = max(int(r[0]) for r in op_rows)
     max_go = next(r[2] for r in op_rows if int(r[0]) == max_num)
@@ -632,6 +786,17 @@ def render_go() -> str:
         raise SystemExit("gofmt not found on PATH") from exc
 
 
+def c_uint(value: object) -> str:
+    return f"{int(value)}ull"
+
+
+def c_float(value: object) -> str:
+    text = f"{float(value):.9g}"
+    if "." not in text and "e" not in text:
+        text += ".0"
+    return text + "f"
+
+
 def c_string(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
@@ -653,6 +818,7 @@ def render_cxx() -> str:
         route_flags,
         op_slots,
         route_slots,
+        field_attrs,
     ) = parse_def(DEF_PATH)
     entries: list[str] = []
     for r in sorted(op_rows, key=lambda row: int(row[0])):
@@ -688,6 +854,27 @@ def render_cxx() -> str:
         ro, rw = slot_masks(tokens)
         slot_entries.append(f"    {{{code}u, {route}u, {ro:#x}u, {rw:#x}u}},")
 
+    attr_entries: list[str] = []
+    for code, route, block, index, name, attrs in field_attrs:
+        flags = 0
+        for key, bit in ATTR_FLAG_BITS.items():
+            if key in attrs:
+                flags |= bit
+        if block == "f":
+            min_u = max_u = sentinel_u = "0ull"
+            min_f = c_float(attrs.get("min", 0.0))
+            max_f = c_float(attrs.get("max", 0.0))
+            sentinel_f = c_float(attrs.get("sentinel", 0.0))
+        else:
+            min_u = c_uint(attrs.get("min", 0))
+            max_u = c_uint(attrs.get("max", 0))
+            sentinel_u = c_uint(attrs.get("sentinel", 0))
+            min_f = max_f = sentinel_f = "0.0f"
+        attr_entries.append(
+            f"    {{{code}u, {route}u, {ATTR_BLOCK_INDEX[block]}, {index}, {flags}u, "
+            f"{c_string(name)}, {min_u}, {max_u}, {sentinel_u}, {min_f}, {max_f}, {sentinel_f}}},"
+        )
+
     out = [
         "// Code generated by scripts/gen_opinfo.py from backend/hip/bridge/ops.def. DO NOT EDIT.",
         "#ifndef YUUKA_OP_SCHEMA_GEN_H",
@@ -719,6 +906,44 @@ def render_cxx() -> str:
         "};",
         "inline constexpr size_t kOpFieldSchemaCount =",
         "    sizeof(kOpFieldSchemas) / sizeof(kOpFieldSchemas[0]);",
+        "",
+        "// op_field_row_declared reports whether ops.def declares its own field",
+        "// schema for (code, route). A route with its own row replaces the base",
+        "// row, so the attributes of that row replace the base attributes too.",
+        "constexpr bool op_field_row_declared(uint32_t code, uint32_t route) {",
+        "    for (size_t i = 0; i < kOpFieldSchemaCount; ++i) {",
+        "        if (kOpFieldSchemas[i].code == code && kOpFieldSchemas[i].route == route) {",
+        "            return true;",
+        "        }",
+        "    }",
+        "    return false;",
+        "}",
+        "",
+        "// One declared per-field encoding attribute of an ops.def row. block selects",
+        "// the parameter block (0 = n[], 1 = u[], 2 = f[]), index the slot inside it,",
+        "// and flags carries bit0 min, bit1 max, bit2 sentinel, and bit3 required.",
+        "// The *_u fields hold the bounds and the sentinel of an integral field, the",
+        "// *_f fields those of an f[] field; the other set stays zero.",
+        "struct OpFieldAttrDesc {",
+        "    uint32_t code;",
+        "    uint32_t route;",
+        "    uint8_t block;",
+        "    uint8_t index;",
+        "    uint8_t flags;",
+        "    const char * name;",
+        "    uint64_t min_u;",
+        "    uint64_t max_u;",
+        "    uint64_t sentinel_u;",
+        "    float min_f;",
+        "    float max_f;",
+        "    float sentinel_f;",
+        "};",
+        "",
+        "inline constexpr OpFieldAttrDesc kOpFieldAttrs[] = {",
+        *attr_entries,
+        "};",
+        "inline constexpr size_t kOpFieldAttrCount =",
+        "    sizeof(kOpFieldAttrs) / sizeof(kOpFieldAttrs[0]);",
         "",
         "// One declared flag mask for an opcode (route 0) or an (opcode, route) pair.",
         "struct OpFlagMaskDesc {",

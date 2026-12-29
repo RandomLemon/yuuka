@@ -619,8 +619,22 @@ Work items:
    read (now declared, which retires C10), and the replicate, read-mix, and
    write-combine hyper-connection builders wrote an `f[0]` their rows do not
    declare (now written by a value-less helper).
-   The per-field encoding attributes and the generated C++ accessor are still
-   open.
+   The per-field encoding attributes landed with the schema-enforced option: a
+   row may declare `min`, `max`, `sentinel`, and `required` for the fields it
+   declares, `gen_opinfo.py` validates the rows against the field schema and
+   emits a C++ attribute table plus `op_field_row_declared`, and
+   `op_field_attrs.h` holds the rules as inline functions so the plan validator
+   and the native tests share one definition without exporting an internal
+   symbol. `yuuka_plan_add` applies the attributes of the row that serves the
+   operation after the validator ran, so a validator keeps its own status and
+   message while a field it reads and never constrains can no longer carry a
+   value outside the declared range. A route row replaces the base attributes
+   exactly as it replaces the base fields. The first rows are mostly backstops
+   for rules validators already enforce; the RMSNorm epsilon minimum and the
+   dense-attention capacity maximum are the two that tighten the contract.
+   `tests/hip/op_field_attr_test.cpp` pins every rule on a synthetic descriptor,
+   the row resolution, and the `yuuka_plan_add` wiring; a probe without the
+   wiring and a probe without the epsilon rows both fail it.
 4. **C4, slots and flags.** Extend the schema to every buffer slot (role,
    optional, writable) and to the per-op flag bits, generate both sides, and
    replace the fixed-size offset arrays in the builders with a slot list.

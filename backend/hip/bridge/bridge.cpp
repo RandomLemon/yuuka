@@ -247,6 +247,8 @@ constexpr OpDesc kOpDesc[YUUKA_OP_GEMM_SWIGLU_Q8_TILED + 1] = {
 #define YUUKA_ROUTE_FLAGS(...)
 #define YUUKA_OP_SLOTS(...)
 #define YUUKA_ROUTE_SLOTS(...)
+#define YUUKA_OP_FIELD_ATTRS(...)
+#define YUUKA_ROUTE_FIELD_ATTRS(...)
 #include "ops.def"
 #undef YUUKA_OP_HOLE
 #undef YUUKA_OP_DESC
@@ -2074,6 +2076,13 @@ YUUKA_API yuuka_status yuuka_plan_add(yuuka_plan * plan, const yuuka_op * op) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT,
                         "op %u route %u sets flag bits %#x that ops.def does not declare (declared %#x)",
                         op->code, op->route, op->flags & ~declared_flags, declared_flags);
+        }
+        // The declared field attributes are the outer contract for values: a
+        // validator keeps its own status and message, and a field it never
+        // constrains can no longer carry a value outside the declared range.
+        status = check_op_field_attrs(*op);
+        if (status != YUUKA_OK) {
+            return status;
         }
         // The declared slot mask is the outer contract for bindings: a buffer in
         // a slot the row does not declare is a binding nothing reads. A declared

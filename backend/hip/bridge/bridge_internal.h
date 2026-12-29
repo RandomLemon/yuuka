@@ -8,6 +8,7 @@
 #ifndef YUUKA_BRIDGE_INTERNAL_H
 #define YUUKA_BRIDGE_INTERNAL_H
 
+#include "op_schema_gen.h"
 #include "yuuka_hip.h"
 
 #include <hip/hip_runtime.h>
@@ -193,6 +194,15 @@ T * op_ptr(yuuka_op const & op, int index) {
 
 // Shared shape and range checks used by more than one family.
 bool check_gemv_shapes(uint64_t n_in, uint32_t dtype);
+// check_op_field_attr applies one declared per-field encoding attribute to op.
+// An unset sentinel is exempt from the bounds and is rejected only when the
+// field is required; a value outside the declared bounds is an invalid
+// argument, and so is a NaN or an infinity in a bounded f[] field.
+yuuka_status check_op_field_attr(const yuuka_op & op, const yuuka::OpFieldAttrDesc & attr);
+// check_op_field_attrs applies every declared attribute of the row that serves
+// op. A route with its own field row replaces the base row, exactly as it
+// replaces the base fields, so it never inherits the base attributes.
+yuuka_status check_op_field_attrs(const yuuka_op & op);
 bool checked_row_bytes(uint64_t n_in, uint32_t dtype, uint64_t * out);
 // MoeIqStatus classifies the Q8_1 expert route's dtype and width rule for one
 // width: a dtype the route cannot decode is unsupported, while a decodable
