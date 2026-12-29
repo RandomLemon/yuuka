@@ -441,27 +441,6 @@ func (p *Plan) AddMoEGateUpMMQCompactTilesFlags(normQ8, normDS, gateExps, upExps
 	return p.addMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut, offsets, tiles, hidden, ffn, rows, experts, used, tileJ, dtype, C.YUUKA_MOE_GATE_UP_MMQ_SPLIT, C.uint32_t(flags), schedule)
 }
 
-// checkMoEMMQWeight verifies the expert dtype and its K alignment.
-func checkMoEMMQWeight(dtype tensor.DType, nIn int64) error {
-	if !MoEMMQDType(dtype) {
-		return fmt.Errorf("%w: hip: unsupported MMQ expert dtype %s", ErrUnsupported, dtype)
-	}
-	if align := MoEMMQMinK(dtype); nIn%align != 0 {
-		return fmt.Errorf("hip: MMQ expert K width %d is not a multiple of %d", nIn, align)
-	}
-	return nil
-}
-
-// checkMoEMMQOutput reports whether the output width fills the 128-channel tile
-// the route stages. A narrower tail has no staged channel tile, so such a shape
-// keeps the Q8_1 or FP32 grouped route instead of running a partial tile.
-func checkMoEMMQOutput(nOut int64) error {
-	if nOut%128 != 0 {
-		return fmt.Errorf("hip: MMQ expert output width %d is not a multiple of 128", nOut)
-	}
-	return nil
-}
-
 // MoEMMQTile reports whether tileJ is one of the measured assignment tile
 // widths of the int8 WMMA expert route. The route is selected from a measured
 // table, so a width outside this set is a planning error.
@@ -512,26 +491,8 @@ func (p *Plan) AddMoEGateUpSwiGLUQ8MMQCompactTilesFlags(normQ8, normDS, gateExps
 }
 
 func (p *Plan) addMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, out, outAux, offsets, tiles *Buffer, hidden, ffn, rows, experts, used, tileJ int64, dtype tensor.DType, mode, flags C.uint32_t, schedule int) error {
-	if hidden <= 0 || ffn <= 0 || rows <= 0 || experts <= 0 || used <= 0 || used > experts {
-		return errors.New("hip: invalid MMQ MoE gate/up dimensions")
-	}
-	if !MoEMMQTile(tileJ) {
-		return fmt.Errorf("hip: MMQ assignment tile %d is not a measured width", tileJ)
-	}
-	if err := checkMoEMMQWeight(dtype, hidden); err != nil {
-		return err
-	}
-	if err := checkMoEMMQOutput(ffn); err != nil {
-		return err
-	}
 	if err := p.check(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, out, outAux); err != nil {
 		return err
-	}
-	if want := rows * hidden; int64(normQ8.bytes) < want {
-		return fmt.Errorf("hip: MMQ norm tile holds %d bytes, want %d", normQ8.bytes, want)
-	}
-	if want := rows * (hidden / 32) * 8; int64(normDS.bytes) < want {
-		return fmt.Errorf("hip: MMQ norm scales hold %d bytes, want %d", normDS.bytes, want)
 	}
 	if schedule < 0 || schedule > 2 {
 		return fmt.Errorf("hip: MMQ schedule override must be 0 (auto), 1 (direct-all), or 2 (flat), got %d", schedule)
@@ -797,27 +758,8 @@ func (p *Plan) AddMoEDownMMQCompactTilesFlags(actQ8, actDS, downExps, counts, as
 }
 
 func (p *Plan) addMoEDownMMQ(actQ8, actDS, downExps, counts, assignRows, assignSlots, out, offsets, tiles *Buffer, ffn, hidden, rows, experts, used, tileJ int64, dtype tensor.DType, flags C.uint32_t) error {
-	if ffn <= 0 || hidden <= 0 || rows <= 0 || experts <= 0 || used <= 0 || used > experts {
-		return errors.New("hip: invalid MMQ MoE down dimensions")
-	}
-	if !MoEMMQTile(tileJ) {
-		return fmt.Errorf("hip: MMQ assignment tile %d is not a measured width", tileJ)
-	}
-	if err := checkMoEMMQWeight(dtype, ffn); err != nil {
-		return err
-	}
-	if err := checkMoEMMQOutput(hidden); err != nil {
-		return err
-	}
 	if err := p.check(actQ8, actDS, downExps, counts, assignRows, assignSlots, out); err != nil {
 		return err
-	}
-	slots := rows * used
-	if want := slots * ffn; int64(actQ8.bytes) < want {
-		return fmt.Errorf("hip: MMQ down activation tile holds %d bytes, want %d", actQ8.bytes, want)
-	}
-	if want := slots * (ffn / 32) * 8; int64(actDS.bytes) < want {
-		return fmt.Errorf("hip: MMQ down activation scales hold %d bytes, want %d", actDS.bytes, want)
 	}
 	return p.AddOp(MoEDownMMQSpec{
 		Ffn:     uint64(ffn),

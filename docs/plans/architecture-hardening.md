@@ -869,8 +869,15 @@ Work items:
    while callers and `TestPlanMoEQ8CodebooksFromTraits` expect
    `ErrInvalidArgument`; splitting that native status is the follow-up that
    retires the last Go check on this route. The table carries 365 native cases
-   and 28 go-only ones. The MMQ, F16, selected, reduce/shared, and fused
-   MoE + hyper-connection builders are still open.
+   and 28 go-only ones.
+   The MMQ expert route followed: `check_moe_mmq_dtype` and `check_moe_mmq_tile`
+   apply the same dtype, K-alignment, and tile-width rules as the Go helpers, and
+   the two MMQ validators reject the dimensions and size the activation tiles, so
+   `checkMoEMMQWeight` and `checkMoEMMQOutput` are gone with their last callers.
+   Only the schedule enum stays, because the builder resolves it into the
+   direct-all field. The table carries 389 native cases and 29 go-only ones. The
+   F16, selected, reduce/shared, and fused MoE + hyper-connection builders are
+   still open.
 7. **C7, submission validation.** Keep one authority for bound-buffer
    validation: either a buffer generation counter checked in Go in constant
    time, or a native validated stamp on the plan. Trim the per-op shadow record

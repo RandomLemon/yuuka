@@ -751,6 +751,30 @@ func nativeGateCases() []nativeGateCase {
 		{"moeDownQ8/used above experts", moeDownQ8Case(func(k *gateKit, a *moeQ8Args) { a.used = 16 })},
 		{"moeDownQ8/activation tile short", moeDownQ8Case(func(k *gateKit, a *moeQ8Args) { a.actQ8 = k.buf(2047) })},
 		{"moeDownQ8/activation scales short", moeDownQ8Case(func(k *gateKit, a *moeQ8Args) { a.actDS = k.buf(511) })},
+		{"moeGateUpMMQ/hidden", moeGateUpMMQCase(func(k *gateKit, a *moeMMQArgs) { a.hidden = 0 })},
+		{"moeGateUpMMQ/ffn", moeGateUpMMQCase(func(k *gateKit, a *moeMMQArgs) { a.ffn = 0 })},
+		{"moeGateUpMMQ/rows", moeGateUpMMQCase(func(k *gateKit, a *moeMMQArgs) { a.rows = 0 })},
+		{"moeGateUpMMQ/experts", moeGateUpMMQCase(func(k *gateKit, a *moeMMQArgs) { a.experts = 0 })},
+		{"moeGateUpMMQ/used", moeGateUpMMQCase(func(k *gateKit, a *moeMMQArgs) { a.used = 0 })},
+		{"moeGateUpMMQ/used above experts", moeGateUpMMQCase(func(k *gateKit, a *moeMMQArgs) { a.used = 16 })},
+		{"moeGateUpMMQ/tile", moeGateUpMMQCase(func(k *gateKit, a *moeMMQArgs) { a.tileJ = 48 })},
+		{"moeGateUpMMQ/dtype", moeGateUpMMQCase(func(k *gateKit, a *moeMMQArgs) { a.dtype = tensor.F16 })},
+		{"moeGateUpMMQ/K alignment", moeGateUpMMQCase(func(k *gateKit, a *moeMMQArgs) { a.hidden = 192 })},
+		{"moeGateUpMMQ/output width", moeGateUpMMQCase(func(k *gateKit, a *moeMMQArgs) { a.ffn = 192 })},
+		{"moeGateUpMMQ/norm tile short", moeGateUpMMQCase(func(k *gateKit, a *moeMMQArgs) { a.normQ8 = k.buf(1023) })},
+		{"moeGateUpMMQ/norm scales short", moeGateUpMMQCase(func(k *gateKit, a *moeMMQArgs) { a.normDS = k.buf(255) })},
+		{"moeDownMMQ/ffn", moeDownMMQCase(func(k *gateKit, a *moeMMQArgs) { a.ffn = 0 })},
+		{"moeDownMMQ/hidden", moeDownMMQCase(func(k *gateKit, a *moeMMQArgs) { a.hidden = 0 })},
+		{"moeDownMMQ/rows", moeDownMMQCase(func(k *gateKit, a *moeMMQArgs) { a.rows = 0 })},
+		{"moeDownMMQ/experts", moeDownMMQCase(func(k *gateKit, a *moeMMQArgs) { a.experts = 0 })},
+		{"moeDownMMQ/used", moeDownMMQCase(func(k *gateKit, a *moeMMQArgs) { a.used = 0 })},
+		{"moeDownMMQ/used above experts", moeDownMMQCase(func(k *gateKit, a *moeMMQArgs) { a.used = 16 })},
+		{"moeDownMMQ/tile", moeDownMMQCase(func(k *gateKit, a *moeMMQArgs) { a.tileJ = 48 })},
+		{"moeDownMMQ/dtype", moeDownMMQCase(func(k *gateKit, a *moeMMQArgs) { a.dtype = tensor.F16 })},
+		{"moeDownMMQ/K alignment", moeDownMMQCase(func(k *gateKit, a *moeMMQArgs) { a.ffn = 192 })},
+		{"moeDownMMQ/output width", moeDownMMQCase(func(k *gateKit, a *moeMMQArgs) { a.hidden = 192 })},
+		{"moeDownMMQ/activation tile short", moeDownMMQCase(func(k *gateKit, a *moeMMQArgs) { a.actQ8 = k.buf(2047) })},
+		{"moeDownMMQ/activation scales short", moeDownMMQCase(func(k *gateKit, a *moeMMQArgs) { a.actDS = k.buf(511) })},
 		{"attn/n_in=0", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.nIn = 0 })},
 		{"attn/n_out=0", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.nOut = 0 })},
 		{"attn/rows=0", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.rows = 0 })},
@@ -1545,6 +1569,43 @@ func moeDownQ8Case(mutate func(k *gateKit, a *moeQ8Args)) func(k *gateKit) error
 	}
 }
 
+type moeMMQArgs struct {
+	hidden, ffn, rows, experts, used, tileJ int64
+	dtype                                   tensor.DType
+	schedule                                int
+	normQ8, normDS                          *Buffer
+	actQ8, actDS                            *Buffer
+}
+
+func moeGateUpMMQCase(mutate func(k *gateKit, a *moeMMQArgs)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		a := moeMMQArgs{
+			hidden: 256, ffn: 256, rows: 4, experts: 8, used: 2, tileJ: 32,
+			dtype: tensor.Q4_K,
+		}
+		a.normQ8, a.normDS = k.buf(1024), k.buf(256)
+		mutate(k, &a)
+		big := func() *Buffer { return k.buf(1 << 20) }
+		return k.plan().AddMoEGateUpMMQCompactTilesFlags(a.normQ8, a.normDS, big(), big(),
+			big(), big(), big(), big(), big(), big(), big(),
+			a.hidden, a.ffn, a.rows, a.experts, a.used, a.tileJ, a.dtype, 0, a.schedule)
+	}
+}
+
+func moeDownMMQCase(mutate func(k *gateKit, a *moeMMQArgs)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		a := moeMMQArgs{
+			hidden: 256, ffn: 256, rows: 4, experts: 8, used: 2, tileJ: 32,
+			dtype: tensor.Q4_K,
+		}
+		a.actQ8, a.actDS = k.buf(2048), k.buf(512)
+		mutate(k, &a)
+		big := func() *Buffer { return k.buf(1 << 20) }
+		return k.plan().addMoEDownMMQ(a.actQ8, a.actDS, big(), big(), big(), big(), big(),
+			big(), big(), a.ffn, a.hidden, a.rows, a.experts, a.used, a.tileJ, a.dtype, 0)
+	}
+}
+
 func goOnlyCases() []goOnlyCase {
 	return []goOnlyCase{
 		{
@@ -1700,6 +1761,11 @@ func goOnlyCases() []goOnlyCase {
 			name: "moeDownQ8/dtype and width",
 			gap:  "the native validator classifies an unaligned Q8 width as unsupported, while callers and TestPlanMoEQ8CodebooksFromTraits expect ErrInvalidArgument",
 			run:  moeDownQ8Case(func(k *gateKit, a *moeQ8Args) { a.ffn = 128 }),
+		},
+		{
+			name: "moeGateUpMMQ/schedule",
+			gap:  "the builder resolves the schedule enum into the direct-all field and the measured policy, so an unknown schedule never reaches the native mode check",
+			run:  moeGateUpMMQCase(func(k *gateKit, a *moeMMQArgs) { a.schedule = 3 }),
 		},
 		{
 			name: "prefillPair/unknown variant",
