@@ -899,6 +899,16 @@ Work items:
    validation: either a buffer generation counter checked in Go in constant
    time, or a native validated stamp on the plan. Trim the per-op shadow record
    to what diagnostics use and rebuild the rest lazily.
+   The bound-buffer half landed with the Go generation counter: every buffer
+   close bumps a device close epoch, a plan snapshots that epoch when it
+   validates its bound buffers, and a submission whose epoch is unchanged skips
+   the scan in constant time. A new binding clears the snapshot, so the first
+   submission after a build still scans, and a close during or after a scan
+   invalidates the snapshot because the epoch is read before the scan.
+   `plan_epoch_test.go` pins it: a plan that already submitted twice still
+   rejects after one of its buffers is closed, and a probe without the epoch
+   bump shows the fast path would otherwise let the submission through to the
+   native `plan_execute` rejection. The shadow-record half is still open.
 8. **C8, locks across device waits.** Snapshot the handle under the lock,
    release it, then call the device, for stream synchronize, event wait, and
    device allocation. Preserve the closed-handle error behavior.

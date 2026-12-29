@@ -30,6 +30,11 @@ type Plan struct {
 	ops      []OpInfo
 	parallel []ParallelRange
 	buffers  map[*Buffer]struct{}
+	// boundValidated records that the bound buffers were validated against
+	// validatedEpoch, the device close epoch at that moment. An unchanged epoch
+	// then proves in constant time that no bound buffer has been closed since.
+	boundValidated bool
+	validatedEpoch uint64
 }
 
 // ParallelRange is one side-stream schedule range registered on a Plan. Ops
@@ -151,16 +156,30 @@ func (p *Plan) check(buffers ...*Buffer) error {
 	for _, buf := range buffers {
 		p.buffers[buf] = struct{}{}
 	}
+	// A new binding can join buffers that closed since the last validation, so
+	// the next submission rescans instead of trusting the old epoch.
+	p.boundValidated = false
 	return nil
 }
 
-// boundBuffersOpenLocked requires p.mu held by the caller.
+// boundBuffersOpenLocked requires p.mu held by the caller. It reads the device
+// close epoch before it scans, so a buffer that closes during or after the scan
+// invalidates the snapshot and the next submission rescans.
 func (p *Plan) boundBuffersOpenLocked() error {
+	if p.device == nil {
+		return nil
+	}
+	epoch := p.device.closeEpoch.Load()
+	if p.boundValidated && p.validatedEpoch == epoch {
+		return nil
+	}
 	for buf := range p.buffers {
 		if buf.isClosed() {
 			return errors.New("hip: plan bound buffer is closed")
 		}
 	}
+	p.boundValidated = true
+	p.validatedEpoch = epoch
 	return nil
 }
 

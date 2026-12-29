@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 )
 
@@ -161,6 +162,10 @@ type Device struct {
 	handleGate
 	ptr  *C.yuuka_device
 	info DeviceInfo
+	// closeEpoch counts buffer closes on this device. A plan snapshots it when
+	// it validates its bound buffers, so an unchanged epoch proves in constant
+	// time that no bound buffer has been closed since.
+	closeEpoch atomic.Uint64
 }
 
 func (d *Device) isClosed() bool {
@@ -300,6 +305,12 @@ func (b *Buffer) Close() error {
 	defer b.mu.Unlock()
 	if b.closed {
 		return nil
+	}
+	if b.device != nil {
+		// Invalidate the constant-time plan fast paths before the buffer becomes
+		// observably closed, so a plan that reads the epoch after this point
+		// rescans its bound buffers.
+		b.device.closeEpoch.Add(1)
 	}
 	st := C.yuuka_buffer_free(b.ptr)
 	b.closed = true
