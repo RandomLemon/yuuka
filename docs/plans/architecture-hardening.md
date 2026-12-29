@@ -861,9 +861,16 @@ Work items:
    The grouped MoE gate/up and down builders followed: their dimension and
    expert-dtype checks belong to `validate_moe_gate_up_plan_op` and
    `validate_moe_down_plan_op`, which the base and weight-staged routes share.
-   The table carries 349 native cases and 26 go-only ones. The Q8, MMQ, F16,
-   selected, reduce/shared, and fused MoE + hyper-connection builders are still
-   open.
+   The table carries 349 native cases and 26 go-only ones.
+   The Q8 expert route followed: the dimension and activation-tile checks now
+   belong to `validate_moe_gate_up_q8_plan_op` and
+   `validate_moe_down_q8_plan_op`. The expert dtype and width check stays in Go
+   because the native validator classifies an unaligned width as unsupported
+   while callers and `TestPlanMoEQ8CodebooksFromTraits` expect
+   `ErrInvalidArgument`; splitting that native status is the follow-up that
+   retires the last Go check on this route. The table carries 365 native cases
+   and 28 go-only ones. The MMQ, F16, selected, reduce/shared, and fused
+   MoE + hyper-connection builders are still open.
 7. **C7, submission validation.** Keep one authority for bound-buffer
    validation: either a buffer generation counter checked in Go in constant
    time, or a native validated stamp on the plan. Trim the per-op shadow record

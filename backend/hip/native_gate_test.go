@@ -735,6 +735,22 @@ func nativeGateCases() []nativeGateCase {
 		{"moeDownWS/used", moeDownCase(true, func(a *moeGroupedArgs) { a.used = 0 })},
 		{"moeDownWS/used above experts", moeDownCase(true, func(a *moeGroupedArgs) { a.used = 16 })},
 		{"moeDownWS/dtype", moeDownCase(true, func(a *moeGroupedArgs) { a.dtype = tensor.DType(200) })},
+		{"moeGateUpQ8/hidden", moeGateUpQ8Case(func(k *gateKit, a *moeQ8Args) { a.hidden = 0 })},
+		{"moeGateUpQ8/ffn", moeGateUpQ8Case(func(k *gateKit, a *moeQ8Args) { a.ffn = 0 })},
+		{"moeGateUpQ8/rows", moeGateUpQ8Case(func(k *gateKit, a *moeQ8Args) { a.rows = 0 })},
+		{"moeGateUpQ8/experts", moeGateUpQ8Case(func(k *gateKit, a *moeQ8Args) { a.experts = 0 })},
+		{"moeGateUpQ8/used", moeGateUpQ8Case(func(k *gateKit, a *moeQ8Args) { a.used = 0 })},
+		{"moeGateUpQ8/used above experts", moeGateUpQ8Case(func(k *gateKit, a *moeQ8Args) { a.used = 16 })},
+		{"moeGateUpQ8/norm tile short", moeGateUpQ8Case(func(k *gateKit, a *moeQ8Args) { a.normQ8 = k.buf(1023) })},
+		{"moeGateUpQ8/norm scales short", moeGateUpQ8Case(func(k *gateKit, a *moeQ8Args) { a.normDS = k.buf(255) })},
+		{"moeDownQ8/ffn", moeDownQ8Case(func(k *gateKit, a *moeQ8Args) { a.ffn = 0 })},
+		{"moeDownQ8/hidden", moeDownQ8Case(func(k *gateKit, a *moeQ8Args) { a.hidden = 0 })},
+		{"moeDownQ8/rows", moeDownQ8Case(func(k *gateKit, a *moeQ8Args) { a.rows = 0 })},
+		{"moeDownQ8/experts", moeDownQ8Case(func(k *gateKit, a *moeQ8Args) { a.experts = 0 })},
+		{"moeDownQ8/used", moeDownQ8Case(func(k *gateKit, a *moeQ8Args) { a.used = 0 })},
+		{"moeDownQ8/used above experts", moeDownQ8Case(func(k *gateKit, a *moeQ8Args) { a.used = 16 })},
+		{"moeDownQ8/activation tile short", moeDownQ8Case(func(k *gateKit, a *moeQ8Args) { a.actQ8 = k.buf(2047) })},
+		{"moeDownQ8/activation scales short", moeDownQ8Case(func(k *gateKit, a *moeQ8Args) { a.actDS = k.buf(511) })},
 		{"attn/n_in=0", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.nIn = 0 })},
 		{"attn/n_out=0", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.nOut = 0 })},
 		{"attn/rows=0", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.rows = 0 })},
@@ -1496,6 +1512,39 @@ func moeDownCase(ws bool, mutate func(a *moeGroupedArgs)) func(k *gateKit) error
 	}
 }
 
+type moeQ8Args struct {
+	hidden, ffn, rows, experts, used int64
+	dtype                            tensor.DType
+	normQ8, normDS                   *Buffer
+	actQ8, actDS                     *Buffer
+}
+
+func moeGateUpQ8Case(mutate func(k *gateKit, a *moeQ8Args)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		a := moeQ8Args{
+			hidden: 256, ffn: 256, rows: 4, experts: 8, used: 2, dtype: tensor.IQ3S,
+		}
+		a.normQ8, a.normDS = k.buf(1024), k.buf(256)
+		mutate(k, &a)
+		big := func() *Buffer { return k.buf(1 << 20) }
+		return k.plan().addMoEGateUpQ8(a.normQ8, a.normDS, big(), big(), big(), big(), big(),
+			big(), big(), big(), a.hidden, a.ffn, a.rows, a.experts, a.used, a.dtype)
+	}
+}
+
+func moeDownQ8Case(mutate func(k *gateKit, a *moeQ8Args)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		a := moeQ8Args{
+			hidden: 256, ffn: 256, rows: 4, experts: 8, used: 2, dtype: tensor.IQ3S,
+		}
+		a.actQ8, a.actDS = k.buf(2048), k.buf(512)
+		mutate(k, &a)
+		big := func() *Buffer { return k.buf(1 << 20) }
+		return k.plan().addMoEDownQ8(a.actQ8, a.actDS, big(), big(), big(), big(), big(),
+			big(), a.ffn, a.hidden, a.rows, a.experts, a.used, a.dtype)
+	}
+}
+
 func goOnlyCases() []goOnlyCase {
 	return []goOnlyCase{
 		{
@@ -1641,6 +1690,16 @@ func goOnlyCases() []goOnlyCase {
 			name: "recurrent/nil buffer",
 			gap:  "the Go side rejects a nil operand before it binds a slot",
 			run:  recurrentCase(func(k *gateKit, a *recurrentArgs) { a.conv = nil }),
+		},
+		{
+			name: "moeGateUpQ8/dtype and width",
+			gap:  "the native validator classifies an unaligned Q8 width as unsupported, while callers and TestPlanMoEQ8CodebooksFromTraits expect ErrInvalidArgument",
+			run:  moeGateUpQ8Case(func(k *gateKit, a *moeQ8Args) { a.hidden = 128 }),
+		},
+		{
+			name: "moeDownQ8/dtype and width",
+			gap:  "the native validator classifies an unaligned Q8 width as unsupported, while callers and TestPlanMoEQ8CodebooksFromTraits expect ErrInvalidArgument",
+			run:  moeDownQ8Case(func(k *gateKit, a *moeQ8Args) { a.ffn = 128 }),
 		},
 		{
 			name: "prefillPair/unknown variant",

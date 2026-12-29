@@ -31,22 +31,6 @@ func checkMoEDType(dtype tensor.DType, nIn int64) error {
 	return nil
 }
 
-// checkMoEQ8DType is the narrower rule of the Q8_1 expert route. It derives
-// the codebook set and alignment from MoEDP4A traits (matching SelectMoEPrefillPath
-// and C++ check_moe_iq_dtype) rather than a hand-written dtype list that can
-// drift when a new dp4a codebook such as IQ2_XS is enabled.
-func checkMoEQ8DType(dtype tensor.DType, width int64) error {
-	traits := DTypeTraits(dtype)
-	if !traits.MoEDP4A || traits.MoEDP4AKAlign <= 0 || traits.MoEDP4ANAlign <= 0 {
-		return fmt.Errorf("%w: hip: Q8_1 expert route does not decode dtype %s", ErrUnsupported, dtype)
-	}
-	if width%traits.MoEDP4AKAlign != 0 || width%traits.MoEDP4ANAlign != 0 {
-		return fmt.Errorf("%w: hip: Q8_1 expert width %d violates alignment K%%%d, N%%%d",
-			ErrInvalidArgument, width, traits.MoEDP4AKAlign, traits.MoEDP4ANAlign)
-	}
-	return nil
-}
-
 // MoETilesBytes returns the packed 16-byte-aligned byte size required for the
 // pre-built MoE work-tile descriptor buffer for (rows, experts, used).
 func MoETilesBytes(rows, experts, used int64) (uint64, error) {
@@ -352,10 +336,25 @@ func (p *Plan) AddMoEGateUpQ8Compact(normQ8, normDS, gateExps, upExps, counts, a
 	return p.addMoEGateUpQ8(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut, offsets, hidden, ffn, rows, experts, used, dtype)
 }
 
-func (p *Plan) addMoEGateUpQ8(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut *Buffer, offsets *Buffer, hidden, ffn, rows, experts, used int64, dtype tensor.DType) error {
-	if hidden <= 0 || ffn <= 0 || rows <= 0 || experts <= 0 || used <= 0 || used > experts {
-		return errors.New("hip: invalid Q8 MoE gate/up dimensions")
+// checkMoEQ8DType is the narrower rule of the Q8_1 expert route. It derives
+// the codebook set and alignment from MoEDP4A traits (matching SelectMoEPrefillPath
+// and C++ check_moe_iq_dtype) rather than a hand-written dtype list that can
+// drift when a codebook is added. It stays in Go because the native validator
+// classifies an unaligned width as unsupported while callers and
+// TestPlanMoEQ8CodebooksFromTraits expect ErrInvalidArgument.
+func checkMoEQ8DType(dtype tensor.DType, width int64) error {
+	traits := DTypeTraits(dtype)
+	if !traits.MoEDP4A || traits.MoEDP4AKAlign <= 0 || traits.MoEDP4ANAlign <= 0 {
+		return fmt.Errorf("%w: hip: Q8_1 expert route does not decode dtype %s", ErrUnsupported, dtype)
 	}
+	if width%traits.MoEDP4AKAlign != 0 || width%traits.MoEDP4ANAlign != 0 {
+		return fmt.Errorf("%w: hip: Q8_1 expert width %d violates alignment K%%%d, N%%%d",
+			ErrInvalidArgument, width, traits.MoEDP4AKAlign, traits.MoEDP4ANAlign)
+	}
+	return nil
+}
+
+func (p *Plan) addMoEGateUpQ8(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut *Buffer, offsets *Buffer, hidden, ffn, rows, experts, used int64, dtype tensor.DType) error {
 	if err := checkMoEQ8DType(dtype, hidden); err != nil {
 		return err
 	}
@@ -364,12 +363,6 @@ func (p *Plan) addMoEGateUpQ8(normQ8, normDS, gateExps, upExps, counts, assignRo
 	}
 	if err := p.check(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut); err != nil {
 		return err
-	}
-	if want := rows * hidden; int64(normQ8.bytes) < want {
-		return fmt.Errorf("hip: Q8 norm tile holds %d bytes, want %d", normQ8.bytes, want)
-	}
-	if want := rows * (hidden / 32) * 8; int64(normDS.bytes) < want {
-		return fmt.Errorf("hip: Q8 norm scales hold %d bytes, want %d", normDS.bytes, want)
 	}
 	return p.AddOp(MoEGateUpQ8Spec{
 		Hidden:  uint64(hidden),
@@ -409,24 +402,14 @@ func (p *Plan) AddMoEDownQ8Compact(actQ8, actDS, downExps, counts, assignRows, a
 }
 
 func (p *Plan) addMoEDownQ8(actQ8, actDS, downExps, counts, assignRows, assignSlots, out *Buffer, offsets *Buffer, ffn, hidden, rows, experts, used int64, dtype tensor.DType) error {
-	if ffn <= 0 || hidden <= 0 || rows <= 0 || experts <= 0 || used <= 0 || used > experts {
-		return errors.New("hip: invalid Q8 MoE down dimensions")
+	if err := checkMoEQ8DType(dtype, hidden); err != nil {
+		return err
 	}
 	if err := checkMoEQ8DType(dtype, ffn); err != nil {
 		return err
 	}
-	if err := checkMoEQ8DType(dtype, hidden); err != nil {
-		return err
-	}
 	if err := p.check(actQ8, actDS, downExps, counts, assignRows, assignSlots, out); err != nil {
 		return err
-	}
-	slots := rows * used
-	if want := slots * ffn; int64(actQ8.bytes) < want {
-		return fmt.Errorf("hip: Q8 down activation tile holds %d bytes, want %d", actQ8.bytes, want)
-	}
-	if want := slots * (ffn / 32) * 8; int64(actDS.bytes) < want {
-		return fmt.Errorf("hip: Q8 down activation scales hold %d bytes, want %d", actDS.bytes, want)
 	}
 	return p.AddOp(MoEDownQ8Spec{
 		Ffn:     uint64(ffn),
