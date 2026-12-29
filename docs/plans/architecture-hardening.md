@@ -821,8 +821,14 @@ Work items:
    16-byte activation span of the fused SSM convolution, the operands a mode
    never binds (a block table on the query projection, norm weights on the value
    projection), the head layout the value projection zeroes before submission,
-   and the buffer presence the Go side dereferences. The MoE, hyper-connection,
-   attention, PLE, and norm families are still open.
+   and the buffer presence the Go side dereferences.
+   The PLE and QSA builders followed: `AddQSASelect` and `AddQSAAttention` no
+   longer check their dimensions, and `AddQSAIndexerWrite` keeps only the
+   zero-width check the native spans accept. The table now carries 215 native
+   cases and 17 go-only ones, including the norm family's two remaining checks
+   (`AddCopyAt` offset alignment and range overlap), which the native elementwise
+   validator does not compare. The MoE, hyper-connection, and attention families
+   are still open.
 7. **C7, submission validation.** Keep one authority for bound-buffer
    validation: either a buffer generation counter checked in Go in constant
    time, or a native validated stamp on the plan. Trim the per-op shadow record

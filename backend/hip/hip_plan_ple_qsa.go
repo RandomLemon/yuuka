@@ -38,7 +38,9 @@ type QSAIndexerWriteArgs struct {
 
 // AddQSAIndexerWrite appends indexer block compression and tail maintenance.
 func (p *Plan) AddQSAIndexerWrite(a QSAIndexerWriteArgs) error {
-	if a.Dim <= 0 || a.RotDim <= 0 || a.Rows <= 0 || a.Paging.Ratio < 2 {
+	// yuuka_plan_add rejects a zero rotation width, a zero row count, and a
+	// ratio below two; it accepts a zero-width row, so that check stays here.
+	if a.Dim <= 0 {
 		return errors.New("hip: invalid QSA indexer dimensions")
 	}
 	return p.AddOp(QSAIndexerWriteSpec{
@@ -76,9 +78,6 @@ type QSASelectArgs struct {
 // AddQSASelect appends deterministic block selection. Scratch holds
 // StripRows*Capacity/Ratio floats for the current strip of indexer scores.
 func (p *Plan) AddQSASelect(a QSASelectArgs) error {
-	if a.Heads <= 0 || a.Dim <= 0 || a.Budget <= 0 || a.Rows <= 0 || a.Paging.Ratio <= 0 {
-		return errors.New("hip: invalid QSA selection dimensions")
-	}
 	strip := a.StripRows
 	if strip == 0 {
 		strip = uint32(min(a.Rows, 16))
@@ -146,9 +145,6 @@ type QSAAttentionArgs struct {
 // completed blocks and the visible open tail. The variant selects the base row
 // or one of the two A/B route rows, and every row has a generated spec.
 func (p *Plan) AddQSAAttention(a QSAAttentionArgs) error {
-	if a.KVHeads <= 0 || a.Heads <= 0 || a.Dim <= 0 || a.Budget <= 0 || a.Rows <= 0 || a.Paging.Ratio <= 0 {
-		return errors.New("hip: invalid QSA attention dimensions")
-	}
 	var flags uint32
 	if a.SingleRow {
 		flags = uint32(C.YUUKA_OP_FLAG_QSA_SINGLE_ROW)

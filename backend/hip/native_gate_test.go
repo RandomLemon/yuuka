@@ -525,6 +525,20 @@ func nativeGateCases() []nativeGateCase {
 		{"prefillPair/activation short", prefillPairCase(func(k *gateKit, a *prefillPairArgs) { a.x = k.buf(a.xBytes - 1) })},
 		{"prefillPair/output short", prefillPairCase(func(k *gateKit, a *prefillPairArgs) { a.outA = k.buf(a.outBytes - 1) })},
 		{"prefillPair/misaligned activation offset", prefillPairCase(func(k *gateKit, a *prefillPairArgs) { a.xOff = 4 })},
+		{"qsaIndexer/rot dim", qsaIndexerCase(func(k *gateKit, a *qsaIndexerArgs) { a.rotDim = 0 })},
+		{"qsaIndexer/rows", qsaIndexerCase(func(k *gateKit, a *qsaIndexerArgs) { a.rows = 0 })},
+		{"qsaIndexer/ratio", qsaIndexerCase(func(k *gateKit, a *qsaIndexerArgs) { a.paging.Ratio = 1 })},
+		{"qsaSelect/heads", qsaSelectCase(func(k *gateKit, a *qsaSelectArgs) { a.heads = 0 })},
+		{"qsaSelect/dim", qsaSelectCase(func(k *gateKit, a *qsaSelectArgs) { a.dim = 0 })},
+		{"qsaSelect/budget", qsaSelectCase(func(k *gateKit, a *qsaSelectArgs) { a.budget = 0 })},
+		{"qsaSelect/rows", qsaSelectCase(func(k *gateKit, a *qsaSelectArgs) { a.rows = 0 })},
+		{"qsaSelect/ratio", qsaSelectCase(func(k *gateKit, a *qsaSelectArgs) { a.paging.Ratio = 0 })},
+		{"qsaAttention/kv heads", qsaAttentionCase(func(k *gateKit, a *qsaAttentionArgs) { a.kvHeads = 0 })},
+		{"qsaAttention/heads", qsaAttentionCase(func(k *gateKit, a *qsaAttentionArgs) { a.heads = 0 })},
+		{"qsaAttention/dim", qsaAttentionCase(func(k *gateKit, a *qsaAttentionArgs) { a.dim = 0 })},
+		{"qsaAttention/budget", qsaAttentionCase(func(k *gateKit, a *qsaAttentionArgs) { a.budget = 0 })},
+		{"qsaAttention/rows", qsaAttentionCase(func(k *gateKit, a *qsaAttentionArgs) { a.rows = 0 })},
+		{"qsaAttention/ratio", qsaAttentionCase(func(k *gateKit, a *qsaAttentionArgs) { a.paging.Ratio = 0 })},
 		{"attn/n_in=0", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.nIn = 0 })},
 		{"attn/n_out=0", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.nOut = 0 })},
 		{"attn/rows=0", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.rows = 0 })},
@@ -873,6 +887,96 @@ func attnCase(mode AttentionProjectionMode, mutate func(k *gateKit, a *attnArgs)
 	}
 }
 
+type qsaIndexerArgs struct {
+	rawK, norm, tail, pool, table *Buffer
+	dim, rotDim, rows             int64
+	epsilon, ropeBase             float32
+	paging                        QSAPaging
+}
+
+func qsaIndexerCase(mutate func(k *gateKit, a *qsaIndexerArgs)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		a := qsaIndexerArgs{
+			dim: 64, rotDim: 32, rows: 4, epsilon: 1e-6, ropeBase: 10000,
+			paging: QSAPaging{BlockSize: 16, Capacity: 32, Ratio: 8, DType: tensor.F16},
+		}
+		a.rawK, a.norm, a.tail = k.buf(1024), k.buf(256), k.buf(1792)
+		a.pool, a.table = k.buf(512), k.buf(8)
+		mutate(k, &a)
+		return k.plan().AddQSAIndexerWrite(QSAIndexerWriteArgs{
+			RawK: a.rawK, Norm: a.norm, Tail: a.tail, Pool: a.pool, Table: a.table,
+			Dim: a.dim, RotDim: a.rotDim, Rows: a.rows,
+			Epsilon: a.epsilon, RoPEBase: a.ropeBase, Paging: a.paging,
+		})
+	}
+}
+
+type qsaSelectArgs struct {
+	query, pool, table, selected, scratch *Buffer
+	heads, dim, budget, rows              int64
+	paging                                QSAPaging
+}
+
+func qsaSelectCase(mutate func(k *gateKit, a *qsaSelectArgs)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		a := qsaSelectArgs{
+			heads: 2, dim: 64, budget: 4, rows: 4,
+			paging: QSAPaging{BlockSize: 16, Capacity: 32, Ratio: 8, DType: tensor.F16},
+		}
+		a.query, a.pool, a.table = k.buf(2048), k.buf(512), k.buf(8)
+		a.selected, a.scratch = k.buf(64), k.buf(64)
+		mutate(k, &a)
+		return k.plan().AddQSASelect(QSASelectArgs{
+			Query: a.query, Pool: a.pool, Table: a.table,
+			Selected: a.selected, Scratch: a.scratch,
+			Heads: a.heads, Dim: a.dim, Budget: a.budget, Rows: a.rows,
+			Paging: a.paging,
+		})
+	}
+}
+
+type qsaAttentionArgs struct {
+	query, keyPool, valuePool, output, table, selected *Buffer
+	kvHeads, heads, dim, budget, rows                  int64
+	scale                                              float32
+	paging                                             QSAPaging
+	variant                                            QSAVariant
+}
+
+func qsaAttentionCase(mutate func(k *gateKit, a *qsaAttentionArgs)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		a := qsaAttentionArgs{
+			kvHeads: 2, heads: 2, dim: 64, budget: 4, rows: 4, scale: 1,
+			paging:  QSAPaging{BlockSize: 16, Capacity: 32, Ratio: 8, DType: tensor.F16},
+			variant: QSADefault,
+		}
+		a.query, a.keyPool, a.valuePool = k.buf(4096), k.buf(8192), k.buf(8192)
+		a.output, a.table, a.selected = k.buf(2048), k.buf(8), k.buf(64)
+		mutate(k, &a)
+		return k.plan().AddQSAAttention(QSAAttentionArgs{
+			Query: a.query, KeyPool: a.keyPool, ValuePool: a.valuePool,
+			Output: a.output, Table: a.table, Selected: a.selected,
+			KVHeads: a.kvHeads, Heads: a.heads, Dim: a.dim, Budget: a.budget,
+			Rows: a.rows, Scale: a.scale, Paging: a.paging, Variant: a.variant,
+		})
+	}
+}
+
+type copyArgs struct {
+	dst, src       *Buffer
+	dstOff, srcOff uint64
+	n              int64
+}
+
+func copyCase(mutate func(k *gateKit, a *copyArgs)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		a := copyArgs{n: 64}
+		a.dst, a.src = k.buf(1024), k.buf(1024)
+		mutate(k, &a)
+		return k.plan().AddCopyAt(a.dst, a.dstOff, a.src, a.srcOff, a.n)
+	}
+}
+
 func goOnlyCases() []goOnlyCase {
 	return []goOnlyCase{
 		{
@@ -949,6 +1053,30 @@ func goOnlyCases() []goOnlyCase {
 			name: "attn/missing norm weights",
 			gap:  "the Go side dereferences the norm weights before submission",
 			run:  attnCase(AttentionProjectionKey, func(k *gateKit, a *attnArgs) { a.normWeight = nil }),
+		},
+		{
+			name: "qsaIndexer/dim",
+			gap:  "the native indexer spans accept a zero-width row, so the width check stays",
+			run:  qsaIndexerCase(func(k *gateKit, a *qsaIndexerArgs) { a.dim = 0 }),
+		},
+		{
+			name: "qsaAttention/unknown variant",
+			gap:  "the builder maps a variant to one of three route specs",
+			run:  qsaAttentionCase(func(k *gateKit, a *qsaAttentionArgs) { a.variant = QSAVariant(9) }),
+		},
+		{
+			name: "copy/misaligned offset",
+			gap:  "the native elementwise validator checks count, null buffers, and spans only",
+			run:  copyCase(func(k *gateKit, a *copyArgs) { a.dstOff = 2 }),
+		},
+		{
+			name: "copy/overlapping ranges",
+			gap:  "the native elementwise validator does not compare the two ranges",
+			run: copyCase(func(k *gateKit, a *copyArgs) {
+				a.src = a.dst
+				a.srcOff = 4
+				a.n = 64
+			}),
 		},
 		{
 			name: "prefillPair/unknown variant",
