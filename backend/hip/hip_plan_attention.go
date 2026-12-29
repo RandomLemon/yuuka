@@ -281,20 +281,15 @@ func (p *Plan) AddAttentionPrefillPagedAt(q *Buffer, qOff uint64, kPool, vPool, 
 // AddAttentionPrefillPagedBlasOffsetFormatAt selects the experimental FP16 KV
 // attention path starting at the execution position plus displacement tokens.
 func (p *Plan) AddAttentionPrefillPagedBlasOffsetFormatAt(q *Buffer, qOff uint64, kPool, vPool, out *Buffer, outOff uint64, table, scratch *Buffer, kvHeads, heads, headDim, kvDim, rows, capacity, blockSize int, scale float32, displacement uint32) error {
-	if rows <= 0 || heads <= 0 || kvHeads <= 0 || headDim <= 0 ||
-		heads%kvHeads != 0 || kvDim != kvHeads*headDim || capacity < rows ||
-		blockSize <= 0 || blockSize > capacity || headDim > 256 {
-		return errors.New("hip: invalid BLAS attention shape")
+	// yuuka_plan_add rejects the head counts, the GQA relation, the kv_dim
+	// product, the row count, the capacity, the block size, and a head width
+	// above 256. It bounds the block size by int32 only, so the relation to a
+	// positive capacity stays here; a zero capacity belongs to the native check.
+	if capacity > 0 && blockSize > capacity {
+		return errors.New("hip: BLAS attention block size exceeds capacity")
 	}
 	if err := p.check(q, kPool, vPool, out, table, scratch); err != nil {
 		return err
-	}
-	qElems := uint64(heads) * uint64(rows) * uint64(headDim)
-	kvElems := uint64(kvHeads) * uint64(capacity) * uint64(headDim)
-	scoreElems := uint64(heads) * uint64(rows) * uint64(capacity)
-	want := 6*qElems + 4*kvElems + 6*scoreElems
-	if scratch.bytes < want {
-		return fmt.Errorf("hip: BLAS attention scratch %d < %d", scratch.bytes, want)
 	}
 	// The plan declares both routes: rocBLAS when the prefix threshold in
 	// RouteMinPrefix is met, and the tiled route otherwise. Declaring the
@@ -346,9 +341,6 @@ func (p *Plan) AddAttentionPrefillPagedOffsetFormatAt(q *Buffer, qOff uint64, kP
 // not select the split route, the op carries the explicit single-pass flag
 // value 0 and the borrowed scratch remains unused.
 func (p *Plan) AddAttentionPrefillPagedSplitTypedAt(q *Buffer, qOff uint64, kPool, vPool, out *Buffer, outOff uint64, table, partial *Buffer, kvHeads, heads, headDim, kvDim, rows, capacity, blockSize int, scale float32, dtype tensor.DType, position int64, displacement uint32) error {
-	if partial == nil {
-		return errors.New("hip: split attention scratch is nil")
-	}
 	splitFlag, err := attentionPrefillSplitFlag(AttentionPrefillSplitCount(int64(rows), dtype, position+int64(displacement), true))
 	if err != nil {
 		return err
@@ -388,9 +380,6 @@ func (p *Plan) addAttentionPrefillPagedFlag(q *Buffer, qOff uint64, kPool, vPool
 	}
 	if headDim > 256 {
 		return fmt.Errorf("hip: paged prefill attention head dimension %d exceeds 256: %w", headDim, ErrUnsupported)
-	}
-	if err := checkKVDType(dtype, int64(kvDim)); err != nil {
-		return err
 	}
 	if err := p.check(q, kPool, vPool, out, table); err != nil {
 		return err

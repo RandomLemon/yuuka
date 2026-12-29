@@ -588,6 +588,20 @@ func nativeGateCases() []nativeGateCase {
 		{"attentionPaged/block size", attentionPagedCase(func(k *gateKit, a *attentionPagedArgs) { a.blockSize = 0 })},
 		{"attentionPaged/dtype", attentionPagedCase(func(k *gateKit, a *attentionPagedArgs) { a.dtype = tensor.Q4_K })},
 		{"attentionPaged/scale", attentionPagedCase(func(k *gateKit, a *attentionPagedArgs) { a.scale = float32(math.NaN()) })},
+		{"blasAttention/rows", blasAttentionCase(func(k *gateKit, a *blasAttentionArgs) { a.rows = 0 })},
+		{"blasAttention/heads", blasAttentionCase(func(k *gateKit, a *blasAttentionArgs) { a.heads = 0 })},
+		{"blasAttention/kv heads", blasAttentionCase(func(k *gateKit, a *blasAttentionArgs) { a.kvHeads = 0 })},
+		{"blasAttention/head dim", blasAttentionCase(func(k *gateKit, a *blasAttentionArgs) { a.headDim = 0 })},
+		{"blasAttention/gqa", blasAttentionCase(func(k *gateKit, a *blasAttentionArgs) { a.heads = 3 })},
+		{"blasAttention/kv dim", blasAttentionCase(func(k *gateKit, a *blasAttentionArgs) { a.kvDim = 64 })},
+		{"blasAttention/capacity", blasAttentionCase(func(k *gateKit, a *blasAttentionArgs) {
+			a.capacity = 4
+			a.blockSize = 4
+		})},
+		{"blasAttention/head width", blasAttentionCase(func(k *gateKit, a *blasAttentionArgs) { a.headDim = 257; a.kvDim = 514 })},
+		{"blasAttention/scratch short", blasAttentionCase(func(k *gateKit, a *blasAttentionArgs) { a.scratch = k.buf(25599) })},
+		{"prefillPaged/dtype", prefillPagedCase(func(k *gateKit, a *prefillPagedArgs) { a.dtype = tensor.Q4_K })},
+		{"splitAttention/missing scratch", splitAttentionCase(func(k *gateKit, a *splitAttentionArgs) { a.partial = nil })},
 		{"attn/n_in=0", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.nIn = 0 })},
 		{"attn/n_out=0", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.nOut = 0 })},
 		{"attn/rows=0", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.rows = 0 })},
@@ -1156,6 +1170,79 @@ func attentionPagedCase(mutate func(k *gateKit, a *attentionPagedArgs)) func(k *
 	}
 }
 
+type blasAttentionArgs struct {
+	q, kPool, vPool, out, table, scratch *Buffer
+	kvHeads, heads, headDim, kvDim       int
+	rows, capacity, blockSize            int
+	scale                                float32
+	displacement                         uint32
+}
+
+func blasAttentionCase(mutate func(k *gateKit, a *blasAttentionArgs)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		a := blasAttentionArgs{
+			kvHeads: 2, heads: 2, headDim: 64, kvDim: 128,
+			rows: 8, capacity: 32, blockSize: 16, scale: 1,
+		}
+		a.q, a.out = k.buf(4096), k.buf(4096)
+		a.kPool, a.vPool, a.table = k.buf(8192), k.buf(8192), k.buf(8)
+		a.scratch = k.buf(25600)
+		mutate(k, &a)
+		return k.plan().AddAttentionPrefillPagedBlasOffsetFormatAt(a.q, 0, a.kPool, a.vPool,
+			a.out, 0, a.table, a.scratch, a.kvHeads, a.heads, a.headDim, a.kvDim,
+			a.rows, a.capacity, a.blockSize, a.scale, a.displacement)
+	}
+}
+
+type prefillPagedArgs struct {
+	q, kPool, vPool, out, table    *Buffer
+	kvHeads, heads, headDim, kvDim int
+	rows, capacity, blockSize      int
+	scale                          float32
+	dtype                          tensor.DType
+}
+
+func prefillPagedCase(mutate func(k *gateKit, a *prefillPagedArgs)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		a := prefillPagedArgs{
+			kvHeads: 2, heads: 2, headDim: 64, kvDim: 128,
+			rows: 8, capacity: 32, blockSize: 16, scale: 1, dtype: tensor.F16,
+		}
+		a.q, a.kPool, a.vPool = k.buf(8192), k.buf(8192), k.buf(8192)
+		a.out, a.table = k.buf(4096), k.buf(8)
+		mutate(k, &a)
+		return k.plan().AddAttentionPrefillPagedFormatAt(a.q, 0, a.kPool, a.vPool, a.out, 0,
+			a.table, a.kvHeads, a.heads, a.headDim, a.kvDim, a.rows, a.capacity,
+			a.blockSize, a.scale, a.dtype)
+	}
+}
+
+type splitAttentionArgs struct {
+	q, kPool, vPool, out, table, partial *Buffer
+	kvHeads, heads, headDim, kvDim       int
+	rows, capacity, blockSize            int
+	scale                                float32
+	dtype                                tensor.DType
+	position                             int64
+}
+
+func splitAttentionCase(mutate func(k *gateKit, a *splitAttentionArgs)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		a := splitAttentionArgs{
+			kvHeads: 1, heads: 4, headDim: 256, kvDim: 256,
+			rows: 512, capacity: 512, blockSize: 16, scale: 1,
+			dtype: tensor.F16, position: 8192,
+		}
+		a.q, a.kPool, a.vPool = k.buf(4194304), k.buf(262144), k.buf(262144)
+		a.out, a.table = k.buf(2097152), k.buf(128)
+		a.partial = k.buf(8429568)
+		mutate(k, &a)
+		return k.plan().AddAttentionPrefillPagedSplitTypedAt(a.q, 0, a.kPool, a.vPool, a.out, 0,
+			a.table, a.partial, a.kvHeads, a.heads, a.headDim, a.kvDim, a.rows, a.capacity,
+			a.blockSize, a.scale, a.dtype, a.position, 0)
+	}
+}
+
 func goOnlyCases() []goOnlyCase {
 	return []goOnlyCase{
 		{
@@ -1286,6 +1373,11 @@ func goOnlyCases() []goOnlyCase {
 			name: "attentionPaged/head dim above 256",
 			gap:  "the builder-level capability check is pinned by TestAttentionHeadDimUnsupported on a zero-value plan",
 			run:  attentionPagedCase(func(k *gateKit, a *attentionPagedArgs) { a.headDim = 257; a.kvDim = 257 }),
+		},
+		{
+			name: "blasAttention/block size above capacity",
+			gap:  "the native paged validators bound the block size by int32 only",
+			run:  blasAttentionCase(func(k *gateKit, a *blasAttentionArgs) { a.blockSize = 64 }),
 		},
 		{
 			name: "prefillPair/unknown variant",

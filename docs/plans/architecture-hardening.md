@@ -840,9 +840,13 @@ Work items:
    validators bound the block size by int32 alone. The head-width capability
    check stays as well: `TestAttentionHeadDimUnsupported` pins it on a
    zero-value plan, which never reaches the native validator. The table carries
-   254 native cases and 23 go-only ones. The BLAS and split prefill scratch
-   checks, the recurrent chunk rules, the `checkHCDims` family, and the MoE
-   family are still open.
+   254 native cases and 23 go-only ones.
+   The BLAS prefill attention, the prefill-paged dtype, and the split scratch
+   checks followed: the native validator computes the same `6q + 4kv + 6score`
+   BLAS scratch size and requires the split scratch, so those Go checks are
+   gone, and only the block-size relation to a positive capacity stays. The
+   table carries 265 native cases and 24 go-only ones. The recurrent chunk
+   rules, the `checkHCDims` family, and the MoE family are still open.
 7. **C7, submission validation.** Keep one authority for bound-buffer
    validation: either a buffer generation counter checked in Go in constant
    time, or a native validated stamp on the plan. Trim the per-op shadow record
