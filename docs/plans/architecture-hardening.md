@@ -761,11 +761,23 @@ Work items:
    `addBufferSlots`, `addWithBuffers`, and `checkOpFieldSliceLens` with its test
    are deleted; `Plan.AddOp` already checks every bound buffer, and field bounds
    now come from the schema instead of a slice-length check.
-   Still open in this item: the GEMV family (44 methods, 24 hand-written
-   records, 37 `*At` wrappers) and the `*At` retirement of the migrated
-   families (13 attention, 15 hyper-connection, and 11 norm wrappers). The QSA
-   builders keep their Args-struct wrappers because they carry derived values
-   (the default strip rows) that a spec does not express.
+   The GEMV family's static-route builders migrated as well: 20 of its 24
+   hand-written records now build generated specs (`GemvSpec`, `GemvBatchSpec`,
+   `GemvResidualSpec`, `GemvPairSpec`, `GemmSpec`, `LMHeadSpec`, `LMHeadWSSpec`,
+   `QuantQ8_1Spec`, `SiluMulQuantQ8_1Spec`, `SiluMulSpec`,
+   `GemmSwigluQ8TiledSpec`, `GemmSwigluSpec`, `GemvQ8_1Spec`) and call
+   `Plan.AddOp`. A mechanical comparison of the pre-migration positional writes
+   against the spec encodings, in both directions, found no field index and no
+   slot operand changed, including the writes inside `if` and `switch` blocks.
+   The two derived values it reports keep their condition: the int8 GEMV
+   activation source is 1 only on the fused route, and the fused SwiGLU output
+   flag is set only after the same alignment and size checks as before.
+   Still open in this item: the four GEMV builders whose route comes from a
+   variant (`AddGemmF16ActRasterAt`, `AddGemmF16ActSSMConvAt`,
+   `AddGemmF16AttnAt`, `AddPrefillNarrowPairVariantAt`) and the `*At` retirement
+   of the migrated families (13 attention, 15 hyper-connection, 11 norm, and 37
+   GEMV wrappers). The QSA builders keep their Args-struct wrappers because they
+   carry derived values (the default strip rows) that a spec does not express.
 6. **C6, one rule set.** Derive the Go capability and shape checks from the
    shared traits or generated metadata instead of hand-written switches, or
    drop the duplicated Go pre-checks and let `yuuka_plan_add` be the single

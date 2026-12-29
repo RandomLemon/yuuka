@@ -46,17 +46,16 @@ func (p *Plan) AddGemvAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, out *Bu
 	if err := p.check(w, x, out); err != nil {
 		return err
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_GEMV}
-	op.off[0] = C.uint64_t(wOff)
-	op.off[1] = C.uint64_t(xOff)
-	op.off[2] = C.uint64_t(outOff)
-	op.buf[0] = w.ptr
-	op.buf[1] = x.ptr
-	op.buf[2] = out.ptr
-	op.n[OpGemvNIn] = C.uint64_t(nIn)
-	op.n[OpGemvNOut] = C.uint64_t(nOut)
-	op.u[OpGemvDtype] = C.uint32_t(dtype)
-	return p.add(op)
+	return p.AddOp(GemvSpec{
+		NIn:   uint64(nIn),
+		NOut:  uint64(nOut),
+		Dtype: dtype,
+		Slots: [3]BufferSlot{
+			{Buf: w, Off: wOff},
+			{Buf: x, Off: xOff},
+			{Buf: out, Off: outOff},
+		},
+	})
 }
 
 // AddGemvBatch appends out = W * X for a packed decode weight matrix and a
@@ -79,18 +78,17 @@ func (p *Plan) AddGemvBatchAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, ou
 	if err := p.check(w, x, out); err != nil {
 		return err
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_GEMV, route: C.uint32_t(RouteGemvBatch)}
-	op.off[0] = C.uint64_t(wOff)
-	op.off[1] = C.uint64_t(xOff)
-	op.off[2] = C.uint64_t(outOff)
-	op.buf[0] = w.ptr
-	op.buf[1] = x.ptr
-	op.buf[2] = out.ptr
-	op.n[OpGemvNIn] = C.uint64_t(nIn)
-	op.n[OpGemvNOut] = C.uint64_t(nOut)
-	op.n[2] = C.uint64_t(batch)
-	op.u[OpGemvDtype] = C.uint32_t(dtype)
-	return p.add(op)
+	return p.AddOp(GemvBatchSpec{
+		NIn:   uint64(nIn),
+		NOut:  uint64(nOut),
+		Batch: uint64(batch),
+		Dtype: dtype,
+		Slots: [3]BufferSlot{
+			{Buf: w, Off: wOff},
+			{Buf: x, Off: xOff},
+			{Buf: out, Off: outOff},
+		},
+	})
 }
 
 // f32ScheduleFor resolves the F32 kernel form and keeps the scalar kernel for a
@@ -123,22 +121,22 @@ func (p *Plan) AddGemmAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, out *Bu
 	if err := p.check(w, x, out); err != nil {
 		return err
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_GEMM}
-	op.off[0] = C.uint64_t(wOff)
-	op.off[1] = C.uint64_t(xOff)
-	op.off[2] = C.uint64_t(outOff)
-	op.buf[0] = w.ptr
-	op.buf[1] = x.ptr
-	op.buf[2] = out.ptr
-	op.n[OpGemmNIn] = C.uint64_t(nIn)
-	op.n[OpGemmNOut] = C.uint64_t(nOut)
-	op.n[OpGemmRows] = C.uint64_t(batch)
-	op.u[OpGemmDtype] = C.uint32_t(dtype)
-	op.u[OpGemmPath] = C.uint32_t(SelectGemmPath(dtype))
-	if SelectGemmPath(dtype) == GemmF32Native {
-		op.u[OpGemmTileOrSchedule] = C.uint32_t(f32ScheduleFor(nIn, nOut, batch, false, 0, wOff, xOff))
+	spec := GemmSpec{
+		NIn:   uint64(nIn),
+		NOut:  uint64(nOut),
+		Rows:  uint64(batch),
+		Dtype: dtype,
+		Path:  uint32(SelectGemmPath(dtype)),
+		Slots: [5]BufferSlot{
+			{Buf: w, Off: wOff},
+			{Buf: x, Off: xOff},
+			{Buf: out, Off: outOff},
+		},
 	}
-	return p.add(op)
+	if SelectGemmPath(dtype) == GemmF32Native {
+		spec.TileOrSchedule = uint32(f32ScheduleFor(nIn, nOut, batch, false, 0, wOff, xOff))
+	}
+	return p.AddOp(spec)
 }
 
 // AddGemvResidualAt appends the streaming matvec with the
@@ -149,20 +147,18 @@ func (p *Plan) AddGemvResidualAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64,
 	if err := p.check(w, x, out, res); err != nil {
 		return err
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_GEMV_RESIDUAL}
-	op.buf[0] = w.ptr
-	op.buf[1] = x.ptr
-	op.buf[2] = out.ptr
-	op.buf[3] = res.ptr
-	op.off[0] = C.uint64_t(wOff)
-	op.off[1] = C.uint64_t(xOff)
-	op.off[2] = C.uint64_t(outOff)
-	op.off[3] = C.uint64_t(resOff)
-	op.n[0] = C.uint64_t(nIn)
-	op.n[1] = C.uint64_t(nOut)
-	op.n[2] = C.uint64_t(rows)
-	op.u[0] = C.uint32_t(dtype)
-	return p.add(op)
+	return p.AddOp(GemvResidualSpec{
+		NIn:   uint64(nIn),
+		NOut:  uint64(nOut),
+		Rows:  uint64(rows),
+		Dtype: dtype,
+		Slots: [4]BufferSlot{
+			{Buf: w, Off: wOff},
+			{Buf: x, Off: xOff},
+			{Buf: out, Off: outOff},
+			{Buf: res, Off: resOff},
+		},
+	})
 }
 
 // AddGemvPairAt appends two single-row matvecs over one activation row as a
@@ -184,28 +180,21 @@ func (p *Plan) AddGemvPairAt(a *Buffer, aOff uint64, b *Buffer, bOff uint64, x *
 	if epilogue != PairWriteBoth && epilogue != PairSwiglu {
 		return fmt.Errorf("hip: unknown gemv pair epilogue %d", epilogue)
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_GEMV_PAIR}
-	op.buf[0] = a.ptr
-	op.buf[1] = b.ptr
-	op.buf[2] = x.ptr
-	op.buf[3] = outA.ptr
-	if outB != nil {
-		op.buf[4] = outB.ptr
-	}
-	op.off[0] = C.uint64_t(aOff)
-	op.off[1] = C.uint64_t(bOff)
-	op.off[2] = C.uint64_t(xOff)
-	op.off[3] = C.uint64_t(outAOff)
-	if outB != nil {
-		op.off[4] = C.uint64_t(outBOff)
-	}
-	op.n[0] = C.uint64_t(nIn)
-	op.n[1] = C.uint64_t(nOutA)
-	op.n[2] = C.uint64_t(nOutB)
-	op.u[0] = C.uint32_t(dtypeA)
-	op.u[1] = C.uint32_t(dtypeB)
-	op.u[2] = C.uint32_t(epilogue)
-	return p.add(op)
+	return p.AddOp(GemvPairSpec{
+		NIn:      uint64(nIn),
+		NOutA:    uint64(nOutA),
+		NOutB:    uint64(nOutB),
+		Dtype:    dtypeA,
+		DtypeB:   dtypeB,
+		Epilogue: uint32(epilogue),
+		Slots: [5]BufferSlot{
+			{Buf: a, Off: aOff},
+			{Buf: b, Off: bOff},
+			{Buf: x, Off: xOff},
+			{Buf: outA, Off: outAOff},
+			{Buf: outB, Off: outBOff},
+		},
+	})
 }
 
 // AddGemvPairRowsAt appends two multi-row matvecs over the same activation row
@@ -239,29 +228,22 @@ func (p *Plan) AddGemvPairRowsAt(a *Buffer, aOff uint64, b *Buffer, bOff uint64,
 	if epilogue == PairSwiglu && nOutA != nOutB {
 		return errors.New("hip: a gemv swiglu pair needs equal output widths")
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_GEMV_PAIR}
-	op.buf[0] = a.ptr
-	op.buf[1] = b.ptr
-	op.buf[2] = x.ptr
-	op.buf[3] = outA.ptr
-	if outB != nil {
-		op.buf[4] = outB.ptr
-	}
-	op.off[0] = C.uint64_t(aOff)
-	op.off[1] = C.uint64_t(bOff)
-	op.off[2] = C.uint64_t(xOff)
-	op.off[3] = C.uint64_t(outAOff)
-	if outB != nil {
-		op.off[4] = C.uint64_t(outBOff)
-	}
-	op.n[0] = C.uint64_t(nIn)
-	op.n[1] = C.uint64_t(nOutA)
-	op.n[2] = C.uint64_t(nOutB)
-	op.n[3] = C.uint64_t(rows)
-	op.u[0] = C.uint32_t(dtypeA)
-	op.u[1] = C.uint32_t(dtypeB)
-	op.u[2] = C.uint32_t(epilogue)
-	return p.add(op)
+	return p.AddOp(GemvPairSpec{
+		NIn:      uint64(nIn),
+		NOutA:    uint64(nOutA),
+		NOutB:    uint64(nOutB),
+		Rows:     uint64(rows),
+		Dtype:    dtypeA,
+		DtypeB:   dtypeB,
+		Epilogue: uint32(epilogue),
+		Slots: [5]BufferSlot{
+			{Buf: a, Off: aOff},
+			{Buf: b, Off: bOff},
+			{Buf: x, Off: xOff},
+			{Buf: outA, Off: outAOff},
+			{Buf: outB, Off: outBOff},
+		},
+	})
 }
 
 // AddGemmPathAt appends a GEMM with an explicit implementation path and byte
@@ -324,30 +306,30 @@ func (p *Plan) AddGemmPathFlagsOrderAt(w *Buffer, wOff uint64, x *Buffer, xOff u
 	if err := p.check(w, x, out); err != nil {
 		return err
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_GEMM}
-	op.flags = C.uint32_t(flags)
-	op.off[0] = C.uint64_t(wOff)
-	op.off[1] = C.uint64_t(xOff)
-	op.off[2] = C.uint64_t(outOff)
-	op.buf[0] = w.ptr
-	op.buf[1] = x.ptr
-	op.buf[2] = out.ptr
-	op.n[OpGemmNIn] = C.uint64_t(nIn)
-	op.n[OpGemmNOut] = C.uint64_t(nOut)
-	op.n[OpGemmRows] = C.uint64_t(batch)
-	op.u[OpGemmDtype] = C.uint32_t(dtype)
-	op.u[OpGemmPath] = C.uint32_t(path)
+	spec := GemmSpec{
+		NIn:   uint64(nIn),
+		NOut:  uint64(nOut),
+		Rows:  uint64(batch),
+		Dtype: dtype,
+		Path:  uint32(path),
+		Flags: flags,
+		Slots: [5]BufferSlot{
+			{Buf: w, Off: wOff},
+			{Buf: x, Off: xOff},
+			{Buf: out, Off: outOff},
+		},
+	}
 	switch path {
 	case GemmF32Native:
-		op.u[OpGemmTileOrSchedule] = C.uint32_t(f32ScheduleFor(nIn, nOut, batch,
+		spec.TileOrSchedule = uint32(f32ScheduleFor(nIn, nOut, batch,
 			flags&GemmFlagRouterLegacy != 0, int(routerOrder), wOff, xOff))
 	case GemmF16:
 		// The FP32-activation wide F16 form is the 128-channel reference tile
 		// with its 256-thread wave layout; there is nothing to resolve.
-		op.u[OpGemmTileOrSchedule] = 128
-		op.u[3] = 256
+		spec.TileOrSchedule = 128
+		spec.ThreadsOrPool = 256
 	}
-	return p.add(op)
+	return p.AddOp(spec)
 }
 
 // AddGemmF16ActAt appends the wide F16 WMMA GEMM reading an F16 activation
@@ -804,23 +786,24 @@ func (p *Plan) addGemmBlasTypedAt(w *Buffer, wOff uint64, x16, out16, out *Buffe
 		return fmt.Errorf("hip: rocBLAS GEMM scratch buffer holds %d bytes, want %d",
 			out16.bytes, nOut*batch*2)
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_GEMM}
-	op.off[0] = C.uint64_t(wOff)
-	op.off[2] = C.uint64_t(outOff)
-	op.buf[0] = w.ptr
-	op.buf[1] = x16.ptr
-	op.buf[2] = out.ptr
-	op.buf[3] = out16.ptr
-	op.n[0] = C.uint64_t(nIn)
-	op.n[1] = C.uint64_t(nOut)
-	op.n[2] = C.uint64_t(batch)
-	op.flags = flags
-	if flags&C.YUUKA_OP_FLAG_BF16_SCRATCH != 0 {
-		op.n[3] = C.uint64_t(out16.bytes)
+	spec := GemmSpec{
+		NIn:   uint64(nIn),
+		NOut:  uint64(nOut),
+		Rows:  uint64(batch),
+		Dtype: dtype,
+		Path:  uint32(route),
+		Flags: uint32(flags),
+		Slots: [5]BufferSlot{
+			{Buf: w, Off: wOff},
+			{Buf: x16},
+			{Buf: out, Off: outOff},
+			{Buf: out16},
+		},
 	}
-	op.u[0] = C.uint32_t(dtype)
-	op.u[1] = C.uint32_t(route)
-	return p.add(op)
+	if flags&C.YUUKA_OP_FLAG_BF16_SCRATCH != 0 {
+		spec.LayoutOrScratch = out16.bytes
+	}
+	return p.AddOp(spec)
 }
 
 // AddGemmBlasAt appends a rocBLAS GEMM. w holds FP16 weights, x16 holds
@@ -870,14 +853,15 @@ func (p *Plan) AddQuantizeQ8_1At(x *Buffer, xOff uint64, qs, ds *Buffer, nIn, ba
 		return fmt.Errorf("hip: Q8_1 scale buffer holds %d bytes, want %d",
 			ds.bytes, batch*(nIn/32)*8)
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_QUANT_Q8_1}
-	op.off[0] = C.uint64_t(xOff)
-	op.buf[0] = x.ptr
-	op.buf[1] = qs.ptr
-	op.buf[2] = ds.ptr
-	op.n[0] = C.uint64_t(nIn)
-	op.n[1] = C.uint64_t(batch)
-	return p.add(op)
+	return p.AddOp(QuantQ8_1Spec{
+		Width: uint64(nIn),
+		Rows:  uint64(batch),
+		Slots: [3]BufferSlot{
+			{Buf: x, Off: xOff},
+			{Buf: qs},
+			{Buf: ds},
+		},
+	})
 }
 
 // AddSiluMulQuantQ8_1At writes the Q8_1 digits and scale/sum pairs for
@@ -893,13 +877,16 @@ func (p *Plan) AddSiluMulQuantQ8_1At(gate *Buffer, gateOff uint64, up *Buffer, u
 	if err := p.check(gate, up, qs, ds); err != nil {
 		return err
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_SILU_MUL_QUANT_Q8_1}
-	op.buf[0], op.off[0] = gate.ptr, C.uint64_t(gateOff)
-	op.buf[1], op.off[1] = up.ptr, C.uint64_t(upOff)
-	op.buf[2], op.off[2] = qs.ptr, C.uint64_t(qsOff)
-	op.buf[3], op.off[3] = ds.ptr, C.uint64_t(dsOff)
-	op.n[0], op.n[1] = C.uint64_t(width), C.uint64_t(rows)
-	return p.add(op)
+	return p.AddOp(SiluMulQuantQ8_1Spec{
+		Width: uint64(width),
+		Rows:  uint64(rows),
+		Slots: [4]BufferSlot{
+			{Buf: gate, Off: gateOff},
+			{Buf: up, Off: upOff},
+			{Buf: qs, Off: qsOff},
+			{Buf: ds, Off: dsOff},
+		},
+	})
 }
 
 // AddQuantizeQ8TiledAt writes the tiled Q8 activation layout instead of
@@ -924,13 +911,16 @@ func (p *Plan) AddQuantizeQ8TiledAt(x *Buffer, xOff uint64, qs, ds *Buffer, nIn,
 		xOff > x.bytes || uint64(batch)*uint64(nIn)*4 > x.bytes-xOff {
 		return fmt.Errorf("hip: tiled Q8_1 buffer is too small or misaligned")
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_QUANT_Q8_1,
-		flags: C.uint32_t(QuantFlagQ8TiledOut)}
-	op.off[0], op.buf[0] = C.uint64_t(xOff), x.ptr
-	op.buf[1] = qs.ptr
-	op.buf[2] = ds.ptr
-	op.n[0], op.n[1] = C.uint64_t(nIn), C.uint64_t(batch)
-	return p.add(op)
+	return p.AddOp(QuantQ8_1Spec{
+		Width: uint64(nIn),
+		Rows:  uint64(batch),
+		Flags: QuantFlagQ8TiledOut,
+		Slots: [3]BufferSlot{
+			{Buf: x, Off: xOff},
+			{Buf: qs},
+			{Buf: ds},
+		},
+	})
 }
 
 // AddSiluMulQuantQ8TiledAt writes the tiled Q8 layout of SiLU(gate)*up. The
@@ -959,14 +949,17 @@ func (p *Plan) AddSiluMulQuantQ8TiledAt(gate *Buffer, gateOff uint64, up *Buffer
 		ds.bytes < uint64(rows*(width/32))*8 {
 		return errors.New("hip: tiled SwiGLU Q8 buffer is too small or misaligned")
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_SILU_MUL_QUANT_Q8_1,
-		flags: C.uint32_t(QuantFlagQ8TiledOut)}
-	op.buf[0], op.off[0] = gate.ptr, C.uint64_t(gateOff)
-	op.buf[1], op.off[1] = up.ptr, C.uint64_t(upOff)
-	op.buf[2], op.off[2] = qs.ptr, C.uint64_t(qsOff)
-	op.buf[3] = ds.ptr
-	op.n[0], op.n[1] = C.uint64_t(width), C.uint64_t(rows)
-	return p.add(op)
+	return p.AddOp(SiluMulQuantQ8_1Spec{
+		Width: uint64(width),
+		Rows:  uint64(rows),
+		Flags: QuantFlagQ8TiledOut,
+		Slots: [4]BufferSlot{
+			{Buf: gate, Off: gateOff},
+			{Buf: up, Off: upOff},
+			{Buf: qs, Off: qsOff},
+			{Buf: ds},
+		},
+	})
 }
 
 // AddSiluMulF16At writes F16 SiLU(gate)*up directly from FP32 gate and up
@@ -994,12 +987,15 @@ func (p *Plan) AddSiluMulF16At(gate *Buffer, gateOff uint64, up *Buffer, upOff u
 		return fmt.Errorf("hip: SwiGLU F16 output holds %d bytes, want %d",
 			out.bytes-outOff, f16Bytes)
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_SILU_MUL, flags: C.uint32_t(SiluMulFlagOutF16)}
-	op.buf[0], op.off[0] = gate.ptr, C.uint64_t(gateOff)
-	op.buf[1], op.off[1] = up.ptr, C.uint64_t(upOff)
-	op.buf[2], op.off[2] = out.ptr, C.uint64_t(outOff)
-	op.n[0] = C.uint64_t(n)
-	return p.add(op)
+	return p.AddOp(SiluMulSpec{
+		Elements: uint64(n),
+		Flags:    SiluMulFlagOutF16,
+		Slots: [3]BufferSlot{
+			{Buf: gate, Off: gateOff},
+			{Buf: up, Off: upOff},
+			{Buf: out, Off: outOff},
+		},
+	})
 }
 
 // AddGemmMmqAt appends the int8 prefill GEMM: out = W * x with packed
@@ -1075,24 +1071,22 @@ func (p *Plan) AddGemmMmqOffPolicyAt(w *Buffer, wOff uint64, qs *Buffer, qsOff u
 		return fmt.Errorf("hip: int8 GEMM output buffer holds %d bytes, want %d",
 			out.bytes-outOff, batch*nOut*4)
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_GEMM}
-	op.off[0] = C.uint64_t(wOff)
-	op.off[1] = C.uint64_t(qsOff)
-	op.off[2] = C.uint64_t(outOff)
-	op.off[3] = C.uint64_t(dsOff)
-	op.buf[0] = w.ptr
-	op.buf[1] = qs.ptr
-	op.buf[2] = out.ptr
-	op.buf[3] = ds.ptr
-	op.n[OpGemmNIn] = C.uint64_t(nIn)
-	op.n[OpGemmNOut] = C.uint64_t(nOut)
-	op.n[OpGemmRows] = C.uint64_t(batch)
-	op.n[OpGemmLayoutOrScratch] = C.uint64_t(boolU64(decision.Direct))
-	op.u[OpGemmDtype] = C.uint32_t(dtype)
-	op.u[OpGemmPath] = C.uint32_t(GemmMMQ)
-	op.u[OpGemmTileOrSchedule] = C.uint32_t(decision.TileJ)
-	op.u[OpGemmThreadsOrPool] = C.uint32_t(boolU32(decision.Swizzle))
-	return p.add(op)
+	return p.AddOp(GemmSpec{
+		NIn:             uint64(nIn),
+		NOut:            uint64(nOut),
+		Rows:            uint64(batch),
+		LayoutOrScratch: boolU64(decision.Direct),
+		Dtype:           dtype,
+		Path:            uint32(GemmMMQ),
+		TileOrSchedule:  decision.TileJ,
+		ThreadsOrPool:   boolU32(decision.Swizzle),
+		Slots: [5]BufferSlot{
+			{Buf: w, Off: wOff},
+			{Buf: qs, Off: qsOff},
+			{Buf: out, Off: outOff},
+			{Buf: ds, Off: dsOff},
+		},
+	})
 }
 
 // AddGemmMmqTiledAt appends a Q8_0 int8 MMQ GEMM reading the tiled Q8
@@ -1178,21 +1172,26 @@ func (p *Plan) addGemmMmqTiled(w *Buffer, wOff uint64, xTiled *Buffer, xTiledOff
 		return fmt.Errorf("%w: hip: tiled Q8 GEMM requires the direct layout, got %d->%d at %d rows",
 			ErrUnsupported, nIn, nOut, batch)
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_GEMM, flags: C.uint32_t(flags)}
-	op.buf[0], op.off[0] = w.ptr, C.uint64_t(wOff)
-	op.buf[1], op.off[1] = xTiled.ptr, C.uint64_t(xTiledOff)
-	op.buf[2], op.off[2] = out.ptr, C.uint64_t(outOff)
-	op.n[OpGemmNIn], op.n[OpGemmNOut], op.n[OpGemmRows] =
-		C.uint64_t(nIn), C.uint64_t(nOut), C.uint64_t(batch)
-	op.n[OpGemmLayoutOrScratch] = C.uint64_t(boolU64(decision.Direct))
-	op.u[OpGemmDtype] = C.uint32_t(dtype)
-	op.u[OpGemmPath] = C.uint32_t(GemmMMQ)
-	op.u[OpGemmTileOrSchedule] = C.uint32_t(decision.TileJ)
-	op.u[OpGemmThreadsOrPool] = C.uint32_t(boolU32(decision.Swizzle))
-	if flags&GemmFlagMMQSiluF16 != 0 {
-		op.f[0] = C.float(scale)
+	spec := GemmSpec{
+		NIn:             uint64(nIn),
+		NOut:            uint64(nOut),
+		Rows:            uint64(batch),
+		LayoutOrScratch: boolU64(decision.Direct),
+		Dtype:           dtype,
+		Path:            uint32(GemmMMQ),
+		TileOrSchedule:  decision.TileJ,
+		ThreadsOrPool:   boolU32(decision.Swizzle),
+		Flags:           flags,
+		Slots: [5]BufferSlot{
+			{Buf: w, Off: wOff},
+			{Buf: xTiled, Off: xTiledOff},
+			{Buf: out, Off: outOff},
+		},
 	}
-	return p.add(op)
+	if flags&GemmFlagMMQSiluF16 != 0 {
+		spec.ScaleOrEps = scale
+	}
+	return p.AddOp(spec)
 }
 
 // AddGemmSwigluQ8TiledAt appends the fused Q8_0 gate/up MMQ pair writing
@@ -1245,15 +1244,19 @@ func (p *Plan) AddGemmSwigluQ8TiledAt(gate *Buffer, gateOff uint64, up *Buffer, 
 		return fmt.Errorf("hip: fused tiled SwiGLU output holds %d bytes, want %d",
 			out.bytes-outOff, tiledBytes)
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_GEMM_SWIGLU_Q8_TILED}
-	op.buf[0], op.off[0] = gate.ptr, C.uint64_t(gateOff)
-	op.buf[1], op.off[1] = up.ptr, C.uint64_t(upOff)
-	op.buf[2], op.off[2] = qs.ptr, C.uint64_t(qsOff)
-	op.buf[3], op.off[3] = ds.ptr, C.uint64_t(dsOff)
-	op.buf[4], op.off[4] = out.ptr, C.uint64_t(outOff)
-	op.n[0], op.n[1], op.n[2] = C.uint64_t(nIn), C.uint64_t(nOut), C.uint64_t(batch)
-	op.u[0] = C.uint32_t(dtype)
-	return p.add(op)
+	return p.AddOp(GemmSwigluQ8TiledSpec{
+		NIn:   uint64(nIn),
+		NOut:  uint64(nOut),
+		Rows:  uint64(batch),
+		Dtype: dtype,
+		Slots: [5]BufferSlot{
+			{Buf: gate, Off: gateOff},
+			{Buf: up, Off: upOff},
+			{Buf: qs, Off: qsOff},
+			{Buf: ds, Off: dsOff},
+			{Buf: out, Off: outOff},
+		},
+	})
 }
 
 // AddGemmSwigluAt appends one fused gate/up GEMM. Both weight buffers must
@@ -1281,7 +1284,7 @@ func (p *Plan) addGemmSwiglu(gate *Buffer, gateOff uint64, up *Buffer, upOff uin
 	if err := p.check(gate, up, x, out); err != nil {
 		return err
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_GEMM_SWIGLU}
+	var flags uint32
 	if outF16 {
 		if outOff%2 != 0 {
 			return errors.New("hip: fused F16 GEMM output offset is unaligned")
@@ -1289,21 +1292,21 @@ func (p *Plan) addGemmSwiglu(gate *Buffer, gateOff uint64, up *Buffer, upOff uin
 		if outOff > out.bytes || uint64(batch*nOut)*2 > out.bytes-outOff {
 			return errors.New("hip: fused F16 GEMM output buffer is too small")
 		}
-		op.flags = C.uint32_t(GemmSwigluFlagOutF16)
+		flags = GemmSwigluFlagOutF16
 	}
-	op.buf[0] = gate.ptr
-	op.buf[1] = up.ptr
-	op.buf[2] = x.ptr
-	op.buf[3] = out.ptr
-	op.off[0] = C.uint64_t(gateOff)
-	op.off[1] = C.uint64_t(upOff)
-	op.off[2] = C.uint64_t(xOff)
-	op.off[3] = C.uint64_t(outOff)
-	op.n[0] = C.uint64_t(nIn)
-	op.n[1] = C.uint64_t(nOut)
-	op.n[2] = C.uint64_t(batch)
-	op.u[0] = C.uint32_t(dtype)
-	return p.add(op)
+	return p.AddOp(GemmSwigluSpec{
+		NIn:   uint64(nIn),
+		NOut:  uint64(nOut),
+		Rows:  uint64(batch),
+		Dtype: dtype,
+		Flags: flags,
+		Slots: [4]BufferSlot{
+			{Buf: gate, Off: gateOff},
+			{Buf: up, Off: upOff},
+			{Buf: x, Off: xOff},
+			{Buf: out, Off: outOff},
+		},
+	})
 }
 
 // MaxLMHeadRows is the row-block cap of the streaming LM head kernel. The
@@ -1354,18 +1357,17 @@ func (p *Plan) AddLMHeadAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, out *
 		return fmt.Errorf("hip: LM head output buffer holds %d bytes, want %d",
 			out.bytes-outOff, rows*nOut*4)
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_LM_HEAD}
-	op.buf[0] = w.ptr
-	op.buf[1] = x.ptr
-	op.buf[2] = out.ptr
-	op.off[0] = C.uint64_t(wOff)
-	op.off[1] = C.uint64_t(xOff)
-	op.off[2] = C.uint64_t(outOff)
-	op.n[0] = C.uint64_t(nIn)
-	op.n[1] = C.uint64_t(nOut)
-	op.n[2] = C.uint64_t(rows)
-	op.u[0] = C.uint32_t(dtype)
-	return p.add(op)
+	return p.AddOp(LMHeadSpec{
+		NIn:   uint64(nIn),
+		NOut:  uint64(nOut),
+		Rows:  uint64(rows),
+		Dtype: dtype,
+		Slots: [3]BufferSlot{
+			{Buf: w, Off: wOff},
+			{Buf: x, Off: xOff},
+			{Buf: out, Off: outOff},
+		},
+	})
 }
 
 // MaxLMHeadWSRows is the row-block cap of the weight-staged multi-row
@@ -1413,18 +1415,17 @@ func (p *Plan) AddLMHeadWSAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, out
 		return fmt.Errorf("hip: LM head ws output buffer holds %d bytes, want %d",
 			out.bytes-outOff, rows*nOut*4)
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_LM_HEAD, route: C.uint32_t(RouteLMHeadWide)}
-	op.buf[0] = w.ptr
-	op.buf[1] = x.ptr
-	op.buf[2] = out.ptr
-	op.off[0] = C.uint64_t(wOff)
-	op.off[1] = C.uint64_t(xOff)
-	op.off[2] = C.uint64_t(outOff)
-	op.n[0] = C.uint64_t(nIn)
-	op.n[1] = C.uint64_t(nOut)
-	op.n[2] = C.uint64_t(rows)
-	op.u[0] = C.uint32_t(dtype)
-	return p.add(op)
+	return p.AddOp(LMHeadWSSpec{
+		NIn:   uint64(nIn),
+		NOut:  uint64(nOut),
+		Rows:  uint64(rows),
+		Dtype: dtype,
+		Slots: [3]BufferSlot{
+			{Buf: w, Off: wOff},
+			{Buf: x, Off: xOff},
+			{Buf: out, Off: outOff},
+		},
+	})
 }
 
 // AddGemvQ8_1At appends an int8 decode matvec: out = W * x with x already
@@ -1495,19 +1496,20 @@ func (p *Plan) addGemvQ8_1(w *Buffer, wOff uint64, x, ds, out *Buffer, nIn, nOut
 		return fmt.Errorf("hip: int8 GEMV output buffer holds %d bytes, want %d",
 			out.bytes, nOut*4)
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_GEMV_Q8_1}
-	op.off[0] = C.uint64_t(wOff)
-	op.buf[0] = w.ptr
-	op.buf[1] = x.ptr
-	if !fused {
-		op.buf[2] = ds.ptr
-	}
-	op.buf[3] = out.ptr
-	op.n[0] = C.uint64_t(nIn)
-	op.n[1] = C.uint64_t(nOut)
-	op.u[0] = C.uint32_t(dtype)
+	var activationSource uint32
 	if fused {
-		op.u[1] = 1
+		activationSource = 1
 	}
-	return p.add(op)
+	return p.AddOp(GemvQ8_1Spec{
+		NIn:              uint64(nIn),
+		NOut:             uint64(nOut),
+		Dtype:            dtype,
+		ActivationSource: activationSource,
+		Slots: [4]BufferSlot{
+			{Buf: w, Off: wOff},
+			{Buf: x},
+			{Buf: ds},
+			{Buf: out},
+		},
+	})
 }
