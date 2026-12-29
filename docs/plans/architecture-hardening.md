@@ -791,6 +791,16 @@ Work items:
    drop the duplicated Go pre-checks and let `yuuka_plan_add` be the single
    gate with better messages. Add parity tests for the tiled-Q8 layout bytes
    and the KV row bytes.
+   The parity half landed: `backend/hip/layout_parity_test.go` pins
+   `Q8TiledLayoutBytes` against the native `yuuka_q8_tiled_bytes` and
+   `KVRowBytes` against the native `kv_row_bytes` at the boundary, because
+   neither value crosses the C ABI. Every case plans its operation from the
+   generated spec, so no Go pre-check can reject it first, and asserts that a
+   destination sized exactly by the Go formula is accepted while one byte less
+   is rejected by the native span check; each case also compares the Go value
+   with an independently written expectation. The convergence half is open:
+   the audit found the native validators already cover most of the shape,
+   dtype, span, alignment, and tile rules the GEMV family still checks in Go.
 7. **C7, submission validation.** Keep one authority for bound-buffer
    validation: either a buffer generation counter checked in Go in constant
    time, or a native validated stamp on the plan. Trim the per-op shadow record
