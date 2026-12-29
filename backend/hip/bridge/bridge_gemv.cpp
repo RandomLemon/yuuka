@@ -487,6 +487,11 @@ yuuka_status validate_gemv_i8_plan_op(const yuuka_op & op) {
     if (!k_quant) {
         return fail(YUUKA_ERR_UNSUPPORTED, "unsupported int8 gemv dtype %u", dtype);
     }
+    // The packed weight span is read with 16-byte vector loads.
+    if (op.off[0] % 16 != 0) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "int8 gemv weight offset must be 16-byte aligned");
+    }
     uint64_t row_bytes = 0;
     uint64_t weight_bytes = 0;
     uint64_t digit_bytes = 0;

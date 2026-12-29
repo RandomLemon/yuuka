@@ -798,9 +798,21 @@ Work items:
    generated spec, so no Go pre-check can reject it first, and asserts that a
    destination sized exactly by the Go formula is accepted while one byte less
    is rejected by the native span check; each case also compares the Go value
-   with an independently written expectation. The convergence half is open:
-   the audit found the native validators already cover most of the shape,
-   dtype, span, alignment, and tile rules the GEMV family still checks in Go.
+   with an independently written expectation.
+   The convergence half landed for the GEMV family's streaming, quantizer,
+   fused-SwiGLU, int8, and paired-projection builders:
+   `backend/hip/native_gate_test.go` drives 105 invalid operations through those
+   builders and requires every one to be rejected by `yuuka_plan_add` itself, so
+   the Go pre-checks that used to reject them first are gone. Two rules the
+   native validator did not enforce are enforced there now:
+   `check_gemv_shapes` rejects a zero input width for a block-aligned dtype, and
+   `validate_gemv_i8_plan_op` requires a 16-byte aligned weight offset. Two rules
+   stay in Go because the native validator cannot see them: the multi-row pair
+   builder's two-row lower bound, and the variant-to-route mapping that would
+   otherwise turn an unknown prefill pair variant into the base route. The GEMM
+   builders (path, wide F16, fused SSM convolution, attention projection,
+   rocBLAS, MMQ, and tiled MMQ) and the MoE, hyper-connection, attention, PLE,
+   and norm families are still open.
 7. **C7, submission validation.** Keep one authority for bound-buffer
    validation: either a buffer generation counter checked in Go in constant
    time, or a native validated stamp on the plan. Trim the per-op shadow record

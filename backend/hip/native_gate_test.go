@@ -1,0 +1,566 @@
+//go:build hip && linux
+
+package hip
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/yuuka-ai/yuuka/tensor"
+)
+
+// The GEMV family used to keep a Go pre-check for every rule the native
+// validator already enforces. These tables make yuuka_plan_add the single gate:
+// a nativeGateCase must be rejected by the native validator itself, so a
+// builder that rejects it first fails the test. A goOnlyCase is a rule the
+// native validator does not see; it must still be rejected, and its gap field
+// records why the Go check stays.
+
+type gateKit struct {
+	t   *testing.T
+	dev *Device
+}
+
+func newGateKit(t *testing.T) *gateKit {
+	t.Helper()
+	return &gateKit{t: t, dev: openTestDevice(t)}
+}
+
+func (k *gateKit) buf(bytes uint64) *Buffer {
+	k.t.Helper()
+	buf, err := k.dev.Alloc(bytes)
+	if err != nil {
+		k.t.Fatalf("alloc %d bytes: %v", bytes, err)
+	}
+	k.t.Cleanup(func() { _ = buf.Close() })
+	return buf
+}
+
+func (k *gateKit) plan() *Plan {
+	k.t.Helper()
+	p, err := k.dev.NewPlan()
+	if err != nil {
+		k.t.Fatalf("new plan: %v", err)
+	}
+	k.t.Cleanup(func() { _ = p.Close() })
+	return p
+}
+
+// --- GEMV and its batched form --------------------------------------------
+
+type gemvArgs struct {
+	w, x, out                *Buffer
+	wOff, xOff, outOff       uint64
+	nIn, nOut, batch         int64
+	dtype                    tensor.DType
+	wBytes, xBytes, outBytes uint64
+}
+
+func gemvCase(batch int64, dtype tensor.DType, mutate func(k *gateKit, a *gemvArgs)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		row, err := dtype.RowBytes(256)
+		if err != nil {
+			k.t.Fatalf("row bytes: %v", err)
+		}
+		a := gemvArgs{
+			nIn: 256, nOut: 64, batch: batch, dtype: dtype,
+			wBytes:   uint64(row) * 64,
+			xBytes:   uint64(batch) * 256 * 4,
+			outBytes: uint64(batch) * 64 * 4,
+		}
+		a.w, a.x, a.out = k.buf(a.wBytes), k.buf(a.xBytes), k.buf(a.outBytes)
+		mutate(k, &a)
+		if batch > 1 {
+			return k.plan().AddGemvBatchAt(a.w, a.wOff, a.x, a.xOff, a.out, a.outOff,
+				a.nIn, a.nOut, a.batch, a.dtype)
+		}
+		return k.plan().AddGemvAt(a.w, a.wOff, a.x, a.xOff, a.out, a.outOff,
+			a.nIn, a.nOut, a.dtype)
+	}
+}
+
+// --- GEMV pair --------------------------------------------------------------
+
+type pairArgs struct {
+	a, b, x, outA, outB                          *Buffer
+	aOff, bOff, xOff, outAOff, outBOff           uint64
+	nIn, nOutA, nOutB, rows                      int64
+	dtypeA, dtypeB                               tensor.DType
+	epilogue                                     int
+	aBytes, bBytes, xBytes, outABytes, outBBytes uint64
+}
+
+func pairCase(rows int64, rowsBuilder bool, mutate func(k *gateKit, a *pairArgs)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		row, err := tensor.F16.RowBytes(256)
+		if err != nil {
+			k.t.Fatalf("row bytes: %v", err)
+		}
+		a := pairArgs{
+			nIn: 256, nOutA: 64, nOutB: 64, rows: rows,
+			dtypeA: tensor.F16, dtypeB: tensor.F16, epilogue: PairWriteBoth,
+			aBytes:    uint64(row) * 64,
+			bBytes:    uint64(row) * 64,
+			xBytes:    uint64(rows) * 256 * 4,
+			outABytes: uint64(rows) * 64 * 4,
+			outBBytes: uint64(rows) * 64 * 4,
+		}
+		a.a, a.b, a.x = k.buf(a.aBytes), k.buf(a.bBytes), k.buf(a.xBytes)
+		a.outA, a.outB = k.buf(a.outABytes), k.buf(a.outBBytes)
+		mutate(k, &a)
+		if rowsBuilder {
+			return k.plan().AddGemvPairRowsAt(a.a, a.aOff, a.b, a.bOff, a.x, a.xOff,
+				a.outA, a.outAOff, a.outB, a.outBOff, a.nIn, a.nOutA, a.nOutB, a.rows,
+				a.dtypeA, a.dtypeB, a.epilogue)
+		}
+		return k.plan().AddGemvPairAt(a.a, a.aOff, a.b, a.bOff, a.x, a.xOff,
+			a.outA, a.outAOff, a.outB, a.outBOff, a.nIn, a.nOutA, a.nOutB,
+			a.dtypeA, a.dtypeB, a.epilogue)
+	}
+}
+
+// --- LM head ---------------------------------------------------------------
+
+type headArgs struct {
+	w, x, out                *Buffer
+	wOff, xOff, outOff       uint64
+	nIn, nOut, rows          int64
+	dtype                    tensor.DType
+	wBytes, xBytes, outBytes uint64
+}
+
+func headCase(ws bool, mutate func(k *gateKit, a *headArgs)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		rows := int64(4)
+		if ws {
+			rows = 64
+		}
+		row, err := tensor.F16.RowBytes(256)
+		if err != nil {
+			k.t.Fatalf("row bytes: %v", err)
+		}
+		a := headArgs{
+			nIn: 256, nOut: 64, rows: rows, dtype: tensor.F16,
+			wBytes:   uint64(row) * 64,
+			xBytes:   uint64(rows) * 256 * 4,
+			outBytes: uint64(rows) * 64 * 4,
+		}
+		a.w, a.x, a.out = k.buf(a.wBytes), k.buf(a.xBytes), k.buf(a.outBytes)
+		mutate(k, &a)
+		if ws {
+			return k.plan().AddLMHeadWSAt(a.w, a.wOff, a.x, a.xOff, a.out, a.outOff,
+				a.nIn, a.nOut, a.rows, a.dtype)
+		}
+		return k.plan().AddLMHeadAt(a.w, a.wOff, a.x, a.xOff, a.out, a.outOff,
+			a.nIn, a.nOut, a.rows, a.dtype)
+	}
+}
+
+// --- Q8_1 quantizers --------------------------------------------------------
+
+type quantArgs struct {
+	x, qs, ds                *Buffer
+	xOff                     uint64
+	width, rows              int64
+	xBytes, qsBytes, dsBytes uint64
+}
+
+func quantCase(tiled bool, mutate func(k *gateKit, a *quantArgs)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		qsBytes := uint64(4) * 256
+		if tiled {
+			tiledBytes, err := Q8TiledLayoutBytes(4, 256)
+			if err != nil {
+				k.t.Fatalf("tiled bytes: %v", err)
+			}
+			qsBytes = tiledBytes
+		}
+		a := quantArgs{
+			width: 256, rows: 4,
+			xBytes:  4 * 256 * 4,
+			qsBytes: qsBytes,
+			dsBytes: 4 * 8 * 8,
+		}
+		a.x, a.qs, a.ds = k.buf(a.xBytes), k.buf(a.qsBytes), k.buf(a.dsBytes)
+		mutate(k, &a)
+		if tiled {
+			return k.plan().AddQuantizeQ8TiledAt(a.x, a.xOff, a.qs, a.ds, a.width, a.rows)
+		}
+		return k.plan().AddQuantizeQ8_1At(a.x, a.xOff, a.qs, a.ds, a.width, a.rows)
+	}
+}
+
+type siluQuantArgs struct {
+	gate, up, qs, ds                     *Buffer
+	gateOff, upOff, qsOff, dsOff         uint64
+	width, rows                          int64
+	gateBytes, upBytes, qsBytes, dsBytes uint64
+}
+
+func siluQuantCase(tiled bool, mutate func(k *gateKit, a *siluQuantArgs)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		qsBytes := uint64(4) * 256
+		if tiled {
+			tiledBytes, err := Q8TiledLayoutBytes(4, 256)
+			if err != nil {
+				k.t.Fatalf("tiled bytes: %v", err)
+			}
+			qsBytes = tiledBytes
+		}
+		a := siluQuantArgs{
+			width: 256, rows: 4,
+			gateBytes: 4 * 256 * 4,
+			upBytes:   4 * 256 * 4,
+			qsBytes:   qsBytes,
+			dsBytes:   4 * 8 * 8,
+		}
+		a.gate, a.up, a.qs, a.ds = k.buf(a.gateBytes), k.buf(a.upBytes),
+			k.buf(a.qsBytes), k.buf(a.dsBytes)
+		mutate(k, &a)
+		if tiled {
+			return k.plan().AddSiluMulQuantQ8TiledAt(a.gate, a.gateOff, a.up, a.upOff,
+				a.qs, a.ds, a.qsOff, a.width, a.rows)
+		}
+		return k.plan().AddSiluMulQuantQ8_1At(a.gate, a.gateOff, a.up, a.upOff,
+			a.qs, a.qsOff, a.ds, a.dsOff, a.width, a.rows)
+	}
+}
+
+type siluF16Args struct {
+	gate, up, out                *Buffer
+	gateOff, upOff, outOff       uint64
+	n                            int64
+	gateBytes, upBytes, outBytes uint64
+}
+
+func siluF16Case(mutate func(k *gateKit, a *siluF16Args)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		a := siluF16Args{n: 256, gateBytes: 1024, upBytes: 1024, outBytes: 512}
+		a.gate, a.up, a.out = k.buf(a.gateBytes), k.buf(a.upBytes), k.buf(a.outBytes)
+		mutate(k, &a)
+		return k.plan().AddSiluMulF16At(a.gate, a.gateOff, a.up, a.upOff,
+			a.out, a.outOff, a.n)
+	}
+}
+
+// --- fused SwiGLU ----------------------------------------------------------
+
+type swigluArgs struct {
+	gate, up, x, out                     *Buffer
+	gateOff, upOff, xOff, outOff         uint64
+	nIn, nOut, batch                     int64
+	dtype                                tensor.DType
+	gateBytes, upBytes, xBytes, outBytes uint64
+}
+
+func swigluCase(f16 bool, mutate func(k *gateKit, a *swigluArgs)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		row, err := tensor.F16.RowBytes(256)
+		if err != nil {
+			k.t.Fatalf("row bytes: %v", err)
+		}
+		outElement := uint64(4)
+		if f16 {
+			outElement = 2
+		}
+		a := swigluArgs{
+			nIn: 256, nOut: 64, batch: 4, dtype: tensor.F16,
+			gateBytes: uint64(row) * 64,
+			upBytes:   uint64(row) * 64,
+			xBytes:    4 * 256 * 4,
+			outBytes:  4 * 64 * outElement,
+		}
+		a.gate, a.up, a.x, a.out = k.buf(a.gateBytes), k.buf(a.upBytes),
+			k.buf(a.xBytes), k.buf(a.outBytes)
+		mutate(k, &a)
+		if f16 {
+			return k.plan().AddGemmSwigluF16At(a.gate, a.gateOff, a.up, a.upOff,
+				a.x, a.xOff, a.out, a.outOff, a.nIn, a.nOut, a.batch, a.dtype)
+		}
+		return k.plan().AddGemmSwigluAt(a.gate, a.gateOff, a.up, a.upOff,
+			a.x, a.xOff, a.out, a.outOff, a.nIn, a.nOut, a.batch, a.dtype)
+	}
+}
+
+type swigluTiledArgs struct {
+	gate, up, qs, ds, out                          *Buffer
+	gateOff, upOff, qsOff, dsOff, outOff           uint64
+	nIn, nOut, batch                               int64
+	dtype                                          tensor.DType
+	gateBytes, upBytes, qsBytes, dsBytes, outBytes uint64
+}
+
+func swigluTiledCase(mutate func(k *gateKit, a *swigluTiledArgs)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		row, err := tensor.Q8_0.RowBytes(256)
+		if err != nil {
+			k.t.Fatalf("row bytes: %v", err)
+		}
+		tiled, err := Q8TiledLayoutBytes(64, 128)
+		if err != nil {
+			k.t.Fatalf("tiled bytes: %v", err)
+		}
+		a := swigluTiledArgs{
+			nIn: 256, nOut: 128, batch: 64, dtype: tensor.Q8_0,
+			gateBytes: uint64(row) * 128,
+			upBytes:   uint64(row) * 128,
+			qsBytes:   64 * 256,
+			dsBytes:   64 * 8 * 8,
+			outBytes:  tiled,
+		}
+		a.gate, a.up, a.qs, a.ds, a.out = k.buf(a.gateBytes), k.buf(a.upBytes),
+			k.buf(a.qsBytes), k.buf(a.dsBytes), k.buf(a.outBytes)
+		mutate(k, &a)
+		return k.plan().AddGemmSwigluQ8TiledAt(a.gate, a.gateOff, a.up, a.upOff,
+			a.qs, a.qsOff, a.ds, a.dsOff, a.out, a.outOff,
+			a.nIn, a.nOut, a.batch, a.dtype)
+	}
+}
+
+// --- int8 decode GEMV and the paired narrow projection ---------------------
+
+type int8GemvArgs struct {
+	w, x, ds, out                     *Buffer
+	wOff                              uint64
+	nIn, nOut                         int64
+	dtype                             tensor.DType
+	wBytes, xBytes, dsBytes, outBytes uint64
+}
+
+func int8GemvCase(fused bool, mutate func(k *gateKit, a *int8GemvArgs)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		row, err := tensor.Q4_K.RowBytes(256)
+		if err != nil {
+			k.t.Fatalf("row bytes: %v", err)
+		}
+		a := int8GemvArgs{
+			nIn: 256, nOut: 64, dtype: tensor.Q4_K,
+			wBytes: uint64(row) * 64, outBytes: 64 * 4,
+		}
+		if fused {
+			a.xBytes = 256 * 4
+		} else {
+			a.xBytes = 256
+			a.dsBytes = (256 / 32) * 8
+		}
+		a.w, a.x, a.out = k.buf(a.wBytes), k.buf(a.xBytes), k.buf(a.outBytes)
+		if !fused {
+			a.ds = k.buf(a.dsBytes)
+		}
+		mutate(k, &a)
+		if fused {
+			return k.plan().AddGemvQ8_1FusedAt(a.w, a.wOff, a.x, a.out,
+				a.nIn, a.nOut, a.dtype)
+		}
+		return k.plan().AddGemvQ8_1At(a.w, a.wOff, a.x, a.ds, a.out,
+			a.nIn, a.nOut, a.dtype)
+	}
+}
+
+type prefillPairArgs struct {
+	a, b, x, outA, outB                *Buffer
+	aOff, bOff, xOff, outAOff, outBOff uint64
+	nIn, nOut, rows                    int64
+	dtype                              tensor.DType
+	variant                            PrefillPairVariant
+	aBytes, bBytes, xBytes, outBytes   uint64
+}
+
+func prefillPairCase(mutate func(k *gateKit, a *prefillPairArgs)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		row, err := tensor.Q8_0.RowBytes(256)
+		if err != nil {
+			k.t.Fatalf("row bytes: %v", err)
+		}
+		a := prefillPairArgs{
+			nIn: 256, nOut: 64, rows: 4, dtype: tensor.Q8_0,
+			variant:  PrefillPairDefault,
+			aBytes:   uint64(row) * 64,
+			bBytes:   uint64(row) * 64,
+			xBytes:   4 * 256 * 4,
+			outBytes: 4 * 64 * 4,
+		}
+		a.a, a.b, a.x = k.buf(a.aBytes), k.buf(a.bBytes), k.buf(a.xBytes)
+		a.outA, a.outB = k.buf(a.outBytes), k.buf(a.outBytes)
+		mutate(k, &a)
+		return k.plan().AddPrefillNarrowPairVariantAt(a.a, a.aOff, a.b, a.bOff,
+			a.x, a.xOff, a.outA, a.outAOff, a.outB, a.outBOff,
+			a.nIn, a.nOut, a.rows, a.dtype, a.variant)
+	}
+}
+
+// --- tables -----------------------------------------------------------------
+
+type nativeGateCase struct {
+	name string
+	run  func(k *gateKit) error
+}
+
+type goOnlyCase struct {
+	name string
+	gap  string
+	run  func(k *gateKit) error
+}
+
+func nativeGateCases() []nativeGateCase {
+	unknown := tensor.DType(200)
+	return []nativeGateCase{
+		{"gemv/n_in=0", gemvCase(1, tensor.F16, func(k *gateKit, a *gemvArgs) { a.nIn = 0 })},
+		{"gemv/n_in=0 block-aligned dtype", gemvCase(1, tensor.Q8_0, func(k *gateKit, a *gemvArgs) { a.nIn = 0 })},
+		{"gemv/n_out=0", gemvCase(1, tensor.F16, func(k *gateKit, a *gemvArgs) { a.nOut = 0 })},
+		{"gemv/unsupported dtype", gemvCase(1, tensor.F16, func(k *gateKit, a *gemvArgs) { a.dtype = unknown })},
+		{"gemv/weight short", gemvCase(1, tensor.F16, func(k *gateKit, a *gemvArgs) { a.w = k.buf(a.wBytes - 1) })},
+		{"gemv/input short", gemvCase(1, tensor.F16, func(k *gateKit, a *gemvArgs) { a.x = k.buf(a.xBytes - 1) })},
+		{"gemv/output short", gemvCase(1, tensor.F16, func(k *gateKit, a *gemvArgs) { a.out = k.buf(a.outBytes - 1) })},
+		{"gemvBatch/batch=0", gemvCase(4, tensor.F16, func(k *gateKit, a *gemvArgs) { a.batch = 0 })},
+		{"gemvBatch/batch=17", gemvCase(4, tensor.F16, func(k *gateKit, a *gemvArgs) { a.batch = 17 })},
+		{"gemvBatch/n_in=0", gemvCase(4, tensor.F16, func(k *gateKit, a *gemvArgs) { a.nIn = 0 })},
+		{"gemvBatch/unsupported dtype", gemvCase(4, tensor.F16, func(k *gateKit, a *gemvArgs) { a.dtype = unknown })},
+		{"gemvBatch/output short", gemvCase(4, tensor.F16, func(k *gateKit, a *gemvArgs) { a.out = k.buf(a.outBytes - 1) })},
+
+		{"pair/unknown epilogue", pairCase(1, false, func(k *gateKit, a *pairArgs) { a.epilogue = 2 })},
+		{"pair/swiglu unequal widths", pairCase(1, false, func(k *gateKit, a *pairArgs) {
+			a.epilogue = PairSwiglu
+			a.nOutB = 32
+		})},
+		{"pair/swiglu second output", pairCase(1, false, func(k *gateKit, a *pairArgs) { a.epilogue = PairSwiglu })},
+		{"pair/write-both without outB", pairCase(1, false, func(k *gateKit, a *pairArgs) { a.outB = nil })},
+		{"pair/unsupported dtype", pairCase(1, false, func(k *gateKit, a *pairArgs) { a.dtypeA, a.dtypeB = unknown, unknown })},
+		{"pair/misaligned offset", pairCase(1, false, func(k *gateKit, a *pairArgs) { a.xOff = 4 })},
+		{"pair/weight short", pairCase(1, false, func(k *gateKit, a *pairArgs) { a.a = k.buf(a.aBytes - 1) })},
+		{"pairRows/rows=17", pairCase(4, true, func(k *gateKit, a *pairArgs) { a.rows = 17 })},
+		{"pairRows/dtype mismatch", pairCase(4, true, func(k *gateKit, a *pairArgs) { a.dtypeB = tensor.Q8_0 })},
+		{"pairRows/unsupported dtype", pairCase(4, true, func(k *gateKit, a *pairArgs) { a.dtypeA, a.dtypeB = unknown, unknown })},
+		{"pairRows/swiglu unequal widths", pairCase(4, true, func(k *gateKit, a *pairArgs) {
+			a.epilogue = PairSwiglu
+			a.nOutB = 32
+		})},
+
+		{"lmHead/n_in=0", headCase(false, func(k *gateKit, a *headArgs) { a.nIn = 0 })},
+		{"lmHead/n_out=0", headCase(false, func(k *gateKit, a *headArgs) { a.nOut = 0 })},
+		{"lmHead/rows=0", headCase(false, func(k *gateKit, a *headArgs) { a.rows = 0 })},
+		{"lmHead/rows=17", headCase(false, func(k *gateKit, a *headArgs) { a.rows = 17 })},
+		{"lmHead/unsupported dtype", headCase(false, func(k *gateKit, a *headArgs) { a.dtype = unknown })},
+		{"lmHead/misaligned weight offset", headCase(false, func(k *gateKit, a *headArgs) { a.wOff = 8 })},
+		{"lmHead/misaligned activation offset", headCase(false, func(k *gateKit, a *headArgs) { a.xOff = 8 })},
+		{"lmHead/weight short", headCase(false, func(k *gateKit, a *headArgs) { a.w = k.buf(a.wBytes - 1) })},
+		{"lmHead/activation short", headCase(false, func(k *gateKit, a *headArgs) { a.x = k.buf(a.xBytes - 1) })},
+		{"lmHead/output short", headCase(false, func(k *gateKit, a *headArgs) { a.out = k.buf(a.outBytes - 1) })},
+		{"lmHeadWS/rows=513", headCase(true, func(k *gateKit, a *headArgs) { a.rows = 513 })},
+		{"lmHeadWS/unsupported dtype", headCase(true, func(k *gateKit, a *headArgs) { a.dtype = unknown })},
+		{"lmHeadWS/misaligned output offset", headCase(true, func(k *gateKit, a *headArgs) { a.outOff = 8 })},
+		{"lmHeadWS/output short", headCase(true, func(k *gateKit, a *headArgs) { a.out = k.buf(a.outBytes - 1) })},
+
+		{"quantQ8_1/width=0", quantCase(false, func(k *gateKit, a *quantArgs) { a.width = 0 })},
+		{"quantQ8_1/rows=0", quantCase(false, func(k *gateKit, a *quantArgs) { a.rows = 0 })},
+		{"quantQ8_1/width%128", quantCase(false, func(k *gateKit, a *quantArgs) { a.width = 96 })},
+		{"quantQ8_1/source short", quantCase(false, func(k *gateKit, a *quantArgs) { a.x = k.buf(a.xBytes - 1) })},
+		{"quantQ8_1/digits short", quantCase(false, func(k *gateKit, a *quantArgs) { a.qs = k.buf(a.qsBytes - 1) })},
+		{"quantQ8_1/scales short", quantCase(false, func(k *gateKit, a *quantArgs) { a.ds = k.buf(a.dsBytes - 1) })},
+		{"quantTiled/width%128", quantCase(true, func(k *gateKit, a *quantArgs) { a.width = 96 })},
+		{"quantTiled/tiled destination short", quantCase(true, func(k *gateKit, a *quantArgs) { a.qs = k.buf(a.qsBytes - 1) })},
+		{"quantTiled/source short", quantCase(true, func(k *gateKit, a *quantArgs) { a.x = k.buf(a.xBytes - 1) })},
+		{"quantTiled/scales short", quantCase(true, func(k *gateKit, a *quantArgs) { a.ds = k.buf(a.dsBytes - 1) })},
+		{"quantTiled/misaligned source offset", quantCase(true, func(k *gateKit, a *quantArgs) { a.xOff = 2 })},
+
+		{"siluQuant/width=0", siluQuantCase(false, func(k *gateKit, a *siluQuantArgs) { a.width = 0 })},
+		{"siluQuant/rows=0", siluQuantCase(false, func(k *gateKit, a *siluQuantArgs) { a.rows = 0 })},
+		{"siluQuant/width%128", siluQuantCase(false, func(k *gateKit, a *siluQuantArgs) { a.width = 96 })},
+		{"siluQuant/gate short", siluQuantCase(false, func(k *gateKit, a *siluQuantArgs) { a.gate = k.buf(a.gateBytes - 1) })},
+		{"siluQuant/up short", siluQuantCase(false, func(k *gateKit, a *siluQuantArgs) { a.up = k.buf(a.upBytes - 1) })},
+		{"siluQuant/digits short", siluQuantCase(false, func(k *gateKit, a *siluQuantArgs) { a.qs = k.buf(a.qsBytes - 1) })},
+		{"siluQuant/scales short", siluQuantCase(false, func(k *gateKit, a *siluQuantArgs) { a.ds = k.buf(a.dsBytes - 1) })},
+		{"siluQuant/misaligned gate offset", siluQuantCase(false, func(k *gateKit, a *siluQuantArgs) { a.gateOff = 4 })},
+		{"siluQuantTiled/width%128", siluQuantCase(true, func(k *gateKit, a *siluQuantArgs) { a.width = 96 })},
+		{"siluQuantTiled/tiled destination short", siluQuantCase(true, func(k *gateKit, a *siluQuantArgs) { a.qs = k.buf(a.qsBytes - 1) })},
+		{"siluQuantTiled/misaligned destination offset", siluQuantCase(true, func(k *gateKit, a *siluQuantArgs) { a.qsOff = 8 })},
+		{"siluQuantTiled/misaligned gate offset", siluQuantCase(true, func(k *gateKit, a *siluQuantArgs) { a.gateOff = 8 })},
+
+		{"siluF16/n=0", siluF16Case(func(k *gateKit, a *siluF16Args) { a.n = 0 })},
+		{"siluF16/gate short", siluF16Case(func(k *gateKit, a *siluF16Args) { a.gate = k.buf(a.gateBytes - 1) })},
+		{"siluF16/up short", siluF16Case(func(k *gateKit, a *siluF16Args) { a.up = k.buf(a.upBytes - 1) })},
+		{"siluF16/output short", siluF16Case(func(k *gateKit, a *siluF16Args) { a.out = k.buf(a.outBytes - 1) })},
+		{"siluF16/misaligned gate offset", siluF16Case(func(k *gateKit, a *siluF16Args) { a.gateOff = 2 })},
+		{"siluF16/misaligned output offset", siluF16Case(func(k *gateKit, a *siluF16Args) { a.outOff = 1 })},
+
+		{"swiglu/n_in=0", swigluCase(false, func(k *gateKit, a *swigluArgs) { a.nIn = 0 })},
+		{"swiglu/n_out=0", swigluCase(false, func(k *gateKit, a *swigluArgs) { a.nOut = 0 })},
+		{"swiglu/batch=0", swigluCase(false, func(k *gateKit, a *swigluArgs) { a.batch = 0 })},
+		{"swiglu/unsupported dtype", swigluCase(false, func(k *gateKit, a *swigluArgs) { a.dtype = unknown })},
+		{"swiglu/gate short", swigluCase(false, func(k *gateKit, a *swigluArgs) { a.gate = k.buf(a.gateBytes - 1) })},
+		{"swiglu/up short", swigluCase(false, func(k *gateKit, a *swigluArgs) { a.up = k.buf(a.upBytes - 1) })},
+		{"swiglu/input short", swigluCase(false, func(k *gateKit, a *swigluArgs) { a.x = k.buf(a.xBytes - 1) })},
+		{"swiglu/output short", swigluCase(false, func(k *gateKit, a *swigluArgs) { a.out = k.buf(a.outBytes - 1) })},
+		{"swigluF16/misaligned output offset", swigluCase(true, func(k *gateKit, a *swigluArgs) { a.outOff = 2 })},
+		{"swigluF16/output short", swigluCase(true, func(k *gateKit, a *swigluArgs) { a.out = k.buf(a.outBytes - 1) })},
+
+		{"swigluTiled/dtype", swigluTiledCase(func(k *gateKit, a *swigluTiledArgs) { a.dtype = tensor.F16 })},
+		{"swigluTiled/n_in%128", swigluTiledCase(func(k *gateKit, a *swigluTiledArgs) { a.nIn = 192 })},
+		{"swigluTiled/n_out%64", swigluTiledCase(func(k *gateKit, a *swigluTiledArgs) { a.nOut = 96 })},
+		{"swigluTiled/batch<64", swigluTiledCase(func(k *gateKit, a *swigluTiledArgs) { a.batch = 32 })},
+		{"swigluTiled/misaligned gate offset", swigluTiledCase(func(k *gateKit, a *swigluTiledArgs) { a.gateOff = 1 })},
+		{"swigluTiled/misaligned digits offset", swigluTiledCase(func(k *gateKit, a *swigluTiledArgs) { a.qsOff = 8 })},
+		{"swigluTiled/misaligned scale offset", swigluTiledCase(func(k *gateKit, a *swigluTiledArgs) { a.dsOff = 4 })},
+		{"swigluTiled/weight short", swigluTiledCase(func(k *gateKit, a *swigluTiledArgs) { a.gate = k.buf(a.gateBytes - 1) })},
+		{"swigluTiled/digits short", swigluTiledCase(func(k *gateKit, a *swigluTiledArgs) { a.qs = k.buf(a.qsBytes - 1) })},
+		{"swigluTiled/scales short", swigluTiledCase(func(k *gateKit, a *swigluTiledArgs) { a.ds = k.buf(a.dsBytes - 1) })},
+		{"swigluTiled/tiled output short", swigluTiledCase(func(k *gateKit, a *swigluTiledArgs) { a.out = k.buf(a.outBytes - 1) })},
+
+		{"int8Gemv/n_in=0", int8GemvCase(false, func(k *gateKit, a *int8GemvArgs) { a.nIn = 0 })},
+		{"int8Gemv/n_out=0", int8GemvCase(false, func(k *gateKit, a *int8GemvArgs) { a.nOut = 0 })},
+		{"int8Gemv/n_in%256", int8GemvCase(false, func(k *gateKit, a *int8GemvArgs) { a.nIn = 128 })},
+		{"int8Gemv/unsupported dtype", int8GemvCase(false, func(k *gateKit, a *int8GemvArgs) { a.dtype = tensor.F16 })},
+		{"int8Gemv/misaligned weight offset", int8GemvCase(false, func(k *gateKit, a *int8GemvArgs) { a.wOff = 8 })},
+		{"int8Gemv/weight short", int8GemvCase(false, func(k *gateKit, a *int8GemvArgs) { a.w = k.buf(a.wBytes - 1) })},
+		{"int8Gemv/digits short", int8GemvCase(false, func(k *gateKit, a *int8GemvArgs) { a.x = k.buf(a.xBytes - 1) })},
+		{"int8Gemv/scales short", int8GemvCase(false, func(k *gateKit, a *int8GemvArgs) { a.ds = k.buf(a.dsBytes - 1) })},
+		{"int8Gemv/output short", int8GemvCase(false, func(k *gateKit, a *int8GemvArgs) { a.out = k.buf(a.outBytes - 1) })},
+		{"int8GemvFused/activation short", int8GemvCase(true, func(k *gateKit, a *int8GemvArgs) { a.x = k.buf(a.xBytes - 1) })},
+		{"int8GemvFused/output short", int8GemvCase(true, func(k *gateKit, a *int8GemvArgs) { a.out = k.buf(a.outBytes - 1) })},
+
+		{"prefillPair/n_in=0", prefillPairCase(func(k *gateKit, a *prefillPairArgs) { a.nIn = 0 })},
+		{"prefillPair/n_out=0", prefillPairCase(func(k *gateKit, a *prefillPairArgs) { a.nOut = 0 })},
+		{"prefillPair/rows=0", prefillPairCase(func(k *gateKit, a *prefillPairArgs) { a.rows = 0 })},
+		{"prefillPair/weight short", prefillPairCase(func(k *gateKit, a *prefillPairArgs) { a.a = k.buf(a.aBytes - 1) })},
+		{"prefillPair/activation short", prefillPairCase(func(k *gateKit, a *prefillPairArgs) { a.x = k.buf(a.xBytes - 1) })},
+		{"prefillPair/output short", prefillPairCase(func(k *gateKit, a *prefillPairArgs) { a.outA = k.buf(a.outBytes - 1) })},
+		{"prefillPair/misaligned activation offset", prefillPairCase(func(k *gateKit, a *prefillPairArgs) { a.xOff = 4 })},
+	}
+}
+
+func goOnlyCases() []goOnlyCase {
+	return []goOnlyCase{
+		{
+			name: "pairRows/rows=1",
+			gap:  "the native pair validator accepts a single-row block; this builder is the multi-row form",
+			run:  pairCase(1, true, func(k *gateKit, a *pairArgs) { a.rows = 1 }),
+		},
+		{
+			name: "prefillPair/unknown variant",
+			gap:  "the builder maps a variant to one of two route specs, so an unknown variant never reaches the native route check",
+			run:  prefillPairCase(func(k *gateKit, a *prefillPairArgs) { a.variant = PrefillPairVariant(9) }),
+		},
+	}
+}
+
+func TestGemvNativeGate(t *testing.T) {
+	k := newGateKit(t)
+	for _, tc := range nativeGateCases() {
+		t.Run("native/"+tc.name, func(t *testing.T) {
+			err := tc.run(k)
+			if err == nil {
+				t.Fatal("an invalid operation was accepted")
+			}
+			if !strings.Contains(err.Error(), "plan_add") {
+				t.Fatalf("rejected before yuuka_plan_add: %v", err)
+			}
+		})
+	}
+	for _, tc := range goOnlyCases() {
+		t.Run("goOnly/"+tc.name, func(t *testing.T) {
+			if err := tc.run(k); err == nil {
+				t.Fatalf("an invalid operation was accepted (native gap: %s)", tc.gap)
+			}
+		})
+	}
+}

@@ -58,8 +58,13 @@ bool check_gemv_shapes(uint64_t n_in, uint32_t dtype) {
     if (trait == nullptr || !trait->hip_dense || trait->dense_k_align <= 0) {
         return false;
     }
+    // A zero width is not a matvec shape even though every block alignment
+    // divides it; the planners used to reject it before submission.
+    if (n_in == 0) {
+        return false;
+    }
     if (trait->dense_k_align == 1) {
-        return n_in != 0;
+        return true;
     }
     return n_in % static_cast<uint64_t>(trait->dense_k_align) == 0;
 }

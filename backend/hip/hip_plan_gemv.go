@@ -37,12 +37,6 @@ func (p *Plan) AddGemv(w, x, out *Buffer, nIn, nOut int64, dtype tensor.DType) e
 
 // AddGemvAt appends a GEMV with byte offsets applied to each buffer.
 func (p *Plan) AddGemvAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, out *Buffer, outOff uint64, nIn, nOut int64, dtype tensor.DType) error {
-	if nIn <= 0 || nOut <= 0 {
-		return errors.New("hip: GEMV dimensions must be positive")
-	}
-	if err := checkGemvDType(dtype, nIn); err != nil {
-		return err
-	}
 	if err := p.check(w, x, out); err != nil {
 		return err
 	}
@@ -66,15 +60,6 @@ func (p *Plan) AddGemvBatch(w, x, out *Buffer, nIn, nOut, batch int64, dtype ten
 
 // AddGemvBatchAt appends a batched GEMV with byte offsets applied to each buffer.
 func (p *Plan) AddGemvBatchAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType) error {
-	if batch <= 0 || batch > 16 {
-		return fmt.Errorf("hip: batched GEMV batch %d is outside 1..16", batch)
-	}
-	if nIn <= 0 || nOut <= 0 {
-		return errors.New("hip: batched GEMV dimensions must be positive")
-	}
-	if err := checkGemvDType(dtype, nIn); err != nil {
-		return err
-	}
 	if err := p.check(w, x, out); err != nil {
 		return err
 	}
@@ -170,16 +155,6 @@ func (p *Plan) AddGemvPairAt(a *Buffer, aOff uint64, b *Buffer, bOff uint64, x *
 	if err := p.check(a, b, x, outA); err != nil {
 		return err
 	}
-	if outB == nil {
-		if epilogue != PairSwiglu {
-			return errors.New("hip: a gemv pair that writes both rows needs both outputs")
-		}
-	} else if err := p.check(outB); err != nil {
-		return err
-	}
-	if epilogue != PairWriteBoth && epilogue != PairSwiglu {
-		return fmt.Errorf("hip: unknown gemv pair epilogue %d", epilogue)
-	}
 	return p.AddOp(GemvPairSpec{
 		NIn:      uint64(nIn),
 		NOutA:    uint64(nOutA),
@@ -206,27 +181,14 @@ func (p *Plan) AddGemvPairAt(a *Buffer, aOff uint64, b *Buffer, bOff uint64, x *
 // output may be nil; with PairWriteBoth both outputs are written. The
 // per-matrix arithmetic matches the separate AddLMHeadAt submissions.
 func (p *Plan) AddGemvPairRowsAt(a *Buffer, aOff uint64, b *Buffer, bOff uint64, x *Buffer, xOff uint64, outA *Buffer, outAOff uint64, outB *Buffer, outBOff uint64, nIn, nOutA, nOutB, rows int64, dtypeA, dtypeB tensor.DType, epilogue int) error {
-	if rows < 2 || rows > MaxLMHeadRows {
-		return fmt.Errorf("hip: gemv pair row block %d is outside 2..%d", rows, MaxLMHeadRows)
-	}
-	if dtypeA != dtypeB {
-		return fmt.Errorf("hip: multi-row gemv pair needs one dtype, got %s and %s", dtypeA, dtypeB)
+	// The native pair validator accepts a one-row block; this builder is the
+	// multi-row form, so its lower bound stays here. The upper bound and every
+	// other shape rule belong to yuuka_plan_add.
+	if rows < 2 {
+		return fmt.Errorf("hip: multi-row gemv pair needs at least 2 rows, got %d", rows)
 	}
 	if err := p.check(a, b, x, outA); err != nil {
 		return err
-	}
-	if outB == nil {
-		if epilogue != PairSwiglu {
-			return errors.New("hip: a gemv pair that writes both rows needs both outputs")
-		}
-	} else if err := p.check(outB); err != nil {
-		return err
-	}
-	if epilogue != PairWriteBoth && epilogue != PairSwiglu {
-		return fmt.Errorf("hip: unknown gemv pair epilogue %d", epilogue)
-	}
-	if epilogue == PairSwiglu && nOutA != nOutB {
-		return errors.New("hip: a gemv swiglu pair needs equal output widths")
 	}
 	return p.AddOp(GemvPairSpec{
 		NIn:      uint64(nIn),
@@ -799,9 +761,6 @@ func (p *Plan) AddPrefillNarrowPairAt(a *Buffer, aOff uint64, b *Buffer, bOff ui
 func (p *Plan) AddPrefillNarrowPairVariantAt(a *Buffer, aOff uint64, b *Buffer, bOff uint64,
 	x *Buffer, xOff uint64, outA *Buffer, outAOff uint64, outB *Buffer, outBOff uint64,
 	nIn, nOut, rows int64, dtype tensor.DType, variant PrefillPairVariant) error {
-	if nIn <= 0 || nOut <= 0 || rows <= 0 {
-		return fmt.Errorf("%w: hip: prefill narrow pair dimensions must be positive", ErrInvalidArgument)
-	}
 	switch variant {
 	case PrefillPairDefault, PrefillPairWide:
 	default:
@@ -911,26 +870,8 @@ func (p *Plan) AddGemmBF16At(w *Buffer, wOff uint64, x16, scratch, out *Buffer, 
 // values, and ds receives batch*(nIn/32) float2 block scale and block sum
 // entries. nIn must be a multiple of 128.
 func (p *Plan) AddQuantizeQ8_1At(x *Buffer, xOff uint64, qs, ds *Buffer, nIn, batch int64) error {
-	if nIn <= 0 || batch <= 0 {
-		return errors.New("hip: Q8_1 dimensions must be positive")
-	}
-	if nIn%128 != 0 {
-		return fmt.Errorf("hip: Q8_1 width %d is not a multiple of 128", nIn)
-	}
 	if err := p.check(x, qs, ds); err != nil {
 		return err
-	}
-	if xOff > x.bytes || uint64(nIn*batch)*4 > x.bytes-xOff {
-		return fmt.Errorf("hip: Q8_1 source holds %d bytes, want %d",
-			x.bytes-xOff, nIn*batch*4)
-	}
-	if nIn*batch > int64(qs.bytes) {
-		return fmt.Errorf("hip: Q8_1 destination holds %d bytes, want %d",
-			qs.bytes, nIn*batch)
-	}
-	if batch*(nIn/32)*8 > int64(ds.bytes) {
-		return fmt.Errorf("hip: Q8_1 scale buffer holds %d bytes, want %d",
-			ds.bytes, batch*(nIn/32)*8)
 	}
 	return p.AddOp(QuantQ8_1Spec{
 		Width: uint64(nIn),
@@ -947,12 +888,6 @@ func (p *Plan) AddQuantizeQ8_1At(x *Buffer, xOff uint64, qs, ds *Buffer, nIn, ba
 // SiLU(gate)*up. The four offsets are byte offsets into the respective buffers.
 func (p *Plan) AddSiluMulQuantQ8_1At(gate *Buffer, gateOff uint64, up *Buffer, upOff uint64,
 	qs *Buffer, qsOff uint64, ds *Buffer, dsOff uint64, width, rows int64) error {
-	if width <= 0 || rows <= 0 {
-		return errors.New("hip: SwiGLU Q8_1 dimensions must be positive")
-	}
-	if width%128 != 0 {
-		return fmt.Errorf("hip: SwiGLU Q8_1 width %d is not a multiple of 128", width)
-	}
 	if err := p.check(gate, up, qs, ds); err != nil {
 		return err
 	}
@@ -973,22 +908,8 @@ func (p *Plan) AddSiluMulQuantQ8_1At(gate *Buffer, gateOff uint64, up *Buffer, u
 // values, qs must hold the tiled bytes, and ds must remain a valid row-major
 // scale buffer although no scales are written there in tiled mode.
 func (p *Plan) AddQuantizeQ8TiledAt(x *Buffer, xOff uint64, qs, ds *Buffer, nIn, batch int64) error {
-	if nIn <= 0 || batch <= 0 {
-		return errors.New("hip: tiled Q8_1 dimensions must be positive")
-	}
-	if nIn%128 != 0 {
-		return fmt.Errorf("hip: tiled Q8_1 width %d is not a multiple of 128", nIn)
-	}
 	if err := p.check(x, qs, ds); err != nil {
 		return err
-	}
-	tiled, err := Q8TiledLayoutBytes(batch, nIn)
-	if err != nil {
-		return err
-	}
-	if xOff%4 != 0 || qs.bytes < tiled || ds.bytes < uint64(batch*(nIn/32))*8 ||
-		xOff > x.bytes || uint64(batch)*uint64(nIn)*4 > x.bytes-xOff {
-		return fmt.Errorf("hip: tiled Q8_1 buffer is too small or misaligned")
 	}
 	return p.AddOp(QuantQ8_1Spec{
 		Width: uint64(nIn),
@@ -1007,26 +928,8 @@ func (p *Plan) AddQuantizeQ8TiledAt(x *Buffer, xOff uint64, qs, ds *Buffer, nIn,
 // valid row-major scale buffer that is not written in tiled mode.
 func (p *Plan) AddSiluMulQuantQ8TiledAt(gate *Buffer, gateOff uint64, up *Buffer, upOff uint64,
 	qs, ds *Buffer, qsOff uint64, width, rows int64) error {
-	if width <= 0 || rows <= 0 {
-		return errors.New("hip: tiled SwiGLU Q8 dimensions must be positive")
-	}
-	if width%128 != 0 {
-		return fmt.Errorf("hip: tiled SwiGLU Q8 width %d is not a multiple of 128", width)
-	}
 	if err := p.check(gate, up, qs, ds); err != nil {
 		return err
-	}
-	tiled, err := Q8TiledLayoutBytes(rows, width)
-	if err != nil {
-		return err
-	}
-	f32Bytes := uint64(width) * uint64(rows) * 4
-	if gateOff%16 != 0 || upOff%16 != 0 || qsOff%16 != 0 ||
-		gateOff > gate.bytes || f32Bytes > gate.bytes-gateOff ||
-		upOff > up.bytes || f32Bytes > up.bytes-upOff ||
-		qsOff > qs.bytes || tiled > qs.bytes-qsOff ||
-		ds.bytes < uint64(rows*(width/32))*8 {
-		return errors.New("hip: tiled SwiGLU Q8 buffer is too small or misaligned")
 	}
 	return p.AddOp(SiluMulQuantQ8_1Spec{
 		Width: uint64(width),
@@ -1047,24 +950,8 @@ func (p *Plan) AddSiluMulQuantQ8TiledAt(gate *Buffer, gateOff uint64, up *Buffer
 // offsets into the respective buffers.
 func (p *Plan) AddSiluMulF16At(gate *Buffer, gateOff uint64, up *Buffer, upOff uint64,
 	out *Buffer, outOff uint64, n int64) error {
-	if n <= 0 {
-		return errors.New("hip: SwiGLU F16 dimensions must be positive")
-	}
 	if err := p.check(gate, up, out); err != nil {
 		return err
-	}
-	if gateOff%4 != 0 || upOff%4 != 0 || outOff%2 != 0 {
-		return errors.New("hip: SwiGLU F16 offsets are misaligned")
-	}
-	f32Bytes := uint64(n) * 4
-	if gateOff > gate.bytes || f32Bytes > gate.bytes-gateOff ||
-		upOff > up.bytes || f32Bytes > up.bytes-upOff {
-		return fmt.Errorf("hip: SwiGLU F16 input buffer is too small")
-	}
-	f16Bytes := uint64(n) * 2
-	if outOff > out.bytes || f16Bytes > out.bytes-outOff {
-		return fmt.Errorf("hip: SwiGLU F16 output holds %d bytes, want %d",
-			out.bytes-outOff, f16Bytes)
 	}
 	return p.AddOp(SiluMulSpec{
 		Elements: uint64(n),
@@ -1282,46 +1169,8 @@ func (p *Plan) addGemmMmqTiled(w *Buffer, wOff uint64, xTiled *Buffer, xTiledOff
 func (p *Plan) AddGemmSwigluQ8TiledAt(gate *Buffer, gateOff uint64, up *Buffer, upOff uint64,
 	qs *Buffer, qsOff uint64, ds *Buffer, dsOff uint64, out *Buffer, outOff uint64,
 	nIn, nOut, batch int64, dtype tensor.DType) error {
-	if dtype != tensor.Q8_0 {
-		return fmt.Errorf("hip: fused tiled SwiGLU Q8 supports Q8_0 weights, got %s", dtype)
-	}
-	if nIn <= 0 || nOut <= 0 || batch <= 0 {
-		return errors.New("hip: fused tiled SwiGLU dimensions must be positive")
-	}
-	if nIn%128 != 0 || nOut%64 != 0 || batch < 64 {
-		return fmt.Errorf("hip: fused tiled SwiGLU needs K%%128 and N%%64 == 0 and at least 64 rows, got %d->%d at %d rows",
-			nIn, nOut, batch)
-	}
 	if err := p.check(gate, up, qs, ds, out); err != nil {
 		return err
-	}
-	if gateOff%2 != 0 || upOff%2 != 0 || qsOff%16 != 0 || dsOff%8 != 0 || outOff%16 != 0 {
-		return errors.New("hip: fused tiled SwiGLU offsets are misaligned")
-	}
-	rowBytes, err := tensor.Q8_0.RowBytes(nIn)
-	if err != nil {
-		return fmt.Errorf("hip: fused tiled SwiGLU shape: %w", err)
-	}
-	weightBytes := uint64(rowBytes) * uint64(nOut)
-	if gateOff > gate.bytes || weightBytes > gate.bytes-gateOff ||
-		upOff > up.bytes || weightBytes > up.bytes-upOff {
-		return errors.New("hip: fused tiled SwiGLU weight buffer is too small")
-	}
-	digitsBytes := uint64(batch) * uint64(nIn)
-	if qsOff > qs.bytes || digitsBytes > qs.bytes-qsOff {
-		return errors.New("hip: fused tiled SwiGLU activation buffer is too small")
-	}
-	scaleBytes := uint64(batch) * uint64(nIn/32) * 8
-	if dsOff > ds.bytes || scaleBytes > ds.bytes-dsOff {
-		return errors.New("hip: fused tiled SwiGLU scale buffer is too small")
-	}
-	tiledBytes, err := Q8TiledLayoutBytes(batch, nOut)
-	if err != nil {
-		return err
-	}
-	if outOff > out.bytes || tiledBytes > out.bytes-outOff {
-		return fmt.Errorf("hip: fused tiled SwiGLU output holds %d bytes, want %d",
-			out.bytes-outOff, tiledBytes)
 	}
 	return p.AddOp(GemmSwigluQ8TiledSpec{
 		NIn:   uint64(nIn),
@@ -1354,23 +1203,11 @@ func (p *Plan) AddGemmSwigluF16At(gate *Buffer, gateOff uint64, up *Buffer, upOf
 }
 
 func (p *Plan) addGemmSwiglu(gate *Buffer, gateOff uint64, up *Buffer, upOff uint64, x *Buffer, xOff uint64, out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType, outF16 bool) error {
-	if nIn <= 0 || nOut <= 0 || batch <= 0 {
-		return errors.New("hip: fused GEMM dimensions must be positive")
-	}
-	if err := checkGemvDType(dtype, nIn); err != nil {
-		return err
-	}
 	if err := p.check(gate, up, x, out); err != nil {
 		return err
 	}
 	var flags uint32
 	if outF16 {
-		if outOff%2 != 0 {
-			return errors.New("hip: fused F16 GEMM output offset is unaligned")
-		}
-		if outOff > out.bytes || uint64(batch*nOut)*2 > out.bytes-outOff {
-			return errors.New("hip: fused F16 GEMM output buffer is too small")
-		}
 		flags = GemmSwigluFlagOutF16
 	}
 	return p.AddOp(GemmSwigluSpec{
@@ -1401,40 +1238,8 @@ const MaxLMHeadRows = 16
 // weight and activation offsets must stay 16-byte aligned because the decoders
 // read whole 128-bit groups of packed values and activations.
 func (p *Plan) AddLMHeadAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, out *Buffer, outOff uint64, nIn, nOut, rows int64, dtype tensor.DType) error {
-	if nIn <= 0 || nOut <= 0 {
-		return errors.New("hip: LM head dimensions must be positive")
-	}
-	if rows <= 0 || rows > MaxLMHeadRows {
-		return fmt.Errorf("hip: LM head row block %d is outside 1..%d", rows, MaxLMHeadRows)
-	}
-	if align := streamWidthAlignment(dtype); nIn%align != 0 {
-		return fmt.Errorf("hip: LM head input width %d is not a multiple of %d", nIn, align)
-	}
-	if wOff%16 != 0 || xOff%16 != 0 {
-		return fmt.Errorf("hip: LM head offset w=%d x=%d is not 16-byte aligned",
-			wOff, xOff)
-	}
-	if err := checkGemvDType(dtype, nIn); err != nil {
-		return err
-	}
 	if err := p.check(w, x, out); err != nil {
 		return err
-	}
-	rowBytes, err := dtype.RowBytes(nIn)
-	if err != nil {
-		return fmt.Errorf("hip: LM head shape: %w", err)
-	}
-	if wOff > w.bytes || int64(rowBytes)*nOut > int64(w.bytes-wOff) {
-		return fmt.Errorf("hip: LM head weight buffer holds %d bytes, want %d",
-			w.bytes-wOff, int64(rowBytes)*nOut)
-	}
-	if xOff > x.bytes || rows*nIn*4 > int64(x.bytes-xOff) {
-		return fmt.Errorf("hip: LM head activation buffer holds %d bytes, want %d",
-			x.bytes-xOff, rows*nIn*4)
-	}
-	if outOff > out.bytes || rows*nOut*4 > int64(out.bytes-outOff) {
-		return fmt.Errorf("hip: LM head output buffer holds %d bytes, want %d",
-			out.bytes-outOff, rows*nOut*4)
 	}
 	return p.AddOp(LMHeadSpec{
 		NIn:   uint64(nIn),
@@ -1459,40 +1264,8 @@ const MaxLMHeadWSRows = 512
 // but the packed weights are decoded once for the whole submission instead of
 // once per 16-row group. The shape rules are those of AddLMHeadAt.
 func (p *Plan) AddLMHeadWSAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, out *Buffer, outOff uint64, nIn, nOut, rows int64, dtype tensor.DType) error {
-	if nIn <= 0 || nOut <= 0 {
-		return errors.New("hip: LM head ws dimensions must be positive")
-	}
-	if rows <= 0 || rows > MaxLMHeadWSRows {
-		return fmt.Errorf("hip: LM head ws row block %d is outside 1..%d", rows, MaxLMHeadWSRows)
-	}
-	if align := streamWidthAlignment(dtype); nIn%align != 0 {
-		return fmt.Errorf("hip: LM head ws input width %d is not a multiple of %d", nIn, align)
-	}
-	if wOff%16 != 0 || xOff%16 != 0 || outOff%16 != 0 {
-		return fmt.Errorf("hip: LM head ws offset w=%d x=%d out=%d is not 16-byte aligned",
-			wOff, xOff, outOff)
-	}
-	if err := checkGemvDType(dtype, nIn); err != nil {
-		return err
-	}
 	if err := p.check(w, x, out); err != nil {
 		return err
-	}
-	rowBytes, err := dtype.RowBytes(nIn)
-	if err != nil {
-		return fmt.Errorf("hip: LM head ws shape: %w", err)
-	}
-	if wOff > w.bytes || int64(rowBytes)*nOut > int64(w.bytes-wOff) {
-		return fmt.Errorf("hip: LM head ws weight buffer holds %d bytes, want %d",
-			w.bytes-wOff, int64(rowBytes)*nOut)
-	}
-	if xOff > x.bytes || rows*nIn*4 > int64(x.bytes-xOff) {
-		return fmt.Errorf("hip: LM head ws activation buffer holds %d bytes, want %d",
-			x.bytes-xOff, rows*nIn*4)
-	}
-	if outOff > out.bytes || rows*nOut*4 > int64(out.bytes-outOff) {
-		return fmt.Errorf("hip: LM head ws output buffer holds %d bytes, want %d",
-			out.bytes-outOff, rows*nOut*4)
 	}
 	return p.AddOp(LMHeadWSSpec{
 		NIn:   uint64(nIn),
@@ -1527,53 +1300,12 @@ func (p *Plan) AddGemvQ8_1FusedAt(w *Buffer, wOff uint64, x, out *Buffer, nIn, n
 }
 
 func (p *Plan) addGemvQ8_1(w *Buffer, wOff uint64, x, ds, out *Buffer, nIn, nOut int64, dtype tensor.DType, fused bool) error {
-	if nIn <= 0 || nOut <= 0 {
-		return errors.New("hip: int8 GEMV dimensions must be positive")
-	}
-	if nIn%256 != 0 {
-		return fmt.Errorf("hip: int8 GEMV width %d is not a multiple of 256", nIn)
-	}
-	switch dtype {
-	case tensor.Q4_K, tensor.Q5_K, tensor.Q6_K, tensor.Q8_0:
-	default:
-		return fmt.Errorf("%w: hip: int8 GEMV dtype %s", ErrUnsupported, dtype)
-	}
-	rowBytes, err := dtype.RowBytes(nIn)
-	if err != nil {
-		return fmt.Errorf("hip: int8 GEMV shape: %w", err)
-	}
 	buffers := []*Buffer{w, x, out}
 	if !fused {
 		buffers = []*Buffer{w, x, ds, out}
 	}
 	if err := p.check(buffers...); err != nil {
 		return err
-	}
-	if wOff%16 != 0 {
-		return fmt.Errorf("hip: int8 GEMV weight offset %d is not 16-byte aligned", wOff)
-	}
-	if wOff > w.bytes || int64(rowBytes)*nOut > int64(w.bytes-wOff) {
-		return fmt.Errorf("hip: int8 GEMV weight buffer holds %d bytes, want %d",
-			w.bytes-wOff, int64(rowBytes)*nOut)
-	}
-	if fused {
-		if int64(x.bytes) < nIn*4 {
-			return fmt.Errorf("hip: int8 GEMV activation buffer holds %d bytes, want %d",
-				x.bytes, nIn*4)
-		}
-	} else {
-		if int64(x.bytes) < nIn {
-			return fmt.Errorf("hip: int8 GEMV digit buffer holds %d bytes, want %d",
-				x.bytes, nIn)
-		}
-		if int64(ds.bytes) < (nIn/32)*8 {
-			return fmt.Errorf("hip: int8 GEMV scale buffer holds %d bytes, want %d",
-				ds.bytes, (nIn/32)*8)
-		}
-	}
-	if int64(out.bytes) < nOut*4 {
-		return fmt.Errorf("hip: int8 GEMV output buffer holds %d bytes, want %d",
-			out.bytes, nOut*4)
 	}
 	var activationSource uint32
 	if fused {
