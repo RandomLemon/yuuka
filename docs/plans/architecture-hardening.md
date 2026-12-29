@@ -875,9 +875,14 @@ Work items:
    the two MMQ validators reject the dimensions and size the activation tiles, so
    `checkMoEMMQWeight` and `checkMoEMMQOutput` are gone with their last callers.
    Only the schedule enum stays, because the builder resolves it into the
-   direct-all field. The table carries 389 native cases and 29 go-only ones. The
-   F16, selected, reduce/shared, and fused MoE + hyper-connection builders are
-   still open.
+   direct-all field. The table carries 389 native cases and 29 go-only ones.
+   The selected route, the reduce/shared pair, and the shared add followed:
+   `validate_moe_route_selected_plan_op`, `validate_moe_reduce_plan_op`, and the
+   two selected expert validators own their dimensions, the expert dtype, and
+   the shared triple, so `checkMoEDType` is gone with its last callers and the
+   reduce builder's device check now covers only the bound shared operands. The
+   table carries 412 native cases and 29 go-only ones. The F16 expert route and
+   the fused MoE + hyper-connection builder are still open.
 7. **C7, submission validation.** Keep one authority for bound-buffer
    validation: either a buffer generation counter checked in Go in constant
    time, or a native validated stamp on the plan. Trim the per-op shadow record

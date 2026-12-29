@@ -775,6 +775,33 @@ func nativeGateCases() []nativeGateCase {
 		{"moeDownMMQ/output width", moeDownMMQCase(func(k *gateKit, a *moeMMQArgs) { a.hidden = 192 })},
 		{"moeDownMMQ/activation tile short", moeDownMMQCase(func(k *gateKit, a *moeMMQArgs) { a.actQ8 = k.buf(2047) })},
 		{"moeDownMMQ/activation scales short", moeDownMMQCase(func(k *gateKit, a *moeMMQArgs) { a.actDS = k.buf(511) })},
+		{"moeRouteSelected/rows", moeRouteSelectedCase(func(a *moeSelectedArgs) { a.rows = 0 })},
+		{"moeRouteSelected/experts", moeRouteSelectedCase(func(a *moeSelectedArgs) { a.experts = 0 })},
+		{"moeRouteSelected/used", moeRouteSelectedCase(func(a *moeSelectedArgs) { a.used = 0 })},
+		{"moeRouteSelected/used above experts", moeRouteSelectedCase(func(a *moeSelectedArgs) { a.used = 16 })},
+		{"moeRouteSelected/expert count", moeRouteSelectedCase(func(a *moeSelectedArgs) { a.experts = 2048 })},
+		{"moeReduce/hidden", moeReduceCase(func(k *gateKit, a *moeSelectedArgs) { a.hidden = 0 })},
+		{"moeReduce/rows", moeReduceCase(func(k *gateKit, a *moeSelectedArgs) { a.rows = 0 })},
+		{"moeReduce/used", moeReduceCase(func(k *gateKit, a *moeSelectedArgs) { a.used = 0 })},
+		{"moeReduce/partial shared", func(k *gateKit) error {
+			buf := func() *Buffer { return k.buf(1 << 20) }
+			return k.plan().AddMoEReduceSharedAddMode(buf(), buf(), buf(), buf(), nil, nil,
+				128, 4, 2, false, tensor.F32, 0)
+		}},
+		{"moeSharedAdd/hidden", moeSharedAddCase(func(a *moeSelectedArgs) { a.hidden = 0 })},
+		{"moeSharedAdd/rows", moeSharedAddCase(func(a *moeSelectedArgs) { a.rows = 0 })},
+		{"moeGateUpSelected/hidden", moeGateUpSelectedCase(func(a *moeSelectedArgs) { a.hidden = 0 })},
+		{"moeGateUpSelected/ffn", moeGateUpSelectedCase(func(a *moeSelectedArgs) { a.ffn = 0 })},
+		{"moeGateUpSelected/rows", moeGateUpSelectedCase(func(a *moeSelectedArgs) { a.rows = 0 })},
+		{"moeGateUpSelected/used", moeGateUpSelectedCase(func(a *moeSelectedArgs) { a.used = 0 })},
+		{"moeGateUpSelected/experts", moeGateUpSelectedCase(func(a *moeSelectedArgs) { a.experts = 0 })},
+		{"moeGateUpSelected/used above experts", moeGateUpSelectedCase(func(a *moeSelectedArgs) { a.used = 16 })},
+		{"moeDownSelected/ffn", moeDownSelectedCase(func(a *moeSelectedArgs) { a.ffn = 0 })},
+		{"moeDownSelected/hidden", moeDownSelectedCase(func(a *moeSelectedArgs) { a.hidden = 0 })},
+		{"moeDownSelected/rows", moeDownSelectedCase(func(a *moeSelectedArgs) { a.rows = 0 })},
+		{"moeDownSelected/used", moeDownSelectedCase(func(a *moeSelectedArgs) { a.used = 0 })},
+		{"moeDownSelected/experts", moeDownSelectedCase(func(a *moeSelectedArgs) { a.experts = 0 })},
+		{"moeDownSelected/used above experts", moeDownSelectedCase(func(a *moeSelectedArgs) { a.used = 16 })},
 		{"attn/n_in=0", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.nIn = 0 })},
 		{"attn/n_out=0", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.nOut = 0 })},
 		{"attn/rows=0", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.rows = 0 })},
@@ -1603,6 +1630,62 @@ func moeDownMMQCase(mutate func(k *gateKit, a *moeMMQArgs)) func(k *gateKit) err
 		big := func() *Buffer { return k.buf(1 << 20) }
 		return k.plan().addMoEDownMMQ(a.actQ8, a.actDS, big(), big(), big(), big(), big(),
 			big(), big(), a.ffn, a.hidden, a.rows, a.experts, a.used, a.tileJ, a.dtype, 0)
+	}
+}
+
+type moeSelectedArgs struct {
+	hidden, ffn, rows, used, experts int64
+	dtype                            tensor.DType
+}
+
+func moeRouteSelectedCase(mutate func(a *moeSelectedArgs)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		a := moeSelectedArgs{rows: 4, experts: 8, used: 2}
+		mutate(&a)
+		buf := func() *Buffer { return k.buf(1 << 20) }
+		return k.plan().AddMoERouteSelectedRows(buf(), buf(), buf(), a.rows, a.experts, a.used)
+	}
+}
+
+func moeReduceCase(mutate func(k *gateKit, a *moeSelectedArgs)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		a := moeSelectedArgs{hidden: 128, rows: 4, used: 2}
+		mutate(k, &a)
+		buf := func() *Buffer { return k.buf(1 << 20) }
+		return k.plan().AddMoEReduceSharedAddMode(buf(), buf(), buf(), nil, nil, nil,
+			a.hidden, a.rows, a.used, false, tensor.F32, 0)
+	}
+}
+
+func moeSharedAddCase(mutate func(a *moeSelectedArgs)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		a := moeSelectedArgs{hidden: 128, rows: 4}
+		mutate(&a)
+		buf := func() *Buffer { return k.buf(1 << 20) }
+		return k.plan().AddMoESharedAddTyped(buf(), buf(), buf(), buf(), a.hidden, a.rows,
+			tensor.F32)
+	}
+}
+
+func moeGateUpSelectedCase(mutate func(a *moeSelectedArgs)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		a := moeSelectedArgs{hidden: 256, ffn: 256, rows: 4, used: 2, experts: 8,
+			dtype: tensor.Q4_K}
+		mutate(&a)
+		buf := func() *Buffer { return k.buf(1 << 20) }
+		return k.plan().AddMoEGateUpSelected(buf(), buf(), buf(), buf(), buf(),
+			a.hidden, a.ffn, a.rows, a.used, a.experts, a.dtype)
+	}
+}
+
+func moeDownSelectedCase(mutate func(a *moeSelectedArgs)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		a := moeSelectedArgs{hidden: 256, ffn: 256, rows: 4, used: 2, experts: 8,
+			dtype: tensor.Q4_K}
+		mutate(&a)
+		buf := func() *Buffer { return k.buf(1 << 20) }
+		return k.plan().AddMoEDownSelected(buf(), buf(), buf(), buf(),
+			a.ffn, a.hidden, a.rows, a.used, a.experts, a.dtype)
 	}
 }
 

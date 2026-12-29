@@ -17,20 +17,6 @@ import (
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
-// checkMoEDType is the expert-tensor form of checkGemvDType. The MoE kernels
-// decode the IQ2/IQ3 codebooks as well, so this accepts a wider dtype set while
-// keeping the same row-width check; every other kernel family keeps rejecting
-// those dtypes.
-func checkMoEDType(dtype tensor.DType, nIn int64) error {
-	if !DTypeTraits(dtype).HIPMoE {
-		return fmt.Errorf("%w: hip: MoE dtype %s is not supported", ErrUnsupported, dtype)
-	}
-	if _, err := dtype.RowBytes(nIn); err != nil {
-		return fmt.Errorf("%w: hip: MoE shape: %w", ErrInvalidArgument, err)
-	}
-	return nil
-}
-
 // MoETilesBytes returns the packed 16-byte-aligned byte size required for the
 // pre-built MoE work-tile descriptor buffer for (rows, experts, used).
 func MoETilesBytes(rows, experts, used int64) (uint64, error) {
@@ -162,9 +148,8 @@ func (p *Plan) AddMoERouteSelected(logits, ids, weights *Buffer, experts, used i
 // operation serves any positive row count with at most 1024 experts and 32
 // slots.
 func (p *Plan) AddMoERouteSelectedRows(logits, ids, weights *Buffer, rows, experts, used int64) error {
-	if rows <= 0 || experts <= 0 || experts > 1024 || used <= 0 || used > experts || used > 32 {
-		return errors.New("hip: invalid selected MoE route dimensions")
-	}
+	// yuuka_plan_add rejects a zero row, expert, or slot count, more slots than
+	// experts, more than 1024 experts, and more than 32 slots.
 	if err := p.check(logits, ids, weights); err != nil {
 		return err
 	}
@@ -801,9 +786,7 @@ func (p *Plan) AddMoEReduceAddMode(x, expertOut, weights *Buffer, hidden, rows, 
 // is non-nil, fuses sigmoid(dot(sharedGate, sharedNorm[row])) * sharedOut[row]
 // into the same pass. Passing MoEFlagOutBF16 in flags reads BF16 expertOut.
 func (p *Plan) AddMoEReduceSharedAddMode(x, expertOut, weights, sharedOut, sharedGate, sharedNorm *Buffer, hidden, rows, used int64, overwrite bool, sharedGateDType tensor.DType, flags uint32) error {
-	if hidden <= 0 || rows <= 0 || used <= 0 {
-		return errors.New("hip: invalid MoE reduce dimensions")
-	}
+	// yuuka_plan_add rejects a zero hidden width, row count, or slot count.
 	if err := p.check(x, expertOut, weights); err != nil {
 		return err
 	}
@@ -825,10 +808,15 @@ func (p *Plan) AddMoEReduceSharedAddMode(x, expertOut, weights, sharedOut, share
 		spec.Mode = 1
 	}
 	if sharedOut != nil || sharedGate != nil || sharedNorm != nil {
-		if sharedOut == nil || sharedGate == nil || sharedNorm == nil {
-			return errors.New("hip: fused MoE reduce+shared requires sharedOut, sharedGate, and sharedNorm")
+		// only the bound operands take part in the device check; yuuka_plan_add
+		// decides which of the three shared slots the operation requires
+		shared := make([]*Buffer, 0, 3)
+		for _, buf := range []*Buffer{sharedOut, sharedGate, sharedNorm} {
+			if buf != nil {
+				shared = append(shared, buf)
+			}
 		}
-		if err := p.check(sharedOut, sharedGate, sharedNorm); err != nil {
+		if err := p.check(shared...); err != nil {
 			return err
 		}
 		spec.SharedGateDtype = sharedGateDType
@@ -845,9 +833,7 @@ func (p *Plan) AddMoESharedAdd(x, src, gate, norm *Buffer, hidden, rows int64) e
 
 // AddMoESharedAddTyped accepts a shared gate vector stored in F32 or BF16.
 func (p *Plan) AddMoESharedAddTyped(x, src, gate, norm *Buffer, hidden, rows int64, dtype tensor.DType) error {
-	if hidden <= 0 || rows <= 0 {
-		return errors.New("hip: invalid MoE shared add dimensions")
-	}
+	// yuuka_plan_add rejects a zero hidden width or row count.
 	if err := p.check(x, src, gate, norm); err != nil {
 		return err
 	}
@@ -869,12 +855,8 @@ func (p *Plan) AddMoESharedAddTyped(x, src, gate, norm *Buffer, hidden, rows int
 // AddMoERoute and act receives silu(gate)*up as [rows*used, ffn]. Both expert
 // matrices must share dtype, which the kernel decodes with one instantiation.
 func (p *Plan) AddMoEGateUpSelected(norm, ids, gateExps, upExps, act *Buffer, hidden, ffn, rows, used, experts int64, dtype tensor.DType) error {
-	if hidden <= 0 || ffn <= 0 || rows <= 0 || experts <= 0 || used <= 0 || used > experts {
-		return errors.New("hip: invalid MoE selected gate/up dimensions")
-	}
-	if err := checkMoEDType(dtype, hidden); err != nil {
-		return err
-	}
+	// yuuka_plan_add rejects a zero hidden width, ffn, row, expert, or slot count,
+	// more slots than experts, and an expert dtype the selected route cannot decode.
 	if err := p.check(norm, ids, gateExps, upExps, act); err != nil {
 		return err
 	}
@@ -898,12 +880,8 @@ func (p *Plan) AddMoEGateUpSelected(norm, ids, gateExps, upExps, act *Buffer, hi
 // AddMoEDownSelected appends the selected-expert down projection. act is
 // [rows*used, ffn] and out receives [rows*used, hidden].
 func (p *Plan) AddMoEDownSelected(act, ids, downExps, out *Buffer, ffn, hidden, rows, used, experts int64, dtype tensor.DType) error {
-	if ffn <= 0 || hidden <= 0 || rows <= 0 || experts <= 0 || used <= 0 || used > experts {
-		return errors.New("hip: invalid MoE selected down dimensions")
-	}
-	if err := checkMoEDType(dtype, ffn); err != nil {
-		return err
-	}
+	// yuuka_plan_add rejects a zero ffn, hidden width, row, expert, or slot count,
+	// more slots than experts, and an expert dtype the selected route cannot decode.
 	if err := p.check(act, ids, downExps, out); err != nil {
 		return err
 	}

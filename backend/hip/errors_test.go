@@ -64,9 +64,6 @@ func TestHIPStatusErrorsEndToEnd(t *testing.T) {
 
 func TestCapabilityPrechecksWrapErrUnsupported(t *testing.T) {
 	unknown := tensor.DType(999)
-	if err := checkMoEDType(unknown, 128); !errors.Is(err, ErrUnsupported) {
-		t.Fatalf("checkMoEDType unknown error = %v, want ErrUnsupported", err)
-	}
 	if _, err := KVRowBytes(unknown, 64); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("KVRowBytes unknown error = %v, want ErrUnsupported", err)
 	}
