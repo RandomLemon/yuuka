@@ -499,20 +499,10 @@ func (p *Plan) AddRecurrentChunkAt(a RecurrentChunkArgs) error {
 
 // AddRecurrentChunkWithGate is AddRecurrentChunkAt with an explicit output gate activation.
 func (p *Plan) AddRecurrentChunkWithGate(a RecurrentChunkArgs, mode uint32) error {
-	if a.Rows <= 0 || a.Groups <= 0 || a.Heads <= 0 || a.StateSize <= 0 || a.Kernel < 2 ||
-		a.Inner != a.Heads*a.StateSize || a.ConvDim != 2*a.Groups*a.StateSize+a.Inner ||
-		a.StateSize&(a.StateSize-1) != 0 || a.StateSize > 1024 {
-		return errors.New("hip: invalid recurrent chunk dimensions")
-	}
+	// yuuka_plan_add owns the dimension rules and the row-split state and buffer
+	// rules; only the variant-to-route mapping stays here.
 	switch a.Variant {
-	case GDNDefault:
-	case GDNRowSplit:
-		if a.StateSize != 128 {
-			return errors.New("hip: row-split recurrent chunk requires a 128-wide state")
-		}
-		if a.Scratch != nil || a.Prepared != nil {
-			return errors.New("hip: row-split recurrent chunk cannot use scratch or prepared buffers")
-		}
+	case GDNDefault, GDNRowSplit:
 	default:
 		return fmt.Errorf("hip: unknown recurrent chunk variant %d", a.Variant)
 	}
@@ -521,22 +511,8 @@ func (p *Plan) AddRecurrentChunkWithGate(a RecurrentChunkArgs, mode uint32) erro
 		a.Conv == nil || a.Out == nil {
 		return errors.New("hip: recurrent chunk buffer is nil")
 	}
-	if a.ConvApplied && (a.Kernel != 4 || a.ConvDim%4 != 0) {
-		return errors.New("hip: convolved recurrent chunk needs the four-tap kernel and a 4-aligned width")
-	}
-	if a.ConvApplied && (a.QKVOff%16 != 0 || a.OutOff%16 != 0) {
-		return errors.New("hip: convolved recurrent chunk spans must be 16-byte aligned")
-	}
 	if err := p.check(a.ConvState, a.State, a.QKV, a.Z, a.Alpha, a.Beta, a.ConvWeights, a.DT, a.A, a.Norm, a.Conv, a.Out); err != nil {
 		return err
-	}
-	if a.Scratch != nil {
-		// Two chunk x chunk matrices per 32-token chunk of every head.
-		chunks := (a.Rows + 31) / 32
-		if got := int64(a.Scratch.Bytes() / 4); got < chunks*2*32*32*a.Heads {
-			return fmt.Errorf("hip: recurrent chunk scratch holds %d elements, want %d",
-				got, chunks*2*32*32*a.Heads)
-		}
 	}
 	if a.Prepared != nil {
 		if err := p.check(a.Prepared); err != nil {

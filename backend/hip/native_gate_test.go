@@ -602,6 +602,47 @@ func nativeGateCases() []nativeGateCase {
 		{"blasAttention/scratch short", blasAttentionCase(func(k *gateKit, a *blasAttentionArgs) { a.scratch = k.buf(25599) })},
 		{"prefillPaged/dtype", prefillPagedCase(func(k *gateKit, a *prefillPagedArgs) { a.dtype = tensor.Q4_K })},
 		{"splitAttention/missing scratch", splitAttentionCase(func(k *gateKit, a *splitAttentionArgs) { a.partial = nil })},
+		{"recurrent/rows", recurrentCase(func(k *gateKit, a *recurrentArgs) { a.rows = 0 })},
+		{"recurrent/groups", recurrentCase(func(k *gateKit, a *recurrentArgs) { a.groups = 0 })},
+		{"recurrent/heads", recurrentCase(func(k *gateKit, a *recurrentArgs) { a.heads = 0 })},
+		{"recurrent/state", recurrentCase(func(k *gateKit, a *recurrentArgs) { a.stateSize = 0 })},
+		{"recurrent/kernel", recurrentCase(func(k *gateKit, a *recurrentArgs) { a.kernel = 1 })},
+		{"recurrent/inner", recurrentCase(func(k *gateKit, a *recurrentArgs) { a.inner = 500 })},
+		{"recurrent/conv dim", recurrentCase(func(k *gateKit, a *recurrentArgs) { a.convDim = 1000 })},
+		{"recurrent/state power of two", recurrentCase(func(k *gateKit, a *recurrentArgs) {
+			a.stateSize = 192
+			a.inner = 768
+			a.convDim = 1536
+		})},
+		{"recurrent/state too wide", recurrentCase(func(k *gateKit, a *recurrentArgs) {
+			a.stateSize = 2048
+			a.inner = 8192
+			a.convDim = 16384
+		})},
+		{"recurrent/row-split state", recurrentCase(func(k *gateKit, a *recurrentArgs) {
+			a.variant = GDNRowSplit
+			a.scratch = nil
+		})},
+		{"recurrent/row-split scratch", recurrentCase(func(k *gateKit, a *recurrentArgs) {
+			a.variant = GDNRowSplit
+		})},
+		{"recurrent/conv kernel", recurrentCase(func(k *gateKit, a *recurrentArgs) {
+			a.convApplied = true
+			a.kernel = 2
+		})},
+		{"recurrent/conv width", recurrentCase(func(k *gateKit, a *recurrentArgs) {
+			a.convApplied = true
+			a.stateSize = 2
+			a.heads = 3
+			a.groups = 1
+			a.inner = 6
+			a.convDim = 10
+		})},
+		{"recurrent/conv offset", recurrentCase(func(k *gateKit, a *recurrentArgs) {
+			a.convApplied = true
+			a.qkvOff = 8
+		})},
+		{"recurrent/scratch short", recurrentCase(func(k *gateKit, a *recurrentArgs) { a.scratch = k.buf(32767) })},
 		{"attn/n_in=0", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.nIn = 0 })},
 		{"attn/n_out=0", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.nOut = 0 })},
 		{"attn/rows=0", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.rows = 0 })},
@@ -1243,6 +1284,39 @@ func splitAttentionCase(mutate func(k *gateKit, a *splitAttentionArgs)) func(k *
 	}
 }
 
+type recurrentArgs struct {
+	convState, state, qkv, z, alpha, beta, convWeights     *Buffer
+	dt, a, norm, conv, out, scratch                        *Buffer
+	qkvOff, outOff                                         uint64
+	rows, groups, heads, stateSize, convDim, inner, kernel int64
+	variant                                                GDNVariant
+	convApplied                                            bool
+}
+
+func recurrentCase(mutate func(k *gateKit, a *recurrentArgs)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		a := recurrentArgs{
+			rows: 32, groups: 2, heads: 4, stateSize: 128,
+			convDim: 1024, inner: 512, kernel: 4, variant: GDNDefault,
+		}
+		a.convState, a.state, a.qkv, a.z = k.buf(12288), k.buf(262144),
+			k.buf(131072), k.buf(65536)
+		a.alpha, a.beta, a.convWeights = k.buf(512), k.buf(512), k.buf(16384)
+		a.dt, a.a, a.norm = k.buf(16), k.buf(16), k.buf(512)
+		a.conv, a.out, a.scratch = k.buf(65536), k.buf(131072), k.buf(32768)
+		mutate(k, &a)
+		return k.plan().AddRecurrentChunkWithGate(RecurrentChunkArgs{
+			ConvState: a.convState, State: a.state, QKV: a.qkv, QKVOff: a.qkvOff,
+			Z: a.z, Alpha: a.alpha, Beta: a.beta, ConvWeights: a.convWeights,
+			DT: a.dt, A: a.a, Norm: a.norm, Conv: a.conv, Out: a.out, OutOff: a.outOff,
+			Scratch: a.scratch, Variant: a.variant, ConvApplied: a.convApplied,
+			Rows: a.rows, Groups: a.groups, Heads: a.heads, StateSize: a.stateSize,
+			ConvDim: a.convDim, Inner: a.inner, Kernel: a.kernel,
+			Eps: 1e-6, QScale: 1,
+		}, GateSiLU)
+	}
+}
+
 func goOnlyCases() []goOnlyCase {
 	return []goOnlyCase{
 		{
@@ -1380,6 +1454,16 @@ func goOnlyCases() []goOnlyCase {
 			run:  blasAttentionCase(func(k *gateKit, a *blasAttentionArgs) { a.blockSize = 64 }),
 		},
 		{
+			name: "recurrent/unknown variant",
+			gap:  "the builder maps a variant to a route, so an unknown variant never reaches the native route check",
+			run:  recurrentCase(func(k *gateKit, a *recurrentArgs) { a.variant = GDNVariant(9) }),
+		},
+		{
+			name: "recurrent/nil buffer",
+			gap:  "the Go side rejects a nil operand before it binds a slot",
+			run:  recurrentCase(func(k *gateKit, a *recurrentArgs) { a.conv = nil }),
+		},
+		{
 			name: "prefillPair/unknown variant",
 			gap:  "the builder maps a variant to one of two route specs, so an unknown variant never reaches the native route check",
 			run:  prefillPairCase(func(k *gateKit, a *prefillPairArgs) { a.variant = PrefillPairVariant(9) }),
@@ -1388,10 +1472,14 @@ func goOnlyCases() []goOnlyCase {
 }
 
 func TestGemvNativeGate(t *testing.T) {
-	k := newGateKit(t)
+	device := newGateKit(t)
 	for _, tc := range nativeGateCases() {
 		t.Run("native/"+tc.name, func(t *testing.T) {
-			err := tc.run(k)
+			// a per-case kit releases that case's buffers when the case ends, so
+			// the table does not accumulate device memory across 300 cases
+			k := *device
+			k.t = t
+			err := tc.run(&k)
 			if err == nil {
 				t.Fatal("an invalid operation was accepted")
 			}
@@ -1402,7 +1490,9 @@ func TestGemvNativeGate(t *testing.T) {
 	}
 	for _, tc := range goOnlyCases() {
 		t.Run("goOnly/"+tc.name, func(t *testing.T) {
-			if err := tc.run(k); err == nil {
+			k := *device
+			k.t = t
+			if err := tc.run(&k); err == nil {
 				t.Fatalf("an invalid operation was accepted (native gap: %s)", tc.gap)
 			}
 		})

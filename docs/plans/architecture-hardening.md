@@ -845,8 +845,14 @@ Work items:
    checks followed: the native validator computes the same `6q + 4kv + 6score`
    BLAS scratch size and requires the split scratch, so those Go checks are
    gone, and only the block-size relation to a positive capacity stays. The
-   table carries 265 native cases and 24 go-only ones. The recurrent chunk
-   rules, the `checkHCDims` family, and the MoE family are still open.
+   table carries 265 native cases and 24 go-only ones.
+   The recurrent chunk rules followed: the native validator applies the same
+   dimension relations, the same four-tap and 4-aligned convolution rule, a
+   superset of the 16-byte span offsets, and the same chunk-matrix scratch size,
+   so those Go checks are gone and only the variant-to-route mapping stays. The
+   table carries 280 native cases and 26 go-only ones, and each case now releases
+   its buffers when it ends instead of at the end of the table. The
+   `checkHCDims` family and the MoE family are still open.
 7. **C7, submission validation.** Keep one authority for bound-buffer
    validation: either a buffer generation counter checked in Go in constant
    time, or a native validated stamp on the plan. Trim the per-op shadow record
