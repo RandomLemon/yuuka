@@ -802,6 +802,50 @@ func nativeGateCases() []nativeGateCase {
 		{"moeDownSelected/used", moeDownSelectedCase(func(a *moeSelectedArgs) { a.used = 0 })},
 		{"moeDownSelected/experts", moeDownSelectedCase(func(a *moeSelectedArgs) { a.experts = 0 })},
 		{"moeDownSelected/used above experts", moeDownSelectedCase(func(a *moeSelectedArgs) { a.used = 16 })},
+		{"moeGateUpF16/hidden", moeGateUpF16Case(false, func(k *gateKit, a *moeF16Args) { a.hidden = 0 })},
+		{"moeGateUpF16/ffn", moeGateUpF16Case(false, func(k *gateKit, a *moeF16Args) { a.ffn = 0 })},
+		{"moeGateUpF16/rows", moeGateUpF16Case(false, func(k *gateKit, a *moeF16Args) { a.rows = 0 })},
+		{"moeGateUpF16/experts", moeGateUpF16Case(false, func(k *gateKit, a *moeF16Args) { a.experts = 0 })},
+		{"moeGateUpF16/used", moeGateUpF16Case(false, func(k *gateKit, a *moeF16Args) { a.used = 0 })},
+		{"moeGateUpF16/used above experts", moeGateUpF16Case(false, func(k *gateKit, a *moeF16Args) { a.used = 16 })},
+		{"moeGateUpF16/dtype", moeGateUpF16Case(false, func(k *gateKit, a *moeF16Args) { a.dtype = tensor.DType(200) })},
+		{"moeGateUpF16/K width", moeGateUpF16Case(false, func(k *gateKit, a *moeF16Args) { a.hidden = 192 })},
+		{"moeGateUpF16/N width", moeGateUpF16Case(false, func(k *gateKit, a *moeF16Args) { a.ffn = 192 })},
+		{"moeGateUpF16/norm tile short", moeGateUpF16Case(false, func(k *gateKit, a *moeF16Args) { a.norm = k.buf(2047) })},
+		{"moeGateUpF16/out tile short", moeGateUpF16Case(false, func(k *gateKit, a *moeF16Args) { a.out = k.buf(4095) })},
+		{"moeGateUpF16/tiles without flag", moeGateUpF16Case(false, func(k *gateKit, a *moeF16Args) { a.tiles = k.buf(1 << 20) })},
+		{"moeGateUpF16/tiled without tiles", moeGateUpF16Case(false, func(k *gateKit, a *moeF16Args) { a.flags |= MoEFlagF16Tiles })},
+		{"moeGateUpF16/tiled and reference", moeGateUpF16Case(true, func(k *gateKit, a *moeF16Args) { a.flags |= MoEF16FlagReference })},
+		{"moeGateUpF16/wide without tiles", moeGateUpF16Case(false, func(k *gateKit, a *moeF16Args) { a.flags |= MoEF16FlagWide })},
+		{"moeGateUpF16Tiles/missing tiles", func(k *gateKit) error {
+			big := func() *Buffer { return k.buf(1 << 20) }
+			return k.plan().AddMoEGateUpF16Tiles(big(), big(), big(), big(), big(), big(),
+				big(), nil, 256, 256, 4, 8, 2, tensor.Q4_K, 0)
+		}},
+		{"moeDownF16/ffn", moeDownF16Case(false, func(k *gateKit, a *moeF16Args) { a.ffn = 0 })},
+		{"moeDownF16/hidden", moeDownF16Case(false, func(k *gateKit, a *moeF16Args) { a.hidden = 0 })},
+		{"moeDownF16/rows", moeDownF16Case(false, func(k *gateKit, a *moeF16Args) { a.rows = 0 })},
+		{"moeDownF16/experts", moeDownF16Case(false, func(k *gateKit, a *moeF16Args) { a.experts = 0 })},
+		{"moeDownF16/used", moeDownF16Case(false, func(k *gateKit, a *moeF16Args) { a.used = 0 })},
+		{"moeDownF16/used above experts", moeDownF16Case(false, func(k *gateKit, a *moeF16Args) { a.used = 16 })},
+		{"moeDownF16/dtype", moeDownF16Case(false, func(k *gateKit, a *moeF16Args) { a.dtype = tensor.DType(200) })},
+		{"moeDownF16/K width", moeDownF16Case(false, func(k *gateKit, a *moeF16Args) { a.ffn = 192 })},
+		{"moeDownF16/N width", moeDownF16Case(false, func(k *gateKit, a *moeF16Args) { a.hidden = 64 })},
+		{"moeDownF16/activation tile short", moeDownF16Case(false, func(k *gateKit, a *moeF16Args) { a.act = k.buf(4095) })},
+		{"moeDownF16/output tile short", moeDownF16Case(false, func(k *gateKit, a *moeF16Args) { a.out = k.buf(8191) })},
+		{"moeDownF16/tiles without flag", moeDownF16Case(false, func(k *gateKit, a *moeF16Args) { a.tiles = k.buf(1 << 20) })},
+		{"moeDownF16/tiled without tiles", moeDownF16Case(false, func(k *gateKit, a *moeF16Args) { a.flags |= MoEFlagF16Tiles })},
+		{"moeDownF16/tiled and reference", moeDownF16Case(true, func(k *gateKit, a *moeF16Args) { a.flags |= MoEF16FlagReference })},
+		{"moeDownF16/wide without tiles", moeDownF16Case(false, func(k *gateKit, a *moeF16Args) { a.flags |= MoEF16FlagWide })},
+		{"moeDownF16/wide hidden width", moeDownF16Case(true, func(k *gateKit, a *moeF16Args) {
+			a.flags |= MoEF16FlagWide
+			a.hidden = 128
+		})},
+		{"moeDownF16Tiles/missing tiles", func(k *gateKit) error {
+			big := func() *Buffer { return k.buf(1 << 20) }
+			return k.plan().AddMoEDownF16Tiles(big(), big(), big(), big(), big(), big(),
+				big(), nil, 256, 256, 4, 8, 2, tensor.Q4_K, 0)
+		}},
 		{"attn/n_in=0", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.nIn = 0 })},
 		{"attn/n_out=0", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.nOut = 0 })},
 		{"attn/rows=0", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.rows = 0 })},
@@ -1686,6 +1730,56 @@ func moeDownSelectedCase(mutate func(a *moeSelectedArgs)) func(k *gateKit) error
 		buf := func() *Buffer { return k.buf(1 << 20) }
 		return k.plan().AddMoEDownSelected(buf(), buf(), buf(), buf(),
 			a.ffn, a.hidden, a.rows, a.used, a.experts, a.dtype)
+	}
+}
+
+type moeF16Args struct {
+	hidden, ffn, rows, experts, used int64
+	dtype                            tensor.DType
+	flags                            uint32
+	norm, out, act                   *Buffer
+	tiles                            *Buffer
+}
+
+func moeGateUpF16Case(tiled bool, mutate func(k *gateKit, a *moeF16Args)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		a := moeF16Args{
+			hidden: 256, ffn: 256, rows: 4, experts: 8, used: 2, dtype: tensor.Q4_K,
+		}
+		a.norm, a.out = k.buf(2048), k.buf(4096)
+		if tiled {
+			a.tiles = k.buf(1 << 20)
+			a.flags |= MoEFlagF16Tiles
+		}
+		mutate(k, &a)
+		big := func() *Buffer { return k.buf(1 << 20) }
+		if a.tiles != nil || tiled {
+			return k.plan().AddMoEGateUpF16Tiles(a.norm, big(), big(), big(), big(), a.out,
+				big(), a.tiles, a.hidden, a.ffn, a.rows, a.experts, a.used, a.dtype, a.flags)
+		}
+		return k.plan().AddMoEGateUpF16(a.norm, big(), big(), big(), big(), a.out, big(),
+			a.hidden, a.ffn, a.rows, a.experts, a.used, a.dtype, a.flags)
+	}
+}
+
+func moeDownF16Case(tiled bool, mutate func(k *gateKit, a *moeF16Args)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		a := moeF16Args{
+			hidden: 256, ffn: 256, rows: 4, experts: 8, used: 2, dtype: tensor.Q4_K,
+		}
+		a.act, a.out = k.buf(4096), k.buf(8192)
+		if tiled {
+			a.tiles = k.buf(1 << 20)
+			a.flags |= MoEFlagF16Tiles
+		}
+		mutate(k, &a)
+		big := func() *Buffer { return k.buf(1 << 20) }
+		if a.tiles != nil || tiled {
+			return k.plan().AddMoEDownF16Tiles(a.act, big(), big(), big(), big(), a.out,
+				big(), a.tiles, a.ffn, a.hidden, a.rows, a.experts, a.used, a.dtype, a.flags)
+		}
+		return k.plan().AddMoEDownF16(a.act, big(), big(), big(), big(), a.out, big(),
+			a.ffn, a.hidden, a.rows, a.experts, a.used, a.dtype, a.flags)
 	}
 }
 

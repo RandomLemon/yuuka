@@ -882,15 +882,14 @@ Work items:
    the shared triple, so `checkMoEDType` is gone with its last callers and the
    reduce builder's device check now covers only the bound shared operands. The
    table carries 412 native cases and 29 go-only ones.
-   The F16 expert route is audited and ready to converge:
-   `validate_moe_gate_up_f16_plan_op` and `validate_moe_down_f16_plan_op` reject
-   the dimensions, the 256 and 128 alignments, and the expert dtype
-   (`check_moe_f16_dtype` matches `MoEF16DType` plus `MoEF16MinK`, which is 256),
-   and they own the tile and reference exclusivity, the wide-route
-   preconditions including the 256-aligned hidden width, the tile-descriptor
-   presence rule, and the norm, activation, and output tile spans. All 20 Go
-   checks on this route are therefore droppable; only the fused
-   MoE + hyper-connection builder is still unaudited.
+   The F16 expert route followed: the two F16 validators own the dimensions, the
+   256 and 128 alignments, the expert dtype, the tile and reference exclusivity,
+   the wide-route preconditions including the 256-aligned hidden width, the
+   tile-descriptor presence rule, and the norm, activation, and output tile
+   spans, so all 20 Go checks on this route are gone and the tile wrappers no
+   longer device-check an unbound descriptor. The table carries 445 native cases
+   and 29 go-only ones. Only the fused MoE + hyper-connection builder is still
+   open.
 7. **C7, submission validation.** Keep one authority for bound-buffer
    validation: either a buffer generation counter checked in Go in constant
    time, or a native validated stamp on the plan. Trim the per-op shadow record

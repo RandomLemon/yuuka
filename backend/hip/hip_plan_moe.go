@@ -540,62 +540,13 @@ func (p *Plan) AddMoEGateUpF16(normF16, gateExps, upExps, counts, assignRows, ou
 // MoEPaddedRows(rows, experts, used) * ffn F16 values. flags may contain
 // MoEF16FlagReference; MoEFlagF16Tiles is set by the method.
 func (p *Plan) AddMoEGateUpF16Tiles(normF16, gateExps, upExps, counts, assignRows, out, offsets, tiles *Buffer, hidden, ffn, rows, experts, used int64, dtype tensor.DType, flags uint32) error {
-	if tiles == nil {
-		return errors.New("hip: F16 MoE gate/up tiles require a descriptor buffer")
-	}
-	if err := p.check(offsets, tiles); err != nil {
-		return err
-	}
 	return p.addMoEGateUpF16(normF16, gateExps, upExps, counts, assignRows, out, offsets, tiles,
 		hidden, ffn, rows, experts, used, dtype, flags|MoEFlagF16Tiles)
 }
 
 func (p *Plan) addMoEGateUpF16(normF16, gateExps, upExps, counts, assignRows, out, offsets, tiles *Buffer, hidden, ffn, rows, experts, used int64, dtype tensor.DType, flags uint32) error {
-	if hidden <= 0 || ffn <= 0 || rows <= 0 || experts <= 0 || used <= 0 || used > experts {
-		return errors.New("hip: invalid F16 MoE gate/up dimensions")
-	}
-	if !MoEF16DType(dtype) {
-		return fmt.Errorf("hip: F16 expert route does not decode dtype %s", dtype)
-	}
-	if hidden%MoEF16MinK() != 0 || ffn%256 != 0 {
-		return fmt.Errorf("hip: F16 expert gate/up needs K%%%d and N%%256 == 0, got %d->%d",
-			MoEF16MinK(), hidden, ffn)
-	}
-	tiled := flags&MoEFlagF16Tiles != 0
-	wide := flags&MoEF16FlagWide != 0
-	if tiled && tiles == nil {
-		return errors.New("hip: F16 MoE gate/up tiles require a descriptor buffer")
-	}
-	if tiled && flags&MoEF16FlagReference != 0 {
-		return errors.New("hip: F16 MoE gate/up tiles and the LDS reference route are exclusive")
-	}
-	if wide && (!tiled || flags&MoEF16FlagReference != 0) {
-		return errors.New("hip: F16 MoE gate/up wide route requires the tiled non-reference route")
-	}
-	if !tiled && tiles != nil {
-		return errors.New("hip: F16 MoE gate/up descriptor buffer requires MoEFlagF16Tiles")
-	}
 	if err := p.check(normF16, gateExps, upExps, counts, assignRows, out, offsets); err != nil {
 		return err
-	}
-	if tiled {
-		if err := p.check(tiles); err != nil {
-			return err
-		}
-	}
-	if want := rows * hidden * 2; int64(normF16.bytes) < want {
-		return fmt.Errorf("hip: F16 norm tile holds %d bytes, want %d", normF16.bytes, want)
-	}
-	bucketRows := rows * used
-	if tiled {
-		var err error
-		bucketRows, err = MoEPaddedRows(rows, experts, used)
-		if err != nil {
-			return err
-		}
-	}
-	if want := bucketRows * ffn * 2; int64(out.bytes) < want {
-		return fmt.Errorf("hip: F16 SwiGLU tile holds %d bytes, want %d", out.bytes, want)
 	}
 	return p.AddOp(MoEGateUpF16Spec{
 		Hidden:  uint64(hidden),
@@ -632,69 +583,13 @@ func (p *Plan) AddMoEDownF16(act, downExps, counts, assignRows, assignSlots, out
 // padded compact F16 SwiGLU rows, tiles is the F16 work-tile descriptor buffer
 // from AddMoERouteCompactF16Tiles, and out keeps the (row, slot) output shape.
 func (p *Plan) AddMoEDownF16Tiles(act, downExps, counts, assignRows, assignSlots, out, offsets, tiles *Buffer, ffn, hidden, rows, experts, used int64, dtype tensor.DType, flags uint32) error {
-	if tiles == nil {
-		return errors.New("hip: F16 MoE down tiles require a descriptor buffer")
-	}
-	if err := p.check(offsets, tiles); err != nil {
-		return err
-	}
 	return p.addMoEDownF16(act, downExps, counts, assignRows, assignSlots, out, offsets, tiles,
 		ffn, hidden, rows, experts, used, dtype, flags|MoEFlagF16Tiles)
 }
 
 func (p *Plan) addMoEDownF16(act, downExps, counts, assignRows, assignSlots, out, offsets, tiles *Buffer, ffn, hidden, rows, experts, used int64, dtype tensor.DType, flags uint32) error {
-	if ffn <= 0 || hidden <= 0 || rows <= 0 || experts <= 0 || used <= 0 || used > experts {
-		return errors.New("hip: invalid F16 MoE down dimensions")
-	}
-	if !MoEF16DType(dtype) {
-		return fmt.Errorf("hip: F16 expert route does not decode dtype %s", dtype)
-	}
-	if ffn%MoEF16MinK() != 0 || hidden%128 != 0 {
-		return fmt.Errorf("hip: F16 expert down needs K%%%d and N%%128 == 0, got %d->%d",
-			MoEF16MinK(), ffn, hidden)
-	}
-	tiled := flags&MoEFlagF16Tiles != 0
-	wide := flags&MoEF16FlagWide != 0
-	if tiled && tiles == nil {
-		return errors.New("hip: F16 MoE down tiles require a descriptor buffer")
-	}
-	if tiled && flags&MoEF16FlagReference != 0 {
-		return errors.New("hip: F16 MoE down tiles and the LDS reference route are exclusive")
-	}
-	if wide && (!tiled || flags&MoEF16FlagReference != 0) {
-		return errors.New("hip: F16 MoE down wide route requires the tiled non-reference route")
-	}
-	if wide && hidden%256 != 0 {
-		return errors.New("hip: F16 MoE down wide route requires a 256-aligned hidden width")
-	}
-	if !tiled && tiles != nil {
-		return errors.New("hip: F16 MoE down descriptor buffer requires MoEFlagF16Tiles")
-	}
 	if err := p.check(act, downExps, counts, assignRows, assignSlots, out, offsets); err != nil {
 		return err
-	}
-	if tiled {
-		if err := p.check(tiles); err != nil {
-			return err
-		}
-	}
-	bucketRows := rows * used
-	if tiled {
-		var err error
-		bucketRows, err = MoEPaddedRows(rows, experts, used)
-		if err != nil {
-			return err
-		}
-	}
-	if want := bucketRows * ffn * 2; int64(act.bytes) < want {
-		return fmt.Errorf("hip: F16 SwiGLU tile holds %d bytes, want %d", act.bytes, want)
-	}
-	outBytes := int64(4)
-	if flags&MoEF16FlagOutF16 != 0 {
-		outBytes = 2
-	}
-	if want := rows * used * hidden * outBytes; int64(out.bytes) < want {
-		return fmt.Errorf("hip: F16 expert output holds %d bytes, want %d", out.bytes, want)
 	}
 	return p.AddOp(MoEDownF16Spec{
 		Ffn:     uint64(ffn),
