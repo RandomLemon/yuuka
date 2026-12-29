@@ -815,14 +815,16 @@ a route row on another opcode cannot make the route legal here, and the builder
 gate fails a builder that names a route constant without a declared row. Slot
 roles stay on the first three slots (`buf[0..2]` roles above).
 
-A builder may construct an operation through the generated op spec of its
+Every builder constructs its operation through the generated op spec of its
 `(opcode, route)` row plus `Plan.AddOp`, the single adder: the spec carries the
 schema fields by name, the slots as `BufferSlot` values, and the flag bits.
 `AddOp` rejects a spec that sets a flag bit its row does not declare or binds a
 buffer to a slot the row does not declare, so a typed caller cannot plan an
 operation the schema does not describe; pointer, span, alignment, and shape
 checks stay in the native validator. Every base row and every declared route
-row has a spec.
+row has a spec, and no builder in `backend/hip` assembles a positional op
+record; `scripts/check_builder_fields.py` stays in the gate set as a regression
+guard for a future hand-written builder.
 
 | Code | Base opcode | `n[]` fields | `u[]` fields | `f[]` fields | Declared flags | Declared slots |
 | ---: | --- | --- | --- | --- | --- | --- |

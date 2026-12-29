@@ -400,26 +400,42 @@ func (p *Plan) AddGemmF16ActRasterAt(w *Buffer, wOff uint64, x16 *Buffer, x16Off
 	if x16.bytes < uint64(x16Off)+uint64(batch*nIn)*2 {
 		return errors.New("hip: wide F16 GEMM activation buffer is too small")
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_GEMM}
-	op.flags = C.YUUKA_OP_FLAG_F16_ACT
-	op.off[0] = C.uint64_t(wOff)
-	op.off[1] = C.uint64_t(x16Off)
-	op.off[2] = C.uint64_t(outOff)
-	op.buf[0] = w.ptr
-	op.buf[1] = x16.ptr
-	op.buf[2] = out.ptr
-	op.n[0] = C.uint64_t(nIn)
-	op.n[1] = C.uint64_t(nOut)
-	op.n[2] = C.uint64_t(batch)
-	op.u[0] = C.uint32_t(dtype)
-	op.u[1] = C.uint32_t(GemmF16)
-	op.u[2] = C.uint32_t(channelTile)
-	op.u[3] = C.uint32_t(threads)
+
+	var layoutOrScratch uint64
 	if disableLargeRaster {
-		op.n[3] = 1
+		layoutOrScratch = 1
 	}
-	op.route = C.uint32_t(variant)
-	return p.add(op)
+	slots := [5]BufferSlot{
+		{Buf: w, Off: wOff},
+		{Buf: x16, Off: x16Off},
+		{Buf: out, Off: outOff},
+	}
+	if variant == GemmF16Legacy {
+		return p.AddOp(GemmF16LegacySpec{
+			NIn:             uint64(nIn),
+			NOut:            uint64(nOut),
+			Rows:            uint64(batch),
+			LayoutOrScratch: layoutOrScratch,
+			Dtype:           dtype,
+			Path:            uint32(GemmF16),
+			TileOrSchedule:  channelTile,
+			ThreadsOrPool:   threads,
+			Flags:           uint32(C.YUUKA_OP_FLAG_F16_ACT),
+			Slots:           slots,
+		})
+	}
+	return p.AddOp(GemmSpec{
+		NIn:             uint64(nIn),
+		NOut:            uint64(nOut),
+		Rows:            uint64(batch),
+		LayoutOrScratch: layoutOrScratch,
+		Dtype:           dtype,
+		Path:            uint32(GemmF16),
+		TileOrSchedule:  channelTile,
+		ThreadsOrPool:   threads,
+		Flags:           uint32(C.YUUKA_OP_FLAG_F16_ACT),
+		Slots:           slots,
+	})
 }
 
 // AddGemmF16ActSSMConvAt appends the wide F16 WMMA GEMM with the gated
@@ -470,27 +486,39 @@ func (p *Plan) AddGemmF16ActSSMConvAt(w *Buffer, wOff uint64, x16 *Buffer, x16Of
 	if convWeights.bytes < convOff+uint64(nOut)*4*4 {
 		return errors.New("hip: fused SSM convolution tap buffer is too small")
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_GEMM}
-	op.flags = C.YUUKA_OP_FLAG_F16_ACT | C.YUUKA_OP_FLAG_SSM_CONV
-	op.off[0] = C.uint64_t(wOff)
-	op.off[1] = C.uint64_t(x16Off)
-	op.off[2] = C.uint64_t(convOutOff)
-	op.off[3] = C.uint64_t(rawOutOff)
-	op.off[4] = C.uint64_t(convOff)
-	op.buf[0] = w.ptr
-	op.buf[1] = x16.ptr
-	op.buf[2] = convOut.ptr
-	op.buf[3] = rawOut.ptr
-	op.buf[4] = convWeights.ptr
-	op.n[0] = C.uint64_t(nIn)
-	op.n[1] = C.uint64_t(nOut)
-	op.n[2] = C.uint64_t(batch)
-	op.u[0] = C.uint32_t(dtype)
-	op.u[1] = C.uint32_t(GemmF16)
-	op.u[2] = C.uint32_t(256)
-	op.u[3] = C.uint32_t(512)
-	op.route = C.uint32_t(variant)
-	return p.add(op)
+
+	slots := [5]BufferSlot{
+		{Buf: w, Off: wOff},
+		{Buf: x16, Off: x16Off},
+		{Buf: convOut, Off: convOutOff},
+		{Buf: rawOut, Off: rawOutOff},
+		{Buf: convWeights, Off: convOff},
+	}
+	flags := uint32(C.YUUKA_OP_FLAG_F16_ACT | C.YUUKA_OP_FLAG_SSM_CONV)
+	if variant == GemmF16Legacy {
+		return p.AddOp(GemmF16LegacySpec{
+			NIn:            uint64(nIn),
+			NOut:           uint64(nOut),
+			Rows:           uint64(batch),
+			Dtype:          dtype,
+			Path:           uint32(GemmF16),
+			TileOrSchedule: 256,
+			ThreadsOrPool:  512,
+			Flags:          flags,
+			Slots:          slots,
+		})
+	}
+	return p.AddOp(GemmSpec{
+		NIn:            uint64(nIn),
+		NOut:           uint64(nOut),
+		Rows:           uint64(batch),
+		Dtype:          dtype,
+		Path:           uint32(GemmF16),
+		TileOrSchedule: 256,
+		ThreadsOrPool:  512,
+		Flags:          flags,
+		Slots:          slots,
+	})
 }
 
 // AttentionProjectionMode selects the fused wide-F16 attention projection
@@ -590,15 +618,14 @@ func (p *Plan) AddGemmF16AttnAt(a AttentionProjectionArgs) error {
 		return fmt.Errorf("hip: unknown wide F16 GEMM variant %d", a.Variant)
 	}
 	var flags uint32
-	op := C.yuuka_op{code: C.YUUKA_OP_GEMM}
-	op.flags = C.YUUKA_OP_FLAG_F16_ACT
-	op.buf[0], op.off[0] = a.Weight.ptr, C.uint64_t(a.WeightOff)
-	op.buf[1], op.off[1] = a.Activation.ptr, C.uint64_t(a.ActivationOff)
-	op.buf[2], op.off[2] = a.Output.ptr, C.uint64_t(a.OutputOff)
-	op.n[0], op.n[1], op.n[2] = C.uint64_t(a.NIn), C.uint64_t(a.NOut), C.uint64_t(a.Rows)
-	op.u[0], op.u[1] = C.uint32_t(a.DType), C.uint32_t(GemmF16)
-	op.route = C.uint32_t(a.Variant)
-	op.f[2] = C.float(float32(a.Displacement))
+	var layoutOrScratch, headStride, rotDimOrBlock uint64
+	var tileOrSchedule, threadsOrPool uint32
+	var scaleOrEps, ropeBase float32
+	slots := [5]BufferSlot{
+		{Buf: a.Weight, Off: a.WeightOff},
+		{Buf: a.Activation, Off: a.ActivationOff},
+		{Buf: a.Output, Off: a.OutputOff},
+	}
 
 	switch a.Mode {
 	case AttentionProjectionNormRope:
@@ -617,8 +644,8 @@ func (p *Plan) AddGemmF16AttnAt(a AttentionProjectionArgs) error {
 			return errors.New("hip: attention head norm/RoPE needs positive finite eps and rope base")
 		}
 		flags = C.YUUKA_OP_FLAG_F16_ACT | C.YUUKA_OP_FLAG_ATTN_NORM_ROPE
-		op.n[3], op.n[4], op.n[5] = C.uint64_t(a.HeadDim), C.uint64_t(a.HeadStride), C.uint64_t(a.RotDim)
-		op.f[0], op.f[1] = C.float(a.Epsilon), C.float(a.RoPEBase)
+		layoutOrScratch, headStride, rotDimOrBlock = uint64(a.HeadDim), uint64(a.HeadStride), uint64(a.RotDim)
+		scaleOrEps, ropeBase = a.Epsilon, a.RoPEBase
 		if err := p.check(a.NormWeight); err != nil {
 			return err
 		}
@@ -628,7 +655,7 @@ func (p *Plan) AddGemmF16AttnAt(a AttentionProjectionArgs) error {
 		if err := checkSpan(a.Output, a.OutputOff, uint64(a.Rows*a.NOut)*4, 16, "output"); err != nil {
 			return err
 		}
-		op.buf[3], op.off[3] = a.NormWeight.ptr, C.uint64_t(a.NormOff)
+		slots[3] = BufferSlot{Buf: a.NormWeight, Off: a.NormOff}
 	case AttentionProjectionKey, AttentionProjectionValue:
 		if a.Table == nil {
 			return errors.New("hip: attention KV projection needs a block table")
@@ -657,9 +684,9 @@ func (p *Plan) AddGemmF16AttnAt(a AttentionProjectionArgs) error {
 		if err := checkSpan(a.Table, a.TableOff, uint64(blocks)*4, 4, "KV block table"); err != nil {
 			return err
 		}
-		op.n[5] = C.uint64_t(a.BlockSize)
-		op.u[2], op.u[3] = C.uint32_t(a.Capacity), C.uint32_t(a.PoolDType)
-		op.buf[3], op.off[3] = a.Table.ptr, C.uint64_t(a.TableOff)
+		rotDimOrBlock = uint64(a.BlockSize)
+		tileOrSchedule, threadsOrPool = uint32(a.Capacity), uint32(a.PoolDType)
+		slots[3] = BufferSlot{Buf: a.Table, Off: a.TableOff}
 		if a.Mode == AttentionProjectionKey {
 			if a.NormWeight == nil {
 				return errors.New("hip: attention key projection needs norm weights")
@@ -674,27 +701,61 @@ func (p *Plan) AddGemmF16AttnAt(a AttentionProjectionArgs) error {
 				return errors.New("hip: attention key norm/RoPE needs positive finite eps and rope base")
 			}
 			flags = C.YUUKA_OP_FLAG_F16_ACT | C.YUUKA_OP_FLAG_ATTN_NORM_ROPE | C.YUUKA_OP_FLAG_ATTN_KV_STORE
-			op.n[3], op.n[4] = C.uint64_t(a.HeadDim), C.uint64_t(a.RotDim)
-			op.f[0], op.f[1] = C.float(a.Epsilon), C.float(a.RoPEBase)
+			layoutOrScratch, headStride = uint64(a.HeadDim), uint64(a.RotDim)
+			scaleOrEps, ropeBase = a.Epsilon, a.RoPEBase
 			if err := p.check(a.NormWeight); err != nil {
 				return err
 			}
 			if err := checkSpan(a.NormWeight, a.NormOff, uint64(a.HeadDim)*4, 4, "norm weight"); err != nil {
 				return err
 			}
-			op.buf[4], op.off[4] = a.NormWeight.ptr, C.uint64_t(a.NormOff)
+			slots[4] = BufferSlot{Buf: a.NormWeight, Off: a.NormOff}
 		} else {
 			if a.NormWeight != nil || a.HeadDim != 0 || a.RotDim != 0 {
 				return errors.New("hip: attention value projection takes no norm weights or head layout")
 			}
 			flags = C.YUUKA_OP_FLAG_F16_ACT | C.YUUKA_OP_FLAG_ATTN_KV_STORE
-			op.n[3], op.n[4] = 0, 0
+			layoutOrScratch, headStride = 0, 0
 		}
 	default:
 		return fmt.Errorf("hip: unknown attention projection mode %d", a.Mode)
 	}
-	op.flags = C.uint32_t(flags)
-	return p.add(op)
+	if a.Variant == GemmF16Legacy {
+		return p.AddOp(GemmF16LegacySpec{
+			NIn:               uint64(a.NIn),
+			NOut:              uint64(a.NOut),
+			Rows:              uint64(a.Rows),
+			LayoutOrScratch:   layoutOrScratch,
+			HeadStride:        headStride,
+			RotDimOrBlock:     rotDimOrBlock,
+			Dtype:             a.DType,
+			Path:              uint32(GemmF16),
+			TileOrSchedule:    tileOrSchedule,
+			ThreadsOrPool:     threadsOrPool,
+			ScaleOrEps:        scaleOrEps,
+			RopeBase:          ropeBase,
+			TokenDisplacement: float32(a.Displacement),
+			Flags:             flags,
+			Slots:             slots,
+		})
+	}
+	return p.AddOp(GemmSpec{
+		NIn:               uint64(a.NIn),
+		NOut:              uint64(a.NOut),
+		Rows:              uint64(a.Rows),
+		LayoutOrScratch:   layoutOrScratch,
+		HeadStride:        headStride,
+		RotDimOrBlock:     rotDimOrBlock,
+		Dtype:             a.DType,
+		Path:              uint32(GemmF16),
+		TileOrSchedule:    tileOrSchedule,
+		ThreadsOrPool:     threadsOrPool,
+		ScaleOrEps:        scaleOrEps,
+		RopeBase:          ropeBase,
+		TokenDisplacement: float32(a.Displacement),
+		Flags:             flags,
+		Slots:             slots,
+	})
 }
 
 // PrefillPairVariant selects the paired narrow projection kernel form. The
@@ -751,14 +812,32 @@ func (p *Plan) AddPrefillNarrowPairVariantAt(a *Buffer, aOff uint64, b *Buffer, 
 	if err := p.check(a, b, x, outA, outB); err != nil {
 		return err
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_PREFILL_Q8_0_PAIR}
-	op.route = C.uint32_t(variant)
-	op.buf[0], op.buf[1], op.buf[2], op.buf[3], op.buf[4] = a.ptr, b.ptr, x.ptr, outA.ptr, outB.ptr
-	op.off[0], op.off[1], op.off[2] = C.uint64_t(aOff), C.uint64_t(bOff), C.uint64_t(xOff)
-	op.off[3], op.off[4] = C.uint64_t(outAOff), C.uint64_t(outBOff)
-	op.n[0], op.n[1], op.n[2] = C.uint64_t(nIn), C.uint64_t(nOut), C.uint64_t(rows)
-	op.u[0], op.u[1] = C.uint32_t(dtype), C.uint32_t(dtype)
-	return p.add(op)
+
+	slots := [5]BufferSlot{
+		{Buf: a, Off: aOff},
+		{Buf: b, Off: bOff},
+		{Buf: x, Off: xOff},
+		{Buf: outA, Off: outAOff},
+		{Buf: outB, Off: outBOff},
+	}
+	if variant == PrefillPairWide {
+		return p.AddOp(PrefillQ8PairWideSpec{
+			NIn:    uint64(nIn),
+			NOut:   uint64(nOut),
+			Rows:   uint64(rows),
+			DtypeA: dtype,
+			DtypeB: dtype,
+			Slots:  slots,
+		})
+	}
+	return p.AddOp(PrefillQ8PairSpec{
+		NIn:    uint64(nIn),
+		NOut:   uint64(nOut),
+		Rows:   uint64(rows),
+		DtypeA: dtype,
+		DtypeB: dtype,
+		Slots:  slots,
+	})
 }
 
 func (p *Plan) addGemmBlasTypedAt(w *Buffer, wOff uint64, x16, out16, out *Buffer, outOff uint64, nIn, nOut, batch int64,

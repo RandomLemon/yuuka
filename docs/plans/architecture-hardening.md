@@ -656,9 +656,10 @@ Work items:
    `yuuka_plan_add` now rejects a buffer bound in a slot the row does not
    declare; a declared slot may stay unbound, because ops.def does not declare
    which slots are optional. The producer audit that made it safe is the builder
-   gate: it reports 24 builder units with no undeclared binding and no
-   manual-review entry, because item 5 migrated the last builders that bound a
-   slot through a loop. The native plan fixtures bind
+   gate: it reports no violation and no manual-review entry, and item 5 left it
+   with 0 units because every hand-written builder now builds a generated spec;
+   it stays in the gate set as a regression guard for a future hand-written
+   builder. The native plan fixtures bind
    only declared slots through `tests/hip/slot_schema.h`, and
    `tests/hip/plan_validation_test.cpp` pins the rejection.
    Finding C12 is resolved: the six ABI routes that had no row
@@ -772,12 +773,19 @@ Work items:
    The two derived values it reports keep their condition: the int8 GEMV
    activation source is 1 only on the fused route, and the fused SwiGLU output
    flag is set only after the same alignment and size checks as before.
-   Still open in this item: the four GEMV builders whose route comes from a
-   variant (`AddGemmF16ActRasterAt`, `AddGemmF16ActSSMConvAt`,
-   `AddGemmF16AttnAt`, `AddPrefillNarrowPairVariantAt`) and the `*At` retirement
-   of the migrated families (13 attention, 15 hyper-connection, 11 norm, and 37
-   GEMV wrappers). The QSA builders keep their Args-struct wrappers because they
-   carry derived values (the default strip rows) that a spec does not express.
+   The four GEMV builders whose route comes from a variant migrated with them:
+   `AddGemmF16ActRasterAt`, `AddGemmF16ActSSMConvAt`, and `AddGemmF16AttnAt`
+   select `GemmSpec` or `GemmF16LegacySpec`, and
+   `AddPrefillNarrowPairVariantAt` selects `PrefillQ8PairSpec` or
+   `PrefillQ8PairWideSpec`. The fused attention projection keeps its mode
+   switch and every inline check; only its op writes became local values and
+   slot assignments. The same two-direction comparison covers all eight spec
+   sites and reports no difference, so no builder in `backend/hip` assembles a
+   positional op record any more.
+   Still open in this item: the `*At` retirement of the migrated families (13
+   attention, 15 hyper-connection, 11 norm, and 37 GEMV wrappers). The QSA
+   builders keep their Args-struct wrappers because they carry derived values
+   (the default strip rows) that a spec does not express.
 6. **C6, one rule set.** Derive the Go capability and shape checks from the
    shared traits or generated metadata instead of hand-written switches, or
    drop the duplicated Go pre-checks and let `yuuka_plan_add` be the single
