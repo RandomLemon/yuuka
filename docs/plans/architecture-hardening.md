@@ -801,18 +801,25 @@ Work items:
    with an independently written expectation.
    The convergence half landed for the GEMV family's streaming, quantizer,
    fused-SwiGLU, int8, and paired-projection builders:
-   `backend/hip/native_gate_test.go` drives 105 invalid operations through those
-   builders and requires every one to be rejected by `yuuka_plan_add` itself, so
+   `backend/hip/native_gate_test.go` drives 172 invalid operations through the
+   family and requires every one to be rejected by `yuuka_plan_add` itself, so
    the Go pre-checks that used to reject them first are gone. Two rules the
    native validator did not enforce are enforced there now:
    `check_gemv_shapes` rejects a zero input width for a block-aligned dtype, and
    `validate_gemv_i8_plan_op` requires a 16-byte aligned weight offset. Two rules
    stay in Go because the native validator cannot see them: the multi-row pair
    builder's two-row lower bound, and the variant-to-route mapping that would
-   otherwise turn an unknown prefill pair variant into the base route. The GEMM
-   builders (path, wide F16, fused SSM convolution, attention projection,
-   rocBLAS, MMQ, and tiled MMQ) and the MoE, hyper-connection, attention, PLE,
-   and norm families are still open.
+   otherwise turn an unknown prefill pair variant into the base route.
+   The GEMM builders followed, except the fused attention projection: the path,
+   wide F16, fused SSM convolution, rocBLAS, MMQ, and tiled MMQ builders now
+   build their specs with no Go shape, dtype, span, alignment, tile, or flag
+   check, and `checkGemvDType` is gone with its last caller. The six go-only
+   rules the table records are the planner resolutions (the F32 router order
+   and the MMQ direct decision), the variant-to-route mappings, the F32/F16
+   convenience contract of `AddGemmAt`, the multi-row pair lower bound, and the
+   16-byte activation span of the fused SSM convolution, whose native span only
+   requires 2. The fused attention projection and the MoE, hyper-connection,
+   attention, PLE, and norm families are still open.
 7. **C7, submission validation.** Keep one authority for bound-buffer
    validation: either a buffer generation counter checked in Go in constant
    time, or a native validated stamp on the plan. Trim the per-op shadow record

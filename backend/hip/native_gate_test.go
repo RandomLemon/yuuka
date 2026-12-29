@@ -525,6 +525,259 @@ func nativeGateCases() []nativeGateCase {
 		{"prefillPair/activation short", prefillPairCase(func(k *gateKit, a *prefillPairArgs) { a.x = k.buf(a.xBytes - 1) })},
 		{"prefillPair/output short", prefillPairCase(func(k *gateKit, a *prefillPairArgs) { a.outA = k.buf(a.outBytes - 1) })},
 		{"prefillPair/misaligned activation offset", prefillPairCase(func(k *gateKit, a *prefillPairArgs) { a.xOff = 4 })},
+		{"gemm/n_in=0", gemmCase(func(k *gateKit, a *gemmArgs) { a.nIn = 0 })},
+		{"gemm/n_out=0", gemmCase(func(k *gateKit, a *gemmArgs) { a.nOut = 0 })},
+		{"gemm/batch=0", gemmCase(func(k *gateKit, a *gemmArgs) { a.batch = 0 })},
+		{"gemm/weight short", gemmCase(func(k *gateKit, a *gemmArgs) { a.w = k.buf(a.wBytes - 1) })},
+		{"gemm/input short", gemmCase(func(k *gateKit, a *gemmArgs) { a.x = k.buf(a.xBytes - 1) })},
+		{"gemm/output short", gemmCase(func(k *gateKit, a *gemmArgs) { a.out = k.buf(a.outBytes - 1) })},
+
+		{"gemmPath/n_in=0", gemmPathCase(func(k *gateKit, a *gemmArgs) { a.nIn = 0 })},
+		{"gemmPath/batch=0", gemmPathCase(func(k *gateKit, a *gemmArgs) { a.batch = 0 })},
+		{"gemmPath/unknown path", gemmPathCase(func(k *gateKit, a *gemmArgs) { a.path = GemmPath(9) })},
+		{"gemmPath/unsupported dtype", gemmPathCase(func(k *gateKit, a *gemmArgs) { a.dtype = unknown })},
+		{"gemmPath/legacy flag shape", gemmPathCase(func(k *gateKit, a *gemmArgs) {
+			a.dtype = tensor.F32
+			a.path = GemmF32Native
+			a.flags = GemmFlagRouterLegacy
+		})},
+		{"gemmPath/wide F16 dtype", gemmPathCase(func(k *gateKit, a *gemmArgs) {
+			a.dtype = unknown
+			wideF16(k, a)
+		})},
+		{"gemmPath/wide F16 K%64", gemmPathCase(func(k *gateKit, a *gemmArgs) {
+			a.nIn = 200
+			wideF16(k, a)
+		})},
+		{"gemmPath/wide F16 N%128", gemmPathCase(func(k *gateKit, a *gemmArgs) {
+			a.nOut = 192
+			wideF16(k, a)
+		})},
+		{"gemmPath/wide F16 rows", gemmPathCase(func(k *gateKit, a *gemmArgs) {
+			wideF16(k, a)
+			a.batch = 64
+		})},
+		{"gemmPath/weight short", gemmPathCase(func(k *gateKit, a *gemmArgs) { a.w = k.buf(a.wBytes - 1) })},
+		{"gemmPath/output short", gemmPathCase(func(k *gateKit, a *gemmArgs) { a.out = k.buf(a.outBytes - 1) })},
+
+		{"blas/n_in=0", blasCase(func(k *gateKit, a *blasArgs) { a.nIn = 0 })},
+		{"blas/batch=0", blasCase(func(k *gateKit, a *blasArgs) { a.batch = 0 })},
+		{"blas/weight short", blasCase(func(k *gateKit, a *blasArgs) { a.w = k.buf(a.wBytes - 1) })},
+		{"blas/activation short", blasCase(func(k *gateKit, a *blasArgs) { a.x16 = k.buf(a.x16Bytes - 1) })},
+		{"blas/scratch short", blasCase(func(k *gateKit, a *blasArgs) { a.out16 = k.buf(a.out16Bytes - 1) })},
+		{"blas/output short", blasCase(func(k *gateKit, a *blasArgs) { a.out = k.buf(a.outBytes - 1) })},
+		{"blas/misaligned weight offset", blasCase(func(k *gateKit, a *blasArgs) { a.wOff = 1 })},
+
+		{"mmq/n_in=0", mmqCase(func(k *gateKit, a *mmqArgs) { a.nIn = 0 })},
+		{"mmq/n_out=0", mmqCase(func(k *gateKit, a *mmqArgs) { a.nOut = 0 })},
+		{"mmq/batch=0", mmqCase(func(k *gateKit, a *mmqArgs) { a.batch = 0 })},
+		{"mmq/unsupported dtype", mmqCase(func(k *gateKit, a *mmqArgs) { a.dtype = tensor.F16 })},
+		{"mmq/K alignment", mmqCase(func(k *gateKit, a *mmqArgs) { a.nIn = 128 })},
+		{"mmq/weight short", mmqCase(func(k *gateKit, a *mmqArgs) { a.w = k.buf(a.wBytes - 1) })},
+		{"mmq/digits short", mmqCase(func(k *gateKit, a *mmqArgs) { a.qs = k.buf(a.qsBytes - 1) })},
+		{"mmq/scales short", mmqCase(func(k *gateKit, a *mmqArgs) { a.ds = k.buf(a.dsBytes - 1) })},
+		{"mmq/output short", mmqCase(func(k *gateKit, a *mmqArgs) { a.out = k.buf(a.outBytes - 1) })},
+
+		{"tiledMmq/dtype", tiledMmqCase(false, func(k *gateKit, a *tiledMmqArgs) { a.dtype = tensor.F16 })},
+		{"tiledMmq/n_in=0", tiledMmqCase(false, func(k *gateKit, a *tiledMmqArgs) { a.nIn = 0 })},
+		{"tiledMmq/K%128", tiledMmqCase(false, func(k *gateKit, a *tiledMmqArgs) { a.nIn = 192 })},
+		{"tiledMmq/N%128", tiledMmqCase(false, func(k *gateKit, a *tiledMmqArgs) { a.nOut = 96 })},
+		{"tiledMmq/rows<64", tiledMmqCase(false, func(k *gateKit, a *tiledMmqArgs) { a.batch = 32 })},
+		{"tiledMmq/misaligned weight offset", tiledMmqCase(false, func(k *gateKit, a *tiledMmqArgs) { a.wOff = 8 })},
+		{"tiledMmq/misaligned activation offset", tiledMmqCase(false, func(k *gateKit, a *tiledMmqArgs) { a.xTiledOff = 8 })},
+		{"tiledMmq/weight short", tiledMmqCase(false, func(k *gateKit, a *tiledMmqArgs) { a.w = k.buf(a.wBytes - 1) })},
+		{"tiledMmq/activation short", tiledMmqCase(false, func(k *gateKit, a *tiledMmqArgs) { a.xTiled = k.buf(a.xTiledBytes - 1) })},
+		{"tiledMmq/output short", tiledMmqCase(false, func(k *gateKit, a *tiledMmqArgs) { a.out = k.buf(a.outBytes - 1) })},
+		{"tiledMmqSilu/rows<96", tiledMmqCase(true, func(k *gateKit, a *tiledMmqArgs) { a.batch = 64 })},
+		{"tiledMmqSilu/misaligned output offset", tiledMmqCase(true, func(k *gateKit, a *tiledMmqArgs) { a.outOff = 8 })},
+
+		{"f16Act/n_in=0", f16ActCase(false, func(k *gateKit, a *f16ActArgs) { a.nIn = 0 })},
+		{"f16Act/batch=0", f16ActCase(false, func(k *gateKit, a *f16ActArgs) { a.batch = 0 })},
+		{"f16Act/unsupported dtype", f16ActCase(false, func(k *gateKit, a *f16ActArgs) { a.dtype = unknown })},
+		{"f16Act/K%64", f16ActCase(false, func(k *gateKit, a *f16ActArgs) { a.nIn = 200 })},
+		{"f16Act/N%128", f16ActCase(false, func(k *gateKit, a *f16ActArgs) { a.nOut = 192 })},
+		{"f16Act/rows<128", f16ActCase(false, func(k *gateKit, a *f16ActArgs) { a.batch = 64 })},
+		{"f16Act/channel tile", f16ActCase(false, func(k *gateKit, a *f16ActArgs) { a.channelTile = 64 })},
+		{"f16Act/thread count", f16ActCase(false, func(k *gateKit, a *f16ActArgs) { a.threads = 128 })},
+		{"f16Act/256-tile N%256", f16ActCase(false, func(k *gateKit, a *f16ActArgs) {
+			a.channelTile = 256
+			a.nOut = 384
+		})},
+		{"f16Act/activation short", f16ActCase(false, func(k *gateKit, a *f16ActArgs) { a.x16 = k.buf(a.x16Bytes - 1) })},
+		{"ssmConv/n_in=0", f16ActCase(true, func(k *gateKit, a *f16ActArgs) { a.nIn = 0 })},
+		{"ssmConv/unsupported dtype", f16ActCase(true, func(k *gateKit, a *f16ActArgs) { a.dtype = unknown })},
+		{"ssmConv/N%256", f16ActCase(true, func(k *gateKit, a *f16ActArgs) { a.nOut = 192 })},
+		{"ssmConv/K%64", f16ActCase(true, func(k *gateKit, a *f16ActArgs) { a.nIn = 200 })},
+		{"ssmConv/rows<128", f16ActCase(true, func(k *gateKit, a *f16ActArgs) { a.batch = 64 })},
+		{"ssmConv/misaligned conv output offset", f16ActCase(true, func(k *gateKit, a *f16ActArgs) { a.convOutOff = 8 })},
+		{"ssmConv/misaligned raw output offset", f16ActCase(true, func(k *gateKit, a *f16ActArgs) { a.rawOutOff = 8 })},
+		{"ssmConv/misaligned tap offset", f16ActCase(true, func(k *gateKit, a *f16ActArgs) { a.convOff = 8 })},
+		{"ssmConv/activation short", f16ActCase(true, func(k *gateKit, a *f16ActArgs) { a.x16 = k.buf(a.x16Bytes - 1) })},
+		{"ssmConv/conv output short", f16ActCase(true, func(k *gateKit, a *f16ActArgs) { a.convOut = k.buf(a.outBytes - 1) })},
+		{"ssmConv/raw output short", f16ActCase(true, func(k *gateKit, a *f16ActArgs) { a.rawOut = k.buf(a.outBytes - 1) })},
+		{"ssmConv/taps short", f16ActCase(true, func(k *gateKit, a *f16ActArgs) { a.convWeights = k.buf(a.tapBytes - 1) })},
+	}
+}
+
+type gemmArgs struct {
+	w, x, out                *Buffer
+	wOff, xOff, outOff       uint64
+	nIn, nOut, batch         int64
+	dtype                    tensor.DType
+	path                     GemmPath
+	flags                    uint32
+	routerOrder              uint32
+	wBytes, xBytes, outBytes uint64
+}
+
+func gemmPathCase(mutate func(k *gateKit, a *gemmArgs)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		a := gemmArgs{
+			nIn: 256, nOut: 64, batch: 4, dtype: tensor.F16, path: GemmWMMA,
+			wBytes: 512 * 64, xBytes: 4 * 256 * 4, outBytes: 4 * 64 * 4,
+		}
+		a.w, a.x, a.out = k.buf(a.wBytes), k.buf(a.xBytes), k.buf(a.outBytes)
+		mutate(k, &a)
+		return k.plan().AddGemmPathFlagsOrderAt(a.w, a.wOff, a.x, a.xOff, a.out, a.outOff,
+			a.nIn, a.nOut, a.batch, a.dtype, a.path, a.flags, a.routerOrder)
+	}
+}
+
+func wideF16(k *gateKit, a *gemmArgs) {
+	a.path = GemmF16
+	a.batch = 128
+	a.w = k.buf(512 * 64)
+	a.x = k.buf(128 * uint64(a.nIn) * 4)
+	a.out = k.buf(128 * uint64(a.nOut) * 4)
+}
+
+func gemmCase(mutate func(k *gateKit, a *gemmArgs)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		a := gemmArgs{
+			nIn: 256, nOut: 64, batch: 4, dtype: tensor.F16,
+			wBytes: 512 * 64, xBytes: 4 * 256 * 4, outBytes: 4 * 64 * 4,
+		}
+		a.w, a.x, a.out = k.buf(a.wBytes), k.buf(a.xBytes), k.buf(a.outBytes)
+		mutate(k, &a)
+		return k.plan().AddGemmAt(a.w, a.wOff, a.x, a.xOff, a.out, a.outOff,
+			a.nIn, a.nOut, a.batch, a.dtype)
+	}
+}
+
+type blasArgs struct {
+	w, x16, out16, out                     *Buffer
+	wOff, outOff                           uint64
+	nIn, nOut, batch                       int64
+	wBytes, x16Bytes, out16Bytes, outBytes uint64
+}
+
+func blasCase(mutate func(k *gateKit, a *blasArgs)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		a := blasArgs{
+			nIn: 256, nOut: 64, batch: 4,
+			wBytes: 512 * 64, x16Bytes: 4 * 256 * 2, out16Bytes: 64 * 4 * 2,
+			outBytes: 4 * 64 * 4,
+		}
+		a.w, a.x16, a.out16, a.out = k.buf(a.wBytes), k.buf(a.x16Bytes),
+			k.buf(a.out16Bytes), k.buf(a.outBytes)
+		mutate(k, &a)
+		return k.plan().AddGemmBlasAt(a.w, a.wOff, a.x16, a.out16, a.out, a.outOff,
+			a.nIn, a.nOut, a.batch)
+	}
+}
+
+type mmqArgs struct {
+	w, qs, ds, out                     *Buffer
+	wOff, qsOff, dsOff, outOff         uint64
+	nIn, nOut, batch                   int64
+	dtype                              tensor.DType
+	wBytes, qsBytes, dsBytes, outBytes uint64
+}
+
+func mmqCase(mutate func(k *gateKit, a *mmqArgs)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		a := mmqArgs{
+			nIn: 256, nOut: 64, batch: 4, dtype: tensor.Q4_K,
+			wBytes: 144 * 64, qsBytes: 4 * 256, dsBytes: 4 * 8 * 8, outBytes: 4 * 64 * 4,
+		}
+		a.w, a.qs, a.ds, a.out = k.buf(a.wBytes), k.buf(a.qsBytes),
+			k.buf(a.dsBytes), k.buf(a.outBytes)
+		mutate(k, &a)
+		return k.plan().AddGemmMmqOffPolicyAt(a.w, a.wOff, a.qs, a.qsOff, a.ds, a.dsOff,
+			a.out, a.outOff, a.nIn, a.nOut, a.batch, a.dtype, 0, 0)
+	}
+}
+
+type tiledMmqArgs struct {
+	w, xTiled, out                *Buffer
+	wOff, xTiledOff, outOff       uint64
+	nIn, nOut, batch              int64
+	dtype                         tensor.DType
+	scale                         float32
+	wBytes, xTiledBytes, outBytes uint64
+}
+
+func tiledMmqCase(silu bool, mutate func(k *gateKit, a *tiledMmqArgs)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		tiled, err := Q8TiledLayoutBytes(64, 256)
+		if err != nil {
+			k.t.Fatalf("tiled bytes: %v", err)
+		}
+		outElement := uint64(4)
+		batch := int64(64)
+		if silu {
+			outElement = 2
+			batch = 96
+		}
+		a := tiledMmqArgs{
+			nIn: 256, nOut: 128, batch: batch, dtype: tensor.Q8_0, scale: 1,
+			wBytes: 272 * 128, xTiledBytes: tiled,
+			outBytes: uint64(batch) * 128 * outElement,
+		}
+		a.w, a.xTiled, a.out = k.buf(a.wBytes), k.buf(a.xTiledBytes), k.buf(a.outBytes)
+		mutate(k, &a)
+		if silu {
+			return k.plan().AddGemmMmqHcSiluF16At(a.w, a.wOff, a.xTiled, a.xTiledOff,
+				a.out, a.outOff, a.nIn, a.nOut, a.batch, a.scale)
+		}
+		return k.plan().AddGemmMmqTiledAt(a.w, a.wOff, a.xTiled, a.xTiledOff,
+			a.out, a.outOff, a.nIn, a.nOut, a.batch, a.dtype)
+	}
+}
+
+type f16ActArgs struct {
+	w, x16, out                          *Buffer
+	wOff, x16Off, outOff                 uint64
+	nIn, nOut, batch                     int64
+	dtype                                tensor.DType
+	channelTile, threads                 uint32
+	variant                              GemmF16Variant
+	convOut, rawOut, convWeights         *Buffer
+	convOutOff, rawOutOff, convOff       uint64
+	wBytes, x16Bytes, outBytes, tapBytes uint64
+}
+
+func f16ActCase(ssm bool, mutate func(k *gateKit, a *f16ActArgs)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		a := f16ActArgs{
+			nIn: 256, nOut: 256, batch: 128, dtype: tensor.F16,
+			variant: GemmF16Default,
+			wBytes:  512 * 256, x16Bytes: 128 * 256 * 2, outBytes: 128 * 256 * 4,
+			tapBytes: 256 * 4 * 4,
+		}
+		a.w, a.x16, a.out = k.buf(a.wBytes), k.buf(a.x16Bytes), k.buf(a.outBytes)
+		if ssm {
+			a.convOut, a.rawOut = k.buf(a.outBytes), k.buf(a.outBytes)
+			a.convWeights = k.buf(a.tapBytes)
+		}
+		mutate(k, &a)
+		if ssm {
+			return k.plan().AddGemmF16ActSSMConvAt(a.w, a.wOff, a.x16, a.x16Off,
+				a.convOut, a.convOutOff, a.rawOut, a.rawOutOff, a.convWeights, a.convOff,
+				a.nIn, a.nOut, a.batch, a.dtype, a.variant)
+		}
+		return k.plan().AddGemmF16ActRasterAt(a.w, a.wOff, a.x16, a.x16Off, a.out, a.outOff,
+			a.nIn, a.nOut, a.batch, a.dtype, a.channelTile, a.threads, a.variant, false)
 	}
 }
 
@@ -534,6 +787,35 @@ func goOnlyCases() []goOnlyCase {
 			name: "pairRows/rows=1",
 			gap:  "the native pair validator accepts a single-row block; this builder is the multi-row form",
 			run:  pairCase(1, true, func(k *gateKit, a *pairArgs) { a.rows = 1 }),
+		},
+		{
+			name: "gemmPath/router order",
+			gap:  "the planner resolves the F32 router order into an explicit kernel form before submission",
+			run: gemmPathCase(func(k *gateKit, a *gemmArgs) {
+				a.dtype = tensor.F32
+				a.path = GemmF32Native
+				a.nIn, a.nOut = 2048, 256
+				a.wBytes = 2048 * 4 * 256
+				a.xBytes = 4 * 2048 * 4
+				a.outBytes = 4 * 256 * 4
+				a.w, a.x, a.out = k.buf(a.wBytes), k.buf(a.xBytes), k.buf(a.outBytes)
+				a.routerOrder = 3
+			}),
+		},
+		{
+			name: "f16Act/unknown variant",
+			gap:  "the builder maps a variant to one of two route specs, so an unknown variant never reaches the native route check",
+			run:  f16ActCase(false, func(k *gateKit, a *f16ActArgs) { a.variant = GemmF16Variant(9) }),
+		},
+		{
+			name: "ssmConv/misaligned activation offset",
+			gap:  "the fused convolution reads its F16 activation with 16-byte loads; the native span only requires 2",
+			run:  f16ActCase(true, func(k *gateKit, a *f16ActArgs) { a.x16Off = 8 }),
+		},
+		{
+			name: "gemm/non-F32-F16 dtype",
+			gap:  "AddGemmAt is the F32/F16 convenience form; the native WMMA path accepts every dense dtype",
+			run:  gemmCase(func(k *gateKit, a *gemmArgs) { a.dtype = tensor.Q8_0 }),
 		},
 		{
 			name: "prefillPair/unknown variant",

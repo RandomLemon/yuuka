@@ -67,9 +67,6 @@ func TestCapabilityPrechecksWrapErrUnsupported(t *testing.T) {
 	if err := checkMoEDType(unknown, 128); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("checkMoEDType unknown error = %v, want ErrUnsupported", err)
 	}
-	if err := checkGemvDType(unknown, 256); !errors.Is(err, ErrUnsupported) {
-		t.Fatalf("checkGemvDType unknown error = %v, want ErrUnsupported", err)
-	}
 	if _, err := KVRowBytes(unknown, 64); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("KVRowBytes unknown error = %v, want ErrUnsupported", err)
 	}

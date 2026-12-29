@@ -17,19 +17,6 @@ import (
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
-// checkGemvDType rejects dtypes without a device kernel and widths that do not
-// satisfy the quantization block layout. It mirrors the C ABI validation so the
-// Go planner fails before submission.
-func checkGemvDType(dtype tensor.DType, nIn int64) error {
-	if !DTypeTraits(dtype).HIPDense {
-		return fmt.Errorf("%w: hip: GEMV dtype %s is not supported", ErrUnsupported, dtype)
-	}
-	if _, err := dtype.RowBytes(nIn); err != nil {
-		return fmt.Errorf("hip: GEMV shape: %w", err)
-	}
-	return nil
-}
-
 // AddGemv appends out = W * x for a packed weight matrix.
 func (p *Plan) AddGemv(w, x, out *Buffer, nIn, nOut int64, dtype tensor.DType) error {
 	return p.AddGemvAt(w, 0, x, 0, out, 0, nIn, nOut, dtype)
@@ -99,9 +86,6 @@ func (p *Plan) AddGemm(w, x, out *Buffer, nIn, nOut, batch int64, dtype tensor.D
 func (p *Plan) AddGemmAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType) error {
 	if dtype != tensor.F32 && dtype != tensor.F16 {
 		return fmt.Errorf("hip: GEMM dtype %s is not supported", dtype)
-	}
-	if nIn <= 0 || nOut <= 0 || batch <= 0 {
-		return errors.New("hip: GEMM dimensions must be positive")
 	}
 	if err := p.check(w, x, out); err != nil {
 		return err
@@ -237,34 +221,6 @@ func (p *Plan) AddGemmPathFlagsOrderAt(w *Buffer, wOff uint64, x *Buffer, xOff u
 		(dtype != tensor.F32 || path != GemmF32Native)) {
 		return fmt.Errorf("hip: invalid F32 router order %d (want 0..2 on the native F32 path)", routerOrder)
 	}
-	if nIn <= 0 || nOut <= 0 || batch <= 0 {
-		return errors.New("hip: GEMM dimensions must be positive")
-	}
-	if err := checkGemvDType(dtype, nIn); err != nil {
-		return err
-	}
-	if path != GemmWMMA && path != GemmF16 && path != GemmF32Native && path != GemmBF16Native {
-		return fmt.Errorf("hip: unknown GEMM path %d", path)
-	}
-	if flags&^GemmFlagRouterLegacy != 0 {
-		return fmt.Errorf("hip: unsupported GEMM flags 0x%x", flags)
-	}
-	if flags&GemmFlagRouterLegacy != 0 &&
-		(dtype != tensor.F32 || path != GemmF32Native ||
-			nIn != 2048 || nOut != 256 || batch > 4096) {
-		return fmt.Errorf("hip: legacy FP32 router tile needs F32 2048->256 with 1..4096 rows on the native F32 path")
-	}
-	if path == GemmF16 {
-		switch dtype {
-		case tensor.Q8_0, tensor.BF16, tensor.F16:
-		default:
-			return fmt.Errorf("%w: hip: wide F16 GEMM does not decode dtype %s", ErrUnsupported, dtype)
-		}
-		if nIn%64 != 0 || nOut%128 != 0 || batch < 128 {
-			return fmt.Errorf("hip: wide F16 GEMM needs K%%64 and N%%128 == 0 and 128 rows, got %d->%d at %d rows",
-				nIn, nOut, batch)
-		}
-	}
 	if err := p.check(w, x, out); err != nil {
 		return err
 	}
@@ -318,28 +274,6 @@ func (p *Plan) AddGemmF16ActAt(w *Buffer, wOff uint64, x16 *Buffer, x16Off uint6
 func (p *Plan) AddGemmF16ActRasterAt(w *Buffer, wOff uint64, x16 *Buffer, x16Off uint64,
 	out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType,
 	channelTile, threads uint32, variant GemmF16Variant, disableLargeRaster bool) error {
-	if nIn <= 0 || nOut <= 0 || batch <= 0 {
-		return errors.New("hip: GEMM dimensions must be positive")
-	}
-	switch dtype {
-	case tensor.Q8_0, tensor.BF16, tensor.F16, tensor.Q4_K, tensor.Q5_K, tensor.Q6_K, tensor.IQ4XS:
-	default:
-		return fmt.Errorf("%w: hip: wide F16 GEMM does not decode dtype %s", ErrUnsupported, dtype)
-	}
-	if nIn%64 != 0 || nOut%128 != 0 || batch < 128 {
-		return fmt.Errorf("hip: wide F16 GEMM needs K%%64 and N%%128 == 0 and 128 rows, got %d->%d at %d rows",
-			nIn, nOut, batch)
-	}
-	switch channelTile {
-	case 0, 128, 256:
-	default:
-		return fmt.Errorf("hip: wide F16 GEMM channel tile must be 0, 128, or 256, got %d", channelTile)
-	}
-	switch threads {
-	case 0, 256, 512:
-	default:
-		return fmt.Errorf("hip: wide F16 GEMM thread count must be 0, 256, or 512, got %d", threads)
-	}
 	// The plan names the tile and the wave layout; a zero request resolves the
 	// measured pair, with the wave layout following the resolved tile.
 	if channelTile == 0 {
@@ -353,14 +287,8 @@ func (p *Plan) AddGemmF16ActRasterAt(w *Buffer, wOff uint64, x16 *Buffer, x16Off
 	default:
 		return fmt.Errorf("hip: unknown wide F16 GEMM variant %d", variant)
 	}
-	if channelTile == 256 && nOut%256 != 0 {
-		return fmt.Errorf("hip: the 256-channel F16 tile needs N%%256 == 0, got %d", nOut)
-	}
 	if err := p.check(w, x16, out); err != nil {
 		return err
-	}
-	if x16.bytes < uint64(x16Off)+uint64(batch*nIn)*2 {
-		return errors.New("hip: wide F16 GEMM activation buffer is too small")
 	}
 
 	var layoutOrScratch uint64
@@ -415,38 +343,19 @@ func (p *Plan) AddGemmF16ActSSMConvAt(w *Buffer, wOff uint64, x16 *Buffer, x16Of
 	convOut *Buffer, convOutOff uint64, rawOut *Buffer, rawOutOff uint64,
 	convWeights *Buffer, convOff uint64, nIn, nOut, batch int64, dtype tensor.DType,
 	variant GemmF16Variant) error {
-	if nIn <= 0 || nOut <= 0 || batch <= 0 {
-		return errors.New("hip: GEMM dimensions must be positive")
-	}
-	switch dtype {
-	case tensor.Q8_0, tensor.BF16, tensor.F16, tensor.Q4_K, tensor.Q5_K, tensor.Q6_K, tensor.IQ4XS:
-	default:
-		return fmt.Errorf("%w: hip: wide F16 GEMM does not decode dtype %s", ErrUnsupported, dtype)
-	}
-	if nIn%64 != 0 || nOut%256 != 0 || batch < 128 {
-		return fmt.Errorf("hip: fused SSM convolution needs K%%64 and N%%256 == 0 and 128 rows, got %d->%d at %d rows",
-			nIn, nOut, batch)
-	}
-	if convOutOff%16 != 0 || rawOutOff%16 != 0 || convOff%16 != 0 || x16Off%16 != 0 {
-		return errors.New("hip: fused SSM convolution spans must be 16-byte aligned")
-	}
 	switch variant {
 	case GemmF16Default, GemmF16Legacy:
 	default:
 		return fmt.Errorf("hip: unknown wide F16 GEMM variant %d", variant)
 	}
+	// The native spans already require 16-byte alignment for the convolved
+	// rows, the raw rows, and the taps. The F16 activation is read with
+	// 16-byte loads here, so its stricter rule stays.
+	if x16Off%16 != 0 {
+		return errors.New("hip: fused SSM convolution activation span must be 16-byte aligned")
+	}
 	if err := p.check(w, x16, convOut, rawOut, convWeights); err != nil {
 		return err
-	}
-	if x16.bytes < x16Off+uint64(batch*nIn)*2 {
-		return errors.New("hip: fused SSM convolution activation buffer is too small")
-	}
-	rowsBytes := uint64(batch*nOut) * 4
-	if convOut.bytes < convOutOff+rowsBytes || rawOut.bytes < rawOutOff+rowsBytes {
-		return errors.New("hip: fused SSM convolution output buffer is too small")
-	}
-	if convWeights.bytes < convOff+uint64(nOut)*4*4 {
-		return errors.New("hip: fused SSM convolution tap buffer is too small")
 	}
 
 	slots := [5]BufferSlot{
@@ -801,28 +710,9 @@ func (p *Plan) AddPrefillNarrowPairVariantAt(a *Buffer, aOff uint64, b *Buffer, 
 
 func (p *Plan) addGemmBlasTypedAt(w *Buffer, wOff uint64, x16, out16, out *Buffer, outOff uint64, nIn, nOut, batch int64,
 	dtype tensor.DType, route GemmPath, flags C.uint32_t) error {
-	if nIn <= 0 || nOut <= 0 || batch <= 0 {
-		return errors.New("hip: GEMM dimensions must be positive")
-	}
 	// Dtype validation (F16/BF16 only) is authoritative in C++ yuuka_plan_add.
 	if err := p.check(w, x16, out16, out); err != nil {
 		return err
-	}
-	want, err := dtype.RowBytes(nIn)
-	if err != nil {
-		return fmt.Errorf("hip: rocBLAS GEMM shape: %w", err)
-	}
-	if wOff > w.bytes || int64(want)*nOut > int64(w.bytes-wOff) {
-		return fmt.Errorf("hip: rocBLAS GEMM weight buffer holds %d bytes, want %d",
-			w.bytes-wOff, int64(want)*nOut)
-	}
-	if batch*nIn*2 > int64(x16.bytes) {
-		return fmt.Errorf("hip: rocBLAS GEMM activation buffer holds %d bytes, want %d",
-			x16.bytes, batch*nIn*2)
-	}
-	if nOut*batch*2 > int64(out16.bytes) {
-		return fmt.Errorf("hip: rocBLAS GEMM scratch buffer holds %d bytes, want %d",
-			out16.bytes, nOut*batch*2)
 	}
 	spec := GemmSpec{
 		NIn:   uint64(nIn),
@@ -988,17 +878,6 @@ func (p *Plan) AddGemmMmqOffAt(w *Buffer, wOff uint64, qs *Buffer, qsOff uint64,
 // with the measured direct-shape policy into the concrete ABI fields
 // n[3]=direct, u[2]=tile_j, and u[3]=swizzle before yuuka_plan_add.
 func (p *Plan) AddGemmMmqOffPolicyAt(w *Buffer, wOff uint64, qs *Buffer, qsOff uint64, ds *Buffer, dsOff uint64, out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType, tileJOverride, swizzleOverride uint32) error {
-	if nIn <= 0 || nOut <= 0 || batch <= 0 {
-		return errors.New("hip: GEMM dimensions must be positive")
-	}
-	traits := DTypeTraits(dtype)
-	if !traits.Int8Digits || traits.MMQKAlign <= 0 || traits.MMQNAlign <= 0 {
-		return fmt.Errorf("%w: hip: int8 GEMM supports K-quants, Q8_0, IQ4_NL, and IQ4_XS, got %s", ErrUnsupported, dtype)
-	}
-	if nIn%traits.MMQKAlign != 0 || nOut%traits.MMQNAlign != 0 {
-		return fmt.Errorf("hip: int8 GEMM shape %d->%d violates K%%%d and N%%%d alignment",
-			nIn, nOut, traits.MMQKAlign, traits.MMQNAlign)
-	}
 	decision, err := ResolveMMQDirectDecision(dtype, nIn, nOut, batch, tileJOverride, swizzleOverride)
 	if err != nil {
 		return err
@@ -1010,32 +889,8 @@ func (p *Plan) AddGemmMmqOffPolicyAt(w *Buffer, wOff uint64, qs *Buffer, qsOff u
 	if decision.Direct && (wOff%MMQDirectAlign != 0 || qsOff%MMQDirectAlign != 0) {
 		decision.Direct = false
 	}
-	if dtype == tensor.Q8_0 && !decision.Direct {
-		return fmt.Errorf("%w: hip: Q8_0 MMQ requires the direct layout (rows >= 64, K%%128 and N%%128 == 0), got %d->%d at %d rows",
-			ErrUnsupported, nIn, nOut, batch)
-	}
 	if err := p.check(w, qs, ds, out); err != nil {
 		return err
-	}
-	rowBytes, err := dtype.RowBytes(nIn)
-	if err != nil {
-		return fmt.Errorf("hip: int8 GEMM shape: %w", err)
-	}
-	if wOff > w.bytes || int64(rowBytes)*nOut > int64(w.bytes-wOff) {
-		return fmt.Errorf("hip: int8 GEMM weight buffer holds %d bytes, want %d",
-			w.bytes-wOff, int64(rowBytes)*nOut)
-	}
-	if qsOff > qs.bytes || batch*nIn > int64(qs.bytes-qsOff) {
-		return fmt.Errorf("hip: int8 GEMM activation buffer holds %d bytes, want %d at offset %d",
-			qs.bytes, batch*nIn, qsOff)
-	}
-	if dsOff > ds.bytes || batch*(nIn/32)*8 > int64(ds.bytes-dsOff) {
-		return fmt.Errorf("hip: int8 GEMM scale buffer holds %d bytes, want %d at offset %d",
-			ds.bytes, batch*(nIn/32)*8, dsOff)
-	}
-	if outOff > out.bytes || batch*nOut*4 > int64(out.bytes-outOff) {
-		return fmt.Errorf("hip: int8 GEMM output buffer holds %d bytes, want %d",
-			out.bytes-outOff, batch*nOut*4)
 	}
 	return p.AddOp(GemmSpec{
 		NIn:             uint64(nIn),
@@ -1080,12 +935,6 @@ func (p *Plan) AddGemmMmqTiledLegacyAt(w *Buffer, wOff uint64, xTiled *Buffer, x
 // aligned offset. The fast hyper-connection down projection uses this op.
 func (p *Plan) AddGemmMmqHcSiluF16At(w *Buffer, wOff uint64, xTiled *Buffer, xTiledOff uint64,
 	out *Buffer, outOff uint64, nIn, nOut, batch int64, scale float32) error {
-	if batch < 96 {
-		return fmt.Errorf("hip: HC SILU_F16 GEMM needs at least 96 rows, got %d", batch)
-	}
-	if outOff%16 != 0 {
-		return errors.New("hip: HC SILU_F16 output offset is misaligned")
-	}
 	return p.addGemmMmqTiled(w, wOff, xTiled, xTiledOff, out, outOff, nIn, nOut,
 		batch, tensor.Q8_0, GemmFlagMMQTiledAct|GemmFlagMMQSiluF16, 16, 2, scale)
 }
@@ -1093,50 +942,12 @@ func (p *Plan) AddGemmMmqHcSiluF16At(w *Buffer, wOff uint64, xTiled *Buffer, xTi
 func (p *Plan) addGemmMmqTiled(w *Buffer, wOff uint64, xTiled *Buffer, xTiledOff uint64,
 	out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType,
 	flags uint32, outAlign, outElementBytes uint64, scale float32) error {
-	if dtype != tensor.Q8_0 {
-		return fmt.Errorf("hip: tiled Q8 MMQ supports Q8_0 weights, got %s", dtype)
-	}
-	if nIn <= 0 || nOut <= 0 || batch <= 0 {
-		return errors.New("hip: tiled Q8 GEMM dimensions must be positive")
-	}
-	if nIn%128 != 0 || nOut%128 != 0 || batch < 64 {
-		return fmt.Errorf("hip: tiled Q8 GEMM needs K%%128 and N%%128 == 0 and at least 64 rows, got %d->%d at %d rows",
-			nIn, nOut, batch)
-	}
 	if err := p.check(w, xTiled, out); err != nil {
 		return err
-	}
-	if wOff%16 != 0 || xTiledOff%16 != 0 || outOff%outAlign != 0 {
-		return errors.New("hip: tiled Q8 GEMM offsets are misaligned")
-	}
-	rowBytes, err := dtype.RowBytes(nIn)
-	if err != nil {
-		return fmt.Errorf("hip: tiled Q8 GEMM shape: %w", err)
-	}
-	if wOff > w.bytes || uint64(rowBytes)*uint64(nOut) > w.bytes-wOff {
-		return fmt.Errorf("hip: tiled Q8 GEMM weight buffer holds %d bytes, want %d",
-			w.bytes-wOff, uint64(rowBytes)*uint64(nOut))
-	}
-	tiledBytes, err := Q8TiledLayoutBytes(batch, nIn)
-	if err != nil {
-		return err
-	}
-	if xTiledOff > xTiled.bytes || tiledBytes > xTiled.bytes-xTiledOff {
-		return fmt.Errorf("hip: tiled Q8 GEMM activation buffer holds %d bytes, want %d at offset %d",
-			xTiled.bytes, tiledBytes, xTiledOff)
-	}
-	outBytes := uint64(batch) * uint64(nOut) * outElementBytes
-	if outOff > out.bytes || outBytes > out.bytes-outOff {
-		return fmt.Errorf("hip: tiled Q8 GEMM output buffer holds %d bytes, want %d",
-			out.bytes-outOff, outBytes)
 	}
 	decision, err := ResolveMMQDirectDecision(dtype, nIn, nOut, batch, 0, 0)
 	if err != nil {
 		return err
-	}
-	if !decision.Direct {
-		return fmt.Errorf("%w: hip: tiled Q8 GEMM requires the direct layout, got %d->%d at %d rows",
-			ErrUnsupported, nIn, nOut, batch)
 	}
 	spec := GemmSpec{
 		NIn:             uint64(nIn),
