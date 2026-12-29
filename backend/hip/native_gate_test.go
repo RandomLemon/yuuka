@@ -707,6 +707,34 @@ func nativeGateCases() []nativeGateCase {
 			return k.plan().AddHCUpReadMixReconAt(k.buf(4096), k.buf(4096), k.buf(4096), nil,
 				k.buf(4096), k.buf(4096), k.buf(4096), [8]uint64{}, 64, 64, 4, 2)
 		}},
+		{"moeGateUp/hidden", moeGateUpCase(false, func(a *moeGroupedArgs) { a.hidden = 0 })},
+		{"moeGateUp/ffn", moeGateUpCase(false, func(a *moeGroupedArgs) { a.ffn = 0 })},
+		{"moeGateUp/rows", moeGateUpCase(false, func(a *moeGroupedArgs) { a.rows = 0 })},
+		{"moeGateUp/experts", moeGateUpCase(false, func(a *moeGroupedArgs) { a.experts = 0 })},
+		{"moeGateUp/used", moeGateUpCase(false, func(a *moeGroupedArgs) { a.used = 0 })},
+		{"moeGateUp/used above experts", moeGateUpCase(false, func(a *moeGroupedArgs) { a.used = 16 })},
+		{"moeGateUp/dtype", moeGateUpCase(false, func(a *moeGroupedArgs) { a.dtype = tensor.DType(200) })},
+		{"moeGateUpWS/hidden", moeGateUpCase(true, func(a *moeGroupedArgs) { a.hidden = 0 })},
+		{"moeGateUpWS/ffn", moeGateUpCase(true, func(a *moeGroupedArgs) { a.ffn = 0 })},
+		{"moeGateUpWS/rows", moeGateUpCase(true, func(a *moeGroupedArgs) { a.rows = 0 })},
+		{"moeGateUpWS/experts", moeGateUpCase(true, func(a *moeGroupedArgs) { a.experts = 0 })},
+		{"moeGateUpWS/used", moeGateUpCase(true, func(a *moeGroupedArgs) { a.used = 0 })},
+		{"moeGateUpWS/used above experts", moeGateUpCase(true, func(a *moeGroupedArgs) { a.used = 16 })},
+		{"moeGateUpWS/dtype", moeGateUpCase(true, func(a *moeGroupedArgs) { a.dtype = tensor.DType(200) })},
+		{"moeDown/ffn", moeDownCase(false, func(a *moeGroupedArgs) { a.ffn = 0 })},
+		{"moeDown/hidden", moeDownCase(false, func(a *moeGroupedArgs) { a.hidden = 0 })},
+		{"moeDown/rows", moeDownCase(false, func(a *moeGroupedArgs) { a.rows = 0 })},
+		{"moeDown/experts", moeDownCase(false, func(a *moeGroupedArgs) { a.experts = 0 })},
+		{"moeDown/used", moeDownCase(false, func(a *moeGroupedArgs) { a.used = 0 })},
+		{"moeDown/used above experts", moeDownCase(false, func(a *moeGroupedArgs) { a.used = 16 })},
+		{"moeDown/dtype", moeDownCase(false, func(a *moeGroupedArgs) { a.dtype = tensor.DType(200) })},
+		{"moeDownWS/ffn", moeDownCase(true, func(a *moeGroupedArgs) { a.ffn = 0 })},
+		{"moeDownWS/hidden", moeDownCase(true, func(a *moeGroupedArgs) { a.hidden = 0 })},
+		{"moeDownWS/rows", moeDownCase(true, func(a *moeGroupedArgs) { a.rows = 0 })},
+		{"moeDownWS/experts", moeDownCase(true, func(a *moeGroupedArgs) { a.experts = 0 })},
+		{"moeDownWS/used", moeDownCase(true, func(a *moeGroupedArgs) { a.used = 0 })},
+		{"moeDownWS/used above experts", moeDownCase(true, func(a *moeGroupedArgs) { a.used = 16 })},
+		{"moeDownWS/dtype", moeDownCase(true, func(a *moeGroupedArgs) { a.dtype = tensor.DType(200) })},
 		{"attn/n_in=0", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.nIn = 0 })},
 		{"attn/n_out=0", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.nOut = 0 })},
 		{"attn/rows=0", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.rows = 0 })},
@@ -1426,6 +1454,45 @@ func hcDimsCase(builder string, mutate func(a *hcDims)) func(k *gateKit) error {
 				[8]uint64{}, a.hidden, a.streams, a.rows, a.streams)
 		}
 		panic("unknown HC builder " + builder)
+	}
+}
+
+type moeGroupedArgs struct {
+	hidden, ffn, rows, experts, used int64
+	dtype                            tensor.DType
+}
+
+func moeGateUpCase(ws bool, mutate func(a *moeGroupedArgs)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		a := moeGroupedArgs{
+			hidden: 128, ffn: 256, rows: 4, experts: 8, used: 2, dtype: tensor.Q4_K,
+		}
+		mutate(&a)
+		p := k.plan()
+		buf := func() *Buffer { return k.buf(4096) }
+		if ws {
+			return p.AddMoEGateUpGroupedWSCompact(buf(), buf(), buf(), buf(), buf(), buf(),
+				buf(), buf(), buf(), a.hidden, a.ffn, a.rows, a.experts, a.used, a.dtype)
+		}
+		return p.addMoEGateUpGrouped(buf(), buf(), buf(), buf(), buf(), buf(), buf(), buf(),
+			buf(), a.hidden, a.ffn, a.rows, a.experts, a.used, a.dtype)
+	}
+}
+
+func moeDownCase(ws bool, mutate func(a *moeGroupedArgs)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		a := moeGroupedArgs{
+			hidden: 128, ffn: 256, rows: 4, experts: 8, used: 2, dtype: tensor.Q4_K,
+		}
+		mutate(&a)
+		p := k.plan()
+		buf := func() *Buffer { return k.buf(4096) }
+		if ws {
+			return p.AddMoEDownGroupedWSCompact(buf(), buf(), buf(), buf(), buf(), buf(),
+				buf(), a.ffn, a.hidden, a.rows, a.experts, a.used, a.dtype)
+		}
+		return p.addMoEDownGrouped(buf(), buf(), buf(), buf(), buf(), buf(), buf(),
+			a.ffn, a.hidden, a.rows, a.experts, a.used, a.dtype)
 	}
 }
 

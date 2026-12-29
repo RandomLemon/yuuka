@@ -219,12 +219,6 @@ func (p *Plan) AddMoEGateUpGroupedWSCompact(norm, gateExps, upExps, counts, assi
 	if err := p.check(offsets); err != nil {
 		return err
 	}
-	if hidden <= 0 || ffn <= 0 || rows <= 0 || experts <= 0 || used <= 0 || used > experts {
-		return errors.New("hip: invalid MoE gate/up ws dimensions")
-	}
-	if err := checkMoEDType(dtype, hidden); err != nil {
-		return err
-	}
 	if err := p.check(norm, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut); err != nil {
 		return err
 	}
@@ -250,12 +244,6 @@ func (p *Plan) AddMoEGateUpGroupedWSCompact(norm, gateExps, upExps, counts, assi
 }
 
 func (p *Plan) addMoEGateUpGrouped(norm, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut *Buffer, offsets *Buffer, hidden, ffn, rows, experts, used int64, dtype tensor.DType) error {
-	if hidden <= 0 || ffn <= 0 || rows <= 0 || experts <= 0 || used <= 0 || used > experts {
-		return errors.New("hip: invalid MoE gate/up dimensions")
-	}
-	if err := checkMoEDType(dtype, hidden); err != nil {
-		return err
-	}
 	if err := p.check(norm, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut); err != nil {
 		return err
 	}
@@ -301,12 +289,6 @@ func (p *Plan) AddMoEDownGroupedWSCompact(act, downExps, counts, assignRows, ass
 	if err := p.check(offsets); err != nil {
 		return err
 	}
-	if ffn <= 0 || hidden <= 0 || rows <= 0 || experts <= 0 || used <= 0 || used > experts {
-		return errors.New("hip: invalid MoE down ws dimensions")
-	}
-	if err := checkMoEDType(dtype, ffn); err != nil {
-		return err
-	}
 	if err := p.check(act, downExps, counts, assignRows, assignSlots, out); err != nil {
 		return err
 	}
@@ -330,12 +312,6 @@ func (p *Plan) AddMoEDownGroupedWSCompact(act, downExps, counts, assignRows, ass
 }
 
 func (p *Plan) addMoEDownGrouped(act, downExps, counts, assignRows, assignSlots, out *Buffer, offsets *Buffer, ffn, hidden, rows, experts, used int64, dtype tensor.DType) error {
-	if ffn <= 0 || hidden <= 0 || rows <= 0 || experts <= 0 || used <= 0 || used > experts {
-		return errors.New("hip: invalid MoE down dimensions")
-	}
-	if err := checkMoEDType(dtype, ffn); err != nil {
-		return err
-	}
 	if err := p.check(act, downExps, counts, assignRows, assignSlots, out); err != nil {
 		return err
 	}
