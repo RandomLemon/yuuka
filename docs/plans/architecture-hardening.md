@@ -644,6 +644,13 @@ Work items:
    value is legal; the pass now requires a standalone disjunct and the
    conjunction class is excluded. A probe that raises one derived bound to an
    impossible value rejects a valid plan, so the derived rows are enforced.
+   The derivation is now a gate: `scripts/check_field_attrs.py` reads the same
+   validator guards and fails when a field the validator rejects for a value
+   carries no attribute that rejects that value, so a new guard cannot land
+   without its schema bound. It also reports, without failing, the declared
+   attributes no derived guard justifies, which is where the hand-written
+   tightenings stay visible. Removing one derived row makes the gate report the
+   two uncovered bounds with their validator evidence.
 4. **C4, slots and flags.** Extend the schema to every buffer slot (role,
    optional, writable) and to the per-op flag bits, generate both sides, and
    replace the fixed-size offset arrays in the builders with a slot list.

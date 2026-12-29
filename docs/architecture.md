@@ -828,7 +828,10 @@ declared range. A bounded `f[]` field also rejects a NaN and an infinity. Most
 declared bounds are backstops derived from a guard the validator already
 enforces; a bound that is conjoined with another condition, or that sits inside
 a branch, constrains one shape rather than the field and is deliberately not
-declared.
+declared. `scripts/check_field_attrs.py` keeps the declaration honest: it reads
+the same validator guards and fails when a field the validator rejects for a
+value carries no attribute that rejects that value, so a new guard cannot land
+without its schema bound.
 
 Every builder constructs its operation through the generated op spec of its
 `(opcode, route)` row plus `Plan.AddOp`, the single adder: the spec carries the
