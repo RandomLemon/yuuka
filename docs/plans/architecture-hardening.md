@@ -656,8 +656,9 @@ Work items:
    `yuuka_plan_add` now rejects a buffer bound in a slot the row does not
    declare; a declared slot may stay unbound, because ops.def does not declare
    which slots are optional. The producer audit that made it safe is the builder
-   gate: 86 builder units report no undeclared binding, and the three builders
-   that bind through a loop were checked by hand. The native plan fixtures bind
+   gate: it reports 26 builder units with no undeclared binding and no
+   manual-review entry, because item 5 migrated the last builders that bound a
+   slot through a loop. The native plan fixtures bind
    only declared slots through `tests/hip/slot_schema.h`, and
    `tests/hip/plan_validation_test.cpp` pins the rejection.
    Finding C12 is resolved: the six ABI routes that had no row
@@ -710,7 +711,8 @@ Work items:
    `Plan.AddOp`, including the four batch builders through the new route specs
    (`RMSNormBatchSpec`, `RMSNormHeadsBatchSpec`, `RoPEBatchSpec`,
    `EmbeddingBatchSpec`). The generator now emits one spec per declared route
-   row, and `backend/hip/op_spec_test.go` checks all 79 rows. The Go pre-checks
+   row, and `backend/hip/op_spec_test.go` checks all 85 rows (57 base and 28
+   route). The Go pre-checks
    those builders duplicated are gone: the native validators already reject the
    same zero dimensions, dtypes, and row layouts; only `AddCopyAt` keeps its
    offset-alignment and overlap checks, which no native check covers.
@@ -738,10 +740,26 @@ Work items:
    validator covers the inject dtype sets, the tiled buffer sizing, or the
    variant and input rules. `AddPackedHCDownBF16*` still delegate to the GEMV
    helper they share.
+   The MoE family migrated too: its 17 builders build generated specs
+   (`MoERouteSpec`, `MoERouteSelectedSpec`, `MoEGateUpSpec`,
+   `MoEGateUpGroupedWSSpec`, `MoEGateUpQ8Spec`, `MoEGateUpMMQSpec`,
+   `MoEGateUpF16Spec`, `MoEGateUpSelectedSpec`, `MoEDownSpec`,
+   `MoEDownGroupedWSSpec`, `MoEDownQ8Spec`, `MoEDownMMQSpec`,
+   `MoEDownF16Spec`, `MoEDownSelectedSpec`, `MoEReduceAddSpec`,
+   `MoESharedAddSpec`, `MoEReduceHCCombineQ8Spec`) and call `Plan.AddOp`, so
+   the file no longer assembles a positional op record and `moeBoolU32` is gone
+   because the MMQ gate-up spec carries a bool field. Every pre-check stays:
+   the expert dtype capability checks, the MMQ tile and direct rules, the
+   shared-buffer triple rule, and the tiled-Q8 sizing encode rules no native
+   validator covers. A mechanical comparison of the pre-migration positional
+   writes against the spec encodings found no field index and no slot operand
+   changed.
    Still open in this item: `AddQSAAttention` still builds its record by hand
-   even though its two A/B routes now have specs; the QSA builders keep their
-   Args-struct wrappers because they carry derived values (the default strip
-   rows) that a spec does not express; the MoE and GEMV families are untouched.
+   even though its two A/B routes now have specs; `AddDynamicAdvance` in
+   `hip_plan.go` is the last single builder outside the GEMV family; the QSA
+   builders keep their Args-struct wrappers because they carry derived values
+   (the default strip rows) that a spec does not express; the GEMV family is
+   untouched.
 6. **C6, one rule set.** Derive the Go capability and shape checks from the
    shared traits or generated metadata instead of hand-written switches, or
    drop the duplicated Go pre-checks and let `yuuka_plan_add` be the single
