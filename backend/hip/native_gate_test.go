@@ -3,6 +3,7 @@
 package hip
 
 import (
+	"math"
 	"strings"
 	"testing"
 
@@ -539,6 +540,40 @@ func nativeGateCases() []nativeGateCase {
 		{"qsaAttention/budget", qsaAttentionCase(func(k *gateKit, a *qsaAttentionArgs) { a.budget = 0 })},
 		{"qsaAttention/rows", qsaAttentionCase(func(k *gateKit, a *qsaAttentionArgs) { a.rows = 0 })},
 		{"qsaAttention/ratio", qsaAttentionCase(func(k *gateKit, a *qsaAttentionArgs) { a.paging.Ratio = 0 })},
+		{"hcUpMix/rank", hcUpMixCase(func(k *gateKit, a *hcUpMixArgs) { a.rank = 0 })},
+		{"hcUpMix/hidden", hcUpMixCase(func(k *gateKit, a *hcUpMixArgs) { a.hidden = 0 })},
+		{"hcUpMix/streams", hcUpMixCase(func(k *gateKit, a *hcUpMixArgs) { a.streams = 2 })},
+		{"hcUpMix/rows", hcUpMixCase(func(k *gateKit, a *hcUpMixArgs) { a.rows = 0 })},
+		{"hcUpMix/dtype", hcUpMixCase(func(k *gateKit, a *hcUpMixArgs) { a.dtype = tensor.F16 })},
+		{"hcUpMix/rank%64", hcUpMixCase(func(k *gateKit, a *hcUpMixArgs) { a.rank = 96 })},
+		{"hcUpMix/rank K align", hcUpMixCase(func(k *gateKit, a *hcUpMixArgs) { a.dtype = tensor.Q4_K })},
+		{"hcUpMix/scale", hcUpMixCase(func(k *gateKit, a *hcUpMixArgs) {
+			a.input = HCUpMixInputFP32ScaledSilu
+			a.scale = float32(math.NaN())
+		})},
+		{"hcUpMix/F16 input short", hcUpMixCase(func(k *gateKit, a *hcUpMixArgs) {
+			a.input = HCUpMixInputF16
+			a.x = k.buf(511)
+		})},
+		{"hcWriteNorm/hidden", hcWriteNormCase(func(k *gateKit, a *hcWriteNormArgs) { a.hidden = 0 })},
+		{"hcWriteNorm/streams", hcWriteNormCase(func(k *gateKit, a *hcWriteNormArgs) { a.streams = 2 })},
+		{"hcWriteNorm/rows", hcWriteNormCase(func(k *gateKit, a *hcWriteNormArgs) { a.rows = 0 })},
+		{"hcWriteNorm/hidden%4", hcWriteNormCase(func(k *gateKit, a *hcWriteNormArgs) { a.hidden = 250 })},
+		{"hcWriteNorm/stage", hcWriteNormCase(func(k *gateKit, a *hcWriteNormArgs) { a.stage = HCRestageMode(2) })},
+		{"hcWriteNorm/inject dtype", hcWriteNormCase(func(k *gateKit, a *hcWriteNormArgs) { a.injectDType = tensor.F16 })},
+		{"hcWriteNorm/QS short", hcWriteNormCase(func(k *gateKit, a *hcWriteNormArgs) { a.qs = k.buf(4095) })},
+		{"hcWriteNorm/DS short", hcWriteNormCase(func(k *gateKit, a *hcWriteNormArgs) { a.ds = k.buf(1023) })},
+		{"hcWriteNorm/residual short", hcWriteNormCase(func(k *gateKit, a *hcWriteNormArgs) { a.residual = k.buf(16383) })},
+		{"hcNormQuant/hidden", hcNormQuantCase(func(k *gateKit, a *hcNormQuantArgs) { a.hidden = 0 })},
+		{"hcNormQuant/streams", hcNormQuantCase(func(k *gateKit, a *hcNormQuantArgs) { a.streams = 2 })},
+		{"hcNormQuant/rows", hcNormQuantCase(func(k *gateKit, a *hcNormQuantArgs) { a.rows = 0 })},
+		{"hcNormQuant/inject dtype", hcNormQuantCase(func(k *gateKit, a *hcNormQuantArgs) { a.injectDType = tensor.F16 })},
+		{"hcNormQuant/QS short", hcNormQuantCase(func(k *gateKit, a *hcNormQuantArgs) { a.qs = k.buf(4095) })},
+		{"hcNormQuant/DS short", hcNormQuantCase(func(k *gateKit, a *hcNormQuantArgs) { a.ds = k.buf(1023) })},
+		{"hcNormQuantTiled/QS short", hcNormQuantCase(func(k *gateKit, a *hcNormQuantArgs) {
+			a.tiled = true
+			a.qs = k.buf(4607)
+		})},
 		{"attn/n_in=0", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.nIn = 0 })},
 		{"attn/n_out=0", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.nOut = 0 })},
 		{"attn/rows=0", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.rows = 0 })},
@@ -977,6 +1012,92 @@ func copyCase(mutate func(k *gateKit, a *copyArgs)) func(k *gateKit) error {
 	}
 }
 
+type hcUpMixArgs struct {
+	out, x, weight, residual, scales, normWeight *Buffer
+	rank, hidden, streams, rows                  int64
+	dtype                                        tensor.DType
+	variant                                      HCMixVariant
+	input                                        HCUpReadMixInput
+	scale                                        float32
+}
+
+func hcUpMixCase(mutate func(k *gateKit, a *hcUpMixArgs)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		a := hcUpMixArgs{
+			rank: 64, hidden: 256, streams: 4, rows: 4,
+			dtype: tensor.Q8_0, variant: HCMixDefault, input: HCUpMixInputFP32,
+		}
+		a.out, a.x, a.weight = k.buf(4096), k.buf(1024), k.buf(69632)
+		a.residual, a.scales, a.normWeight = k.buf(16384), k.buf(64), k.buf(4096)
+		mutate(k, &a)
+		return k.plan().AddHCUpReadMixQ8(HCUpReadMixArgs{
+			Out: BufferSlot{Buf: a.out}, X: BufferSlot{Buf: a.x},
+			Weight: BufferSlot{Buf: a.weight}, Residual: BufferSlot{Buf: a.residual},
+			Scales: BufferSlot{Buf: a.scales}, NormWeight: BufferSlot{Buf: a.normWeight},
+			Rank: a.rank, Hidden: a.hidden, Streams: a.streams, Rows: a.rows,
+			DType: a.dtype, Variant: a.variant, Input: a.input, Scale: a.scale,
+		})
+	}
+}
+
+type hcWriteNormArgs struct {
+	residual, subOut, inject, normWeight, injectW, injectOut, scales, qs, ds *Buffer
+	hidden, streams, rows                                                    int64
+	eps                                                                      float32
+	injectDType                                                              tensor.DType
+	layout                                                                   Q8ActivationLayout
+	stage                                                                    HCRestageMode
+}
+
+func hcWriteNormCase(mutate func(k *gateKit, a *hcWriteNormArgs)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		a := hcWriteNormArgs{
+			hidden: 256, streams: 4, rows: 4, eps: 1e-6,
+			injectDType: tensor.Q8_0, layout: Q8RowMajorLayout, stage: HCStageRowLDS,
+		}
+		a.residual, a.subOut, a.inject = k.buf(16384), k.buf(4096), k.buf(64)
+		a.normWeight, a.injectW, a.injectOut = k.buf(4096), k.buf(4352), k.buf(64)
+		a.scales, a.qs, a.ds = k.buf(64), k.buf(4096), k.buf(1024)
+		mutate(k, &a)
+		return k.plan().AddHCWriteNormQuantQ8(HCWriteNormQuantArgs{
+			Residual: BufferSlot{Buf: a.residual}, SubOut: BufferSlot{Buf: a.subOut},
+			Inject: BufferSlot{Buf: a.inject}, NormWeight: BufferSlot{Buf: a.normWeight},
+			InjectW: BufferSlot{Buf: a.injectW}, InjectOut: BufferSlot{Buf: a.injectOut},
+			Scales: BufferSlot{Buf: a.scales}, QS: BufferSlot{Buf: a.qs},
+			DS:     BufferSlot{Buf: a.ds},
+			Hidden: a.hidden, Streams: a.streams, Rows: a.rows, Eps: a.eps,
+			InjectDType: a.injectDType, Layout: a.layout, Stage: a.stage,
+		})
+	}
+}
+
+type hcNormQuantArgs struct {
+	residual, normWeight, injectW, injectOut, scales, qs, ds *Buffer
+	hidden, streams, rows                                    int64
+	eps                                                      float32
+	injectDType                                              tensor.DType
+	tiled                                                    bool
+}
+
+func hcNormQuantCase(mutate func(k *gateKit, a *hcNormQuantArgs)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		a := hcNormQuantArgs{
+			hidden: 256, streams: 4, rows: 4, eps: 1e-6, injectDType: tensor.Q8_0,
+		}
+		a.residual, a.normWeight, a.injectW = k.buf(16384), k.buf(4096), k.buf(4352)
+		a.injectOut, a.scales, a.qs, a.ds = k.buf(64), k.buf(64), k.buf(4096), k.buf(1024)
+		mutate(k, &a)
+		if a.tiled {
+			return k.plan().AddHCNormQuantQ8TiledAt(a.residual, a.normWeight, a.injectW,
+				a.injectOut, a.scales, a.qs, a.ds, [7]uint64{}, a.hidden, a.streams,
+				a.rows, a.eps, a.injectDType)
+		}
+		return k.plan().AddHCNormQuantQ8TypedAt(a.residual, a.normWeight, a.injectW,
+			a.injectOut, a.scales, a.qs, a.ds, [7]uint64{}, a.hidden, a.streams,
+			a.rows, a.eps, a.injectDType)
+	}
+}
+
 func goOnlyCases() []goOnlyCase {
 	return []goOnlyCase{
 		{
@@ -1077,6 +1198,21 @@ func goOnlyCases() []goOnlyCase {
 				a.srcOff = 4
 				a.n = 64
 			}),
+		},
+		{
+			name: "hcUpMix/variant",
+			gap:  "the builder maps a variant to one of two route specs",
+			run:  hcUpMixCase(func(k *gateKit, a *hcUpMixArgs) { a.variant = HCMixVariant(9) }),
+		},
+		{
+			name: "hcUpMix/input mode",
+			gap:  "the builder maps the input enum to the F16 flag and the input-mode field",
+			run:  hcUpMixCase(func(k *gateKit, a *hcUpMixArgs) { a.input = HCUpReadMixInput(9) }),
+		},
+		{
+			name: "hcWriteNorm/layout",
+			gap:  "the builder maps the layout enum to the tiled flag",
+			run:  hcWriteNormCase(func(k *gateKit, a *hcWriteNormArgs) { a.layout = Q8ActivationLayout(2) }),
 		},
 		{
 			name: "prefillPair/unknown variant",

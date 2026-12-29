@@ -827,8 +827,14 @@ Work items:
    zero-width check the native spans accept. The table now carries 215 native
    cases and 17 go-only ones, including the norm family's two remaining checks
    (`AddCopyAt` offset alignment and range overlap), which the native elementwise
-   validator does not compare. The MoE, hyper-connection, and attention families
-   are still open.
+   validator does not compare.
+   The hyper-connection quant and mix builders followed: `AddHCUpReadMixQ8`,
+   `AddHCWriteNormQuantQ8`, and the fused norm/quant builders no longer check
+   their dimensions, inject dtype, K alignment, scale finiteness, or tiled
+   destination, and the table carries 240 native cases and 20 go-only ones. The
+   go-only rules there are the mix variant, the input-mode enum, and the layout
+   enum, which the native validator cannot see. The `checkHCDims` family, the
+   attention family, and the MoE family are still open.
 7. **C7, submission validation.** Keep one authority for bound-buffer
    validation: either a buffer generation counter checked in Go in constant
    time, or a native validated stamp on the plan. Trim the per-op shadow record

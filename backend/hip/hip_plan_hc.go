@@ -12,7 +12,6 @@ import "C"
 import (
 	"errors"
 	"fmt"
-	"math"
 
 	"github.com/yuuka-ai/yuuka/tensor"
 )
@@ -216,25 +215,8 @@ func (p *Plan) AddHCNormQuantQ8TiledAt(residual, normWeight, injectW, injectOut,
 func (p *Plan) addHCNormQuantQ8TypedAt(residual, normWeight, injectW, injectOut, scales, qs, ds *Buffer,
 	offsets [7]uint64, hidden, streams, rows int64, eps float32, injectDType tensor.DType,
 	tiled bool) error {
-	if hidden <= 0 || streams != 4 || rows <= 0 {
-		return errors.New("hip: invalid hyper-connection norm/quant dimensions")
-	}
-	switch injectDType {
-	case tensor.Q8_0, tensor.Q4_K, tensor.Q5_K, tensor.Q6_K:
-	default:
-		return fmt.Errorf("hip: hyper-connection norm/quant does not support %s inject weights", injectDType)
-	}
 	if err := p.check(residual, normWeight, injectW, injectOut, scales, qs, ds); err != nil {
 		return err
-	}
-	if tiled {
-		need, err := Q8TiledLayoutBytes(rows, int64(hidden*streams))
-		if err != nil {
-			return err
-		}
-		if offsets[5]%16 != 0 || offsets[5] > qs.bytes || need > qs.bytes-offsets[5] {
-			return errors.New("hip: HC norm/quant tiled Q8 buffer is too small or misaligned")
-		}
 	}
 	var flags uint32
 	if tiled {
@@ -305,34 +287,12 @@ type HCWriteNormQuantArgs struct {
 // AddHCWriteNormQuantQ8 appends the fused HC write/combine + norm/quant Q8 pass
 // described by a. C++ yuuka_plan_add performs full span/alignment validation.
 func (p *Plan) AddHCWriteNormQuantQ8(a HCWriteNormQuantArgs) error {
-	if a.Hidden <= 0 || a.Streams != 4 || a.Rows <= 0 || a.Hidden%4 != 0 {
-		return fmt.Errorf("%w: hip: invalid HC write/norm/quant Q8 dimensions", ErrInvalidArgument)
-	}
 	switch a.Layout {
 	case Q8RowMajorLayout, Q8TiledLayout:
 	default:
 		return fmt.Errorf("%w: hip: unknown Q8 activation layout %d", ErrInvalidArgument, a.Layout)
 	}
-	if a.Stage != HCStageRowLDS && a.Stage != HCReReadRow {
-		return fmt.Errorf("%w: hip: unknown HC restage mode %d", ErrInvalidArgument, a.Stage)
-	}
-	switch a.InjectDType {
-	case tensor.Q8_0, tensor.Q4_K, tensor.Q5_K, tensor.Q6_K:
-	default:
-		return fmt.Errorf("%w: hip: HC write/norm/quant Q8 does not support %s inject weights",
-			ErrUnsupported, a.InjectDType)
-	}
 	tiled := a.Layout == Q8TiledLayout
-	if tiled {
-		need, err := Q8TiledLayoutBytes(a.Rows, a.Hidden*a.Streams)
-		if err != nil {
-			return err
-		}
-		if a.QS.Off%16 != 0 || a.QS.Off > a.QS.Buf.bytes || need > a.QS.Buf.bytes-a.QS.Off {
-			return fmt.Errorf("%w: hip: HC write/norm/quant tiled Q8 buffer is too small or misaligned",
-				ErrInvalidArgument)
-		}
-	}
 	var flags uint32
 	if tiled {
 		flags = QuantFlagQ8TiledOut
@@ -499,18 +459,6 @@ type HCUpReadMixArgs struct {
 
 // AddHCUpReadMixQ8 appends the fused HC up/read-mix described by a.
 func (p *Plan) AddHCUpReadMixQ8(a HCUpReadMixArgs) error {
-	if a.Rank <= 0 || a.Hidden <= 0 || a.Streams != 4 || a.Rows <= 0 {
-		return fmt.Errorf("%w: hip: invalid hyper-connection Q8 up/mix dimensions", ErrInvalidArgument)
-	}
-	switch a.DType {
-	case tensor.Q8_0, tensor.Q6_K, tensor.Q4_K, tensor.Q5_K:
-	default:
-		return fmt.Errorf("%w: hip: hyper-connection Q8 up/mix does not support %s", ErrUnsupported, a.DType)
-	}
-	if align := DTypeTraits(a.DType).DenseKAlign; align <= 0 || a.Rank%align != 0 {
-		return fmt.Errorf("%w: hip: hyper-connection Q8 up/mix rank %d violates K alignment %d",
-			ErrInvalidArgument, a.Rank, align)
-	}
 	switch a.Variant {
 	case HCMixDefault, HCMixLegacy:
 	default:
@@ -528,16 +476,6 @@ func (p *Plan) AddHCUpReadMixQ8(a HCUpReadMixArgs) error {
 		inputMode = HCMixInputScaledSilu
 	default:
 		return fmt.Errorf("%w: hip: unknown hyper-connection Q8 up/mix input %d", ErrInvalidArgument, a.Input)
-	}
-	if inputMode == HCMixInputScaledSilu && (math.IsNaN(float64(a.Scale)) || math.IsInf(float64(a.Scale), 0)) {
-		return fmt.Errorf("%w: hip: hyper-connection Q8 up/mix scaled-SiLU needs a finite scale", ErrInvalidArgument)
-	}
-	if inputF16 {
-		xb := a.X.Buf.bytes
-		if a.X.Off%16 != 0 || a.X.Off > xb || uint64(a.Rows)*uint64(a.Rank)*2 > xb-a.X.Off {
-			return fmt.Errorf("%w: hip: hyper-connection F16 Q8 up/mix input buffer is too small or misaligned",
-				ErrInvalidArgument)
-		}
 	}
 	var flags uint32
 	if inputF16 {
