@@ -23,10 +23,29 @@ import (
 // It mirrors kMaxCombineStageBytes in kernels/hip/ops/hc.hip.
 const MaxHCNormQuantStageBytes = 56 * 1024
 
+// checkHCDims keeps the hyper-connection dimension rule the shared addHC
+// helpers used to apply before they built an operation.
+func checkHCDims(hidden, streams, rows int64) error {
+	if hidden <= 0 || streams <= 0 || rows <= 0 {
+		return errors.New("hip: invalid hyper-connection dimensions")
+	}
+	return nil
+}
+
 // AddHCReplicateAt copies each FP32 source row into every residual stream.
 func (p *Plan) AddHCReplicateAt(src, dst *Buffer, srcOff, dstOff uint64, hidden, streams, rows int64) error {
-	return p.addHCNoValue(C.YUUKA_OP_HC_REPLICATE, hidden, streams, rows,
-		[]uint64{srcOff, dstOff}, src, dst)
+	if err := checkHCDims(hidden, streams, rows); err != nil {
+		return err
+	}
+	return p.AddOp(HCReplicateSpec{
+		Hidden:  uint64(hidden),
+		Streams: uint64(streams),
+		Rows:    uint64(rows),
+		Slots: [2]BufferSlot{
+			{Buf: src, Off: srcOff},
+			{Buf: dst, Off: dstOff},
+		},
+	})
 }
 
 // AddHCConcatAt packs en [rows,hidden] and hn [rows,streams,hidden] into out
@@ -35,9 +54,16 @@ func (p *Plan) AddHCConcatAt(en, hn, out *Buffer, enOff, hnOff, outOff uint64, h
 	if hidden <= 0 || streams <= 0 || rows <= 0 {
 		return errors.New("hip: invalid hyper-connection concat dimensions")
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_HC_CONCAT}
-	op.n[0], op.n[1], op.n[2] = C.uint64_t(hidden), C.uint64_t(streams), C.uint64_t(rows)
-	return p.addWithBuffers(op, []uint64{enOff, hnOff, outOff}, en, hn, out)
+	return p.AddOp(HCConcatSpec{
+		Hidden:  uint64(hidden),
+		Streams: uint64(streams),
+		Rows:    uint64(rows),
+		Slots: [3]BufferSlot{
+			{Buf: en, Off: enOff},
+			{Buf: hn, Off: hnOff},
+			{Buf: out, Off: outOff},
+		},
+	})
 }
 
 // AddPackedHCDownBF16 appends the gfx1151 10240-by-320 projection using the
@@ -58,8 +84,20 @@ func (p *Plan) AddPackedHCDownBF16FromNorm(w, x16, scratch, out *Buffer) error {
 // AddHCNormAt applies independent RMSNorm per row and stream with
 // stream-specific weights. Source and destination may be exactly the same range.
 func (p *Plan) AddHCNormAt(src, weight, dst *Buffer, srcOff, weightOff, dstOff uint64, hidden, streams, rows int64, eps float32) error {
-	return p.addHC(C.YUUKA_OP_HC_NORM, hidden, streams, rows, eps,
-		[]uint64{srcOff, weightOff, dstOff}, src, weight, dst)
+	if err := checkHCDims(hidden, streams, rows); err != nil {
+		return err
+	}
+	return p.AddOp(HCNormSpec{
+		Hidden:  uint64(hidden),
+		Streams: uint64(streams),
+		Rows:    uint64(rows),
+		Eps:     eps,
+		Slots: [9]BufferSlot{
+			{Buf: src, Off: srcOff},
+			{Buf: weight, Off: weightOff},
+			{Buf: dst, Off: dstOff},
+		},
+	})
 }
 
 // AddHCNormBF16At writes the normalized row to FP32, BF16, or both. A nil dst
@@ -67,12 +105,28 @@ func (p *Plan) AddHCNormAt(src, weight, dst *Buffer, srcOff, weightOff, dstOff u
 // accumulates the four-channel injection dot product from the exact FP32
 // normalized registers. injectQ8 selects Q8_0 inject weights instead of BF16.
 func (p *Plan) AddHCNormBF16At(src, weight, dst, bf16, injectW, injectOut *Buffer, offsets [6]uint64, hidden, streams, rows int64, eps float32, injectQ8 bool) error {
+	if err := checkHCDims(hidden, streams, rows); err != nil {
+		return err
+	}
 	var flags uint32
 	if injectQ8 {
-		flags = C.YUUKA_OP_FLAG_HC_INJECT_Q8
+		flags = uint32(C.YUUKA_OP_FLAG_HC_INJECT_Q8)
 	}
-	return p.addHCOptional(C.YUUKA_OP_HC_NORM, hidden, streams, rows, eps, flags, offsets[:],
-		src, weight, dst, bf16, injectW, injectOut)
+	return p.AddOp(HCNormSpec{
+		Hidden:  uint64(hidden),
+		Streams: uint64(streams),
+		Rows:    uint64(rows),
+		Eps:     eps,
+		Flags:   flags,
+		Slots: [9]BufferSlot{
+			{Buf: src, Off: offsets[0]},
+			{Buf: weight, Off: offsets[1]},
+			{Buf: dst, Off: offsets[2]},
+			{Buf: bf16, Off: offsets[3]},
+			{Buf: injectW, Off: offsets[4]},
+			{Buf: injectOut, Off: offsets[5]},
+		},
+	})
 }
 
 // AddHCWriteNormAt updates the residual and normalizes it. A nil norm requires
@@ -80,12 +134,30 @@ func (p *Plan) AddHCNormBF16At(src, weight, dst, bf16, injectW, injectOut *Buffe
 // accumulates the four-channel injection dot product for the normalized
 // values that this sublayer produced. injectQ8 selects Q8_0 inject weights.
 func (p *Plan) AddHCWriteNormAt(residual, subOut, inject, weight, norm, bf16, injectW, injectOut *Buffer, offsets [8]uint64, hidden, streams, rows int64, eps float32, injectQ8 bool) error {
+	if err := checkHCDims(hidden, streams, rows); err != nil {
+		return err
+	}
 	var flags uint32
 	if injectQ8 {
-		flags = C.YUUKA_OP_FLAG_HC_INJECT_Q8
+		flags = uint32(C.YUUKA_OP_FLAG_HC_INJECT_Q8)
 	}
-	return p.addHCOptional(C.YUUKA_OP_HC_WRITE_NORM, hidden, streams, rows, eps, flags, offsets[:],
-		residual, subOut, inject, weight, norm, bf16, injectW, injectOut)
+	return p.AddOp(HCWriteNormSpec{
+		Hidden:  uint64(hidden),
+		Streams: uint64(streams),
+		Rows:    uint64(rows),
+		Eps:     eps,
+		Flags:   flags,
+		Slots: [9]BufferSlot{
+			{Buf: residual, Off: offsets[0]},
+			{Buf: subOut, Off: offsets[1]},
+			{Buf: inject, Off: offsets[2]},
+			{Buf: weight, Off: offsets[3]},
+			{Buf: norm, Off: offsets[4]},
+			{Buf: bf16, Off: offsets[5]},
+			{Buf: injectW, Off: offsets[6]},
+			{Buf: injectOut, Off: offsets[7]},
+		},
+	})
 }
 
 // AddHCNormScalesAt is AddHCNormBF16At without the FP32 norm matrix: the
@@ -95,25 +167,31 @@ func (p *Plan) AddHCNormScalesAt(src, weight, bf16, scales, injectW, injectOut *
 	if bf16 == nil || scales == nil || injectW == nil || injectOut == nil {
 		return errors.New("hip: reconstructed HC norm needs BF16 norm, scales, and fused injection")
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_HC_NORM}
-	op.flags = C.YUUKA_OP_FLAG_HC_NORM_SCALES
+	if err := checkHCDims(hidden, streams, rows); err != nil {
+		return err
+	}
+	flags := uint32(C.YUUKA_OP_FLAG_HC_NORM_SCALES)
 	if injectQ8 {
-		op.flags |= C.YUUKA_OP_FLAG_HC_INJECT_Q8
+		flags |= uint32(C.YUUKA_OP_FLAG_HC_INJECT_Q8)
 	}
-	op.n[0], op.n[1], op.n[2] = C.uint64_t(hidden), C.uint64_t(streams), C.uint64_t(rows)
-	op.f[0] = C.float(eps)
-	buffers := []*Buffer{src, weight, nil, bf16, injectW, injectOut, nil, nil, scales}
-	for i, buf := range buffers {
-		if buf == nil {
-			continue
-		}
-		if err := p.check(buf); err != nil {
-			return err
-		}
-		op.buf[i] = buf.ptr
-		op.off[i] = C.uint64_t(offsets[i])
-	}
-	return p.add(op)
+	return p.AddOp(HCNormSpec{
+		Hidden:  uint64(hidden),
+		Streams: uint64(streams),
+		Rows:    uint64(rows),
+		Eps:     eps,
+		Flags:   flags,
+		Slots: [9]BufferSlot{
+			{Buf: src, Off: offsets[0]},
+			{Buf: weight, Off: offsets[1]},
+			{},
+			{Buf: bf16, Off: offsets[3]},
+			{Buf: injectW, Off: offsets[4]},
+			{Buf: injectOut, Off: offsets[5]},
+			{},
+			{},
+			{Buf: scales, Off: offsets[8]},
+		},
+	})
 }
 
 // AddHCNormQuantQ8TypedAt fuses the int8 down projection's norm, injection,
@@ -158,15 +236,27 @@ func (p *Plan) addHCNormQuantQ8TypedAt(residual, normWeight, injectW, injectOut,
 			return errors.New("hip: HC norm/quant tiled Q8 buffer is too small or misaligned")
 		}
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_HC_NORM_QUANT_Q8}
+	var flags uint32
 	if tiled {
-		op.flags = C.uint32_t(QuantFlagQ8TiledOut)
+		flags = QuantFlagQ8TiledOut
 	}
-	op.n[0], op.n[1], op.n[2] = C.uint64_t(hidden), C.uint64_t(streams), C.uint64_t(rows)
-	op.u[0] = C.uint32_t(injectDType)
-	op.f[0] = C.float(eps)
-	return p.addWithBuffers(op, offsets[:], residual, normWeight, injectW, injectOut,
-		scales, qs, ds)
+	return p.AddOp(HCNormQuantQ8Spec{
+		Hidden:      uint64(hidden),
+		Streams:     uint64(streams),
+		Rows:        uint64(rows),
+		InjectDtype: injectDType,
+		Eps:         eps,
+		Flags:       flags,
+		Slots: [7]BufferSlot{
+			{Buf: residual, Off: offsets[0]},
+			{Buf: normWeight, Off: offsets[1]},
+			{Buf: injectW, Off: offsets[2]},
+			{Buf: injectOut, Off: offsets[3]},
+			{Buf: scales, Off: offsets[4]},
+			{Buf: qs, Off: offsets[5]},
+			{Buf: ds, Off: offsets[6]},
+		},
+	})
 }
 
 // Q8ActivationLayout selects the Q8 activation destination layout of fused
@@ -243,16 +333,30 @@ func (p *Plan) AddHCWriteNormQuantQ8(a HCWriteNormQuantArgs) error {
 				ErrInvalidArgument)
 		}
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_HC_WRITE_NORM_QUANT_Q8}
+	var flags uint32
 	if tiled {
-		op.flags = C.uint32_t(QuantFlagQ8TiledOut)
+		flags = QuantFlagQ8TiledOut
 	}
-	return p.addBufferSlots(op,
-		[]uint64{uint64(a.Hidden), uint64(a.Streams), uint64(a.Rows)},
-		[]uint32{uint32(a.InjectDType), uint32(a.Stage)},
-		[]float32{a.Eps},
-		a.Residual, a.SubOut, a.Inject, a.NormWeight, a.InjectW,
-		a.InjectOut, a.Scales, a.QS, a.DS)
+	return p.AddOp(HCWriteNormQuantQ8Spec{
+		Hidden:      uint64(a.Hidden),
+		Streams:     uint64(a.Streams),
+		Rows:        uint64(a.Rows),
+		InjectDtype: a.InjectDType,
+		RestageMode: uint32(a.Stage),
+		Eps:         a.Eps,
+		Flags:       flags,
+		Slots: [9]BufferSlot{
+			a.Residual,
+			a.SubOut,
+			a.Inject,
+			a.NormWeight,
+			a.InjectW,
+			a.InjectOut,
+			a.Scales,
+			a.QS,
+			a.DS,
+		},
+	})
 }
 
 // AddHCWriteNormScalesAt is AddHCWriteNormAt without the FP32 norm matrix: the
@@ -263,25 +367,31 @@ func (p *Plan) AddHCWriteNormScalesAt(residual, subOut, inject, weight, bf16, sc
 	if bf16 == nil || scales == nil || injectW == nil || injectOut == nil {
 		return errors.New("hip: reconstructed HC norm needs BF16 norm, scales, and fused injection")
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_HC_WRITE_NORM}
-	op.flags = C.YUUKA_OP_FLAG_HC_NORM_SCALES
+	if err := checkHCDims(hidden, streams, rows); err != nil {
+		return err
+	}
+	flags := uint32(C.YUUKA_OP_FLAG_HC_NORM_SCALES)
 	if injectQ8 {
-		op.flags |= C.YUUKA_OP_FLAG_HC_INJECT_Q8
+		flags |= uint32(C.YUUKA_OP_FLAG_HC_INJECT_Q8)
 	}
-	op.n[0], op.n[1], op.n[2] = C.uint64_t(hidden), C.uint64_t(streams), C.uint64_t(rows)
-	op.f[0] = C.float(eps)
-	buffers := []*Buffer{residual, subOut, inject, weight, nil, bf16, injectW, injectOut, scales}
-	for i, buf := range buffers {
-		if buf == nil {
-			continue
-		}
-		if err := p.check(buf); err != nil {
-			return err
-		}
-		op.buf[i] = buf.ptr
-		op.off[i] = C.uint64_t(offsets[i])
-	}
-	return p.add(op)
+	return p.AddOp(HCWriteNormSpec{
+		Hidden:  uint64(hidden),
+		Streams: uint64(streams),
+		Rows:    uint64(rows),
+		Eps:     eps,
+		Flags:   flags,
+		Slots: [9]BufferSlot{
+			{Buf: residual, Off: offsets[0]},
+			{Buf: subOut, Off: offsets[1]},
+			{Buf: inject, Off: offsets[2]},
+			{Buf: weight, Off: offsets[3]},
+			{},
+			{Buf: bf16, Off: offsets[5]},
+			{Buf: injectW, Off: offsets[6]},
+			{Buf: injectOut, Off: offsets[7]},
+			{Buf: scales, Off: offsets[8]},
+		},
+	})
 }
 
 // AddHCUpReadMixReconAt mixes the streams from a scale-only producer,
@@ -295,22 +405,23 @@ func (p *Plan) AddHCUpReadMixReconAt(weight, x, residual, scales, normWeight, ds
 	if residual == nil || scales == nil || normWeight == nil {
 		return errors.New("hip: reconstructed HC up/mix needs residual, scales, and norm weights")
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_HC_UP_READ_MIX}
-	op.flags = C.YUUKA_OP_FLAG_HC_NORM_SCALES
-	op.n[0], op.n[1] = C.uint64_t(rank), C.uint64_t(hidden)
-	op.n[2], op.n[3] = C.uint64_t(streams), C.uint64_t(rows)
-	buffers := []*Buffer{weight, x, nil, dst, scratch, residual, scales, normWeight}
-	for i, buf := range buffers {
-		if buf == nil {
-			continue
-		}
-		if err := p.check(buf); err != nil {
-			return err
-		}
-		op.buf[i] = buf.ptr
-		op.off[i] = C.uint64_t(offsets[i])
-	}
-	return p.add(op)
+	return p.AddOp(HCUpReadMixSpec{
+		Rank:  uint64(rank),
+		Width: uint64(hidden),
+		Mixes: uint64(streams),
+		Rows:  uint64(rows),
+		Flags: uint32(C.YUUKA_OP_FLAG_HC_NORM_SCALES),
+		Slots: [8]BufferSlot{
+			{Buf: weight, Off: offsets[0]},
+			{Buf: x, Off: offsets[1]},
+			{},
+			{Buf: dst, Off: offsets[3]},
+			{Buf: scratch, Off: offsets[4]},
+			{Buf: residual, Off: offsets[5]},
+			{Buf: scales, Off: offsets[6]},
+			{Buf: normWeight, Off: offsets[7]},
+		},
+	})
 }
 
 // AddHCUpReadMixAt projects packed BF16 input and mixes the normalized
@@ -321,13 +432,24 @@ func (p *Plan) AddHCUpReadMixAt(weight, x, norm, dst, scratch *Buffer, offsets [
 	if rank <= 0 || hidden <= 0 || streams <= 0 || rows <= 0 {
 		return errors.New("hip: invalid hyper-connection up/mix dimensions")
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_HC_UP_READ_MIX}
+	var flags uint32
 	if normBF16 {
-		op.flags = C.YUUKA_OP_FLAG_HC_NORM_BF16
+		flags = uint32(C.YUUKA_OP_FLAG_HC_NORM_BF16)
 	}
-	op.n[0], op.n[1] = C.uint64_t(rank), C.uint64_t(hidden)
-	op.n[2], op.n[3] = C.uint64_t(streams), C.uint64_t(rows)
-	return p.addWithBuffers(op, offsets[:], weight, x, norm, dst, scratch)
+	return p.AddOp(HCUpReadMixSpec{
+		Rank:  uint64(rank),
+		Width: uint64(hidden),
+		Mixes: uint64(streams),
+		Rows:  uint64(rows),
+		Flags: flags,
+		Slots: [8]BufferSlot{
+			{Buf: weight, Off: offsets[0]},
+			{Buf: x, Off: offsets[1]},
+			{Buf: norm, Off: offsets[2]},
+			{Buf: dst, Off: offsets[3]},
+			{Buf: scratch, Off: offsets[4]},
+		},
+	})
 }
 
 // HCMixInputMode selects how HC_UP_READ_MIX_Q8 consumes its low-rank input.
@@ -417,91 +539,85 @@ func (p *Plan) AddHCUpReadMixQ8(a HCUpReadMixArgs) error {
 				ErrInvalidArgument)
 		}
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_HC_UP_READ_MIX_Q8}
+	var flags uint32
 	if inputF16 {
-		op.flags = C.uint32_t(HCFlagInputF16)
+		flags = HCFlagInputF16
 	}
-	op.route = C.uint32_t(a.Variant)
 	f0 := float32(0)
 	if inputMode == HCMixInputScaledSilu {
 		f0 = a.Scale
 	}
-	return p.addBufferSlots(op,
-		[]uint64{uint64(a.Rank), uint64(a.Hidden), uint64(a.Streams), uint64(a.Rows)},
-		[]uint32{uint32(a.DType), uint32(inputMode)},
-		[]float32{f0},
-		a.Out, a.X, a.Weight, a.Residual, a.Scales, a.NormWeight)
+	slots := [6]BufferSlot{a.Out, a.X, a.Weight, a.Residual, a.Scales, a.NormWeight}
+	if a.Variant == HCMixLegacy {
+		return p.AddOp(HCUpReadMixQ8LegacySpec{
+			Rank:        uint64(a.Rank),
+			Width:       uint64(a.Hidden),
+			Mixes:       uint64(a.Streams),
+			Rows:        uint64(a.Rows),
+			WeightDtype: a.DType,
+			InputMode:   uint32(inputMode),
+			Scale:       f0,
+			Flags:       flags,
+			Slots:       slots,
+		})
+	}
+	return p.AddOp(HCUpReadMixQ8Spec{
+		Rank:        uint64(a.Rank),
+		Width:       uint64(a.Hidden),
+		Mixes:       uint64(a.Streams),
+		Rows:        uint64(a.Rows),
+		WeightDtype: a.DType,
+		InputMode:   uint32(inputMode),
+		Scale:       f0,
+		Flags:       flags,
+		Slots:       slots,
+	})
 }
 
 // AddHCScaleSiLUAt scales a span and applies SiLU in place.
 func (p *Plan) AddHCScaleSiLUAt(x *Buffer, offset uint64, elements int64, scale float32) error {
-	return p.addHC(C.YUUKA_OP_HC_SCALE_SILU, elements, 1, 1, scale, []uint64{offset}, x)
+	if err := checkHCDims(elements, 1, 1); err != nil {
+		return err
+	}
+	return p.AddOp(HCScaleSiLUSpec{
+		Hidden:  uint64(elements),
+		Streams: 1,
+		Rows:    1,
+		Scale:   scale,
+		Slots:   [1]BufferSlot{{Buf: x, Off: offset}},
+	})
 }
 
 // AddHCReadMixAt gates the normalized streams and averages them into one row.
 func (p *Plan) AddHCReadMixAt(norm, gate, out *Buffer, normOff, gateOff, outOff uint64, hidden, streams, rows int64) error {
-	return p.addHCNoValue(C.YUUKA_OP_HC_READ_MIX, hidden, streams, rows,
-		[]uint64{normOff, gateOff, outOff}, norm, gate, out)
+	if err := checkHCDims(hidden, streams, rows); err != nil {
+		return err
+	}
+	return p.AddOp(HCReadMixSpec{
+		Hidden:  uint64(hidden),
+		Streams: uint64(streams),
+		Rows:    uint64(rows),
+		Slots: [3]BufferSlot{
+			{Buf: norm, Off: normOff},
+			{Buf: gate, Off: gateOff},
+			{Buf: out, Off: outOff},
+		},
+	})
 }
 
 // AddHCWriteCombineAt adds a gated sublayer output into each residual stream.
 func (p *Plan) AddHCWriteCombineAt(residual, subOut, inject *Buffer, residualOff, subOff, injectOff uint64, hidden, streams, rows int64) error {
-	return p.addHCNoValue(C.YUUKA_OP_HC_WRITE_COMBINE, hidden, streams, rows,
-		[]uint64{residualOff, subOff, injectOff}, residual, subOut, inject)
-}
-
-func (p *Plan) addHC(code C.uint32_t, hidden, streams, rows int64, value float32, offsets []uint64, buffers ...*Buffer) error {
-	if hidden <= 0 || streams <= 0 || rows <= 0 {
-		return errors.New("hip: invalid hyper-connection dimensions")
-	}
-	if err := p.check(buffers...); err != nil {
+	if err := checkHCDims(hidden, streams, rows); err != nil {
 		return err
 	}
-	op := C.yuuka_op{code: code}
-	if err := setOpFields(&op, []uint64{uint64(hidden), uint64(streams), uint64(rows)},
-		nil, []float32{value}, offsets, buffers...); err != nil {
-		return err
-	}
-	return p.add(op)
-}
-
-// addHCNoValue is addHC for the hyper-connection opcodes whose schema row
-// declares no f[] field: writing one would be a position the schema does not
-// declare. The two helpers keep their slice literals so the builder gate can
-// resolve what each of them writes.
-func (p *Plan) addHCNoValue(code C.uint32_t, hidden, streams, rows int64, offsets []uint64, buffers ...*Buffer) error {
-	if hidden <= 0 || streams <= 0 || rows <= 0 {
-		return errors.New("hip: invalid hyper-connection dimensions")
-	}
-	if err := p.check(buffers...); err != nil {
-		return err
-	}
-	op := C.yuuka_op{code: code}
-	if err := setOpFields(&op, []uint64{uint64(hidden), uint64(streams), uint64(rows)},
-		nil, nil, offsets, buffers...); err != nil {
-		return err
-	}
-	return p.add(op)
-}
-
-// addHCOptional accepts nil buffers for the optional fused HC slots. Every
-// non-nil buffer is checked and receives its byte offset at the same index.
-func (p *Plan) addHCOptional(code C.uint32_t, hidden, streams, rows int64, value float32, flags uint32, offsets []uint64, buffers ...*Buffer) error {
-	if hidden <= 0 || streams <= 0 || rows <= 0 {
-		return errors.New("hip: invalid hyper-connection dimensions")
-	}
-	for _, buf := range buffers {
-		if buf == nil {
-			continue
-		}
-		if err := p.check(buf); err != nil {
-			return err
-		}
-	}
-	op := C.yuuka_op{code: code, flags: C.uint32_t(flags)}
-	if err := setOpFields(&op, []uint64{uint64(hidden), uint64(streams), uint64(rows)},
-		nil, []float32{value}, offsets, buffers...); err != nil {
-		return err
-	}
-	return p.add(op)
+	return p.AddOp(HCWriteCombineSpec{
+		Hidden:  uint64(hidden),
+		Streams: uint64(streams),
+		Rows:    uint64(rows),
+		Slots: [3]BufferSlot{
+			{Buf: residual, Off: residualOff},
+			{Buf: subOut, Off: subOff},
+			{Buf: inject, Off: injectOff},
+		},
+	})
 }

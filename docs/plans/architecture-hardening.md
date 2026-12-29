@@ -726,11 +726,22 @@ Work items:
    rules no native validator covers (block size against capacity, scratch
    sizing, variant rules). `tests/opbindings` now counts route specs as
    bindings as well.
+   The HC family migrated as well: its 18 methods build generated specs
+   (`HCReplicateSpec`, `HCNormSpec`, `HCScaleSiLUSpec`, `HCReadMixSpec`,
+   `HCWriteCombineSpec`, `HCConcatSpec`, `HCWriteNormSpec`, `HCUpReadMixSpec`,
+   `HCUpReadMixQ8Spec` and its legacy route row, `HCNormQuantQ8Spec`,
+   `HCWriteNormQuantQ8Spec`) and call `Plan.AddOp`; the shared `addHC`,
+   `addHCNoValue`, and `addHCOptional` helpers are gone, and the three builders
+   that bound slots through a loop now bind explicit slot arrays, so the builder
+   gate has no manual-review entry left. The dimension rule the helpers applied
+   stays as `checkHCDims`, and every other pre-check stays because no native
+   validator covers the inject dtype sets, the tiled buffer sizing, or the
+   variant and input rules. `AddPackedHCDownBF16*` still delegate to the GEMV
+   helper they share.
    Still open in this item: `AddQSAAttention` still builds its record by hand
    even though its two A/B routes now have specs; the QSA builders keep their
    Args-struct wrappers because they carry derived values (the default strip
-   rows) that a spec does not express; the HC, MoE, and GEMV families are
-   untouched.
+   rows) that a spec does not express; the MoE and GEMV families are untouched.
 6. **C6, one rule set.** Derive the Go capability and shape checks from the
    shared traits or generated metadata instead of hand-written switches, or
    drop the duplicated Go pre-checks and let `yuuka_plan_add` be the single
