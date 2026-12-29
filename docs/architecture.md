@@ -686,9 +686,10 @@ be zero.
   `YUUKA_OP_FLAG_HC_PACKED_INPUT` onto the preceding producer op, Go `Plan.add`
   mirrors that flag into `p.ops[n-2].Flags` after a successful append so
   `Plan.Ops()` matches the flags the native plan executes; `Plan.Close` clears
-  `p.ops` and parallel-range shadow state. `setOpFields` returns an
-  `ErrInvalidArgument` error instead of panicking on over-length `n`/`u`/`f`/
-  `off` slices.
+  `p.ops` and parallel-range shadow state. Field bounds come from the schema
+  instead of a length check: a generated op spec writes only the `n`/`u`/`f`
+  positions its row declares, so the positional slice helpers (`setOpFields`,
+  `addBufferSlots`, `addWithBuffers`) and their length check are retired.
 - Kernel launcher policy boundary: `.hip` kernels and bridge production
   sources read **zero** environment variables (`tests/kernelpolicy` static
   gate), and every launch receives explicit variant, tile, split-count, and

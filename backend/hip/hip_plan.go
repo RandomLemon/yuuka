@@ -76,9 +76,7 @@ func (p *Plan) AddDynamicAdvance(delta uint32) error {
 	if delta == 0 {
 		return errors.New("hip: dynamic advance delta must be positive")
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_DYNAMIC_ADVANCE}
-	op.n[0] = C.uint64_t(delta)
-	return p.add(op)
+	return p.AddOp(DynamicAdvanceSpec{Delta: uint64(delta)})
 }
 
 func (p *Plan) add(op C.yuuka_op) error {
@@ -726,84 +724,11 @@ func (p *Plan) OpCount() int {
 	return len(p.ops)
 }
 
-// setOpFields writes the fixed fields of one plan operation: n, u, and f fill
-// their arrays from index zero, and buffers fill the buf slots in order. A nil
-// buffer leaves an optional slot unset, so a caller that has an optional slot
-// before a required one passes a nil placeholder. A nil offsets slice leaves
-// every slot at offset zero; otherwise offsets[i] is stored for every set
-// buffer. Validation stays with the caller, matching the add helpers below.
-func setOpFields(op *C.yuuka_op, n []uint64, u []uint32, f []float32, offsets []uint64, buffers ...*Buffer) error {
-	if err := checkOpFieldSliceLens(len(n), len(u), len(f), len(offsets), len(buffers), offsets != nil); err != nil {
-		return err
-	}
-	for i, value := range n {
-		op.n[i] = C.uint64_t(value)
-	}
-	for i, value := range u {
-		op.u[i] = C.uint32_t(value)
-	}
-	for i, value := range f {
-		op.f[i] = C.float(value)
-	}
-	for i, buf := range buffers {
-		if buf == nil {
-			continue
-		}
-		op.buf[i] = buf.ptr
-		if offsets != nil {
-			op.off[i] = C.uint64_t(offsets[i])
-		}
-	}
-	return nil
-}
-
-// checkOpFieldSliceLens validates yuuka_op fixed-array slice lengths and offset
-// coverage without panicking (yuuka_op layout: n[6], u[4], f[4], buf[16], off[16]).
-func checkOpFieldSliceLens(nLen, uLen, fLen, offLen, bufCount int, offsetsNonNil bool) error {
-	if nLen > 6 || uLen > 4 || fLen > 4 || bufCount > 16 {
-		return fmt.Errorf("%w: hip: op field lengths n=%d u=%d f=%d buffers=%d exceed fixed slots (6, 4, 4, 16)",
-			ErrInvalidArgument, nLen, uLen, fLen, bufCount)
-	}
-	if offsetsNonNil && offLen < bufCount {
-		return fmt.Errorf("%w: hip: offsets slice has %d entries for %d buffer slots",
-			ErrInvalidArgument, offLen, bufCount)
-	}
-	return nil
-}
-
 // BufferSlot pairs a device Buffer with a byte offset inside it for fused
 // operation Args structs so callers never assemble positional offset arrays.
 type BufferSlot struct {
 	Buf *Buffer
 	Off uint64
-}
-
-// addBufferSlots validates all bound slots through p.check, writes n/u/f and
-// per-slot offsets into op, and appends the op to the native and shadow plan.
-func (p *Plan) addBufferSlots(op C.yuuka_op, n []uint64, u []uint32, f []float32, slots ...BufferSlot) error {
-	bufs := make([]*Buffer, len(slots))
-	offs := make([]uint64, len(slots))
-	for i, s := range slots {
-		bufs[i] = s.Buf
-		offs[i] = s.Off
-	}
-	if err := p.check(bufs...); err != nil {
-		return err
-	}
-	if err := setOpFields(&op, n, u, f, offs, bufs...); err != nil {
-		return err
-	}
-	return p.add(op)
-}
-
-func (p *Plan) addWithBuffers(op C.yuuka_op, offsets []uint64, buffers ...*Buffer) error {
-	if err := p.check(buffers...); err != nil {
-		return err
-	}
-	if err := setOpFields(&op, nil, nil, nil, offsets, buffers...); err != nil {
-		return err
-	}
-	return p.add(op)
 }
 
 func boolU32(v bool) uint32 {

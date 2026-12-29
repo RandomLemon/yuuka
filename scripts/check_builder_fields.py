@@ -25,6 +25,8 @@ Scope and limitations:
 * The slice-binding helpers (`setOpFields`, `addWithBuffers`,
   `addBufferSlots`) are resolved from their call site: a variadic buffer list
   binds slots 0..n-1 and a slice literal contributes that many field positions.
+  No builder calls them since the HC, MoE, and QSA migrations retired the
+  helpers; the resolution stays so a reintroduced helper is still analyzed.
   A slice whose length is not a literal, and a write through a slot index that
   is neither a literal nor a generated field-index constant, cannot be resolved;
   those functions are reported for manual review instead of checked.

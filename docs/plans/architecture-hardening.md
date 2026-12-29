@@ -656,7 +656,7 @@ Work items:
    `yuuka_plan_add` now rejects a buffer bound in a slot the row does not
    declare; a declared slot may stay unbound, because ops.def does not declare
    which slots are optional. The producer audit that made it safe is the builder
-   gate: it reports 26 builder units with no undeclared binding and no
+   gate: it reports 24 builder units with no undeclared binding and no
    manual-review entry, because item 5 migrated the last builders that bound a
    slot through a loop. The native plan fixtures bind
    only declared slots through `tests/hip/slot_schema.h`, and
@@ -754,12 +754,18 @@ Work items:
    validator covers. A mechanical comparison of the pre-migration positional
    writes against the spec encodings found no field index and no slot operand
    changed.
-   Still open in this item: `AddQSAAttention` still builds its record by hand
-   even though its two A/B routes now have specs; `AddDynamicAdvance` in
-   `hip_plan.go` is the last single builder outside the GEMV family; the QSA
+   The two loose builders migrated as well: `AddQSAAttention` selects the base
+   spec or one of its two route specs from the variant, and `AddDynamicAdvance`
+   uses `DynamicAdvanceSpec`, so no builder outside the GEMV family assembles a
+   positional op record. That retired their last callers, so `setOpFields`,
+   `addBufferSlots`, `addWithBuffers`, and `checkOpFieldSliceLens` with its test
+   are deleted; `Plan.AddOp` already checks every bound buffer, and field bounds
+   now come from the schema instead of a slice-length check.
+   Still open in this item: the GEMV family (44 methods, 24 hand-written
+   records, 37 `*At` wrappers) and the `*At` retirement of the migrated
+   families (13 attention, 15 hyper-connection, and 11 norm wrappers). The QSA
    builders keep their Args-struct wrappers because they carry derived values
-   (the default strip rows) that a spec does not express; the GEMV family is
-   untouched.
+   (the default strip rows) that a spec does not express.
 6. **C6, one rule set.** Derive the Go capability and shape checks from the
    shared traits or generated metadata instead of hand-written switches, or
    drop the duplicated Go pre-checks and let `yuuka_plan_add` be the single

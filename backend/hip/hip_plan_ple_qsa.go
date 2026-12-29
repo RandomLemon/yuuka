@@ -143,40 +143,82 @@ type QSAAttentionArgs struct {
 }
 
 // AddQSAAttention appends gated sparse paged attention over the selected
-// completed blocks and the visible open tail. It still builds the op record by
-// hand because its two A/B routes (QSA_LEGACY and QSA_PIPE_UNSPLIT) have no
-// ops.def route row yet; it migrates to a generated spec with them.
+// completed blocks and the visible open tail. The variant selects the base row
+// or one of the two A/B route rows, and every row has a generated spec.
 func (p *Plan) AddQSAAttention(a QSAAttentionArgs) error {
 	if a.KVHeads <= 0 || a.Heads <= 0 || a.Dim <= 0 || a.Budget <= 0 || a.Rows <= 0 || a.Paging.Ratio <= 0 {
 		return errors.New("hip: invalid QSA attention dimensions")
 	}
+	var flags uint32
+	if a.SingleRow {
+		flags = uint32(C.YUUKA_OP_FLAG_QSA_SINGLE_ROW)
+	}
+	var fast float32
+	if a.Fast {
+		fast = 1
+	}
+	slots := [7]BufferSlot{
+		{Buf: a.Query, Off: a.QueryOff},
+		{Buf: a.KeyPool, Off: a.KeyOff},
+		{Buf: a.ValuePool, Off: a.ValueOff},
+		{Buf: a.Output, Off: a.OutputOff},
+		{Buf: a.Table, Off: a.TableOff},
+		{Buf: a.Selected, Off: a.SelectedOff},
+		{Buf: a.Scratch, Off: a.ScratchOff},
+	}
 	switch a.Variant {
-	case QSADefault, QSALegacy, QSAPipeUnsplit:
+	case QSADefault:
+		return p.AddOp(QSAAttentionSpec{
+			KvHeads:      uint64(a.KVHeads),
+			Heads:        uint64(a.Heads),
+			HeadDim:      uint64(a.Dim),
+			Ratio:        uint64(a.Paging.Ratio),
+			Budget:       uint64(a.Budget),
+			Rows:         uint64(a.Rows),
+			BlockSize:    a.Paging.BlockSize,
+			Capacity:     a.Paging.Capacity,
+			PoolDtype:    a.Paging.DType,
+			Displacement: a.Paging.PositionOffset,
+			Scale:        a.Scale,
+			FastFlag:     fast,
+			Slots:        slots,
+			Flags:        flags,
+		})
+	case QSALegacy:
+		return p.AddOp(QSAAttentionLegacySpec{
+			KvHeads:      uint64(a.KVHeads),
+			Heads:        uint64(a.Heads),
+			HeadDim:      uint64(a.Dim),
+			Ratio:        uint64(a.Paging.Ratio),
+			Budget:       uint64(a.Budget),
+			Rows:         uint64(a.Rows),
+			BlockSize:    a.Paging.BlockSize,
+			Capacity:     a.Paging.Capacity,
+			PoolDtype:    a.Paging.DType,
+			Displacement: a.Paging.PositionOffset,
+			Scale:        a.Scale,
+			FastFlag:     fast,
+			Slots:        slots,
+			Flags:        flags,
+		})
+	case QSAPipeUnsplit:
+		return p.AddOp(QSAAttentionPipeUnsplitSpec{
+			KvHeads:      uint64(a.KVHeads),
+			Heads:        uint64(a.Heads),
+			HeadDim:      uint64(a.Dim),
+			Ratio:        uint64(a.Paging.Ratio),
+			Budget:       uint64(a.Budget),
+			Rows:         uint64(a.Rows),
+			BlockSize:    a.Paging.BlockSize,
+			Capacity:     a.Paging.Capacity,
+			PoolDtype:    a.Paging.DType,
+			Displacement: a.Paging.PositionOffset,
+			Scale:        a.Scale,
+			FastFlag:     fast,
+			Slots:        slots,
+			Flags:        flags,
+		})
 	default:
 		return fmt.Errorf("hip: unknown QSA attention variant %d", a.Variant)
 	}
-	op := C.yuuka_op{code: C.YUUKA_OP_QSA_ATTENTION}
-	op.route = C.uint32_t(a.Variant)
-	op.n[0], op.n[1], op.n[2] = C.uint64_t(a.KVHeads), C.uint64_t(a.Heads), C.uint64_t(a.Dim)
-	op.n[3], op.n[4], op.n[5] = C.uint64_t(a.Paging.Ratio), C.uint64_t(a.Budget), C.uint64_t(a.Rows)
-	setQSAPaging(&op, a.Paging)
-	op.u[3] = C.uint32_t(a.Paging.PositionOffset)
-	op.f[0] = C.float(a.Scale)
-	if a.Fast {
-		op.f[1] = 1
-	}
-	if a.SingleRow {
-		op.flags = C.YUUKA_OP_FLAG_QSA_SINGLE_ROW
-	}
-	buffers := []*Buffer{a.Query, a.KeyPool, a.ValuePool, a.Output, a.Table, a.Selected}
-	offsets := []uint64{a.QueryOff, a.KeyOff, a.ValueOff, a.OutputOff, a.TableOff, a.SelectedOff}
-	if a.Scratch != nil {
-		buffers = append(buffers, a.Scratch)
-		offsets = append(offsets, a.ScratchOff)
-	}
-	return p.addWithBuffers(op, offsets, buffers...)
-}
-
-func setQSAPaging(op *C.yuuka_op, paging QSAPaging) {
-	op.u[0], op.u[1], op.u[2] = C.uint32_t(paging.BlockSize), C.uint32_t(paging.Capacity), C.uint32_t(paging.DType)
 }

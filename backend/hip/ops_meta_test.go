@@ -3,7 +3,6 @@
 package hip
 
 import (
-	"errors"
 	"testing"
 )
 
@@ -48,33 +47,6 @@ func TestMoERouteRolesFromOpsDef(t *testing.T) {
 	}
 	if got := opRoles(99999, 0); got != [3]OpRole{} {
 		t.Fatalf("out-of-range opRoles = %v, want zero", got)
-	}
-}
-
-func TestCheckOpFieldSliceLensBounds(t *testing.T) {
-	cases := []struct {
-		name               string
-		n, u, f, off, bufs int
-		offNonNil          bool
-		wantErr            bool
-	}{
-		{"empty", 0, 0, 0, 0, 0, false, false},
-		{"exact max", 6, 4, 4, 16, 16, true, false},
-		{"n too long", 7, 0, 0, 0, 0, false, true},
-		{"u too long", 0, 5, 0, 0, 0, false, true},
-		{"f too long", 0, 0, 5, 0, 0, false, true},
-		{"buffers too long", 0, 0, 0, 0, 17, false, true},
-		{"short offsets", 0, 0, 0, 2, 3, true, true},
-		{"nil offsets ignores len", 0, 0, 0, 0, 5, false, false},
-	}
-	for _, tc := range cases {
-		err := checkOpFieldSliceLens(tc.n, tc.u, tc.f, tc.off, tc.bufs, tc.offNonNil)
-		if tc.wantErr && !errors.Is(err, ErrInvalidArgument) {
-			t.Errorf("%s: error = %v, want ErrInvalidArgument", tc.name, err)
-		}
-		if !tc.wantErr && err != nil {
-			t.Errorf("%s: unexpected error %v", tc.name, err)
-		}
 	}
 }
 
