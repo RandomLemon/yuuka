@@ -851,8 +851,13 @@ Work items:
    superset of the 16-byte span offsets, and the same chunk-matrix scratch size,
    so those Go checks are gone and only the variant-to-route mapping stays. The
    table carries 280 native cases and 26 go-only ones, and each case now releases
-   its buffers when it ends instead of at the end of the table. The
-   `checkHCDims` family and the MoE family are still open.
+   its buffers when it ends instead of at the end of the table.
+   The hyper-connection dimension family followed: `checkHCDims` and its nine
+   call sites are gone, and so are the concat, up/read-mix, and reconstructed
+   norm guards, because `validate_hc_plan_op` rejects those dimensions and
+   requires those operands before it looks at a span. The HC file keeps only its
+   three enum-to-field mappings. The table carries 321 native cases and 26
+   go-only ones. The MoE family is the last one open.
 7. **C7, submission validation.** Keep one authority for bound-buffer
    validation: either a buffer generation counter checked in Go in constant
    time, or a native validated stamp on the plan. Trim the per-op shadow record

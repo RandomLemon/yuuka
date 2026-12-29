@@ -643,6 +643,70 @@ func nativeGateCases() []nativeGateCase {
 			a.qkvOff = 8
 		})},
 		{"recurrent/scratch short", recurrentCase(func(k *gateKit, a *recurrentArgs) { a.scratch = k.buf(32767) })},
+		{"hcReplicate/hidden", hcDimsCase("replicate", func(a *hcDims) { a.hidden = 0 })},
+		{"hcReplicate/streams", hcDimsCase("replicate", func(a *hcDims) { a.streams = 0 })},
+		{"hcReplicate/rows", hcDimsCase("replicate", func(a *hcDims) { a.rows = 0 })},
+		{"hcConcat/hidden", hcDimsCase("concat", func(a *hcDims) { a.hidden = 0 })},
+		{"hcConcat/streams", hcDimsCase("concat", func(a *hcDims) { a.streams = 0 })},
+		{"hcConcat/rows", hcDimsCase("concat", func(a *hcDims) { a.rows = 0 })},
+		{"hcNorm/hidden", hcDimsCase("norm", func(a *hcDims) { a.hidden = 0 })},
+		{"hcNorm/streams", hcDimsCase("norm", func(a *hcDims) { a.streams = 0 })},
+		{"hcNorm/rows", hcDimsCase("norm", func(a *hcDims) { a.rows = 0 })},
+		{"hcNormBF16/hidden", hcDimsCase("normBF16", func(a *hcDims) { a.hidden = 0 })},
+		{"hcNormBF16/streams", hcDimsCase("normBF16", func(a *hcDims) { a.streams = 0 })},
+		{"hcNormBF16/rows", hcDimsCase("normBF16", func(a *hcDims) { a.rows = 0 })},
+		{"hcWriteNorm/hidden", hcDimsCase("writeNorm", func(a *hcDims) { a.hidden = 0 })},
+		{"hcWriteNorm/streams", hcDimsCase("writeNorm", func(a *hcDims) { a.streams = 0 })},
+		{"hcWriteNorm/rows", hcDimsCase("writeNorm", func(a *hcDims) { a.rows = 0 })},
+		{"hcNormScales/hidden", hcDimsCase("normScales", func(a *hcDims) { a.hidden = 0 })},
+		{"hcNormScales/streams", hcDimsCase("normScales", func(a *hcDims) { a.streams = 0 })},
+		{"hcNormScales/rows", hcDimsCase("normScales", func(a *hcDims) { a.rows = 0 })},
+		{"hcWriteNormScales/hidden", hcDimsCase("writeNormScales", func(a *hcDims) { a.hidden = 0 })},
+		{"hcWriteNormScales/streams", hcDimsCase("writeNormScales", func(a *hcDims) { a.streams = 0 })},
+		{"hcWriteNormScales/rows", hcDimsCase("writeNormScales", func(a *hcDims) { a.rows = 0 })},
+		{"hcReadMix/hidden", hcDimsCase("readMix", func(a *hcDims) { a.hidden = 0 })},
+		{"hcReadMix/streams", hcDimsCase("readMix", func(a *hcDims) { a.streams = 0 })},
+		{"hcReadMix/rows", hcDimsCase("readMix", func(a *hcDims) { a.rows = 0 })},
+		{"hcWriteCombine/hidden", hcDimsCase("writeCombine", func(a *hcDims) { a.hidden = 0 })},
+		{"hcWriteCombine/streams", hcDimsCase("writeCombine", func(a *hcDims) { a.streams = 0 })},
+		{"hcWriteCombine/rows", hcDimsCase("writeCombine", func(a *hcDims) { a.rows = 0 })},
+		{"hcScaleSilu/elements", hcDimsCase("scaleSilu", func(a *hcDims) { a.hidden = 0 })},
+		{"hcUpReadMix/rank", hcDimsCase("upReadMix", func(a *hcDims) { a.hidden = 0 })},
+		{"hcUpReadMix/width", hcDimsCase("upReadMix", func(a *hcDims) { a.streams = 0 })},
+		{"hcUpReadMix/mixes", hcDimsCase("upReadMix", func(a *hcDims) { a.rows = 0 })},
+		{"hcUpReadMixRecon/rank", hcDimsCase("upReadMixRecon", func(a *hcDims) { a.hidden = 0 })},
+		{"hcUpReadMixRecon/width", hcDimsCase("upReadMixRecon", func(a *hcDims) { a.streams = 0 })},
+		{"hcUpReadMixRecon/mixes", hcDimsCase("upReadMixRecon", func(a *hcDims) { a.rows = 0 })},
+		{"hcNormScales/missing bf16", func(k *gateKit) error {
+			return k.plan().AddHCNormScalesAt(k.buf(4096), k.buf(4096), nil, k.buf(4096),
+				k.buf(4096), k.buf(4096), [9]uint64{}, 64, 4, 2, 1e-6, false)
+		}},
+		{"hcNormScales/missing scales", func(k *gateKit) error {
+			return k.plan().AddHCNormScalesAt(k.buf(4096), k.buf(4096), k.buf(4096), nil,
+				k.buf(4096), k.buf(4096), [9]uint64{}, 64, 4, 2, 1e-6, false)
+		}},
+		{"hcNormScales/missing injection", func(k *gateKit) error {
+			return k.plan().AddHCNormScalesAt(k.buf(4096), k.buf(4096), k.buf(4096), k.buf(4096),
+				nil, nil, [9]uint64{}, 64, 4, 2, 1e-6, false)
+		}},
+		{"hcWriteNormScales/missing bf16", func(k *gateKit) error {
+			return k.plan().AddHCWriteNormScalesAt(k.buf(4096), k.buf(4096), k.buf(4096),
+				k.buf(4096), nil, k.buf(4096), k.buf(4096), k.buf(4096), [9]uint64{},
+				64, 4, 2, 1e-6, false)
+		}},
+		{"hcWriteNormScales/missing scales", func(k *gateKit) error {
+			return k.plan().AddHCWriteNormScalesAt(k.buf(4096), k.buf(4096), k.buf(4096),
+				k.buf(4096), k.buf(4096), nil, k.buf(4096), k.buf(4096), [9]uint64{},
+				64, 4, 2, 1e-6, false)
+		}},
+		{"hcUpReadMixRecon/missing residual", func(k *gateKit) error {
+			return k.plan().AddHCUpReadMixReconAt(k.buf(4096), k.buf(4096), nil, k.buf(4096),
+				k.buf(4096), k.buf(4096), k.buf(4096), [8]uint64{}, 64, 64, 4, 2)
+		}},
+		{"hcUpReadMixRecon/missing scales", func(k *gateKit) error {
+			return k.plan().AddHCUpReadMixReconAt(k.buf(4096), k.buf(4096), k.buf(4096), nil,
+				k.buf(4096), k.buf(4096), k.buf(4096), [8]uint64{}, 64, 64, 4, 2)
+		}},
 		{"attn/n_in=0", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.nIn = 0 })},
 		{"attn/n_out=0", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.nOut = 0 })},
 		{"attn/rows=0", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.rows = 0 })},
@@ -1314,6 +1378,54 @@ func recurrentCase(mutate func(k *gateKit, a *recurrentArgs)) func(k *gateKit) e
 			ConvDim: a.convDim, Inner: a.inner, Kernel: a.kernel,
 			Eps: 1e-6, QScale: 1,
 		}, GateSiLU)
+	}
+}
+
+type hcDims struct {
+	hidden, streams, rows int64
+}
+
+// hcDimsCase builds an HC operation whose only defect is a zero dimension, so
+// the native validator rejects it before it looks at any span.
+func hcDimsCase(builder string, mutate func(a *hcDims)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		a := hcDims{hidden: 64, streams: 4, rows: 2}
+		mutate(&a)
+		p := k.plan()
+		buf := func() *Buffer { return k.buf(4096) }
+		switch builder {
+		case "replicate":
+			return p.AddHCReplicateAt(buf(), buf(), 0, 0, a.hidden, a.streams, a.rows)
+		case "concat":
+			return p.AddHCConcatAt(buf(), buf(), buf(), 0, 0, 0, a.hidden, a.streams, a.rows)
+		case "norm":
+			return p.AddHCNormAt(buf(), buf(), buf(), 0, 0, 0, a.hidden, a.streams, a.rows, 1e-6)
+		case "normBF16":
+			return p.AddHCNormBF16At(buf(), buf(), buf(), buf(), buf(), buf(), [6]uint64{},
+				a.hidden, a.streams, a.rows, 1e-6, false)
+		case "writeNorm":
+			return p.AddHCWriteNormAt(buf(), buf(), buf(), buf(), buf(), buf(), buf(), buf(),
+				[8]uint64{}, a.hidden, a.streams, a.rows, 1e-6, false)
+		case "normScales":
+			return p.AddHCNormScalesAt(buf(), buf(), buf(), buf(), buf(), buf(), [9]uint64{},
+				a.hidden, a.streams, a.rows, 1e-6, false)
+		case "writeNormScales":
+			return p.AddHCWriteNormScalesAt(buf(), buf(), buf(), buf(), buf(), buf(), buf(), buf(),
+				[9]uint64{}, a.hidden, a.streams, a.rows, 1e-6, false)
+		case "readMix":
+			return p.AddHCReadMixAt(buf(), buf(), buf(), 0, 0, 0, a.hidden, a.streams, a.rows)
+		case "writeCombine":
+			return p.AddHCWriteCombineAt(buf(), buf(), buf(), 0, 0, 0, a.hidden, a.streams, a.rows)
+		case "scaleSilu":
+			return p.AddHCScaleSiLUAt(buf(), 0, a.hidden, 0.5)
+		case "upReadMix":
+			return p.AddHCUpReadMixAt(buf(), buf(), buf(), buf(), buf(), [5]uint64{},
+				a.hidden, a.streams, a.rows, a.streams, false)
+		case "upReadMixRecon":
+			return p.AddHCUpReadMixReconAt(buf(), buf(), buf(), buf(), buf(), buf(), buf(),
+				[8]uint64{}, a.hidden, a.streams, a.rows, a.streams)
+		}
+		panic("unknown HC builder " + builder)
 	}
 }
 
