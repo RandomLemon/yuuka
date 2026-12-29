@@ -810,15 +810,18 @@ Work items:
    stay in Go because the native validator cannot see them: the multi-row pair
    builder's two-row lower bound, and the variant-to-route mapping that would
    otherwise turn an unknown prefill pair variant into the base route.
-   The GEMM builders followed, except the fused attention projection: the path,
-   wide F16, fused SSM convolution, rocBLAS, MMQ, and tiled MMQ builders now
-   build their specs with no Go shape, dtype, span, alignment, tile, or flag
-   check, and `checkGemvDType` is gone with its last caller. The six go-only
-   rules the table records are the planner resolutions (the F32 router order
-   and the MMQ direct decision), the variant-to-route mappings, the F32/F16
-   convenience contract of `AddGemmAt`, the multi-row pair lower bound, and the
-   16-byte activation span of the fused SSM convolution, whose native span only
-   requires 2. The fused attention projection and the MoE, hyper-connection,
+   The GEMM builders followed, and so did the fused attention projection: the
+   path, wide F16, fused SSM convolution, rocBLAS, MMQ, tiled MMQ, and
+   attention-projection builders now build their specs with no Go shape, dtype,
+   span, alignment, tile, or flag check, and `checkGemvDType` is gone with its
+   last caller. The table carries 201 native cases and 13 go-only ones; the
+   go-only rules are the planner resolutions (the F32 router order and the MMQ
+   direct decision), the variant-to-route and mode-to-flag mappings, the F32/F16
+   convenience contract of `AddGemmAt`, the multi-row pair lower bound, the
+   16-byte activation span of the fused SSM convolution, the operands a mode
+   never binds (a block table on the query projection, norm weights on the value
+   projection), the head layout the value projection zeroes before submission,
+   and the buffer presence the Go side dereferences. The MoE, hyper-connection,
    attention, PLE, and norm families are still open.
 7. **C7, submission validation.** Keep one authority for bound-buffer
    validation: either a buffer generation counter checked in Go in constant

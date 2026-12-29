@@ -525,6 +525,38 @@ func nativeGateCases() []nativeGateCase {
 		{"prefillPair/activation short", prefillPairCase(func(k *gateKit, a *prefillPairArgs) { a.x = k.buf(a.xBytes - 1) })},
 		{"prefillPair/output short", prefillPairCase(func(k *gateKit, a *prefillPairArgs) { a.outA = k.buf(a.outBytes - 1) })},
 		{"prefillPair/misaligned activation offset", prefillPairCase(func(k *gateKit, a *prefillPairArgs) { a.xOff = 4 })},
+		{"attn/n_in=0", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.nIn = 0 })},
+		{"attn/n_out=0", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.nOut = 0 })},
+		{"attn/rows=0", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.rows = 0 })},
+		{"attn/unsupported dtype", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.dtype = unknown })},
+		{"attn/K%64", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.nIn = 200 })},
+		{"attn/N%256", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.nOut = 192 })},
+		{"attn/rows<128", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.rows = 64 })},
+		{"attn/displacement", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.displacement = 1 << 25 })},
+		{"attn/weight short", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.weight = k.buf(a.weightBytes - 1) })},
+		{"attn/activation short", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.activation = k.buf(a.activationBytes - 1) })},
+		{"attnNorm/head dim", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.headDim = 0 })},
+		{"attnNorm/head dim tile", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.headDim = 192 })},
+		{"attnNorm/rot dim odd", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.rotDim = 33 })},
+		{"attnNorm/head stride", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.headStride = 32 })},
+		{"attnNorm/n_out stride", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) {
+			a.headDim = 128
+			a.headStride = 192
+		})},
+		{"attnNorm/epsilon", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.epsilon = 0 })},
+		{"attnNorm/rope base", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.ropeBase = -1 })},
+		{"attnNorm/norm weight short", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.normWeight = k.buf(a.normBytes - 1) })},
+		{"attnNorm/output short", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.output = k.buf(a.outputBytes - 1) })},
+		{"attnKey/block size", attnCase(AttentionProjectionKey, func(k *gateKit, a *attnArgs) { a.blockSize = 0 })},
+		{"attnKey/capacity", attnCase(AttentionProjectionKey, func(k *gateKit, a *attnArgs) { a.capacity = 64 })},
+		{"attnKey/pool dtype", attnCase(AttentionProjectionKey, func(k *gateKit, a *attnArgs) { a.poolDType = unknown })},
+		{"attnKey/pool short", attnCase(AttentionProjectionKey, func(k *gateKit, a *attnArgs) { a.output = k.buf(a.poolBytes - 1) })},
+		{"attnKey/table short", attnCase(AttentionProjectionKey, func(k *gateKit, a *attnArgs) { a.table = k.buf(a.tableBytes - 1) })},
+		{"attnKey/head dim", attnCase(AttentionProjectionKey, func(k *gateKit, a *attnArgs) { a.headDim = 0 })},
+		{"attnKey/rot dim odd", attnCase(AttentionProjectionKey, func(k *gateKit, a *attnArgs) { a.rotDim = 33 })},
+		{"attnKey/epsilon", attnCase(AttentionProjectionKey, func(k *gateKit, a *attnArgs) { a.epsilon = 0 })},
+		{"attnKey/norm weight short", attnCase(AttentionProjectionKey, func(k *gateKit, a *attnArgs) { a.normWeight = k.buf(a.normBytes - 1) })},
+		{"attnValue/pool short", attnCase(AttentionProjectionValue, func(k *gateKit, a *attnArgs) { a.output = k.buf(a.poolBytes - 1) })},
 		{"gemm/n_in=0", gemmCase(func(k *gateKit, a *gemmArgs) { a.nIn = 0 })},
 		{"gemm/n_out=0", gemmCase(func(k *gateKit, a *gemmArgs) { a.nOut = 0 })},
 		{"gemm/batch=0", gemmCase(func(k *gateKit, a *gemmArgs) { a.batch = 0 })},
@@ -781,6 +813,66 @@ func f16ActCase(ssm bool, mutate func(k *gateKit, a *f16ActArgs)) func(k *gateKi
 	}
 }
 
+type attnArgs struct {
+	weight, activation, output                                                  *Buffer
+	weightOff, activationOff, outputOff                                         uint64
+	normWeight, table                                                           *Buffer
+	normOff, tableOff                                                           uint64
+	nIn, nOut, rows                                                             int64
+	dtype                                                                       tensor.DType
+	mode                                                                        AttentionProjectionMode
+	headDim, headStride, rotDim                                                 int64
+	epsilon, ropeBase                                                           float32
+	displacement                                                                uint32
+	blockSize                                                                   int
+	capacity                                                                    int64
+	poolDType                                                                   tensor.DType
+	variant                                                                     GemmF16Variant
+	weightBytes, activationBytes, outputBytes, normBytes, tableBytes, poolBytes uint64
+}
+
+func attnCase(mode AttentionProjectionMode, mutate func(k *gateKit, a *attnArgs)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		a := attnArgs{
+			nIn: 256, nOut: 256, rows: 128, dtype: tensor.F16,
+			mode: mode, headDim: 64, headStride: 64, rotDim: 32,
+			epsilon: 1e-6, ropeBase: 10000, displacement: 0,
+			blockSize: 16, capacity: 256, poolDType: tensor.F16,
+			variant:         GemmF16Default,
+			weightBytes:     512 * 256,
+			activationBytes: 128 * 256 * 2,
+			outputBytes:     128 * 256 * 4,
+			normBytes:       64 * 4,
+			tableBytes:      16 * 4,
+			poolBytes:       16 * 16 * 256 * 2,
+		}
+		if mode == AttentionProjectionValue {
+			// the value projection carries no head layout
+			a.headDim, a.headStride, a.rotDim = 0, 0, 0
+		}
+		a.weight, a.activation = k.buf(a.weightBytes), k.buf(a.activationBytes)
+		a.output = k.buf(a.outputBytes)
+		if mode == AttentionProjectionNormRope || mode == AttentionProjectionKey {
+			a.normWeight = k.buf(a.normBytes)
+		}
+		if mode == AttentionProjectionKey || mode == AttentionProjectionValue {
+			a.table = k.buf(a.tableBytes)
+		}
+		mutate(k, &a)
+		return k.plan().AddGemmF16AttnAt(AttentionProjectionArgs{
+			Weight: a.weight, Activation: a.activation, Output: a.output,
+			WeightOff: a.weightOff, ActivationOff: a.activationOff, OutputOff: a.outputOff,
+			NormWeight: a.normWeight, NormOff: a.normOff,
+			Table: a.table, TableOff: a.tableOff,
+			NIn: a.nIn, NOut: a.nOut, Rows: a.rows, DType: a.dtype,
+			Mode: a.mode, HeadDim: a.headDim, HeadStride: a.headStride, RotDim: a.rotDim,
+			Epsilon: a.epsilon, RoPEBase: a.ropeBase, Displacement: a.displacement,
+			BlockSize: a.blockSize, Capacity: a.capacity, PoolDType: a.poolDType,
+			Variant: a.variant,
+		})
+	}
+}
+
 func goOnlyCases() []goOnlyCase {
 	return []goOnlyCase{
 		{
@@ -816,6 +908,47 @@ func goOnlyCases() []goOnlyCase {
 			name: "gemm/non-F32-F16 dtype",
 			gap:  "AddGemmAt is the F32/F16 convenience form; the native WMMA path accepts every dense dtype",
 			run:  gemmCase(func(k *gateKit, a *gemmArgs) { a.dtype = tensor.Q8_0 }),
+		},
+		{
+			name: "attnValue/head layout",
+			gap:  "the builder zeroes the head layout for the value projection, so the native validator never sees it",
+			run: attnCase(AttentionProjectionValue, func(k *gateKit, a *attnArgs) {
+				a.headDim, a.rotDim = 64, 32
+			}),
+		},
+		{
+			name: "attnNorm/block table present",
+			gap:  "the query projection binds no table, so the native validator never sees one",
+			run: attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) {
+				a.table = k.buf(a.tableBytes)
+			}),
+		},
+		{
+			name: "attnValue/norm weights present",
+			gap:  "the value projection binds no norm weights, so the native validator never sees them",
+			run: attnCase(AttentionProjectionValue, func(k *gateKit, a *attnArgs) {
+				a.normWeight = k.buf(a.normBytes)
+			}),
+		},
+		{
+			name: "attn/unknown mode",
+			gap:  "the mode selects the epilogue flags, so an unknown mode never reaches the native flag check",
+			run:  attnCase(AttentionProjectionMode(9), func(k *gateKit, a *attnArgs) {}),
+		},
+		{
+			name: "attn/unknown variant",
+			gap:  "the builder maps a variant to one of two route specs",
+			run:  attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.variant = GemmF16Variant(9) }),
+		},
+		{
+			name: "attn/missing table",
+			gap:  "the Go side dereferences the table before submission",
+			run:  attnCase(AttentionProjectionKey, func(k *gateKit, a *attnArgs) { a.table = nil }),
+		},
+		{
+			name: "attn/missing norm weights",
+			gap:  "the Go side dereferences the norm weights before submission",
+			run:  attnCase(AttentionProjectionKey, func(k *gateKit, a *attnArgs) { a.normWeight = nil }),
 		},
 		{
 			name: "prefillPair/unknown variant",
