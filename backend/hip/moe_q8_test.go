@@ -10,9 +10,11 @@ import (
 )
 
 // TestPlanMoEQ8CodebooksFromTraits covers every MoEDP4A codebook (including
-// IQ2_XS, which previously drifted from the hand-written checkMoEQ8DType list)
-// through SelectMoEPrefillPath(forceQ8=true) and native-validated plan_add on
-// both AddMoEGateUpQ8 and AddMoEDownQ8.
+// IQ2_XS, which previously drifted from the hand-written Go dtype list) through
+// SelectMoEPrefillPath(forceQ8=true) and native-validated plan_add on both
+// AddMoEGateUpQ8 and AddMoEDownQ8. It also pins the status split: a dtype the
+// route cannot decode is unsupported, a misaligned width is an invalid
+// argument.
 func TestPlanMoEQ8CodebooksFromTraits(t *testing.T) {
 	dev := openTestDevice(t)
 	const hidden, ffn, rows, experts, used = 512, 512, 32, 4, 2

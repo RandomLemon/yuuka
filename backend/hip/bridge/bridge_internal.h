@@ -194,7 +194,11 @@ T * op_ptr(yuuka_op const & op, int index) {
 // Shared shape and range checks used by more than one family.
 bool check_gemv_shapes(uint64_t n_in, uint32_t dtype);
 bool checked_row_bytes(uint64_t n_in, uint32_t dtype, uint64_t * out);
-bool check_moe_iq_dtype(uint64_t n_in, uint32_t dtype);
+// MoeIqStatus classifies the Q8_1 expert route's dtype and width rule for one
+// width: a dtype the route cannot decode is unsupported, while a decodable
+// dtype whose width violates its block alignment is an invalid argument.
+enum class MoeIqStatus { Ok, Unsupported, Misaligned };
+MoeIqStatus moe_iq_dtype_status(uint64_t n_in, uint32_t dtype);
 bool check_moe_dtype(uint64_t n_in, uint32_t dtype);
 bool moe_row_bytes(uint64_t n_in, uint32_t dtype, uint64_t * out);
 bool kv_dtype_ok(uint32_t dtype);

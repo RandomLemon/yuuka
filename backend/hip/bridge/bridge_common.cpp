@@ -79,13 +79,24 @@ bool checked_row_bytes(uint64_t n_in, uint32_t dtype, uint64_t * out) {
     return !__builtin_mul_overflow(blocks, static_cast<uint64_t>(trait->block_bytes), out);
 }
 
-// check_moe_iq_dtype reports whether a dtype is one of the IQ codebooks the MoE
-// kernels decode, whose rows hold 256-value blocks. The Q8_1 expert route
-// serves these alone.
-bool check_moe_iq_dtype(uint64_t n_in, uint32_t dtype) {
+// moe_iq_dtype_status classifies the Q8_1 expert route's dtype and width rule
+// for one width. The route serves the IQ codebooks the MoE kernels decode,
+// whose rows hold 256-value blocks, so a dtype it cannot decode is unsupported
+// while a decodable dtype whose width violates the block alignment of its K or
+// N side is an invalid argument. Callers test the dtype before the width so an
+// undecodable dtype keeps reporting unsupported even when the width is also
+// misaligned.
+MoeIqStatus moe_iq_dtype_status(uint64_t n_in, uint32_t dtype) {
     const yuuka::QuantTrait * trait = yuuka::quant_trait(dtype);
-    return trait != nullptr && trait->moe_dp4a && trait->moe_dp4a_k_align > 0 &&
-           n_in % static_cast<uint64_t>(trait->moe_dp4a_k_align) == 0;
+    if (trait == nullptr || !trait->moe_dp4a || trait->moe_dp4a_k_align <= 0 ||
+        trait->moe_dp4a_n_align <= 0) {
+        return MoeIqStatus::Unsupported;
+    }
+    if (n_in % static_cast<uint64_t>(trait->moe_dp4a_k_align) != 0 ||
+        n_in % static_cast<uint64_t>(trait->moe_dp4a_n_align) != 0) {
+        return MoeIqStatus::Misaligned;
+    }
+    return MoeIqStatus::Ok;
 }
 
 // check_moe_dtype reports whether the MoE expert kernels decode a dtype. It

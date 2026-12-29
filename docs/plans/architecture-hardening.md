@@ -864,12 +864,7 @@ Work items:
    The table carries 349 native cases and 26 go-only ones.
    The Q8 expert route followed: the dimension and activation-tile checks now
    belong to `validate_moe_gate_up_q8_plan_op` and
-   `validate_moe_down_q8_plan_op`. The expert dtype and width check stays in Go
-   because the native validator classifies an unaligned width as unsupported
-   while callers and `TestPlanMoEQ8CodebooksFromTraits` expect
-   `ErrInvalidArgument`; splitting that native status is the follow-up that
-   retires the last Go check on this route. The table carries 365 native cases
-   and 28 go-only ones.
+   `validate_moe_down_q8_plan_op`.
    The MMQ expert route followed: `check_moe_mmq_dtype` and `check_moe_mmq_tile`
    apply the same dtype, K-alignment, and tile-width rules as the Go helpers, and
    the two MMQ validators reject the dimensions and size the activation tiles, so
@@ -891,10 +886,15 @@ Work items:
    The fused MoE reduce + hyper-connection combine closed the convergence half:
    the native branch owns the dimensions, the shared gate and injection dtypes,
    the restage mode, and the tiled destination span, so only the expert-format
-   and layout enum mappings stay in Go. The table carries 453 native cases and
-   31 go-only ones, and every remaining Go pre-check in `backend/hip` is either
-   a mapping the native validator cannot see or the Q8 width classification
-   follow-up recorded above.
+   and layout enum mappings stay in Go.
+   The Q8 width classification follow-up then landed: `check_moe_iq_dtype`
+   conflated an undecodable dtype with a misaligned width and reported both as
+   unsupported, so the Go `checkMoEQ8DType` had to stay to answer
+   `ErrInvalidArgument`. `moe_iq_dtype_status` now separates the two, the two Q8
+   validators check the dtype before the width and return an invalid argument
+   for a misaligned width, and the last Go check on this route is gone. The table
+   carries 459 native cases and 29 go-only ones, and every remaining Go
+   pre-check in `backend/hip` is a mapping the native validator cannot see.
 7. **C7, submission validation.** Keep one authority for bound-buffer
    validation: either a buffer generation counter checked in Go in constant
    time, or a native validated stamp on the plan. Trim the per-op shadow record

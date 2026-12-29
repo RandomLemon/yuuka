@@ -278,7 +278,9 @@ yuuka_status validate_moe_down_plan_op(const yuuka_op & op) {
 // validate_moe_gate_up_q8_plan_op checks the grouped gate/up projection over a
 // Q8_1 activation tile. It mirrors validate_moe_gate_up_plan_op and adds the
 // int8 activation and scale spans plus the IQ-only dtype and 256-value width
-// rules the dp4a kernels require.
+// rules the dp4a kernels require. An undecodable dtype is unsupported while a
+// misaligned width is an invalid argument, matching the classification callers
+// and the Go plan builders report.
 yuuka_status validate_moe_gate_up_q8_plan_op(const yuuka_op & op) {
     const uint64_t hidden = op.n[0];
     const uint64_t ffn = op.n[1];
@@ -287,10 +289,21 @@ yuuka_status validate_moe_gate_up_q8_plan_op(const yuuka_op & op) {
     const uint64_t used = op.n[4];
     const uint32_t dtype = op.u[0];
     if (hidden == 0 || ffn == 0 || rows == 0 || experts == 0 || used == 0 ||
-        used > experts || hidden % 256 != 0 || ffn % 256 != 0 ||
-        !check_moe_iq_dtype(hidden, dtype)) {
-        return fail(YUUKA_ERR_UNSUPPORTED,
-                    "invalid Q8 MoE gate/up dimensions or dtype");
+        used > experts) {
+        return fail(YUUKA_ERR_UNSUPPORTED, "invalid Q8 MoE gate/up dimensions");
+    }
+    const MoeIqStatus hidden_status = moe_iq_dtype_status(hidden, dtype);
+    const MoeIqStatus ffn_status = moe_iq_dtype_status(ffn, dtype);
+    if (hidden_status == MoeIqStatus::Unsupported ||
+        ffn_status == MoeIqStatus::Unsupported) {
+        return fail(YUUKA_ERR_UNSUPPORTED, "Q8 MoE gate/up does not decode dtype %u",
+                    dtype);
+    }
+    if (hidden % 256 != 0 || ffn % 256 != 0 ||
+        hidden_status == MoeIqStatus::Misaligned ||
+        ffn_status == MoeIqStatus::Misaligned) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "Q8 MoE gate/up width violates the 256-value block alignment");
     }
     for (int i = 0; i < 9; ++i) {
         if (op.buf[i] == nullptr) {
@@ -769,7 +782,8 @@ yuuka_status validate_moe_down_f16_plan_op(const yuuka_op & op) {
 }
 
 // validate_moe_down_q8_plan_op checks the grouped down projection over the Q8_1
-// SwiGLU activations, with the same dtype and width rules.
+// SwiGLU activations, with the same dtype and width rules and the same status
+// split.
 yuuka_status validate_moe_down_q8_plan_op(const yuuka_op & op) {
     const uint64_t ffn = op.n[0];
     const uint64_t hidden = op.n[1];
@@ -778,9 +792,21 @@ yuuka_status validate_moe_down_q8_plan_op(const yuuka_op & op) {
     const uint64_t used = op.n[4];
     const uint32_t dtype = op.u[0];
     if (ffn == 0 || hidden == 0 || rows == 0 || experts == 0 || used == 0 ||
-        used > experts || ffn % 256 != 0 || hidden % 256 != 0 ||
-        !check_moe_iq_dtype(ffn, dtype)) {
-        return fail(YUUKA_ERR_UNSUPPORTED, "invalid Q8 MoE down dimensions or dtype");
+        used > experts) {
+        return fail(YUUKA_ERR_UNSUPPORTED, "invalid Q8 MoE down dimensions");
+    }
+    const MoeIqStatus ffn_status = moe_iq_dtype_status(ffn, dtype);
+    const MoeIqStatus hidden_status = moe_iq_dtype_status(hidden, dtype);
+    if (ffn_status == MoeIqStatus::Unsupported ||
+        hidden_status == MoeIqStatus::Unsupported) {
+        return fail(YUUKA_ERR_UNSUPPORTED, "Q8 MoE down does not decode dtype %u",
+                    dtype);
+    }
+    if (ffn % 256 != 0 || hidden % 256 != 0 ||
+        ffn_status == MoeIqStatus::Misaligned ||
+        hidden_status == MoeIqStatus::Misaligned) {
+        return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                    "Q8 MoE down width violates the 256-value block alignment");
     }
     for (int i = 0; i < 7; ++i) {
         if (op.buf[i] == nullptr) {

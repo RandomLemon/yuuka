@@ -307,8 +307,10 @@ func (p *Plan) addMoEDownGrouped(act, downExps, counts, assignRows, assignSlots,
 // activation tile. normQ8 holds the int8 digits of [rows, hidden] and normDS
 // their float2 block scales; counts and assignments come from AddMoERoute, and
 // gateOut and upOut are [rows*used, ffn]. Both expert matrices must share dtype,
-// which the kernel decodes with one instantiation. Only IQ2_XXS, IQ2_S, and
-// IQ3_S are accepted, and hidden and ffn must be multiples of 256.
+// which the kernel decodes with one instantiation. Only the dp4a IQ codebooks
+// are accepted, and hidden and ffn must be multiples of 256; yuuka_plan_add
+// rejects an undecodable dtype as unsupported and a misaligned width as an
+// invalid argument.
 func (p *Plan) AddMoEGateUpQ8(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut *Buffer, hidden, ffn, rows, experts, used int64, dtype tensor.DType) error {
 	return p.addMoEGateUpQ8(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut, nil, hidden, ffn, rows, experts, used, dtype)
 }
@@ -321,31 +323,7 @@ func (p *Plan) AddMoEGateUpQ8Compact(normQ8, normDS, gateExps, upExps, counts, a
 	return p.addMoEGateUpQ8(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut, offsets, hidden, ffn, rows, experts, used, dtype)
 }
 
-// checkMoEQ8DType is the narrower rule of the Q8_1 expert route. It derives
-// the codebook set and alignment from MoEDP4A traits (matching SelectMoEPrefillPath
-// and C++ check_moe_iq_dtype) rather than a hand-written dtype list that can
-// drift when a codebook is added. It stays in Go because the native validator
-// classifies an unaligned width as unsupported while callers and
-// TestPlanMoEQ8CodebooksFromTraits expect ErrInvalidArgument.
-func checkMoEQ8DType(dtype tensor.DType, width int64) error {
-	traits := DTypeTraits(dtype)
-	if !traits.MoEDP4A || traits.MoEDP4AKAlign <= 0 || traits.MoEDP4ANAlign <= 0 {
-		return fmt.Errorf("%w: hip: Q8_1 expert route does not decode dtype %s", ErrUnsupported, dtype)
-	}
-	if width%traits.MoEDP4AKAlign != 0 || width%traits.MoEDP4ANAlign != 0 {
-		return fmt.Errorf("%w: hip: Q8_1 expert width %d violates alignment K%%%d, N%%%d",
-			ErrInvalidArgument, width, traits.MoEDP4AKAlign, traits.MoEDP4ANAlign)
-	}
-	return nil
-}
-
 func (p *Plan) addMoEGateUpQ8(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut *Buffer, offsets *Buffer, hidden, ffn, rows, experts, used int64, dtype tensor.DType) error {
-	if err := checkMoEQ8DType(dtype, hidden); err != nil {
-		return err
-	}
-	if err := checkMoEQ8DType(dtype, ffn); err != nil {
-		return err
-	}
 	if err := p.check(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut); err != nil {
 		return err
 	}
@@ -387,12 +365,6 @@ func (p *Plan) AddMoEDownQ8Compact(actQ8, actDS, downExps, counts, assignRows, a
 }
 
 func (p *Plan) addMoEDownQ8(actQ8, actDS, downExps, counts, assignRows, assignSlots, out *Buffer, offsets *Buffer, ffn, hidden, rows, experts, used int64, dtype tensor.DType) error {
-	if err := checkMoEQ8DType(dtype, hidden); err != nil {
-		return err
-	}
-	if err := checkMoEQ8DType(dtype, ffn); err != nil {
-		return err
-	}
 	if err := p.check(actQ8, actDS, downExps, counts, assignRows, assignSlots, out); err != nil {
 		return err
 	}
