@@ -41,7 +41,9 @@ const (
 // OpInfo is the Go-side shadow of one planned device operation. The plan keeps
 // it next to the opaque C plan so diagnostic tooling can name an operation and
 // the buffers it touches without a C ABI change. It carries the fields the
-// attribution needs, not a copy of the whole yuuka_op.
+// attribution needs, not a copy of the whole yuuka_op. It is the diagnostic
+// view Plan.Ops materializes from the compact opRecord the plan stores, so
+// Index, Bufs, and Roles are derived per call instead of stored per operation.
 type OpInfo struct {
 	// Index is the submission index of the operation in the plan.
 	Index int
@@ -77,6 +79,53 @@ func (o OpInfo) Name() string { return OpRouteName(o.Code, o.Route) }
 // Tail reports whether the operation belongs to the output tail, which an
 // Execute call can skip.
 func (o OpInfo) Tail() bool { return o.Flags&opFlagTail != 0 }
+
+// opShadow is the stored shadow of one planned operation. It keeps only what
+// cannot be derived: the opcode, the flags word, the route, the n[] and u[]
+// blocks, and the bound prefix of the buffer slots. The diagnostic view
+// derives the rest, so a plan stores neither the submission index, nor the
+// duplicated first three slot identities, nor the per-(code, route) roles. It
+// is the plan-side counterpart of the opRecord an op spec encodes.
+type opShadow struct {
+	code  uint32
+	flags uint32
+	route uint32
+	n     [6]int64
+	u     [4]uint32
+	// slotStart and slotLen locate this operation's bound slot prefix in the
+	// plan-wide buffer identity and offset arrays. The prefix ends at the
+	// highest bound slot, so trailing unbound slots cost nothing.
+	slotStart int
+	slotLen   int
+}
+
+// info materializes the diagnostic view of r as the operation at plan index
+// index. bufs and offs are the plan-wide slot arrays r indexes. An unbound slot
+// inside the prefix reports the zero identity and zero offset the shadow has
+// always reported for it.
+func (r *opShadow) info(index int, bufs []uintptr, offsets []uint64) OpInfo {
+	info := OpInfo{
+		Index: index,
+		Code:  r.code,
+		Flags: r.flags,
+		Route: r.route,
+		N:     r.n,
+		U:     r.u,
+		Roles: opRoles(r.code, r.route),
+	}
+	end := r.slotStart + r.slotLen
+	for i, id := range bufs[r.slotStart:end] {
+		if id == 0 {
+			continue
+		}
+		info.Slots[i] = id
+		info.Offsets[i] = offsets[r.slotStart+i]
+		if i < len(info.Bufs) {
+			info.Bufs[i] = id
+		}
+	}
+	return info
+}
 
 // OpName returns the short ABI name of an op code without a route. The names
 // match the columns of the attribution tables in docs/benchmarks/qwen3.5_4b.md.

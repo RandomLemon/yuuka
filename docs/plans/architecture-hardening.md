@@ -908,7 +908,22 @@ Work items:
    `plan_epoch_test.go` pins it: a plan that already submitted twice still
    rejects after one of its buffers is closed, and a probe without the epoch
    bump shows the fast path would otherwise let the submission through to the
-   native `plan_execute` rejection. The shadow-record half is still open.
+   native `plan_execute` rejection.
+   The shadow-record half landed as a storage-shape change: the audit found no
+   field of `OpInfo` without a reader, so nothing could be dropped, but three of
+   the ten are derivable. `Index` has no production reader and is the record
+   position, `Bufs` duplicates the first three entries of `Slots`, and `Roles`
+   is a pure function of `(code, route)`. A plan now stores an `opShadow` with
+   the opcode, flags, route, `n[]`, `u[]`, and the bound slot prefix in two
+   plan-wide identity and offset arrays, and `Plan.Ops` materializes the
+   unchanged `OpInfo` view from it. `Slots` and `Offsets` stay stored because
+   the differential check compares every slot and offset a builder wrote and no
+   test may be weakened to save memory. A record costs 96 bytes plus 16 per
+   bound slot against the 416 bytes `OpInfo` cost, so a two-slot operation
+   stores 128 bytes and a nine-slot MoE operation 240. `op_shadow_test.go` pins
+   the derivation, the prefix and contiguity invariants, the stability of a
+   repeated materialization, and that a rejected operation leaves the shadow
+   untouched; a probe without the unbound-slot guard fails the derivation case.
 8. **C8, locks across device waits.** Snapshot the handle under the lock,
    release it, then call the device, for stream synchronize, event wait, and
    device allocation. Preserve the closed-handle error behavior.

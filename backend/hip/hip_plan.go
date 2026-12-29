@@ -22,12 +22,17 @@ import (
 // Bound buffers are tracked so Execute and CaptureGraph reject a plan whose
 // buffer the caller closed, even though native references keep memory alive.
 type Plan struct {
-	mu       sync.Mutex
-	ptr      *C.yuuka_plan
-	device   *Device
-	tail     bool
-	closed   bool
-	ops      []OpInfo
+	mu     sync.Mutex
+	ptr    *C.yuuka_plan
+	device *Device
+	tail   bool
+	closed bool
+	ops    []opShadow
+	// slotBufs and slotOffs hold the bound buffer identities and byte offsets
+	// of every operation in submission order; each record indexes its own
+	// bound prefix of them.
+	slotBufs []uintptr
+	slotOffs []uint64
 	parallel []ParallelRange
 	buffers  map[*Buffer]struct{}
 	// boundValidated records that the bound buffers were validated against
@@ -99,36 +104,43 @@ func (p *Plan) add(op C.yuuka_op) error {
 	if err := status(C.yuuka_plan_add(p.ptr, &op), "plan_add"); err != nil {
 		return err
 	}
-	info := OpInfo{
-		Index: len(p.ops),
-		Code:  uint32(op.code),
-		Flags: uint32(op.flags),
-		Route: uint32(op.route),
-		Roles: opRoles(uint32(op.code), uint32(op.route)),
+	rec := opShadow{
+		code:      uint32(op.code),
+		flags:     uint32(op.flags),
+		route:     uint32(op.route),
+		slotStart: len(p.slotBufs),
 	}
-	for i := range info.N {
-		info.N[i] = int64(op.n[i])
+	for i := range rec.n {
+		rec.n[i] = int64(op.n[i])
 	}
-	for i := range info.U {
-		info.U[i] = uint32(op.u[i])
+	for i := range rec.u {
+		rec.u[i] = uint32(op.u[i])
 	}
-	for i := range info.Bufs {
+	// Record only the bound prefix: an unbound slot carries neither an identity
+	// nor an offset in the shadow, so a trailing unbound slot costs nothing and
+	// an unbound slot inside the prefix stores the zeros the shadow reports.
+	last := -1
+	for i := range op.buf {
 		if op.buf[i] != nil {
-			info.Bufs[i] = uintptr(unsafe.Pointer(op.buf[i]))
+			last = i
 		}
 	}
-	for i := range info.Slots {
-		if op.buf[i] != nil {
-			info.Slots[i] = uintptr(unsafe.Pointer(op.buf[i]))
-			info.Offsets[i] = uint64(op.off[i])
+	for i := 0; i <= last; i++ {
+		if op.buf[i] == nil {
+			p.slotBufs = append(p.slotBufs, 0)
+			p.slotOffs = append(p.slotOffs, 0)
+			continue
 		}
+		p.slotBufs = append(p.slotBufs, uintptr(unsafe.Pointer(op.buf[i])))
+		p.slotOffs = append(p.slotOffs, uint64(op.off[i]))
 	}
-	p.ops = append(p.ops, info)
+	rec.slotLen = last + 1
+	p.ops = append(p.ops, rec)
 	if op.flags&C.YUUKA_OP_FLAG_HC_PACKED_INPUT != 0 && len(p.ops) >= 2 {
 		// yuuka_plan_add backfilled HC_PACKED_INPUT onto the preceding norm
 		// at native index (ops.size() - 2); mirror it in the Go shadow flags
 		// so Plan.Ops() matches the flags the native plan executes.
-		p.ops[len(p.ops)-2].Flags |= C.YUUKA_OP_FLAG_HC_PACKED_INPUT
+		p.ops[len(p.ops)-2].flags |= C.YUUKA_OP_FLAG_HC_PACKED_INPUT
 	}
 	return nil
 }
@@ -541,6 +553,8 @@ func (p *Plan) Close() error {
 	st := C.yuuka_plan_destroy(p.ptr)
 	p.closed = true
 	p.ops = nil
+	p.slotBufs = nil
+	p.slotOffs = nil
 	p.parallel = nil
 	p.buffers = nil
 	return status(st, "plan_destroy")
@@ -716,12 +730,14 @@ func (g *Graph) Close() error {
 	return status(st, "graph_destroy")
 }
 
-// Ops returns a copy of the plan's operation shadow in submission order. The
-// slice has one entry per operation the plan holds, including tail operations
-// that an Execute call can skip; ExecuteProfiled returns times only for the
-// operations it executed, so a call with runTail=false lines its results up
-// with a prefix of this slice. The copy keeps the caller from mutating the
-// plan's record; it is a diagnostic path, not a hot-path accessor.
+// Ops returns the plan's operation shadow in submission order, materialized
+// from the compact records the plan stores. The slice has one entry per
+// operation the plan holds, including tail operations that an Execute call can
+// skip; ExecuteProfiled returns times only for the operations it executed, so
+// a call with runTail=false lines its results up with a prefix of this slice.
+// The submission index, the first three slot identities, and the slot roles are
+// derived here, so the returned records never alias the plan's own state. It
+// is a diagnostic path, not a hot-path accessor.
 func (p *Plan) Ops() []OpInfo {
 	if p == nil {
 		return nil
@@ -729,7 +745,9 @@ func (p *Plan) Ops() []OpInfo {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	out := make([]OpInfo, len(p.ops))
-	copy(out, p.ops)
+	for i := range p.ops {
+		out[i] = p.ops[i].info(i, p.slotBufs, p.slotOffs)
+	}
 	return out
 }
 
