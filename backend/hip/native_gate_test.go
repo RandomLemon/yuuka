@@ -574,6 +574,20 @@ func nativeGateCases() []nativeGateCase {
 			a.tiled = true
 			a.qs = k.buf(4607)
 		})},
+		{"kvWritePaged/kv dim", kvWriteCase(func(k *gateKit, a *kvWriteArgs) { a.kvDim = 0 })},
+		{"kvWritePaged/block size", kvWriteCase(func(k *gateKit, a *kvWriteArgs) { a.blockSize = 0 })},
+		{"kvWritePaged/capacity", kvWriteCase(func(k *gateKit, a *kvWriteArgs) { a.capacity = 0 })},
+		{"kvWritePaged/dtype", kvWriteCase(func(k *gateKit, a *kvWriteArgs) { a.dtype = tensor.Q4_K })},
+		{"attentionPaged/kv heads", attentionPagedCase(func(k *gateKit, a *attentionPagedArgs) { a.kvHeads = 0 })},
+		{"attentionPaged/heads", attentionPagedCase(func(k *gateKit, a *attentionPagedArgs) { a.heads = 0 })},
+		{"attentionPaged/head dim", attentionPagedCase(func(k *gateKit, a *attentionPagedArgs) { a.headDim = 0 })},
+		{"attentionPaged/gqa", attentionPagedCase(func(k *gateKit, a *attentionPagedArgs) { a.heads = 3 })},
+		{"attentionPaged/kv dim", attentionPagedCase(func(k *gateKit, a *attentionPagedArgs) { a.kvDim = 64 })},
+		{"attentionPaged/score stride", attentionPagedCase(func(k *gateKit, a *attentionPagedArgs) { a.scoreStride = 16 })},
+		{"attentionPaged/capacity", attentionPagedCase(func(k *gateKit, a *attentionPagedArgs) { a.capacity = 0 })},
+		{"attentionPaged/block size", attentionPagedCase(func(k *gateKit, a *attentionPagedArgs) { a.blockSize = 0 })},
+		{"attentionPaged/dtype", attentionPagedCase(func(k *gateKit, a *attentionPagedArgs) { a.dtype = tensor.Q4_K })},
+		{"attentionPaged/scale", attentionPagedCase(func(k *gateKit, a *attentionPagedArgs) { a.scale = float32(math.NaN()) })},
 		{"attn/n_in=0", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.nIn = 0 })},
 		{"attn/n_out=0", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.nOut = 0 })},
 		{"attn/rows=0", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.rows = 0 })},
@@ -1098,6 +1112,50 @@ func hcNormQuantCase(mutate func(k *gateKit, a *hcNormQuantArgs)) func(k *gateKi
 	}
 }
 
+type kvWriteArgs struct {
+	k, v, kPool, vPool, table *Buffer
+	kvDim, capacity           int64
+	blockSize                 int
+	dtype                     tensor.DType
+}
+
+func kvWriteCase(mutate func(k *gateKit, a *kvWriteArgs)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		a := kvWriteArgs{
+			kvDim: 128, capacity: 32, blockSize: 16, dtype: tensor.F16,
+		}
+		a.k, a.v = k.buf(512), k.buf(512)
+		a.kPool, a.vPool, a.table = k.buf(8192), k.buf(8192), k.buf(8)
+		mutate(k, &a)
+		return k.plan().AddKVWritePagedFormatAt(a.k, a.v, a.kPool, a.vPool, a.table,
+			a.kvDim, a.capacity, a.blockSize, a.dtype)
+	}
+}
+
+type attentionPagedArgs struct {
+	q, kPool, vPool, out, scores, table *Buffer
+	kvHeads, heads, headDim, kvDim      int
+	scoreStride, capacity, blockSize    int
+	scale                               float32
+	dtype                               tensor.DType
+}
+
+func attentionPagedCase(mutate func(k *gateKit, a *attentionPagedArgs)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		a := attentionPagedArgs{
+			kvHeads: 2, heads: 2, headDim: 64, kvDim: 128,
+			scoreStride: 32, capacity: 32, blockSize: 16, scale: 1,
+			dtype: tensor.F16,
+		}
+		a.q, a.kPool, a.vPool = k.buf(1024), k.buf(8192), k.buf(8192)
+		a.out, a.scores, a.table = k.buf(512), k.buf(256), k.buf(8)
+		mutate(k, &a)
+		return k.plan().AddAttentionPagedFormatAt(a.q, a.kPool, a.vPool, a.out, a.scores,
+			a.table, a.kvHeads, a.heads, a.headDim, a.kvDim, a.scoreStride,
+			a.capacity, a.blockSize, a.scale, a.dtype)
+	}
+}
+
 func goOnlyCases() []goOnlyCase {
 	return []goOnlyCase{
 		{
@@ -1213,6 +1271,21 @@ func goOnlyCases() []goOnlyCase {
 			name: "hcWriteNorm/layout",
 			gap:  "the builder maps the layout enum to the tiled flag",
 			run:  hcWriteNormCase(func(k *gateKit, a *hcWriteNormArgs) { a.layout = Q8ActivationLayout(2) }),
+		},
+		{
+			name: "kvWritePaged/block size above capacity",
+			gap:  "the native paged validators bound the block size by int32 only",
+			run:  kvWriteCase(func(k *gateKit, a *kvWriteArgs) { a.blockSize = 64 }),
+		},
+		{
+			name: "attentionPaged/block size above capacity",
+			gap:  "the native paged validators bound the block size by int32 only",
+			run:  attentionPagedCase(func(k *gateKit, a *attentionPagedArgs) { a.blockSize = 64 }),
+		},
+		{
+			name: "attentionPaged/head dim above 256",
+			gap:  "the builder-level capability check is pinned by TestAttentionHeadDimUnsupported on a zero-value plan",
+			run:  attentionPagedCase(func(k *gateKit, a *attentionPagedArgs) { a.headDim = 257; a.kvDim = 257 }),
 		},
 		{
 			name: "prefillPair/unknown variant",

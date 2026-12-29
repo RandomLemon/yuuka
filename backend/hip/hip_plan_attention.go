@@ -189,14 +189,12 @@ func (p *Plan) AddKVWriteBatchPagedFormatAt(k *Buffer, kOff uint64, v *Buffer, v
 }
 
 func (p *Plan) addKVWritePaged(k, v, kPool, vPool, table *Buffer, kvDim, rows, capacity int64, blockSize int, dtype tensor.DType, route uint32) error {
-	if kvDim <= 0 || rows <= 0 || capacity < rows || blockSize <= 0 {
-		return errors.New("hip: invalid paged KV write dimensions")
-	}
-	if int64(blockSize) > capacity {
+	// yuuka_plan_add rejects a zero width, a zero row count, a capacity below
+	// the row count, a zero block size, and an unsupported pool dtype. It bounds
+	// the block size by int32 only, so the capacity relation stays here; a zero
+	// capacity belongs to the native check.
+	if capacity > 0 && int64(blockSize) > capacity {
 		return errors.New("hip: paged KV block size exceeds capacity")
-	}
-	if err := checkKVDType(dtype, kvDim); err != nil {
-		return err
 	}
 	slots := [5]BufferSlot{
 		{Buf: k},
@@ -242,16 +240,15 @@ func (p *Plan) AddAttentionPagedFormatAt(q, kPool, vPool, out, scores, table *Bu
 }
 
 func (p *Plan) addAttentionPaged(q, kPool, vPool, out, scores, table *Buffer, kvHeads, heads, headDim, kvDim, scoreStride, capacity, blockSize int, scale float32, dtype tensor.DType, dense bool) error {
-	if heads <= 0 || kvHeads <= 0 || headDim <= 0 || heads%kvHeads != 0 ||
-		kvDim != kvHeads*headDim || capacity <= 0 ||
-		blockSize <= 0 || blockSize > capacity || scoreStride < capacity {
-		return errors.New("hip: invalid paged attention dimensions")
+	// yuuka_plan_add rejects the head counts, the GQA relation, the kv_dim
+	// product, the score stride, the capacity, the block size, the pool dtype,
+	// and a non-finite scale. It bounds the block size by int32 only, so the
+	// capacity relation stays here; a zero capacity belongs to the native check.
+	if capacity > 0 && blockSize > capacity {
+		return errors.New("hip: paged attention block size exceeds capacity")
 	}
 	if headDim > 256 {
 		return fmt.Errorf("hip: paged attention head dimension %d exceeds 256: %w", headDim, ErrUnsupported)
-	}
-	if err := checkKVDType(dtype, int64(kvDim)); err != nil {
-		return err
 	}
 	return p.AddOp(AttentionPagedSpec{
 		KvHeads:     uint64(kvHeads),
