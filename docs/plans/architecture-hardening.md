@@ -635,6 +635,15 @@ Work items:
    `tests/hip/op_field_attr_test.cpp` pins every rule on a synthetic descriptor,
    the row resolution, and the `yuuka_plan_add` wiring; a probe without the
    wiring and a probe without the epsilon rows both fail it.
+   The annotation then expanded to 179 more fields across 66 rows, all derived
+   from the validator chain that serves each row: a field whose top-level
+   rejection guard carries a standalone `field == 0` disjunct gets `min=1`, and
+   one with a standalone `field > INT32_MAX` disjunct gets
+   `max=2147483647`. The first derivation pass also matched bounds inside a
+   conjunction and declared `min=1` for the GEMV pair `epilogue`, whose zero
+   value is legal; the pass now requires a standalone disjunct and the
+   conjunction class is excluded. A probe that raises one derived bound to an
+   impossible value rejects a valid plan, so the derived rows are enforced.
 4. **C4, slots and flags.** Extend the schema to every buffer slot (role,
    optional, writable) and to the per-op flag bits, generate both sides, and
    replace the fixed-size offset arrays in the builders with a slot list.

@@ -71,6 +71,39 @@ OpFieldAttrDesc float_attr(uint8_t index, uint8_t flags, const char * name, floa
     return attr;
 }
 
+// fill_valid sets every annotated field of the row that serves op to a value
+// that satisfies its declared attributes, so a case can vary one field without
+// another field of the same row masking the result.
+void fill_valid(yuuka_op & op) {
+    for (size_t i = 0; i < yuuka::kOpFieldAttrCount; ++i) {
+        const OpFieldAttrDesc & attr = yuuka::kOpFieldAttrs[i];
+        if (!yuuka::op_field_attr_row_applies(op.code, op.route, attr)) {
+            continue;
+        }
+        const bool has_min = (attr.flags & 1u) != 0u;
+        const bool has_max = (attr.flags & 2u) != 0u;
+        const bool has_sentinel = (attr.flags & 4u) != 0u;
+        const bool required = (attr.flags & 8u) != 0u;
+        if (attr.block == 2u) {
+            float value = has_min ? attr.min_f : (has_max ? attr.max_f : 0.0f);
+            if (has_sentinel && required && value == attr.sentinel_f) {
+                value = attr.sentinel_f + 1.0f;
+            }
+            op.f[attr.index] = value;
+        } else {
+            uint64_t value = has_min ? attr.min_u : (has_max ? attr.max_u : 1ull);
+            if (has_sentinel && required && value == attr.sentinel_u) {
+                value = attr.sentinel_u + 1ull;
+            }
+            if (attr.block == 0u) {
+                op.n[attr.index] = value;
+            } else {
+                op.u[attr.index] = static_cast<uint32_t>(value);
+            }
+        }
+    }
+}
+
 // checker_cases pins every attribute kind on a synthetic descriptor.
 bool checker_cases() {
     bool ok = true;
@@ -150,6 +183,7 @@ bool row_cases() {
     yuuka_op op{};
     op.code = YUUKA_OP_ATTENTION;
     op.route = YUUKA_ROUTE_DEFAULT;
+    fill_valid(op);
     op.u[0] = 0;
     ok = expect_violation(yuuka::op_field_attrs_violation(op, nullptr),
                           OpFieldAttrViolation::RequiredSentinel,
@@ -160,6 +194,7 @@ bool row_cases() {
                           "the dense attention row accepts a set capacity") && ok;
 
     op.route = YUUKA_ROUTE_ATTENTION_PAGED;
+    fill_valid(op);
     op.u[0] = 16;
     op.u[1] = 0;
     ok = expect_violation(yuuka::op_field_attrs_violation(op, nullptr),
@@ -168,6 +203,7 @@ bool row_cases() {
 
     op.code = YUUKA_OP_RMSNORM;
     op.route = YUUKA_ROUTE_DEFAULT;
+    fill_valid(op);
     op.f[0] = -1.0f;
     ok = expect_violation(yuuka::op_field_attrs_violation(op, nullptr),
                           OpFieldAttrViolation::BelowMin,
@@ -177,6 +213,7 @@ bool row_cases() {
                           OpFieldAttrViolation::None,
                           "the rmsnorm row accepts a zero epsilon") && ok;
     op.route = YUUKA_ROUTE_RMSNORM_BATCH;
+    fill_valid(op);
     op.f[0] = -1.0f;
     ok = expect_violation(yuuka::op_field_attrs_violation(op, nullptr),
                           OpFieldAttrViolation::BelowMin,
@@ -184,6 +221,7 @@ bool row_cases() {
 
     // The attribute that reports a violation is the one the message names.
     op.route = YUUKA_ROUTE_DEFAULT;
+    fill_valid(op);
     op.f[0] = -1.0f;
     const OpFieldAttrDesc * which = nullptr;
     const OpFieldAttrViolation violation = yuuka::op_field_attrs_violation(op, &which);

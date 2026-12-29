@@ -485,14 +485,91 @@ YUUKA_ROUTE_SLOTS(73, 1, YUUKA_OP_HC_UP_READ_MIX_Q8, YUUKA_ROUTE_HC_MIX_LEGACY, 
 // because the dense validator requires a non-zero capacity but never bounded
 // it, and the RMSNorm epsilon minimum, because the validator only requires a
 // finite epsilon and a negative one cannot come from model metadata.
-YUUKA_OP_FIELD_ATTRS(2, "eps:min=0")
-YUUKA_ROUTE_FIELD_ATTRS(2, 1, YUUKA_OP_RMSNORM, YUUKA_ROUTE_RMSNORM_BATCH, "eps:min=0")
-YUUKA_OP_FIELD_ATTRS(6, "capacity:sentinel=0|required|max=2147483647")
+
+// Per-field encoding attributes.
+//
+// The first two rows tighten the contract: the RMSNorm epsilon minimum, because
+// the validator only requires a finite epsilon and a negative one cannot come
+// from model metadata, and the dense-attention capacity maximum, because the
+// dense validator requires a non-zero capacity but never bounded it.
+//
+// Every other row was derived from the validator chain that serves the row: a
+// field whose top-level rejection guard carries a standalone "field == 0"
+// disjunct gets min=1, and one with a standalone "field > INT32_MAX" disjunct
+// gets max=2147483647. A bound that is conjoined with another condition, or
+// that sits inside a branch, constrains one shape rather than the field, so it
+// is not declared here. These rows are backstops: a validator that stops
+// checking one of these fields can no longer accept the value it used to
+// reject.
+YUUKA_OP_FIELD_ATTRS(1, "n_out:min=1")
+YUUKA_ROUTE_FIELD_ATTRS(1, 1, YUUKA_OP_GEMV, YUUKA_ROUTE_GEMV_BATCH, "n_out:min=1")
+YUUKA_OP_FIELD_ATTRS(2, "cols:min=1;eps:min=0")
+YUUKA_ROUTE_FIELD_ATTRS(2, 1, YUUKA_OP_RMSNORM, YUUKA_ROUTE_RMSNORM_BATCH, "cols:max=2147483647|min=1;rows:max=2147483647|min=1;src_stride:max=2147483647;dst_stride:max=2147483647;eps:min=0")
+YUUKA_OP_FIELD_ATTRS(3, "heads:min=1;size:min=1")
+YUUKA_OP_FIELD_ATTRS(4, "size:min=1;heads:min=1")
+YUUKA_OP_FIELD_ATTRS(5, "heads:min=1;rot_dim:min=1")
+YUUKA_ROUTE_FIELD_ATTRS(5, 1, YUUKA_OP_ROPE, YUUKA_ROUTE_ROPE_BATCH, "heads:max=2147483647|min=1;stride:max=2147483647;head_dim:max=2147483647;rot_dim:max=2147483647|min=1;rows:max=2147483647|min=1;row_stride:max=2147483647")
+YUUKA_OP_FIELD_ATTRS(6, "kv_heads:min=1;heads:min=1;head_dim:min=1;kv_dim:min=1;capacity:max=2147483647|required|sentinel=0")
+YUUKA_ROUTE_FIELD_ATTRS(6, 1, YUUKA_OP_ATTENTION, YUUKA_ROUTE_ATTENTION_PAGED, "kv_heads:min=1;heads:min=1;head_dim:min=1;kv_dim:max=2147483647;score_stride:max=2147483647;block_size:max=2147483647;capacity:max=2147483647")
+YUUKA_OP_FIELD_ATTRS(7, "channels:min=1")
+YUUKA_OP_FIELD_ATTRS(8, "groups:min=1;heads:min=1;state_size:min=1")
 YUUKA_OP_FIELD_ATTRS(9, "elements:min=1")
 YUUKA_OP_FIELD_ATTRS(10, "elements:min=1")
 YUUKA_OP_FIELD_ATTRS(11, "elements:min=1")
 YUUKA_OP_FIELD_ATTRS(12, "elements:min=1")
+YUUKA_OP_FIELD_ATTRS(13, "cols:min=1;row_bytes:min=1")
+YUUKA_ROUTE_FIELD_ATTRS(13, 1, YUUKA_OP_EMBEDDING, YUUKA_ROUTE_EMBEDDING_BATCH, "cols:min=1;rows:min=1;vocab:min=1")
+YUUKA_OP_FIELD_ATTRS(14, "kv_dim:min=1")
+YUUKA_ROUTE_FIELD_ATTRS(14, 1, YUUKA_OP_KV_WRITE, YUUKA_ROUTE_KV_WRITE_BATCH, "kv_dim:min=1;rows:min=1")
+YUUKA_ROUTE_FIELD_ATTRS(14, 2, YUUKA_OP_KV_WRITE, YUUKA_ROUTE_KV_WRITE_PAGED, "kv_dim:max=2147483647|min=1;block_size:max=2147483647;capacity:max=2147483647")
+YUUKA_ROUTE_FIELD_ATTRS(14, 3, YUUKA_OP_KV_WRITE, YUUKA_ROUTE_KV_WRITE_PAGED_BATCH, "kv_dim:max=2147483647|min=1;block_size:max=2147483647;capacity:max=2147483647")
+YUUKA_OP_FIELD_ATTRS(15, "size:min=1;heads:min=1")
+YUUKA_ROUTE_FIELD_ATTRS(15, 1, YUUKA_OP_RMSNORM_HEADS, YUUKA_ROUTE_RMSNORM_HEADS_BATCH, "size:max=2147483647|min=1;heads:max=2147483647|min=1;stride:max=2147483647;rows:max=2147483647|min=1")
+YUUKA_OP_FIELD_ATTRS(16, "n_in:min=1;n_out:min=1;rows:min=1")
+YUUKA_ROUTE_FIELD_ATTRS(16, 1, YUUKA_OP_GEMM, YUUKA_ROUTE_GEMM_F16_LEGACY, "n_in:min=1;n_out:min=1;rows:min=1")
+YUUKA_OP_FIELD_ATTRS(22, "kv_heads:min=1;heads:min=1;head_dim:min=1;rows:min=1")
+YUUKA_ROUTE_FIELD_ATTRS(22, 1, YUUKA_OP_ATTENTION_PREFILL, YUUKA_ROUTE_ATTENTION_PREFILL_PAGED, "kv_heads:min=1;heads:min=1;head_dim:min=1;kv_dim:max=2147483647;rows:min=1;block_size:max=2147483647;capacity:max=2147483647")
+YUUKA_OP_FIELD_ATTRS(23, "rows:max=2147483647|min=1;groups:max=2147483647|min=1;heads:max=2147483647|min=1;state_size:max=2147483647|min=1;conv_dim:max=2147483647;inner:max=2147483647;kernel_size:max=2147483647")
+YUUKA_ROUTE_FIELD_ATTRS(23, 1, YUUKA_OP_RECURRENT_CHUNK, YUUKA_ROUTE_GDN_ROWSPLIT, "rows:max=2147483647|min=1;groups:max=2147483647|min=1;heads:max=2147483647|min=1;state_size:max=2147483647|min=1;conv_dim:max=2147483647;inner:max=2147483647;kernel_size:max=2147483647")
 YUUKA_OP_FIELD_ATTRS(25, "elements:min=1")
+YUUKA_OP_FIELD_ATTRS(30, "rows:min=1;experts:min=1;used:min=1")
+YUUKA_ROUTE_FIELD_ATTRS(30, 1, YUUKA_OP_MOE_ROUTE, YUUKA_ROUTE_MOE_ROUTE_SELECTED, "rows:min=1;experts:min=1;used:min=1")
+YUUKA_ROUTE_FIELD_ATTRS(31, 1, YUUKA_OP_MOE_GATE_UP, YUUKA_ROUTE_MOE_GROUPED_WS, "hidden:min=1;ffn:min=1;rows:min=1;experts:min=1;used:min=1")
+YUUKA_ROUTE_FIELD_ATTRS(31, 2, YUUKA_OP_MOE_GATE_UP, YUUKA_ROUTE_MOE_Q8, "hidden:min=1;ffn:min=1;rows:min=1;experts:min=1;used:min=1")
+YUUKA_ROUTE_FIELD_ATTRS(31, 3, YUUKA_OP_MOE_GATE_UP, YUUKA_ROUTE_MOE_MMQ, "hidden:min=1;ffn:min=1;rows:min=1;experts:min=1;used:min=1")
+YUUKA_ROUTE_FIELD_ATTRS(31, 4, YUUKA_OP_MOE_GATE_UP, YUUKA_ROUTE_MOE_F16, "hidden:min=1;ffn:min=1;rows:min=1;experts:min=1;used:min=1")
+YUUKA_ROUTE_FIELD_ATTRS(31, 5, YUUKA_OP_MOE_GATE_UP, YUUKA_ROUTE_MOE_SELECTED, "hidden:max=2147483647|min=1;ffn:max=2147483647|min=1;rows:max=2147483647|min=1;used:max=2147483647|min=1;experts:max=2147483647|min=1")
+YUUKA_ROUTE_FIELD_ATTRS(32, 1, YUUKA_OP_MOE_DOWN, YUUKA_ROUTE_MOE_GROUPED_WS, "ffn:min=1;hidden:min=1;rows:min=1;experts:min=1;used:min=1")
+YUUKA_ROUTE_FIELD_ATTRS(32, 2, YUUKA_OP_MOE_DOWN, YUUKA_ROUTE_MOE_Q8, "ffn:min=1;hidden:min=1;rows:min=1;experts:min=1;used:min=1")
+YUUKA_ROUTE_FIELD_ATTRS(32, 3, YUUKA_OP_MOE_DOWN, YUUKA_ROUTE_MOE_MMQ, "ffn:min=1;hidden:min=1;rows:min=1;experts:min=1;used:min=1")
+YUUKA_ROUTE_FIELD_ATTRS(32, 4, YUUKA_OP_MOE_DOWN, YUUKA_ROUTE_MOE_F16, "ffn:min=1;hidden:min=1;rows:min=1;experts:min=1;used:min=1")
+YUUKA_ROUTE_FIELD_ATTRS(32, 5, YUUKA_OP_MOE_DOWN, YUUKA_ROUTE_MOE_SELECTED, "ffn:max=2147483647|min=1;hidden:max=2147483647|min=1;rows:max=2147483647|min=1;used:max=2147483647|min=1;experts:max=2147483647|min=1")
+YUUKA_OP_FIELD_ATTRS(33, "hidden:max=2147483647|min=1;rows:max=2147483647|min=1;used:max=2147483647|min=1")
+YUUKA_OP_FIELD_ATTRS(34, "n_in:min=1;n_out:min=1;rows:min=1")
+YUUKA_OP_FIELD_ATTRS(35, "n_in:min=1;n_out:min=1")
 YUUKA_OP_FIELD_ATTRS(36, "width:min=1;rows:min=1")
-YUUKA_ROUTE_FIELD_ATTRS(14, 2, YUUKA_OP_KV_WRITE, YUUKA_ROUTE_KV_WRITE_PAGED, "block_size:max=2147483647;capacity:max=2147483647")
-YUUKA_ROUTE_FIELD_ATTRS(14, 3, YUUKA_OP_KV_WRITE, YUUKA_ROUTE_KV_WRITE_PAGED_BATCH, "block_size:max=2147483647;capacity:max=2147483647")
+YUUKA_ROUTE_FIELD_ATTRS(37, 1, YUUKA_OP_LM_HEAD, YUUKA_ROUTE_LM_HEAD_WIDE, "n_out:min=1;rows:min=1")
+YUUKA_OP_FIELD_ATTRS(38, "n_in:min=1;n_out:min=1")
+YUUKA_OP_FIELD_ATTRS(39, "groups:min=1;heads:min=1")
+YUUKA_OP_FIELD_ATTRS(40, "channels:min=1")
+YUUKA_OP_FIELD_ATTRS(41, "n_out:min=1;rows:min=1")
+YUUKA_OP_FIELD_ATTRS(42, "n_out_a:min=1;n_out_b:min=1")
+YUUKA_OP_FIELD_ATTRS(46, "hidden:max=2147483647|min=1;rows:max=2147483647|min=1")
+YUUKA_OP_FIELD_ATTRS(53, "hidden:min=1")
+YUUKA_OP_FIELD_ATTRS(54, "hidden:min=1")
+YUUKA_OP_FIELD_ATTRS(55, "hidden:min=1")
+YUUKA_OP_FIELD_ATTRS(56, "hidden:min=1")
+YUUKA_OP_FIELD_ATTRS(57, "hidden:min=1")
+YUUKA_OP_FIELD_ATTRS(58, "cols:min=1")
+YUUKA_OP_FIELD_ATTRS(59, "hidden:min=1")
+YUUKA_OP_FIELD_ATTRS(60, "width:min=1")
+YUUKA_OP_FIELD_ATTRS(65, "hidden:min=1")
+YUUKA_OP_FIELD_ATTRS(66, "rank:min=1")
+YUUKA_OP_FIELD_ATTRS(70, "rows:max=2147483647|min=1;vocab:max=2147483647|min=1")
+YUUKA_OP_FIELD_ATTRS(73, "rank:min=1")
+YUUKA_ROUTE_FIELD_ATTRS(73, 1, YUUKA_OP_HC_UP_READ_MIX_Q8, YUUKA_ROUTE_HC_MIX_LEGACY, "rank:min=1")
+YUUKA_OP_FIELD_ATTRS(74, "hidden:min=1")
+YUUKA_OP_FIELD_ATTRS(75, "hidden:min=1")
+YUUKA_OP_FIELD_ATTRS(76, "hidden:min=1")
+YUUKA_OP_FIELD_ATTRS(78, "hidden:min=1")
+YUUKA_OP_FIELD_ATTRS(79, "n_in:min=1;n_out:min=1;rows:min=1")

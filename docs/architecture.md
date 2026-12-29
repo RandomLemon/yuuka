@@ -824,7 +824,11 @@ exactly as it replaces the base fields. The rules live in
 `backend/hip/bridge/op_field_attrs.h`, and `yuuka_plan_add` applies them after
 the validator ran, so a validator keeps its own status and message while a
 field it reads and never constrains can no longer carry a value outside the
-declared range. A bounded `f[]` field also rejects a NaN and an infinity.
+declared range. A bounded `f[]` field also rejects a NaN and an infinity. Most
+declared bounds are backstops derived from a guard the validator already
+enforces; a bound that is conjoined with another condition, or that sits inside
+a branch, constrains one shape rather than the field and is deliberately not
+declared.
 
 Every builder constructs its operation through the generated op spec of its
 `(opcode, route)` row plus `Plan.AddOp`, the single adder: the spec carries the
