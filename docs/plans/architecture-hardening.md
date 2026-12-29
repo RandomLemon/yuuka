@@ -887,9 +887,14 @@ Work items:
    the wide-route preconditions including the 256-aligned hidden width, the
    tile-descriptor presence rule, and the norm, activation, and output tile
    spans, so all 20 Go checks on this route are gone and the tile wrappers no
-   longer device-check an unbound descriptor. The table carries 445 native cases
-   and 29 go-only ones. Only the fused MoE + hyper-connection builder is still
-   open.
+   longer device-check an unbound descriptor.
+   The fused MoE reduce + hyper-connection combine closed the convergence half:
+   the native branch owns the dimensions, the shared gate and injection dtypes,
+   the restage mode, and the tiled destination span, so only the expert-format
+   and layout enum mappings stay in Go. The table carries 453 native cases and
+   31 go-only ones, and every remaining Go pre-check in `backend/hip` is either
+   a mapping the native validator cannot see or the Q8 width classification
+   follow-up recorded above.
 7. **C7, submission validation.** Keep one authority for bound-buffer
    validation: either a buffer generation counter checked in Go in constant
    time, or a native validated stamp on the plan. Trim the per-op shadow record

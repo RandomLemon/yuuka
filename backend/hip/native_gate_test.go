@@ -846,6 +846,17 @@ func nativeGateCases() []nativeGateCase {
 			return k.plan().AddMoEDownF16Tiles(big(), big(), big(), big(), big(), big(),
 				big(), nil, 256, 256, 4, 8, 2, tensor.Q4_K, 0)
 		}},
+		{"moeReduceHC/hidden", moeReduceHCCase(func(k *gateKit, a *moeReduceHCArgs) { a.hidden = 0 })},
+		{"moeReduceHC/streams", moeReduceHCCase(func(k *gateKit, a *moeReduceHCArgs) { a.streams = 2 })},
+		{"moeReduceHC/rows", moeReduceHCCase(func(k *gateKit, a *moeReduceHCArgs) { a.rows = 0 })},
+		{"moeReduceHC/used", moeReduceHCCase(func(k *gateKit, a *moeReduceHCArgs) { a.used = 0 })},
+		{"moeReduceHC/stage", moeReduceHCCase(func(k *gateKit, a *moeReduceHCArgs) { a.stage = HCRestageMode(2) })},
+		{"moeReduceHC/shared gate dtype", moeReduceHCCase(func(k *gateKit, a *moeReduceHCArgs) { a.sharedGateDType = tensor.F16 })},
+		{"moeReduceHC/inject dtype", moeReduceHCCase(func(k *gateKit, a *moeReduceHCArgs) { a.injectDType = tensor.F16 })},
+		{"moeReduceHC/tiled QS short", moeReduceHCCase(func(k *gateKit, a *moeReduceHCArgs) {
+			a.layout = Q8TiledLayout
+			a.qs = k.buf(18431)
+		})},
 		{"attn/n_in=0", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.nIn = 0 })},
 		{"attn/n_out=0", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.nOut = 0 })},
 		{"attn/rows=0", attnCase(AttentionProjectionNormRope, func(k *gateKit, a *attnArgs) { a.rows = 0 })},
@@ -1783,6 +1794,39 @@ func moeDownF16Case(tiled bool, mutate func(k *gateKit, a *moeF16Args)) func(k *
 	}
 }
 
+type moeReduceHCArgs struct {
+	hidden, streams, rows, used  int64
+	sharedGateDType, injectDType tensor.DType
+	layout                       Q8ActivationLayout
+	stage                        HCRestageMode
+	expertFormat                 MoEExpertRowFormat
+	qs                           *Buffer
+}
+
+func moeReduceHCCase(mutate func(k *gateKit, a *moeReduceHCArgs)) func(k *gateKit) error {
+	return func(k *gateKit) error {
+		a := moeReduceHCArgs{
+			hidden: 256, streams: 4, rows: 4, used: 2,
+			sharedGateDType: tensor.F32, injectDType: tensor.Q8_0,
+			layout: Q8RowMajorLayout, stage: HCStageRowLDS,
+			expertFormat: MoEExpertRowF32,
+		}
+		a.qs = k.buf(4096)
+		mutate(k, &a)
+		slot := func(bytes uint64) BufferSlot { return BufferSlot{Buf: k.buf(bytes)} }
+		return k.plan().AddMoEReduceHCCombineQ8(MoEReduceHCCombineArgs{
+			Residual: slot(16384), ExpertOut: slot(8192), Weights: slot(32),
+			SharedOut: slot(4096), SharedGate: slot(1024), SharedNorm: slot(4096),
+			Inject: slot(64), NormWeight: slot(4096), InjectW: slot(4352),
+			InjectOut: slot(64), Scales: slot(64), QS: BufferSlot{Buf: a.qs},
+			DS:     slot(1024),
+			Hidden: a.hidden, Streams: a.streams, Rows: a.rows, Used: a.used,
+			Eps: 1e-6, SharedGateDType: a.sharedGateDType, InjectDType: a.injectDType,
+			ExpertFormat: a.expertFormat, Layout: a.layout, Stage: a.stage,
+		})
+	}
+}
+
 func goOnlyCases() []goOnlyCase {
 	return []goOnlyCase{
 		{
@@ -1943,6 +1987,16 @@ func goOnlyCases() []goOnlyCase {
 			name: "moeGateUpMMQ/schedule",
 			gap:  "the builder resolves the schedule enum into the direct-all field and the measured policy, so an unknown schedule never reaches the native mode check",
 			run:  moeGateUpMMQCase(func(k *gateKit, a *moeMMQArgs) { a.schedule = 3 }),
+		},
+		{
+			name: "moeReduceHC/expert format",
+			gap:  "the builder maps the expert row format to the F16 output flag, so an unknown format never reaches the native flag check",
+			run:  moeReduceHCCase(func(k *gateKit, a *moeReduceHCArgs) { a.expertFormat = MoEExpertRowFormat(9) }),
+		},
+		{
+			name: "moeReduceHC/layout",
+			gap:  "the builder maps the layout enum to the tiled flag",
+			run:  moeReduceHCCase(func(k *gateKit, a *moeReduceHCArgs) { a.layout = Q8ActivationLayout(2) }),
 		},
 		{
 			name: "prefillPair/unknown variant",

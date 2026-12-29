@@ -832,9 +832,11 @@ type MoEReduceHCCombineArgs struct {
 // combine pass described by a. It is bit-identical to the three passes it
 // replaces. C++ yuuka_plan_add performs full span/alignment validation.
 func (p *Plan) AddMoEReduceHCCombineQ8(a MoEReduceHCCombineArgs) error {
-	if a.Hidden <= 0 || a.Streams != 4 || a.Rows <= 0 || a.Used <= 0 {
-		return fmt.Errorf("%w: hip: invalid fused MoE reduce + hyper-connection dimensions", ErrInvalidArgument)
-	}
+	// yuuka_plan_add rejects a zero hidden width, row count, or slot count, a
+	// stream count other than four, an unsupported shared gate or injection
+	// dtype, a restage mode above one, and an undersized or misaligned tiled Q8
+	// destination. The expert format and the layout stay here because the
+	// builder maps them to flag bits.
 	switch a.ExpertFormat {
 	case MoEExpertRowF32, MoEExpertRowF16:
 	default:
@@ -844,31 +846,6 @@ func (p *Plan) AddMoEReduceHCCombineQ8(a MoEReduceHCCombineArgs) error {
 	case Q8RowMajorLayout, Q8TiledLayout:
 	default:
 		return fmt.Errorf("%w: hip: unknown Q8 activation layout %d", ErrInvalidArgument, a.Layout)
-	}
-	if a.Stage != HCStageRowLDS && a.Stage != HCReReadRow {
-		return fmt.Errorf("%w: hip: unknown HC restage mode %d", ErrInvalidArgument, a.Stage)
-	}
-	switch a.SharedGateDType {
-	case tensor.F32, tensor.BF16:
-	default:
-		return fmt.Errorf("%w: hip: fused MoE reduce + hyper-connection does not support a %s shared gate",
-			ErrUnsupported, a.SharedGateDType)
-	}
-	switch a.InjectDType {
-	case tensor.Q8_0, tensor.Q4_K, tensor.Q5_K, tensor.Q6_K:
-	default:
-		return fmt.Errorf("%w: hip: fused MoE reduce + hyper-connection does not support a %s injection weight",
-			ErrUnsupported, a.InjectDType)
-	}
-	if a.Layout == Q8TiledLayout {
-		need, err := Q8TiledLayoutBytes(a.Rows, a.Hidden*a.Streams)
-		if err != nil {
-			return err
-		}
-		if a.QS.Off%16 != 0 || a.QS.Off > a.QS.Buf.bytes || need > a.QS.Buf.bytes-a.QS.Off {
-			return fmt.Errorf("%w: hip: fused MoE reduce/combine tiled Q8 buffer is too small or misaligned",
-				ErrInvalidArgument)
-		}
 	}
 	var flags uint32
 	if a.ExpertFormat == MoEExpertRowF16 {
