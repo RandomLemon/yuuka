@@ -673,6 +673,12 @@ def render_cxx() -> str:
     for (code, route), (_, _, names) in sorted(route_flags.items()):
         flag_entries.append(f"    {{{code}u, {route}u, {cxx_flag_mask(names)}}},")
 
+    route_entries: list[str] = []
+    for r in sorted(op_rows, key=lambda row: int(row[0])):
+        route_entries.append(f"    {{{int(r[0])}u, 0u}},")
+    for (code, route), (_c_code, _c_route, _tokens) in sorted(route_slots.items()):
+        route_entries.append(f"    {{{code}u, {route}u}},")
+
     slot_entries: list[str] = []
     for r in sorted(op_rows, key=lambda row: int(row[0])):
         num = int(r[0])
@@ -726,6 +732,30 @@ def render_cxx() -> str:
         "};",
         "inline constexpr size_t kOpFlagMaskCount =",
         "    sizeof(kOpFlagMasks) / sizeof(kOpFlagMasks[0]);",
+        "",
+        "// One declared (opcode, route) pair. Every active opcode declares route 0.",
+        "struct OpRouteDesc {",
+        "    uint32_t code;",
+        "    uint32_t route;",
+        "};",
+        "",
+        "inline constexpr OpRouteDesc kOpRoutes[] = {",
+        *route_entries,
+        "};",
+        "inline constexpr size_t kOpRouteCount =",
+        "    sizeof(kOpRoutes) / sizeof(kOpRoutes[0]);",
+        "",
+        "// op_route_declared reports whether ops.def declares (code, route). A route",
+        "// declared for another opcode does not count, so a row on the wrong opcode",
+        "// rejects the operations that actually use the route.",
+        "constexpr bool op_route_declared(uint32_t code, uint32_t route) {",
+        "    for (size_t i = 0; i < kOpRouteCount; ++i) {",
+        "        if (kOpRoutes[i].code == code && kOpRoutes[i].route == route) {",
+        "            return true;",
+        "        }",
+        "    }",
+        "    return false;",
+        "}",
         "",
         "// One declared slot-access pair: bit i of ro_mask is set when slot i is read",
         "// only, bit i of rw_mask when the pair writes slot i.",

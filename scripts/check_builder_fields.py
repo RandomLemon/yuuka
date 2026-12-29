@@ -499,9 +499,12 @@ def main() -> int:
                 rows += [row for (row_code, _route), row in routes.items() if row_code == code]
             else:
                 for route in sorted(route_numbers):
-                    rows.append(
-                        routes.get((code, route), base.get(code, {"fields": {}, "slots": 0, "flags": 0}))
-                    )
+                    if (code, route) not in routes:
+                        violations.append(
+                            f"  {fn}: names route {route} for op {code}, which ops.def does not declare"
+                        )
+                        continue
+                    rows.append(routes[(code, route)])
         if not rows:
             reviews.append(f"  {fn}: names opcode(s) {sorted(codes)} with no schema row")
             continue

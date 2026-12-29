@@ -2061,6 +2061,14 @@ YUUKA_API yuuka_status yuuka_plan_add(yuuka_plan * plan, const yuuka_op * op) {
         // The declared flag mask is the outer contract: a validator that checks
         // flags keeps its own status and message, and a validator that does not
         // check them can no longer accept a bit ops.def does not declare.
+        // The declared route set is the outer contract for routes: a route row on
+        // another opcode does not make the route legal here, so an operation that
+        // uses an undeclared route fails instead of running a path nothing
+        // declared.
+        if (!yuuka::op_route_declared(op->code, op->route)) {
+            return fail(YUUKA_ERR_INVALID_ARGUMENT,
+                        "op %u route %u is not declared by ops.def", op->code, op->route);
+        }
         const uint32_t declared_flags = yuuka::op_flag_mask(op->code, op->route);
         if ((op->flags & ~declared_flags) != 0u) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT,

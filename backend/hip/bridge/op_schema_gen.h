@@ -108,7 +108,7 @@ inline constexpr OpFieldSchemaDesc kOpFieldSchemas[] = {
     {52u, 1u, 3, 2, 0, "n_in:u64;n_out:u64;rows:u64", "dtype_a:dtype;dtype_b:dtype", ""},
     {63u, 1u, 6, 4, 2, "kv_heads:u64;heads:u64;head_dim:u64;ratio:u64;budget:u64;rows:u64", "block_size:u32;capacity:u32;pool_dtype:dtype;displacement:u32", "scale:f32;fast_flag:f32"},
     {63u, 2u, 6, 4, 2, "kv_heads:u64;heads:u64;head_dim:u64;ratio:u64;budget:u64;rows:u64", "block_size:u32;capacity:u32;pool_dtype:dtype;displacement:u32", "scale:f32;fast_flag:f32"},
-    {66u, 1u, 4, 0, 0, "rank:u64;width:u64;mixes:u64;rows:u64", "", ""},
+    {73u, 1u, 4, 2, 1, "rank:u64;width:u64;mixes:u64;rows:u64", "weight_dtype:dtype;input_mode:u32", "scale:f32"},
 };
 inline constexpr size_t kOpFieldSchemaCount =
     sizeof(kOpFieldSchemas) / sizeof(kOpFieldSchemas[0]);
@@ -205,10 +205,118 @@ inline constexpr OpFlagMaskDesc kOpFlagMasks[] = {
     {52u, 1u, YUUKA_OP_FLAG_TAIL},
     {63u, 1u, YUUKA_OP_FLAG_QSA_SINGLE_ROW | YUUKA_OP_FLAG_TAIL},
     {63u, 2u, YUUKA_OP_FLAG_QSA_SINGLE_ROW | YUUKA_OP_FLAG_TAIL},
-    {66u, 1u, YUUKA_OP_FLAG_HC_INJECT_Q8 | YUUKA_OP_FLAG_HC_INPUT_F16 | YUUKA_OP_FLAG_HC_NORM_BF16 | YUUKA_OP_FLAG_HC_NORM_SCALES | YUUKA_OP_FLAG_MOE_OUT_F16 | YUUKA_OP_FLAG_Q8_TILED_OUT | YUUKA_OP_FLAG_TAIL},
+    {73u, 1u, YUUKA_OP_FLAG_HC_INJECT_Q8 | YUUKA_OP_FLAG_HC_INPUT_F16 | YUUKA_OP_FLAG_HC_NORM_BF16 | YUUKA_OP_FLAG_HC_NORM_SCALES | YUUKA_OP_FLAG_MOE_OUT_F16 | YUUKA_OP_FLAG_Q8_TILED_OUT | YUUKA_OP_FLAG_TAIL},
 };
 inline constexpr size_t kOpFlagMaskCount =
     sizeof(kOpFlagMasks) / sizeof(kOpFlagMasks[0]);
+
+// One declared (opcode, route) pair. Every active opcode declares route 0.
+struct OpRouteDesc {
+    uint32_t code;
+    uint32_t route;
+};
+
+inline constexpr OpRouteDesc kOpRoutes[] = {
+    {1u, 0u},
+    {2u, 0u},
+    {3u, 0u},
+    {4u, 0u},
+    {5u, 0u},
+    {6u, 0u},
+    {7u, 0u},
+    {8u, 0u},
+    {9u, 0u},
+    {10u, 0u},
+    {11u, 0u},
+    {12u, 0u},
+    {13u, 0u},
+    {14u, 0u},
+    {15u, 0u},
+    {16u, 0u},
+    {22u, 0u},
+    {23u, 0u},
+    {25u, 0u},
+    {30u, 0u},
+    {31u, 0u},
+    {32u, 0u},
+    {33u, 0u},
+    {34u, 0u},
+    {35u, 0u},
+    {36u, 0u},
+    {37u, 0u},
+    {38u, 0u},
+    {39u, 0u},
+    {40u, 0u},
+    {41u, 0u},
+    {42u, 0u},
+    {43u, 0u},
+    {46u, 0u},
+    {52u, 0u},
+    {53u, 0u},
+    {54u, 0u},
+    {55u, 0u},
+    {56u, 0u},
+    {57u, 0u},
+    {58u, 0u},
+    {59u, 0u},
+    {60u, 0u},
+    {61u, 0u},
+    {62u, 0u},
+    {63u, 0u},
+    {64u, 0u},
+    {65u, 0u},
+    {66u, 0u},
+    {70u, 0u},
+    {73u, 0u},
+    {74u, 0u},
+    {75u, 0u},
+    {76u, 0u},
+    {77u, 0u},
+    {78u, 0u},
+    {79u, 0u},
+    {1u, 1u},
+    {2u, 1u},
+    {5u, 1u},
+    {6u, 1u},
+    {13u, 1u},
+    {14u, 1u},
+    {14u, 2u},
+    {14u, 3u},
+    {15u, 1u},
+    {16u, 1u},
+    {22u, 1u},
+    {23u, 1u},
+    {30u, 1u},
+    {31u, 1u},
+    {31u, 2u},
+    {31u, 3u},
+    {31u, 4u},
+    {31u, 5u},
+    {32u, 1u},
+    {32u, 2u},
+    {32u, 3u},
+    {32u, 4u},
+    {32u, 5u},
+    {37u, 1u},
+    {52u, 1u},
+    {63u, 1u},
+    {63u, 2u},
+    {73u, 1u},
+};
+inline constexpr size_t kOpRouteCount =
+    sizeof(kOpRoutes) / sizeof(kOpRoutes[0]);
+
+// op_route_declared reports whether ops.def declares (code, route). A route
+// declared for another opcode does not count, so a row on the wrong opcode
+// rejects the operations that actually use the route.
+constexpr bool op_route_declared(uint32_t code, uint32_t route) {
+    for (size_t i = 0; i < kOpRouteCount; ++i) {
+        if (kOpRoutes[i].code == code && kOpRoutes[i].route == route) {
+            return true;
+        }
+    }
+    return false;
+}
 
 // One declared slot-access pair: bit i of ro_mask is set when slot i is read
 // only, bit i of rw_mask when the pair writes slot i.
@@ -304,7 +412,7 @@ inline constexpr OpSlotAccessDesc kOpSlotAccess[] = {
     {52u, 1u, 0x7u, 0x18u},
     {63u, 1u, 0x37u, 0x48u},
     {63u, 2u, 0x37u, 0x48u},
-    {66u, 1u, 0xe7u, 0x18u},
+    {73u, 1u, 0x3eu, 0x1u},
 };
 inline constexpr size_t kOpSlotAccessCount =
     sizeof(kOpSlotAccess) / sizeof(kOpSlotAccess[0]);

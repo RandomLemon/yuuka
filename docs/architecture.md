@@ -781,9 +781,9 @@ constant names (`YUUKA_ROUTE_*`) are defined in `yuuka_hip.h` and mirrored as
 | 63 | `"qsa_attention"` (`YUUKA_OP_QSA_ATTENTION`) | 1: `qsa_attention_legacy`<br>2: `qsa_attention_pipe_unsplit` | `QSARow1` | activation, pool, pool |
 | 64 | `"cast_bf16"` (`YUUKA_OP_CAST_BF16`) | — (route 0 only) | `Replay` | activation, output, none |
 | 65 | `"hc_write_norm"` (`YUUKA_OP_HC_WRITE_NORM`) | — (route 0 only) | `Replay` | accumulator, activation, activation |
-| 66 | `"hc_up_read_mix"` (`YUUKA_OP_HC_UP_READ_MIX`) | 1: `hc_up_read_mix_legacy` | `Replay` | weight, activation, activation |
+| 66 | `"hc_up_read_mix"` (`YUUKA_OP_HC_UP_READ_MIX`) | — (route 0 only) | `Replay` | weight, activation, activation |
 | 70 | `"argmax"` (`YUUKA_OP_ARGMAX`) | — (route 0 only) | `Replay` | activation, output, output |
-| 73 | `"hc_up_read_mix_q8"` (`YUUKA_OP_HC_UP_READ_MIX_Q8`) | — (route 0 only) | `Replay` | output, activation, weight |
+| 73 | `"hc_up_read_mix_q8"` (`YUUKA_OP_HC_UP_READ_MIX_Q8`) | 1: `hc_up_read_mix_q8_legacy` | `Replay` | output, activation, weight |
 | 74 | `"hc_norm_quant_q8"` (`YUUKA_OP_HC_NORM_QUANT_Q8`) | — (route 0 only) | `Replay` | activation, weight, weight |
 | 75 | `"moe_reduce_hc_combine_q8"` (`YUUKA_OP_MOE_REDUCE_HC_COMBINE_Q8`) | — (route 0 only) | `Replay` | accumulator, activation, control |
 | 76 | `"hc_concat"` (`YUUKA_OP_HC_CONCAT`) | — (route 0 only) | `Replay` | activation, activation, output |
@@ -809,7 +809,10 @@ path. `yuuka_plan_add` rejects a buffer bound in a slot the row does not
 declare, so a binding nothing reads can no longer enter a plan; a declared slot
 may stay unbound, because ops.def does not declare which slots are optional.
 `scripts/check_builder_fields.py` applies the same rule to the Go builders.
-Slot roles stay on the first three slots (`buf[0..2]` roles above).
+`yuuka_plan_add` rejects a route the row set does not declare for the opcode, so
+a route row on another opcode cannot make the route legal here, and the builder
+gate fails a builder that names a route constant without a declared row. Slot
+roles stay on the first three slots (`buf[0..2]` roles above).
 
 A builder may construct an operation through the generated op spec of its
 `(opcode, route)` row plus `Plan.AddOp`, the single adder: the spec carries the
@@ -911,7 +914,7 @@ Route-specific overrides:
 | 52 | 1 | `prefill_q8_0_pair_wide` | `n_in:u64`, `n_out:u64`, `rows:u64` | `dtype_a:dtype`, `dtype_b:dtype` | — | `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:rw`, `4:rw` |
 | 63 | 1 | `qsa_attention_legacy` | `kv_heads:u64`, `heads:u64`, `head_dim:u64`, `ratio:u64`, `budget:u64`, `rows:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype`, `displacement:u32` | `scale:f32`, `fast_flag:f32` | `QSA_SINGLE_ROW`, `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:rw`, `4:ro`, `5:ro`, `6:rw` |
 | 63 | 2 | `qsa_attention_pipe_unsplit` | `kv_heads:u64`, `heads:u64`, `head_dim:u64`, `ratio:u64`, `budget:u64`, `rows:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype`, `displacement:u32` | `scale:f32`, `fast_flag:f32` | `QSA_SINGLE_ROW`, `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:rw`, `4:ro`, `5:ro`, `6:rw` |
-| 66 | 1 | `hc_up_read_mix_legacy` | `rank:u64`, `width:u64`, `mixes:u64`, `rows:u64` | — | — | `HC_INJECT_Q8`, `HC_INPUT_F16`, `HC_NORM_BF16`, `HC_NORM_SCALES`, `MOE_OUT_F16`, `Q8_TILED_OUT`, `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:rw`, `4:rw`, `5:ro`, `6:ro`, `7:ro` |
+| 73 | 1 | `hc_up_read_mix_q8_legacy` | `rank:u64`, `width:u64`, `mixes:u64`, `rows:u64` | `weight_dtype:dtype`, `input_mode:u32` | `scale:f32` | `HC_INJECT_Q8`, `HC_INPUT_F16`, `HC_NORM_BF16`, `HC_NORM_SCALES`, `MOE_OUT_F16`, `Q8_TILED_OUT`, `TAIL` | `0:rw`, `1:ro`, `2:ro`, `3:ro`, `4:ro`, `5:ro` |
 
 Per-kernel dtype support, alignment floors, route-specific flag semantics, and
 fusion contracts are owned by [kernels.md](kernels.md) and must not be

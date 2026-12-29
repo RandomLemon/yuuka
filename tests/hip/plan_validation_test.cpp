@@ -91,6 +91,27 @@ bool test_declared_slot_binding(yuuka_plan * plan, yuuka_buffer * roomy) {
     return ok;
 }
 
+// test_undeclared_route pins the route contract: an operation may only use a
+// route ops.def declares for its opcode, so a row declared for another opcode
+// cannot make the route legal here.
+bool test_undeclared_route(yuuka_plan * plan, yuuka_buffer * roomy) {
+    bool ok = true;
+    // ADD's validator does not look at the route, so only the declared route set
+    // can reject this one.
+    yuuka_op op = make_op(YUUKA_OP_ADD, roomy);
+    op.n[0] = 4;
+    op.route = 7;  // no row declares this route for ADD
+    const yuuka_status status = yuuka_plan_add(plan, &op);
+    ok = expect(status, YUUKA_ERR_INVALID_ARGUMENT, "undeclared route rejected") && ok;
+    const char * message = yuuka_last_error();
+    if (message == nullptr || std::strstr(message, "not declared by ops.def") == nullptr) {
+        std::fprintf(stderr, "undeclared route rejection message %s does not name ops.def\n",
+                     message != nullptr ? message : "(null)");
+        ok = false;
+    }
+    return ok;
+}
+
 bool test_qsa_split_span(yuuka_device * device, yuuka_plan * plan) {
     // The split scratch holds one accumulator, maximum, and normalizer per
     // split and head. Derive its size from the ABI constant so the exact-fit
@@ -1615,6 +1636,7 @@ int main() {
 
     ok = test_plan_path_guards(device, roomy) && ok;
     ok = test_declared_slot_binding(plan, roomy) && ok;
+    ok = test_undeclared_route(plan, roomy) && ok;
     ok = test_every_opcode_rejection(device) && ok;
     ok = test_dynamic_advance_graph(device) && ok;
     ok = test_router_flag_validation(device) && ok;

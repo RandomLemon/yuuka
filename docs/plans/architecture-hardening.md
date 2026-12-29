@@ -663,12 +663,18 @@ Work items:
    Finding C12 is resolved: the six ABI routes that had no row
    (`gemm_f16_legacy`, `recurrent_chunk_rowsplit`, `prefill_q8_0_pair_wide`,
    `qsa_attention_legacy`, `qsa_attention_pipe_unsplit`,
-   `hc_up_read_mix_legacy`) now declare their roles, fields, flags, slots, and
-   short names, so they no longer inherit the base row. A function with no route
-   switch serves every declared route of its opcode, which is what the field gate
-   now assumes for a route its validator handles inline. Their specs are
-   generated like every other route row, so the attention, HC, GEMV, and
+   `hc_up_read_mix_q8_legacy`) now declare their roles, fields, flags, slots,
+   and short names, so they no longer inherit the base row. A function with no
+   route switch serves every declared route of its opcode, which is what the
+   field gate now assumes for a route its validator handles inline. Their specs
+   are generated like every other route row, so the attention, HC, GEMV, and
    QSA-attention migrations are unblocked.
+   `yuuka_plan_add` rejects a route ops.def does not declare for the opcode, and
+   the builder gate fails a builder that names a route constant without a
+   declared row, so a route row on the wrong opcode can no longer pass silently:
+   the first C12 attempt declared the HC mix legacy route on `hc_up_read_mix`
+   instead of `hc_up_read_mix_q8`, and only the native rejection made that
+   visible.
    Still open in this item: slot roles past the first three, optional slots, and
    slot names. Roles
    need a per-family classification of 179 slots that no gate can verify;

@@ -34,7 +34,7 @@ func TestMoERouteRolesFromOpsDef(t *testing.T) {
 		{OpPrefillQ8Pair, RoutePrefillPairWide, "prefill_q8_0_pair_wide"},
 		{OpQSAAttention, RouteQSALegacy, "qsa_attention_legacy"},
 		{OpQSAAttention, RouteQSAPipeUnsplit, "qsa_attention_pipe_unsplit"},
-		{OpHCUpReadMix, RouteHCMixLegacy, "hc_up_read_mix_legacy"},
+		{OpHCUpReadMixQ8, RouteHCMixLegacy, "hc_up_read_mix_q8_legacy"},
 	} {
 		if got := OpRouteName(tc.code, tc.route); got != tc.want {
 			t.Errorf("route name for code %d route %d = %q, want %q", tc.code, tc.route, got, tc.want)

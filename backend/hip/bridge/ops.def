@@ -229,7 +229,7 @@ YUUKA_ROUTE_FIELDS(23, 1, YUUKA_OP_RECURRENT_CHUNK, YUUKA_ROUTE_GDN_ROWSPLIT, "r
 YUUKA_ROUTE_FIELDS(52, 1, YUUKA_OP_PREFILL_Q8_0_PAIR, YUUKA_ROUTE_PREFILL_PAIR_WIDE, "n_in:u64;n_out:u64;rows:u64", "dtype_a:dtype;dtype_b:dtype", "")
 YUUKA_ROUTE_FIELDS(63, 1, YUUKA_OP_QSA_ATTENTION, YUUKA_ROUTE_QSA_LEGACY, "kv_heads:u64;heads:u64;head_dim:u64;ratio:u64;budget:u64;rows:u64", "block_size:u32;capacity:u32;pool_dtype:dtype;displacement:u32", "scale:f32;fast_flag:f32")
 YUUKA_ROUTE_FIELDS(63, 2, YUUKA_OP_QSA_ATTENTION, YUUKA_ROUTE_QSA_PIPE_UNSPLIT, "kv_heads:u64;heads:u64;head_dim:u64;ratio:u64;budget:u64;rows:u64", "block_size:u32;capacity:u32;pool_dtype:dtype;displacement:u32", "scale:f32;fast_flag:f32")
-YUUKA_ROUTE_FIELDS(66, 1, YUUKA_OP_HC_UP_READ_MIX, YUUKA_ROUTE_HC_MIX_LEGACY, "rank:u64;width:u64;mixes:u64;rows:u64", "", "")
+YUUKA_ROUTE_FIELDS(73, 1, YUUKA_OP_HC_UP_READ_MIX_Q8, YUUKA_ROUTE_HC_MIX_LEGACY, "rank:u64;width:u64;mixes:u64;rows:u64", "weight_dtype:dtype;input_mode:u32", "scale:f32")
 
 // Route selector constants bound directly to C enum values.
 YUUKA_ROUTE_CONST(YUUKA_ROUTE_MOE_GROUPED, RouteMoEGrouped)
@@ -285,7 +285,7 @@ YUUKA_ROUTE_OP(23, 1, YUUKA_OP_RECURRENT_CHUNK, YUUKA_ROUTE_GDN_ROWSPLIT, "recur
 YUUKA_ROUTE_OP(52, 1, YUUKA_OP_PREFILL_Q8_0_PAIR, YUUKA_ROUTE_PREFILL_PAIR_WIDE, "prefill_q8_0_pair_wide", weight, weight, activation)
 YUUKA_ROUTE_OP(63, 1, YUUKA_OP_QSA_ATTENTION, YUUKA_ROUTE_QSA_LEGACY, "qsa_attention_legacy", activation, pool, pool)
 YUUKA_ROUTE_OP(63, 2, YUUKA_OP_QSA_ATTENTION, YUUKA_ROUTE_QSA_PIPE_UNSPLIT, "qsa_attention_pipe_unsplit", activation, pool, pool)
-YUUKA_ROUTE_OP(66, 1, YUUKA_OP_HC_UP_READ_MIX, YUUKA_ROUTE_HC_MIX_LEGACY, "hc_up_read_mix_legacy", weight, activation, activation)
+YUUKA_ROUTE_OP(73, 1, YUUKA_OP_HC_UP_READ_MIX_Q8, YUUKA_ROUTE_HC_MIX_LEGACY, "hc_up_read_mix_q8_legacy", output, activation, weight)
 
 // Declared flag bits per opcode and per (opcode, route). TAIL is accepted
 // everywhere because Plan.add marks any operation as an output-tail op.
@@ -374,7 +374,7 @@ YUUKA_ROUTE_FLAGS(23, 1, YUUKA_OP_RECURRENT_CHUNK, YUUKA_ROUTE_GDN_ROWSPLIT, "SS
 YUUKA_ROUTE_FLAGS(52, 1, YUUKA_OP_PREFILL_Q8_0_PAIR, YUUKA_ROUTE_PREFILL_PAIR_WIDE, "TAIL")
 YUUKA_ROUTE_FLAGS(63, 1, YUUKA_OP_QSA_ATTENTION, YUUKA_ROUTE_QSA_LEGACY, "QSA_SINGLE_ROW|TAIL")
 YUUKA_ROUTE_FLAGS(63, 2, YUUKA_OP_QSA_ATTENTION, YUUKA_ROUTE_QSA_PIPE_UNSPLIT, "QSA_SINGLE_ROW|TAIL")
-YUUKA_ROUTE_FLAGS(66, 1, YUUKA_OP_HC_UP_READ_MIX, YUUKA_ROUTE_HC_MIX_LEGACY, "HC_INJECT_Q8|HC_INPUT_F16|HC_NORM_BF16|HC_NORM_SCALES|MOE_OUT_F16|Q8_TILED_OUT|TAIL")
+YUUKA_ROUTE_FLAGS(73, 1, YUUKA_OP_HC_UP_READ_MIX_Q8, YUUKA_ROUTE_HC_MIX_LEGACY, "HC_INJECT_Q8|HC_INPUT_F16|HC_NORM_BF16|HC_NORM_SCALES|MOE_OUT_F16|Q8_TILED_OUT|TAIL")
 
 // Declared buffer slots per opcode and per (opcode, route): which slots exist
 // and whether the pair reads or writes them.
@@ -463,4 +463,4 @@ YUUKA_ROUTE_SLOTS(23, 1, YUUKA_OP_RECURRENT_CHUNK, YUUKA_ROUTE_GDN_ROWSPLIT, "rw
 YUUKA_ROUTE_SLOTS(52, 1, YUUKA_OP_PREFILL_Q8_0_PAIR, YUUKA_ROUTE_PREFILL_PAIR_WIDE, "ro;ro;ro;rw;rw")
 YUUKA_ROUTE_SLOTS(63, 1, YUUKA_OP_QSA_ATTENTION, YUUKA_ROUTE_QSA_LEGACY, "ro;ro;ro;rw;ro;ro;rw")
 YUUKA_ROUTE_SLOTS(63, 2, YUUKA_OP_QSA_ATTENTION, YUUKA_ROUTE_QSA_PIPE_UNSPLIT, "ro;ro;ro;rw;ro;ro;rw")
-YUUKA_ROUTE_SLOTS(66, 1, YUUKA_OP_HC_UP_READ_MIX, YUUKA_ROUTE_HC_MIX_LEGACY, "ro;ro;ro;rw;rw;ro;ro;ro")
+YUUKA_ROUTE_SLOTS(73, 1, YUUKA_OP_HC_UP_READ_MIX_Q8, YUUKA_ROUTE_HC_MIX_LEGACY, "rw;ro;ro;ro;ro;ro")
