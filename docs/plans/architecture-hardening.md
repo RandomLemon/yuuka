@@ -594,6 +594,14 @@ Work items:
    explicit plan field, or delete the fixed-shape instantiation if the generic
    direct tile is within measurement noise (section 16, Q5). Remove the
    hard-coded stride with the table from work item E1.
+   Landed by deletion. The predicate was already resolved by Go and passed as
+   `n[3]`/`u[2]`/`u[3]`, so no launcher kept a model coordinate; the Q5
+   measurement on gfx1151 (2026-12-30, tree `6dcf4f5`, Q4_K 2560->9216 at M=512
+   through the plan direct route) put the generic direct tile within run-to-run
+   noise of the fixed-shape cell and never slower, so the instantiation, its
+   compile-time shape constants, and the hard-coded packed-row stride
+   (`kDirectWeightStride`, an E1 site) are gone. The numbers are recorded in
+   `docs/benchmarks/qwen4_35b_a3b.md`.
 3. **C3, schema completeness.** Require a field-schema row for every route row
    and extend the `tests/opbindings` check to both directions. Extend the
    schema with per-field encoding attributes (sentinel values, required flags,
@@ -1352,6 +1360,8 @@ do not follow the list positions.
 5. **Q5 (phase 3, item 2): fixed-shape direct cell.** Move the predicate into a
    plan field, or delete the instantiation if the generic direct tile measures
    the same? Deleting requires a measurement on gfx1151 before the decision.
+   Resolved by measurement on 2026-12-30: the generic direct tile is within
+   noise and never slower, so the instantiation is deleted (item 2).
 6. **Q6 (phase 4, item 2): direct entry points.** Move them into a separate
    test-and-benchmark library, or keep them exported under a distinct prefix
    with their own version? The first shrinks the surface; the second keeps

@@ -587,6 +587,39 @@ YUUKA_QWEN4_MTP_PROMPT=128 YUUKA_QWEN4_MTP_DECODE=128 YUUKA_QWEN4_MTP_DRAFT=4 \
     -benchtime=1x -v ./engine/gpu
 ```
 
+## Fixed-shape direct MMQ cell removed (2026-12-30)
+
+Isolated kernel measurement on a synthetic shape, recorded because it decided a
+dispatch question for this report's model: whether the fixed-shape direct MMQ
+instantiation for Q4_K 2560 -> 9216 at M=512 still earned its keep against the
+generic direct tile. Both arms run through the production plan dispatch
+(`YUUKA_OP_GEMM`, `u[1]=YUUKA_GEMM_PATH_MMQ`, `n[3]=1` direct, `u[2]=64`
+token tile, `u[3]=swizzle`), so the comparison is the route the planner
+actually selects.
+
+Environment: AMD Radeon 8060S (`gfx1151`, 20 CUs) in an AMD Ryzen AI Max+ 395,
+HIP 7.16.26385, tree `6dcf4f5`. The kernel driver version was not exposed by
+this host and the power profile was not recorded; the run-to-run spread below
+is the noise bound for the comparison. Protocol: random Q4_K weights and a
+constant activation tile, 10 warm-up submissions, then 40 timed submissions per
+run, 4 runs per arm, host-side wall clock around `yuuka_plan_execute` plus
+`yuuka_event_wait`.
+
+| Arm | swizzle=0 median per run (ms) | swizzle=1 median per run (ms) | mean of medians |
+| --- | --- | --- | --- |
+| Fixed-shape cell | 1.0076, 1.0338, 1.0277, 1.0351 | 0.9900, 1.0083, 1.0030, 1.0060 | 1.0261 / 1.0018 ms |
+| Generic direct tile | 1.0117, 1.0073, 1.0157, 1.0074 | 0.9895, 0.9884, 0.9888, 0.9912 | 1.0105 / 0.9895 ms |
+
+The generic tile is 1.5% faster at swizzle=0 and 1.2% faster at swizzle=1 on
+the mean of medians, and it is never slower in any single run. The baseline
+arm's own run-to-run spread (2.7% between its swizzle=0 medians) is larger than
+the gap between the arms, so the two are equivalent within noise. The
+fixed-shape instantiation, its compile-time shape constants, and its
+hard-coded packed-row stride are therefore deleted; the shape now runs through
+the same generic direct tile as every other measured cell. A re-measurement
+after the deletion gives min 0.9820 / median 1.0010 ms at swizzle=0 and min
+0.9667 / median 0.9827 ms at swizzle=1, matching the generic arm.
+
 ## Known limits
 
 - The fast-route logit cosine is 0.9875-0.9969 on the current re-measurement

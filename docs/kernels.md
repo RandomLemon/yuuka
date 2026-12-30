@@ -1992,9 +1992,8 @@ model-coordinate special cases: MoE MMQ direct-all schedule is selected by Go
 `SelectMoEMMQDirectAll` (`backend/hip/route_policy.go`) and passed in
 `MOE_GATE_UP` `u[2]`; the direct MMQ shape, tile, and swizzle values are
 resolved by Go `ResolveMMQDirectDecision` and written as `n[3]`/`u[2]`/`u[3]`,
-and every direct launcher branch in `mmq_gemm.hip` (including the fixed-shape
-Q4_K 2560->9216 M=512 cell) passes that explicit `swizzle` flag to its
-`FixedShape=true` instantiation. Paged prefill attention split counts are
+and every direct launcher branch in `mmq_gemm.hip` passes that explicit
+`swizzle` flag to the direct tile. Paged prefill attention split counts are
 resolved by Go `AttentionPrefillSplitCount` (same measured thresholds as before:
 4 splits for rows 512 or F16 1024/2048 and F16 64/513 tail at `position >=
 7680`, within `[min_position, 14336]` where `min_position` is 8192 for Q8_0 and

@@ -42,17 +42,10 @@ constexpr int kStepK = 128;  // K values staged per step
 constexpr int kThreads = 256;
 constexpr int kWarps = kThreads / 32;
 constexpr int kBlock32 = kStepK / 32;
-constexpr int64_t kDirectRows = 512;
-constexpr int64_t kDirectInput = 2560;
-constexpr int64_t kDirectOutput = 9216;
 // The same launch grid supplies twice as many channel blocks and half as
 // many token blocks as the direct layout. Remap its x half inside the kernel.
 constexpr int kDirectTileI = 2 * kTileI;
 constexpr int kDirectTileJ = kTileJ / 2;
-constexpr int kDirectBlocksI = kDirectOutput / kDirectTileI;
-constexpr int kDirectWeightStride = (kDirectInput / 256) * 144;
-static_assert(kDirectRows % kTileJ == 0 && kDirectOutput % kDirectTileI == 0);
-static_assert(kDirectInput % 256 == 0);
 
 // Both operands are staged in the fragment register order of the int8 WMMA
 // instead of plain rows. The layout itself lives in mmq_tile.cuh, which the
@@ -471,9 +464,9 @@ constexpr unsigned kChannelGroup = 8;
 // lane l element e holds output row 2*e + l/16 of column l%16 inside the
 // 16x16 tile. Consequently one activation scale per lane (its column) and eight
 // weight scales per lane (its rows) are applied per block.
-template <uint32_t DType, bool Direct = false, bool FixedShape = Direct,
-          bool MaskRows = false, bool Swizzle = false, bool PackedW = false,
-          int TileJ = kDirectTileJ, bool TiledAct = false>
+template <uint32_t DType, bool Direct = false, bool MaskRows = false,
+          bool Swizzle = false, bool PackedW = false, int TileJ = kDirectTileJ,
+          bool TiledAct = false>
 __global__ void gemm_mmq_kernel(float * out, const int8_t * xs, const float2 * xds,
                                 const uint8_t * w, int64_t n_in, int64_t n_out,
                                 int64_t rows, uint64_t row_bytes) {
@@ -483,20 +476,12 @@ __global__ void gemm_mmq_kernel(float * out, const int8_t * xs, const float2 * x
     constexpr bool kUseDirect = false;
 #endif
     static_assert(!kUseDirect || kTileJ % TileJ == 0, "token tile must divide the direct band");
-    static_assert(!(kUseDirect && FixedShape) || TileJ == kDirectTileJ,
-                  "the fixed shape keeps the measured 64-token tile");
     static_assert(!(kUseDirect && Swizzle) || TileJ == kDirectTileJ,
                   "the swizzled schedule keeps the measured 64-token tile");
     static_assert(!TiledAct || (Direct && DType == YUUKA_DTYPE_Q8_0),
                   "tiled Q8 activations serve the direct Q8_0 tile only");
     constexpr int kTFrag = kUseDirect ? TileJ / 16 : 4;
     constexpr int kTilesPerY = kUseDirect ? kTileJ / TileJ : 1;
-    if constexpr (kUseDirect && FixedShape) {
-        n_in = kDirectInput;
-        n_out = kDirectOutput;
-        rows = kDirectRows;
-        row_bytes = kDirectWeightStride;
-    }
     extern __shared__ __align__(16) unsigned char smem[];
     int8_t * tile_a = reinterpret_cast<int8_t *>(smem);
     int8_t * tile_b = tile_a + (kUseDirect ? kDirectABytes : kABytes);
@@ -510,7 +495,7 @@ __global__ void gemm_mmq_kernel(float * out, const int8_t * xs, const float2 * x
     const int row_base = (kUseDirect ? warp : (warp & 3)) * 16;
     const int col_base = kUseDirect ? 0 : (warp / 4) * 64;
 
-    const unsigned direct_blocks_i = FixedShape ? kDirectBlocksI : gridDim.x / kTilesPerY;
+    const unsigned direct_blocks_i = gridDim.x / kTilesPerY;
     int64_t n0;
     int64_t m0;
     if constexpr (kUseDirect && Swizzle) {
@@ -774,15 +759,15 @@ __global__ void gemm_mmq_kernel(float * out, const int8_t * xs, const float2 * x
     }
 }
 
-template <uint32_t DType, bool Direct = false, bool FixedShape = Direct,
-          bool MaskRows = false, bool Swizzle = false, bool PackedW = false,
-          int TileJ = kDirectTileJ, bool TiledAct = false>
+template <uint32_t DType, bool Direct = false, bool MaskRows = false,
+          bool Swizzle = false, bool PackedW = false, int TileJ = kDirectTileJ,
+          bool TiledAct = false>
 void launch_mmq_tile(float * out, const int8_t * xs, const float2 * xds,
                      const uint8_t * w, int64_t n_in, int64_t n_out, int64_t rows,
                      uint64_t row_bytes, hipStream_t stream) {
     static const hipError_t attribute = hipFuncSetAttribute(
         reinterpret_cast<const void *>(
-            &gemm_mmq_kernel<DType, Direct, FixedShape, MaskRows, Swizzle, PackedW, TileJ, TiledAct>),
+            &gemm_mmq_kernel<DType, Direct, MaskRows, Swizzle, PackedW, TileJ, TiledAct>),
         hipFuncAttributeMaxDynamicSharedMemorySize, kSharedBytes);
     // A rejected attribute makes the launch below fail with a clear device
     // error through the caller's hipGetLastError check; nothing runs silently.
@@ -793,7 +778,7 @@ void launch_mmq_tile(float * out, const int8_t * xs, const float2 * xds,
     const unsigned blocks_i = channel_blocks / 2;
     const unsigned x_blocks = Direct ? blocks_i * (kTileJ / TileJ) : channel_blocks;
     const dim3 grid(x_blocks, static_cast<unsigned>((rows + kTileJ - 1) / kTileJ));
-    gemm_mmq_kernel<DType, Direct, FixedShape, MaskRows, Swizzle, PackedW, TileJ, TiledAct>
+    gemm_mmq_kernel<DType, Direct, MaskRows, Swizzle, PackedW, TileJ, TiledAct>
         <<<grid, kThreads, kSharedBytes, stream>>>(
             out, xs, xds, w, n_in, n_out, rows, row_bytes);
 }
@@ -803,10 +788,10 @@ void launch_direct_mmq_tile_mode(float * out, const int8_t * xs, const float2 * 
                                  const uint8_t * w, int64_t n_in, int64_t n_out, int64_t rows,
                                  uint64_t row_bytes, bool swizzle, hipStream_t stream) {
     if (swizzle) {
-        launch_mmq_tile<DType, true, false, MaskRows, true, PackedW, TileJ>(
+        launch_mmq_tile<DType, true, MaskRows, true, PackedW, TileJ>(
             out, xs, xds, w, n_in, n_out, rows, row_bytes, stream);
     } else {
-        launch_mmq_tile<DType, true, false, MaskRows, false, PackedW, TileJ>(
+        launch_mmq_tile<DType, true, MaskRows, false, PackedW, TileJ>(
             out, xs, xds, w, n_in, n_out, rows, row_bytes, stream);
     }
 }
@@ -821,10 +806,10 @@ void launch_direct_mmq(float * out, const int8_t * xs, const float2 * xds,
         if (tile_j == 32) {
             // Q8_0 direct is never swizzled; keep only non-swizzle instantiations.
             if (rows % 32 != 0) {
-                launch_mmq_tile<DType, true, false, true, false, PackedW, 32>(
+                launch_mmq_tile<DType, true, true, false, PackedW, 32>(
                     out, xs, xds, w, n_in, n_out, rows, row_bytes, stream);
             } else {
-                launch_mmq_tile<DType, true, false, false, false, PackedW, 32>(
+                launch_mmq_tile<DType, true, false, false, PackedW, 32>(
                     out, xs, xds, w, n_in, n_out, rows, row_bytes, stream);
             }
             return;
@@ -847,22 +832,22 @@ void launch_direct_q8_tiled(float * out, const uint8_t * xt, const uint8_t * w,
                             uint64_t row_bytes, int tile_j, hipStream_t stream) {
     if (tile_j == 32) {
         if (rows % 32 != 0) {
-            launch_mmq_tile<YUUKA_DTYPE_Q8_0, true, false, true, false, false, 32, true>(
+            launch_mmq_tile<YUUKA_DTYPE_Q8_0, true, true, false, false, 32, true>(
                 out, reinterpret_cast<const int8_t *>(xt), nullptr, w,
                 n_in, n_out, rows, row_bytes, stream);
         } else {
-            launch_mmq_tile<YUUKA_DTYPE_Q8_0, true, false, false, false, false, 32, true>(
+            launch_mmq_tile<YUUKA_DTYPE_Q8_0, true, false, false, false, 32, true>(
                 out, reinterpret_cast<const int8_t *>(xt), nullptr, w,
                 n_in, n_out, rows, row_bytes, stream);
         }
         return;
     }
     if (rows % 64 != 0) {
-        launch_mmq_tile<YUUKA_DTYPE_Q8_0, true, false, true, false, false, 64, true>(
+        launch_mmq_tile<YUUKA_DTYPE_Q8_0, true, true, false, false, 64, true>(
             out, reinterpret_cast<const int8_t *>(xt), nullptr, w,
             n_in, n_out, rows, row_bytes, stream);
     } else {
-        launch_mmq_tile<YUUKA_DTYPE_Q8_0, true, false, false, false, false, 64, true>(
+        launch_mmq_tile<YUUKA_DTYPE_Q8_0, true, false, false, false, 64, true>(
             out, reinterpret_cast<const int8_t *>(xt), nullptr, w,
             n_in, n_out, rows, row_bytes, stream);
     }
@@ -1825,18 +1810,6 @@ void launch_gemm_mmq_f32out(float * out, const void * qs, const void * ds,
     (void)tiled_act;
     switch (dtype) {
         case YUUKA_DTYPE_Q4_K:
-            if (use_direct && in == kDirectInput && on == kDirectOutput && m == kDirectRows) {
-                // Fixed-shape direct cell: honor the host swizzle policy too
-                // (2560->9216 at 512 rows is a measured swizzled Q4_K cell).
-                if (swizzle) {
-                    launch_mmq_tile<YUUKA_DTYPE_Q4_K, true, true, false, true>(
-                        out, activations, scales, weights, in, on, m, row_bytes, stream);
-                } else {
-                    launch_mmq_tile<YUUKA_DTYPE_Q4_K, true>(
-                        out, activations, scales, weights, in, on, m, row_bytes, stream);
-                }
-                break;
-            }
             if (use_direct) {
                 launch_direct_mmq<YUUKA_DTYPE_Q4_K>(
                     out, activations, scales, weights, in, on, m, row_bytes, kDirectTileJ, swizzle, stream);
