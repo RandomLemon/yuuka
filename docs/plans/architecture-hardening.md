@@ -723,6 +723,14 @@ Work items:
    helpers and loops and a shared validator validates slots other opcodes own.
    The `offsets [N]uint64` builder parameters stay until item 5 consumes the
    slot schema.
+   A 2026-12-31 attempt to derive the optional declaration from the validator
+   signal alone over-classified: an explicit null guard in a row's validator
+   chain marked 299 of the 436 declared slots required, and enforcing that in
+   `yuuka_plan_add` rejected real plans that leave `YUUKA_OP_GEMM` slot 3 and
+   opcode 54 slot 3 unbound on the paths where those guards do not apply. The
+   declaration was reverted. A slot is required only when no builder may leave
+   it unbound, which the validator signal alone cannot prove, so the producer
+   audit this item already names is the prerequisite for the enforcement half.
 5. **C5, builder surface.** Generate one typed field struct per opcode and
    route from the schema, plus one generic adder, and migrate the builders
    family by family (GEMV and GEMM, attention and QSA, MoE, HC and PLE, then
