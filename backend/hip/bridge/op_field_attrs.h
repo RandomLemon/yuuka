@@ -88,15 +88,32 @@ inline bool op_field_attr_row_applies(uint32_t code, uint32_t route,
     return attr.code == code && attr.route == row_route;
 }
 
+// op_field_attr_row returns the index row whose attributes serve (code, route):
+// the row itself when it declares its own field schema, the base row otherwise,
+// and nullptr for an unknown pair.
+inline const OpRowIndex * op_field_attr_row(uint32_t code, uint32_t route) {
+    const OpRowIndex * row = op_row_find(code, route);
+    if (row == nullptr) {
+        return nullptr;
+    }
+    if (row->fields < 0) {
+        const OpRowIndex * base = op_row_find(code, 0u);
+        return base != nullptr ? base : row;
+    }
+    return row;
+}
+
 // op_field_attrs_violation reports the first declared rule the operation
-// breaks, with the attribute that declares it.
+// breaks, with the attribute that declares it. Only the row's own attributes
+// are read, so the cost does not grow with the size of the schema.
 inline OpFieldAttrViolation op_field_attrs_violation(const yuuka_op & op,
                                                      const OpFieldAttrDesc ** which) {
-    for (size_t i = 0; i < kOpFieldAttrCount; ++i) {
-        const OpFieldAttrDesc & attr = kOpFieldAttrs[i];
-        if (!op_field_attr_row_applies(op.code, op.route, attr)) {
-            continue;
-        }
+    const OpRowIndex * row = op_field_attr_row(op.code, op.route);
+    if (row == nullptr) {
+        return OpFieldAttrViolation::None;
+    }
+    for (int32_t i = 0; i < row->attr_count; ++i) {
+        const OpFieldAttrDesc & attr = kOpFieldAttrs[row->attr_begin + i];
         const OpFieldAttrViolation violation = op_field_attr_violation(op, attr);
         if (violation != OpFieldAttrViolation::None) {
             if (which != nullptr) {

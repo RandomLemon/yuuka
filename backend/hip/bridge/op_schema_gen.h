@@ -113,16 +113,138 @@ inline constexpr OpFieldSchemaDesc kOpFieldSchemas[] = {
 inline constexpr size_t kOpFieldSchemaCount =
     sizeof(kOpFieldSchemas) / sizeof(kOpFieldSchemas[0]);
 
+// One row of every declared (opcode, route) pair, sorted by (code, route),
+// with the position of that row in the field-schema, flag-mask, and
+// slot-access tables and the range of its field attributes. A position is
+// -1 when the row has no entry of that kind. The index keeps yuuka_plan_add
+// from scanning a whole table for every operation it validates.
+struct OpRowIndex {
+    uint32_t code;
+    uint32_t route;
+    int32_t fields;
+    int32_t flags;
+    int32_t slots;
+    int32_t attr_begin;
+    int32_t attr_count;
+};
+
+inline constexpr OpRowIndex kOpRowIndex[] = {
+    {1u, 0u, 0, 0, 0, 0, 1},
+    {1u, 1u, 57, 57, 57, 86, 1},
+    {2u, 0u, 1, 1, 1, 1, 2},
+    {2u, 1u, 58, 58, 58, 87, 5},
+    {3u, 0u, 2, 2, 2, 3, 2},
+    {4u, 0u, 3, 3, 3, 5, 2},
+    {5u, 0u, 4, 4, 4, 7, 2},
+    {5u, 1u, 59, 59, 59, 92, 6},
+    {6u, 0u, 5, 5, 5, 9, 5},
+    {6u, 1u, 60, 60, 60, 98, 7},
+    {7u, 0u, 6, 6, 6, 14, 1},
+    {8u, 0u, 7, 7, 7, 15, 3},
+    {9u, 0u, 8, 8, 8, 18, 1},
+    {10u, 0u, 9, 9, 9, 19, 1},
+    {11u, 0u, 10, 10, 10, 20, 1},
+    {12u, 0u, 11, 11, 11, 21, 1},
+    {13u, 0u, 12, 12, 12, 22, 2},
+    {13u, 1u, 61, 61, 61, 105, 3},
+    {14u, 0u, 13, 13, 13, 24, 1},
+    {14u, 1u, 62, 62, 62, 108, 2},
+    {14u, 2u, 63, 63, 63, 110, 3},
+    {14u, 3u, 64, 64, 64, 113, 3},
+    {15u, 0u, 14, 14, 14, 25, 2},
+    {15u, 1u, 65, 65, 65, 116, 4},
+    {16u, 0u, 15, 15, 15, 27, 3},
+    {16u, 1u, 66, 66, 66, 120, 3},
+    {22u, 0u, 16, 16, 16, 30, 4},
+    {22u, 1u, 67, 67, 67, 123, 7},
+    {23u, 0u, 17, 17, 17, 34, 7},
+    {23u, 1u, 68, 68, 68, 130, 7},
+    {25u, 0u, 18, 18, 18, 41, 1},
+    {30u, 0u, 19, 19, 19, 42, 3},
+    {30u, 1u, 69, 69, 69, 137, 3},
+    {31u, 0u, 20, 20, 20, 0, 0},
+    {31u, 1u, 70, 70, 70, 140, 5},
+    {31u, 2u, 71, 71, 71, 145, 5},
+    {31u, 3u, 72, 72, 72, 150, 5},
+    {31u, 4u, 73, 73, 73, 155, 5},
+    {31u, 5u, 74, 74, 74, 160, 5},
+    {32u, 0u, 21, 21, 21, 0, 0},
+    {32u, 1u, 75, 75, 75, 165, 5},
+    {32u, 2u, 76, 76, 76, 170, 5},
+    {32u, 3u, 77, 77, 77, 175, 5},
+    {32u, 4u, 78, 78, 78, 180, 5},
+    {32u, 5u, 79, 79, 79, 185, 5},
+    {33u, 0u, 22, 22, 22, 45, 3},
+    {34u, 0u, 23, 23, 23, 48, 3},
+    {35u, 0u, 24, 24, 24, 51, 2},
+    {36u, 0u, 25, 25, 25, 53, 2},
+    {37u, 0u, 26, 26, 26, 0, 0},
+    {37u, 1u, 80, 80, 80, 190, 2},
+    {38u, 0u, 27, 27, 27, 55, 2},
+    {39u, 0u, 28, 28, 28, 57, 2},
+    {40u, 0u, 29, 29, 29, 59, 1},
+    {41u, 0u, 30, 30, 30, 60, 2},
+    {42u, 0u, 31, 31, 31, 62, 2},
+    {43u, 0u, 32, 32, 32, 0, 0},
+    {46u, 0u, 33, 33, 33, 64, 2},
+    {52u, 0u, 34, 34, 34, 0, 0},
+    {52u, 1u, 81, 81, 81, 0, 0},
+    {53u, 0u, 35, 35, 35, 66, 1},
+    {54u, 0u, 36, 36, 36, 67, 1},
+    {55u, 0u, 37, 37, 37, 68, 1},
+    {56u, 0u, 38, 38, 38, 69, 1},
+    {57u, 0u, 39, 39, 39, 70, 1},
+    {58u, 0u, 40, 40, 40, 71, 1},
+    {59u, 0u, 41, 41, 41, 72, 1},
+    {60u, 0u, 42, 42, 42, 73, 1},
+    {61u, 0u, 43, 43, 43, 0, 0},
+    {62u, 0u, 44, 44, 44, 0, 0},
+    {63u, 0u, 45, 45, 45, 0, 0},
+    {63u, 1u, 82, 82, 82, 0, 0},
+    {63u, 2u, 83, 83, 83, 0, 0},
+    {64u, 0u, 46, 46, 46, 0, 0},
+    {65u, 0u, 47, 47, 47, 74, 1},
+    {66u, 0u, 48, 48, 48, 75, 1},
+    {70u, 0u, 49, 49, 49, 76, 2},
+    {73u, 0u, 50, 50, 50, 78, 1},
+    {73u, 1u, 84, 84, 84, 192, 1},
+    {74u, 0u, 51, 51, 51, 79, 1},
+    {75u, 0u, 52, 52, 52, 80, 1},
+    {76u, 0u, 53, 53, 53, 81, 1},
+    {77u, 0u, 54, 54, 54, 0, 0},
+    {78u, 0u, 55, 55, 55, 82, 1},
+    {79u, 0u, 56, 56, 56, 83, 3},
+};
+inline constexpr size_t kOpRowIndexCount =
+    sizeof(kOpRowIndex) / sizeof(kOpRowIndex[0]);
+
+// op_row_find returns the index row of (code, route), or nullptr. The table
+// is sorted, so the lookup is a binary search.
+constexpr const OpRowIndex * op_row_find(uint32_t code, uint32_t route) {
+    const uint64_t want = (uint64_t(code) << 32) | route;
+    size_t lo = 0;
+    size_t hi = kOpRowIndexCount;
+    while (lo < hi) {
+        const size_t mid = (lo + hi) / 2;
+        const uint64_t key = (uint64_t(kOpRowIndex[mid].code) << 32) |
+                             kOpRowIndex[mid].route;
+        if (key < want) {
+            lo = mid + 1;
+        } else if (key > want) {
+            hi = mid;
+        } else {
+            return &kOpRowIndex[mid];
+        }
+    }
+    return nullptr;
+}
+
 // op_field_row_declared reports whether ops.def declares its own field
 // schema for (code, route). A route with its own row replaces the base
 // row, so the attributes of that row replace the base attributes too.
 constexpr bool op_field_row_declared(uint32_t code, uint32_t route) {
-    for (size_t i = 0; i < kOpFieldSchemaCount; ++i) {
-        if (kOpFieldSchemas[i].code == code && kOpFieldSchemas[i].route == route) {
-            return true;
-        }
-    }
-    return false;
+    const OpRowIndex * row = op_row_find(code, route);
+    return row != nullptr && row->fields >= 0;
 }
 
 // One declared per-field encoding attribute of an ops.def row. block selects
@@ -540,12 +662,7 @@ inline constexpr size_t kOpRouteCount =
 // declared for another opcode does not count, so a row on the wrong opcode
 // rejects the operations that actually use the route.
 constexpr bool op_route_declared(uint32_t code, uint32_t route) {
-    for (size_t i = 0; i < kOpRouteCount; ++i) {
-        if (kOpRoutes[i].code == code && kOpRoutes[i].route == route) {
-            return true;
-        }
-    }
-    return false;
+    return op_row_find(code, route) != nullptr;
 }
 
 // One declared slot-access pair: bit i of ro_mask is set when slot i is read
@@ -655,38 +772,29 @@ struct OpSlotAccess {
 // op_slot_access returns the declared slot masks for (code, route). A route
 // without its own row inherits the base row.
 constexpr OpSlotAccess op_slot_access(uint32_t code, uint32_t route) {
-    OpSlotAccess base{0u, 0u};
-    for (size_t i = 0; i < kOpSlotAccessCount; ++i) {
-        if (kOpSlotAccess[i].code != code) {
-            continue;
-        }
-        if (kOpSlotAccess[i].route == route) {
-            return OpSlotAccess{kOpSlotAccess[i].ro_mask, kOpSlotAccess[i].rw_mask};
-        }
-        if (kOpSlotAccess[i].route == 0u) {
-            base = OpSlotAccess{kOpSlotAccess[i].ro_mask, kOpSlotAccess[i].rw_mask};
-        }
+    const OpRowIndex * row = op_row_find(code, route);
+    if (row == nullptr || row->slots < 0) {
+        row = op_row_find(code, 0u);
     }
-    return base;
+    if (row == nullptr || row->slots < 0) {
+        return OpSlotAccess{0u, 0u};
+    }
+    const OpSlotAccessDesc & entry = kOpSlotAccess[row->slots];
+    return OpSlotAccess{entry.ro_mask, entry.rw_mask};
 }
 
 // op_flag_mask returns the flag bits ops.def declares for (code, route). A
 // route without its own row inherits the base row, and an unknown code
 // accepts no flags.
 constexpr uint32_t op_flag_mask(uint32_t code, uint32_t route) {
-    uint32_t base = 0u;
-    for (size_t i = 0; i < kOpFlagMaskCount; ++i) {
-        if (kOpFlagMasks[i].code != code) {
-            continue;
-        }
-        if (kOpFlagMasks[i].route == route) {
-            return kOpFlagMasks[i].mask;
-        }
-        if (kOpFlagMasks[i].route == 0u) {
-            base = kOpFlagMasks[i].mask;
-        }
+    const OpRowIndex * row = op_row_find(code, route);
+    if (row == nullptr || row->flags < 0) {
+        row = op_row_find(code, 0u);
     }
-    return base;
+    if (row == nullptr || row->flags < 0) {
+        return 0u;
+    }
+    return kOpFlagMasks[row->flags].mask;
 }
 
 } // namespace yuuka

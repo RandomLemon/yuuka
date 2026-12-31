@@ -821,22 +821,28 @@ def render_cxx() -> str:
         field_attrs,
     ) = parse_def(DEF_PATH)
     entries: list[str] = []
+    field_index: dict[tuple[int, int], int] = {}
     for r in sorted(op_rows, key=lambda row: int(row[0])):
         num = int(r[0])
         n, u, f, ns, us, fs = cxx_schema_literal(op_fields[num])
+        field_index[(num, 0)] = len(entries)
         entries.append(
             f"    {{{num}u, 0u, {n}, {u}, {f}, {c_string(ns)}, {c_string(us)}, {c_string(fs)}}},"
         )
     for (code, route), (_, _, fields) in sorted(route_fields.items()):
         n, u, f, ns, us, fs = cxx_schema_literal(fields)
+        field_index[(code, route)] = len(entries)
         entries.append(
             f"    {{{code}u, {route}u, {n}, {u}, {f}, {c_string(ns)}, {c_string(us)}, {c_string(fs)}}},"
         )
     flag_entries: list[str] = []
+    flag_index: dict[tuple[int, int], int] = {}
     for r in sorted(op_rows, key=lambda row: int(row[0])):
         num = int(r[0])
+        flag_index[(num, 0)] = len(flag_entries)
         flag_entries.append(f"    {{{num}u, 0u, {cxx_flag_mask(op_flags[num])}}},")
     for (code, route), (_, _, names) in sorted(route_flags.items()):
+        flag_index[(code, route)] = len(flag_entries)
         flag_entries.append(f"    {{{code}u, {route}u, {cxx_flag_mask(names)}}},")
 
     route_entries: list[str] = []
@@ -846,16 +852,21 @@ def render_cxx() -> str:
         route_entries.append(f"    {{{code}u, {route}u}},")
 
     slot_entries: list[str] = []
+    slot_index: dict[tuple[int, int], int] = {}
     for r in sorted(op_rows, key=lambda row: int(row[0])):
         num = int(r[0])
         ro, rw = slot_masks(op_slots[num])
+        slot_index[(num, 0)] = len(slot_entries)
         slot_entries.append(f"    {{{num}u, 0u, {ro:#x}u, {rw:#x}u}},")
     for (code, route), (_, _, tokens) in sorted(route_slots.items()):
         ro, rw = slot_masks(tokens)
+        slot_index[(code, route)] = len(slot_entries)
         slot_entries.append(f"    {{{code}u, {route}u, {ro:#x}u, {rw:#x}u}},")
 
     attr_entries: list[str] = []
+    attr_range: dict[tuple[int, int], list[int]] = {}
     for code, route, block, index, name, attrs in field_attrs:
+        attr_range.setdefault((code, route), [len(attr_entries), 0])[1] += 1
         flags = 0
         for key, bit in ATTR_FLAG_BITS.items():
             if key in attrs:
@@ -873,6 +884,17 @@ def render_cxx() -> str:
         attr_entries.append(
             f"    {{{code}u, {route}u, {ATTR_BLOCK_INDEX[block]}, {index}, {flags}u, "
             f"{c_string(name)}, {min_u}, {max_u}, {sentinel_u}, {min_f}, {max_f}, {sentinel_f}}},"
+        )
+
+    row_keys = sorted(set(field_index) | set(flag_index) | set(slot_index) | set(attr_range))
+    row_entries: list[str] = []
+    for code, route in row_keys:
+        fields_i = field_index.get((code, route), -1)
+        flags_i = flag_index.get((code, route), -1)
+        slots_i = slot_index.get((code, route), -1)
+        begin, count = attr_range.get((code, route), [0, 0])
+        row_entries.append(
+            f"    {{{code}u, {route}u, {fields_i}, {flags_i}, {slots_i}, {begin}, {count}}},"
         )
 
     out = [
@@ -907,16 +929,54 @@ def render_cxx() -> str:
         "inline constexpr size_t kOpFieldSchemaCount =",
         "    sizeof(kOpFieldSchemas) / sizeof(kOpFieldSchemas[0]);",
         "",
+        "// One row of every declared (opcode, route) pair, sorted by (code, route),",
+        "// with the position of that row in the field-schema, flag-mask, and",
+        "// slot-access tables and the range of its field attributes. A position is",
+        "// -1 when the row has no entry of that kind. The index keeps yuuka_plan_add",
+        "// from scanning a whole table for every operation it validates.",
+        "struct OpRowIndex {",
+        "    uint32_t code;",
+        "    uint32_t route;",
+        "    int32_t fields;",
+        "    int32_t flags;",
+        "    int32_t slots;",
+        "    int32_t attr_begin;",
+        "    int32_t attr_count;",
+        "};",
+        "",
+        "inline constexpr OpRowIndex kOpRowIndex[] = {",
+        *row_entries,
+        "};",
+        "inline constexpr size_t kOpRowIndexCount =",
+        "    sizeof(kOpRowIndex) / sizeof(kOpRowIndex[0]);",
+        "",
+        "// op_row_find returns the index row of (code, route), or nullptr. The table",
+        "// is sorted, so the lookup is a binary search.",
+        "constexpr const OpRowIndex * op_row_find(uint32_t code, uint32_t route) {",
+        "    const uint64_t want = (uint64_t(code) << 32) | route;",
+        "    size_t lo = 0;",
+        "    size_t hi = kOpRowIndexCount;",
+        "    while (lo < hi) {",
+        "        const size_t mid = (lo + hi) / 2;",
+        "        const uint64_t key = (uint64_t(kOpRowIndex[mid].code) << 32) |",
+        "                             kOpRowIndex[mid].route;",
+        "        if (key < want) {",
+        "            lo = mid + 1;",
+        "        } else if (key > want) {",
+        "            hi = mid;",
+        "        } else {",
+        "            return &kOpRowIndex[mid];",
+        "        }",
+        "    }",
+        "    return nullptr;",
+        "}",
+        "",
         "// op_field_row_declared reports whether ops.def declares its own field",
         "// schema for (code, route). A route with its own row replaces the base",
         "// row, so the attributes of that row replace the base attributes too.",
         "constexpr bool op_field_row_declared(uint32_t code, uint32_t route) {",
-        "    for (size_t i = 0; i < kOpFieldSchemaCount; ++i) {",
-        "        if (kOpFieldSchemas[i].code == code && kOpFieldSchemas[i].route == route) {",
-        "            return true;",
-        "        }",
-        "    }",
-        "    return false;",
+        "    const OpRowIndex * row = op_row_find(code, route);",
+        "    return row != nullptr && row->fields >= 0;",
         "}",
         "",
         "// One declared per-field encoding attribute of an ops.def row. block selects",
@@ -974,12 +1034,7 @@ def render_cxx() -> str:
         "// declared for another opcode does not count, so a row on the wrong opcode",
         "// rejects the operations that actually use the route.",
         "constexpr bool op_route_declared(uint32_t code, uint32_t route) {",
-        "    for (size_t i = 0; i < kOpRouteCount; ++i) {",
-        "        if (kOpRoutes[i].code == code && kOpRoutes[i].route == route) {",
-        "            return true;",
-        "        }",
-        "    }",
-        "    return false;",
+        "    return op_row_find(code, route) != nullptr;",
         "}",
         "",
         "// One declared slot-access pair: bit i of ro_mask is set when slot i is read",
@@ -1005,38 +1060,29 @@ def render_cxx() -> str:
         "// op_slot_access returns the declared slot masks for (code, route). A route",
         "// without its own row inherits the base row.",
         "constexpr OpSlotAccess op_slot_access(uint32_t code, uint32_t route) {",
-        "    OpSlotAccess base{0u, 0u};",
-        "    for (size_t i = 0; i < kOpSlotAccessCount; ++i) {",
-        "        if (kOpSlotAccess[i].code != code) {",
-        "            continue;",
-        "        }",
-        "        if (kOpSlotAccess[i].route == route) {",
-        "            return OpSlotAccess{kOpSlotAccess[i].ro_mask, kOpSlotAccess[i].rw_mask};",
-        "        }",
-        "        if (kOpSlotAccess[i].route == 0u) {",
-        "            base = OpSlotAccess{kOpSlotAccess[i].ro_mask, kOpSlotAccess[i].rw_mask};",
-        "        }",
+        "    const OpRowIndex * row = op_row_find(code, route);",
+        "    if (row == nullptr || row->slots < 0) {",
+        "        row = op_row_find(code, 0u);",
         "    }",
-        "    return base;",
+        "    if (row == nullptr || row->slots < 0) {",
+        "        return OpSlotAccess{0u, 0u};",
+        "    }",
+        "    const OpSlotAccessDesc & entry = kOpSlotAccess[row->slots];",
+        "    return OpSlotAccess{entry.ro_mask, entry.rw_mask};",
         "}",
         "",
         "// op_flag_mask returns the flag bits ops.def declares for (code, route). A",
         "// route without its own row inherits the base row, and an unknown code",
         "// accepts no flags.",
         "constexpr uint32_t op_flag_mask(uint32_t code, uint32_t route) {",
-        "    uint32_t base = 0u;",
-        "    for (size_t i = 0; i < kOpFlagMaskCount; ++i) {",
-        "        if (kOpFlagMasks[i].code != code) {",
-        "            continue;",
-        "        }",
-        "        if (kOpFlagMasks[i].route == route) {",
-        "            return kOpFlagMasks[i].mask;",
-        "        }",
-        "        if (kOpFlagMasks[i].route == 0u) {",
-        "            base = kOpFlagMasks[i].mask;",
-        "        }",
+        "    const OpRowIndex * row = op_row_find(code, route);",
+        "    if (row == nullptr || row->flags < 0) {",
+        "        row = op_row_find(code, 0u);",
         "    }",
-        "    return base;",
+        "    if (row == nullptr || row->flags < 0) {",
+        "        return 0u;",
+        "    }",
+        "    return kOpFlagMasks[row->flags].mask;",
         "}",
         "",
         "} // namespace yuuka",
