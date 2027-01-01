@@ -259,3 +259,39 @@ discipline unchanged.
   verification costs. Worst benefit/risk ratio in the current inventory;
   leave for a later round gated on parity tests.
 - **`serving` / `engine` root packages.** Not large packages; no action.
+## 9. Completion record
+
+All phases were implemented on `structure/package-split` with one logical
+commit per phase (route extraction, caller switch, opinfo extraction and
+generator split, caller switch, bridge split, qwen4exp file reorganization).
+
+Structural counts (source lines, excluding tests):
+
+| Area | Baseline (`1f6e5bd`) | After split |
+| --- | --- | --- |
+| `backend/hip` cgo package | 10,087 | 7,402 (5,111 handwritten + 2,102 generated typed specs `op_spec_gen.go` + 189 generated C enum bindings `opinfo_cgo_gen.go`) |
+| `backend/hip/route` | — | 1,651 (incl. 390 generated quant traits) |
+| `backend/hip/opinfo` | — | 1,288 (incl. 1,002 generated metadata tables) |
+| `backend/hip/bridge/bridge.cpp` | 2,252 | four units: `bridge_lifecycle.cpp` 418, `bridge_plan.cpp` 1,160, `bridge_graph.cpp` 370, `bridge_schema_asserts.cpp` 184; `bridge_internal.h` grew from 410 to 562 |
+| `engine/gpu/qwen4exp/qwen4_model.go` | 988 | `qwen4_model.go` 466, `qwen4_weights.go` 367, `qwen4_capabilities.go` 180 |
+
+The ~5k `backend/hip` target was not reached once the generated metadata was
+split: the 2,102-line generated op-spec file implements the sealed `OpSpec`
+interface and encodes `hip.BufferSlot` bindings, so it cannot move into the
+pure-Go `opinfo` package under the dependency-direction invariant. The
+handwritten cgo core is 5,111 lines; the remaining generated binding/spec
+files stay with the cgo core. The `qwen4exp` audit found no additional
+architecture-neutral mechanism to move into `engine/gpu/core`; the remaining
+helpers depend on qwen4exp weights, options, or memory breakdowns.
+
+Verification after the final change (gfx1151 host with a HIP device present):
+
+- `gofmt -l` clean, `go vet ./...`, `go build ./...`, `go build -tags hip ./...`
+- `go test ./...`, `go test -race ./...`, `go test -tags hip ./...` (no skips
+  caused by missing GPU)
+- `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release`, `cmake --build build`, and
+  `ctest --test-dir build --output-on-failure` (37/37 passed)
+- `python3 scripts/check_doc_consistency.py`,
+  `python3 scripts/gen_opinfo.py --check`,
+  `python3 scripts/gen_quant_traits.py --check`, and all `scripts/check_*.py`
+  gates passed
