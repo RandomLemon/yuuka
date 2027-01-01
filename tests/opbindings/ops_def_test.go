@@ -922,8 +922,9 @@ func TestOpsDefMatchesHeaderAndGeneratedGo(t *testing.T) {
 		}
 	}
 
-	// 3. bridge.cpp kOpDesc uses ops.def and pins compile-time layout/index checks.
-	bridgeSrc, err := os.ReadFile(filepath.Join(root, "backend", "hip", "bridge", "bridge.cpp"))
+	// 3. bridge_schema_asserts.cpp kOpDesc uses ops.def and pins compile-time
+	// layout/index checks.
+	bridgeSrc, err := os.ReadFile(filepath.Join(root, "backend", "hip", "bridge", "bridge_schema_asserts.cpp"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -938,11 +939,11 @@ func TestOpsDefMatchesHeaderAndGeneratedGo(t *testing.T) {
 		"op_desc_index_and_pointer_checks",
 	} {
 		if !strings.Contains(bs, needle) {
-			t.Errorf("bridge.cpp missing required descriptor/layout check %q", needle)
+			t.Errorf("bridge_schema_asserts.cpp missing required descriptor/layout check %q", needle)
 		}
 	}
 	if strings.Contains(bs, "{validate_gemv_route,") {
-		t.Error("bridge.cpp still has hand-written positional kOpDesc rows")
+		t.Error("bridge_schema_asserts.cpp still has hand-written positional kOpDesc rows")
 	}
 
 	// 4. RequiredABI must bind C.YUUKA_HIP_ABI_VERSION rather than a literal.

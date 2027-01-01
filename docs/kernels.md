@@ -159,7 +159,7 @@ event as a nil event).
 `kernels/hip/` is split by owning operator family. The split is an ownership
 convention for readers and reviewers, **not** a build or dependency boundary:
 every translation unit includes the shared headers, and `yuuka_kernels.h` is the
-single cross-family launcher interface that `bridge.cpp` calls. That header is
+single cross-family launcher interface that the bridge translation units call. That header is
 deliberately not split per directory.
 
 | File | Owner | What it owns |

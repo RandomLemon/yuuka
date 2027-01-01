@@ -634,12 +634,14 @@ be zero.
 - `yuuka_op` has fixed 64-bit layout: `sizeof(yuuka_op)` is **352 bytes**,
   `route` at offset **8**, `YUUKA_OP_BUF_SLOTS = 16`, and fields `code`,
   `flags`, `route`, `reserved`, `buf[16]`, `off[16]`, `n[6]`, `u[4]`, `f[4]`
-  (compile-time `static_assert` on `sizeof`/`offsetof` in `bridge.cpp`). The
+  (compile-time `static_assert` on `sizeof`/`offsetof` in
+  `bridge_schema_asserts.cpp`). The
   struct definition in §4 and header comments are descriptive; the header is
   authoritative.
 - Opcode, route, short-name, base buffer-role, and capture metadata live in one
   source file, `backend/hip/bridge/ops.def`. C++ expands it with X-macros into
-  `constexpr OpDesc kOpDesc[]` (`bridge.cpp`), which carries `code` and is
+  `constexpr OpDesc kOpDesc[]` (`bridge_schema_asserts.cpp`), which carries
+  `code` and is
   checked at compile time by `static_assert` (slot index == `code` for every
   row, null `validate`/`dispatch` pairs for unassigned slot 0 and retired holes,
   paired non-null pointers for active rows). Per-op parameter schemas are
@@ -655,9 +657,10 @@ be zero.
   specs into `backend/hip/op_spec_gen.go`, C enum bindings with compile-time
   parity assertions against `opinfo` into `backend/hip/opinfo_cgo_gen.go`, and
   the native schema descriptor header
-  `backend/hip/bridge/op_schema_gen.h`; `bridge.cpp` includes the header and
-  runs compile-time `op_field_schema_checks` (slot bounds, schema counts,
-  active-row coverage, unique route overrides) beside the `kOpDesc` assertions.
+  `backend/hip/bridge/op_schema_gen.h`; `bridge_schema_asserts.cpp` includes the
+  header and runs compile-time `op_field_schema_checks` (slot bounds, schema
+  counts, active-row coverage, unique route overrides) beside the `kOpDesc`
+  assertions.
   Quantization route traits live separately in `quant_traits.def` ->
   `backend/hip/route/quant_traits_gen.go` (`gen_quant_traits.py`). The pure-Go
   `tests/opbindings` parity tests cross-check `ops.def`, `quant_traits.def`,
@@ -720,7 +723,7 @@ be zero.
   never evaluates a measured table. `position` in the `.hip` attention launcher
   is used only for KV window addressing, never for kernel variant choice.
 
-**Graph capture eligibility (evaluated by `op_is_graph_capturable` in `bridge.cpp`):**
+**Graph capture eligibility (evaluated by `op_is_graph_capturable` in `bridge_graph.cpp`):**
 
 - The `CapturePolicy` column in `ops.def` is the base capture policy:
   `Replay` allows graph capture; `Never` never captures; `QSARow1` captures

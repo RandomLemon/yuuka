@@ -4,7 +4,7 @@
 ops.def is the single source for opcode numbers, C enum bindings, Go Op*/Route*
 constant bindings, base short names, base buffer roles, per-route name/role
 overrides, and per-op parameter field schemas. C++ consumes the descriptor
-tables through bridge.cpp, while this script emits the pure-Go operator
+tables through bridge_schema_asserts.cpp, while this script emits the pure-Go operator
 metadata package (backend/hip/opinfo/opinfo_gen.go), the generated typed op
 specs (backend/hip/op_spec_gen.go), the C enum bindings with compile-time
 parity assertions (backend/hip/opinfo_cgo_gen.go), and the native schema

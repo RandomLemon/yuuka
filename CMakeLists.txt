@@ -39,10 +39,13 @@ if(YUUKA_ENABLE_HIP)
     # compiled as HIP so every translation unit of the library uses the same
     # compiler driver and the same include paths as the kernels it launches.
     # The bridge is split per operator family behind bridge_internal.h; the
-    # plan validator/dispatcher table and the device/plan C ABI stay in
-    # bridge.cpp.
+    # lifecycle, plan, graph, and schema assertion units carry the device/plan
+    # C ABI and its compile-time layout checks.
     set(_yuuka_bridge_sources
-        backend/hip/bridge/bridge.cpp
+        backend/hip/bridge/bridge_lifecycle.cpp
+        backend/hip/bridge/bridge_plan.cpp
+        backend/hip/bridge/bridge_graph.cpp
+        backend/hip/bridge/bridge_schema_asserts.cpp
         backend/hip/bridge/bridge_common.cpp
         backend/hip/bridge/bridge_gemv.cpp
         backend/hip/bridge/bridge_gemm.cpp

@@ -15,10 +15,13 @@
 
 #include <atomic>
 #include <cstdarg>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <initializer_list>
+#include <memory>
 #include <mutex>
 #include <new>
 #include <string>
@@ -96,6 +99,19 @@ extern thread_local std::string g_last_error;
 yuuka_status fail(yuuka_status status, const char * format, ...) noexcept;
 void set_error(const char * format, ...) noexcept;
 
+template <typename Fn>
+yuuka_status guard(Fn && fn) noexcept {
+    try {
+        return fn();
+    } catch (const std::bad_alloc &) {
+        return fail(YUUKA_ERR_INTERNAL, "host allocation failed");
+    } catch (const std::exception & e) {
+        return fail(YUUKA_ERR_INTERNAL, "unexpected exception: %s", e.what());
+    } catch (...) {
+        return fail(YUUKA_ERR_INTERNAL, "unexpected non-standard exception");
+    }
+}
+
 // DeviceGuard switches to device_index for its lifetime and restores the
 // caller's previous current device on scope exit, including error returns.
 class DeviceGuard {
@@ -126,6 +142,138 @@ private:
 };
 const char * hip_error(hipError_t err);
 bool is_gfx1151(const char * arch);
+
+// Scope guards for HIP handles acquired before host ownership is committed.
+// Each releases only while handle != nullptr; release() relinquishes ownership
+// after the owning object has been constructed and published.
+struct DevicePtrGuard {
+    void * ptr = nullptr;
+    ~DevicePtrGuard() {
+        if (ptr != nullptr) {
+            (void)hipFree(ptr);
+        }
+    }
+    void release() noexcept { ptr = nullptr; }
+    DevicePtrGuard() = default;
+    DevicePtrGuard(const DevicePtrGuard &) = delete;
+    DevicePtrGuard & operator=(const DevicePtrGuard &) = delete;
+};
+
+struct StreamGuard {
+    hipStream_t stream = nullptr;
+    ~StreamGuard() {
+        if (stream != nullptr) {
+            (void)hipStreamDestroy(stream);
+        }
+    }
+    void release() noexcept { stream = nullptr; }
+    StreamGuard() = default;
+    StreamGuard(const StreamGuard &) = delete;
+    StreamGuard & operator=(const StreamGuard &) = delete;
+};
+
+struct EventGuard {
+    hipEvent_t event = nullptr;
+    ~EventGuard() {
+        if (event != nullptr) {
+            (void)hipEventDestroy(event);
+        }
+    }
+    void release() noexcept { event = nullptr; }
+    EventGuard() = default;
+    EventGuard(const EventGuard &) = delete;
+    EventGuard & operator=(const EventGuard &) = delete;
+};
+
+struct GraphGuard {
+    hipGraph_t graph = nullptr;
+    ~GraphGuard() {
+        if (graph != nullptr) {
+            (void)hipGraphDestroy(graph);
+        }
+    }
+    void release() noexcept { graph = nullptr; }
+    GraphGuard() = default;
+    GraphGuard(const GraphGuard &) = delete;
+    GraphGuard & operator=(const GraphGuard &) = delete;
+};
+
+struct GraphExecGuard {
+    hipGraphExec_t exec = nullptr;
+    ~GraphExecGuard() {
+        if (exec != nullptr) {
+            (void)hipGraphExecDestroy(exec);
+        }
+    }
+    void release() noexcept { exec = nullptr; }
+    GraphExecGuard() = default;
+    GraphExecGuard(const GraphExecGuard &) = delete;
+    GraphExecGuard & operator=(const GraphExecGuard &) = delete;
+};
+
+// Buffer retention helpers shared by the lifecycle, plan, and graph units.
+void retain_buffer(yuuka_buffer * buf);
+yuuka_status release_buffer(yuuka_buffer * buf);
+
+// CleanupErrors remembers the first failing cleanup status and its message so
+// later failures in a multi-resource destructor cannot overwrite the cause
+// reported to the caller.
+struct CleanupErrors {
+    yuuka_status first = YUUKA_OK;
+    char msg[512] = {};
+
+    void record(yuuka_status st) {
+        if (st != YUUKA_OK && first == YUUKA_OK) {
+            first = st;
+            std::snprintf(msg, sizeof(msg), "%s", yuuka_last_error());
+        }
+    }
+    void hip(hipError_t err, const char * what) {
+        if (err != hipSuccess) {
+            fail(YUUKA_ERR_DEVICE, "%s: %s", what, hip_error(err));
+            record(YUUKA_ERR_DEVICE);
+        }
+    }
+    yuuka_status finish() const {
+        if (first != YUUKA_OK) {
+            return fail(first, "%s", msg);
+        }
+        return YUUKA_OK;
+    }
+};
+
+// BufferRefList accumulates buffer references with strong exception safety:
+// each entry is pushed before its ref is retained, so an allocation failure
+// releases only the refs already committed. release_all() is also used at
+// graph destruction.
+struct BufferRefList {
+    std::vector<yuuka_buffer *> refs;
+
+    void add(yuuka_buffer * buf) {
+        if (buf == nullptr || buf->ptr == nullptr) {
+            return;
+        }
+        refs.push_back(buf);
+        retain_buffer(buf);
+    }
+    void release_all() noexcept {
+        for (yuuka_buffer * buf : refs) {
+            (void)release_buffer(buf);
+        }
+        refs.clear();
+    }
+    ~BufferRefList() { release_all(); }
+    BufferRefList() = default;
+    BufferRefList(const BufferRefList &) = delete;
+    BufferRefList & operator=(const BufferRefList &) = delete;
+};
+
+yuuka_status check_plan_buffers(const yuuka_plan * plan);
+bool same_device(const yuuka_stream * left, const yuuka_stream * right);
+yuuka_status check_plan_streams(const yuuka_plan * plan, const yuuka_stream * stream,
+                                const yuuka_stream * side_stream);
+yuuka_status execute_op(yuuka_op const & op, int32_t token, uint32_t position,
+                        yuuka_stream * owner, const int32_t * dynamic = nullptr);
 
 struct plan_span {
     uint64_t bytes;
@@ -181,6 +329,10 @@ struct OpDesc {
     yuuka_status (*dispatch)(const yuuka_op &, const OpContext &);
     CapturePolicy capture;
 };
+
+// op_desc returns the descriptor row for an active op code. Callers validate
+// the code range before indexing, matching the kOpDesc definition unit.
+const OpDesc & op_desc(uint32_t code) noexcept;
 
 // op_ptr resolves a slot of the op to a device pointer. Optional slots that the
 // op leaves null resolve to null so a launcher can select a fallback path.
