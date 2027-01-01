@@ -2,7 +2,11 @@
 
 package hip
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
+)
 
 // TestPlanParallelSchedule pins the ABI 49 Go plan API: side-stream ranges
 // marshal and inspect, serial and parallel execution are bit-identical, the
@@ -111,7 +115,7 @@ func TestPlanParallelSchedule(t *testing.T) {
 	if len(times) != 6 {
 		t.Fatalf("profiled parallel returned %d timings, want 6", len(times))
 	}
-	wantCodes := []uint32{OpCopy, OpCopy, OpScale, OpCopy, OpSiluMul, OpCopy}
+	wantCodes := []uint32{opinfo.OpCopy, opinfo.OpCopy, opinfo.OpScale, opinfo.OpCopy, opinfo.OpSiluMul, opinfo.OpCopy}
 	for i, tm := range times {
 		if tm.Code != wantCodes[i] {
 			t.Fatalf("timing %d code=%d want %d", i, tm.Code, wantCodes[i])

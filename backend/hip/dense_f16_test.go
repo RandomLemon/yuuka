@@ -6,6 +6,7 @@ import (
 	"math"
 	"testing"
 
+	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
 	"github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
@@ -144,7 +145,7 @@ func TestGemmF16ActRoute(t *testing.T) {
 	if ops := planAct.Ops(); len(ops) != 2 || ops[1].Route != 0 {
 		t.Fatalf("default wide plan route = %+v, want route 0", ops)
 	}
-	if ops := planLegacy.Ops(); len(ops) != 2 || ops[1].Route != RouteGemmF16Legacy {
+	if ops := planLegacy.Ops(); len(ops) != 2 || ops[1].Route != opinfo.RouteGemmF16Legacy {
 		t.Fatalf("legacy wide plan route = %+v, want legacy route", ops)
 	}
 }

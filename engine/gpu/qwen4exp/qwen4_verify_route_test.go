@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
 	hiproute "github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"github.com/yuuka-ai/yuuka/tensor"
@@ -147,7 +147,7 @@ func TestQwen4MTPVerifyRouteTable(t *testing.T) {
 		route := fmt.Sprintf("%s/%d", op.Name(), op.Route)
 		weights := make([]string, 0, len(op.Bufs))
 		for slot := range op.Bufs {
-			if op.Roles[slot] == hip.RoleWeight {
+			if op.Roles[slot] == opinfo.RoleWeight {
 				if name := names[op.Bufs[slot]]; name != "" {
 					weights = append(weights, leaf(name))
 				}
@@ -248,7 +248,7 @@ func TestQwen4MTPVerifyRouteTable(t *testing.T) {
 	for _, op := range plan8.Ops() {
 		route := fmt.Sprintf("%s/%d", op.Name(), op.Route)
 		for slot := range op.Bufs {
-			if op.Roles[slot] != hip.RoleWeight {
+			if op.Roles[slot] != opinfo.RoleWeight {
 				continue
 			}
 			name := names[op.Bufs[slot]]

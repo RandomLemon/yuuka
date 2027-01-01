@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
 )
 
 // pascalField mirrors the generator's field naming so a test can compare a
@@ -23,18 +25,18 @@ func pascalField(name string) string {
 	return b.String()
 }
 
-func goTypeForField(t *testing.T, field OpField) string {
+func goTypeForField(t *testing.T, field opinfo.OpField) string {
 	t.Helper()
 	switch field.Type {
-	case OpFieldTypeU64:
+	case opinfo.OpFieldTypeU64:
 		return "uint64"
-	case OpFieldTypeU32:
+	case opinfo.OpFieldTypeU32:
 		return "uint32"
-	case OpFieldTypeF32:
+	case opinfo.OpFieldTypeF32:
 		return "float32"
-	case OpFieldTypeDType:
+	case opinfo.OpFieldTypeDType:
 		return "tensor.DType"
-	case OpFieldTypeBool:
+	case opinfo.OpFieldTypeBool:
 		return "bool"
 	default:
 		t.Fatalf("unknown schema field type %d", field.Type)
@@ -67,7 +69,7 @@ func TestGeneratedSpecsMatchSchemaRows(t *testing.T) {
 	slotType := reflect.TypeOf(BufferSlot{})
 	for pair, spec := range specUnits(t) {
 		code, route := pair[0], pair[1]
-		schema, ok := OpParamSchemaFor(code, route)
+		schema, ok := opinfo.OpParamSchemaFor(code, route)
 		if !ok {
 			t.Errorf("code %d route %d has a generated spec but no schema row", code, route)
 			continue
@@ -97,9 +99,9 @@ func TestGeneratedSpecsMatchSchemaRows(t *testing.T) {
 						code, route, field.Type)
 					continue
 				}
-				if field.Type.Len() != OpSlotCount(code, route) {
+				if field.Type.Len() != opinfo.OpSlotCount(code, route) {
 					t.Errorf("code %d route %d Slots has %d entries, schema declares %d",
-						code, route, field.Type.Len(), OpSlotCount(code, route))
+						code, route, field.Type.Len(), opinfo.OpSlotCount(code, route))
 				}
 			case "Flags":
 				if field.Type.Kind() != reflect.Uint32 {
@@ -130,7 +132,7 @@ func TestGeneratedSpecsMatchSchemaRows(t *testing.T) {
 func TestGeneratedSpecEncodersFollowSchemaOrder(t *testing.T) {
 	for pair, spec := range specUnits(t) {
 		code, route := pair[0], pair[1]
-		schema, ok := OpParamSchemaFor(code, route)
+		schema, ok := opinfo.OpParamSchemaFor(code, route)
 		if !ok {
 			continue
 		}
@@ -161,7 +163,7 @@ func TestGeneratedSpecEncodersFollowSchemaOrder(t *testing.T) {
 			assigned[field.Name] = sentinel
 		}
 		rec := value.Interface().(OpSpec).opRecord()
-		check := func(slot string, fields []OpField, got []uint64) {
+		check := func(slot string, fields []opinfo.OpField, got []uint64) {
 			for index, field := range fields {
 				want, ok := assigned[pascalField(field.Name)]
 				if !ok {
@@ -253,7 +255,7 @@ func TestAddOpEncodesSpecIntoPlan(t *testing.T) {
 		t.Fatalf("plan has %d ops, want 1", len(ops))
 	}
 	op := ops[0]
-	if op.Code != OpCopy || op.Route != 0 || op.Flags != 0 {
+	if op.Code != opinfo.OpCopy || op.Route != 0 || op.Flags != 0 {
 		t.Errorf("shadow op = code %d route %d flags %#x, want copy/0/0", op.Code, op.Route, op.Flags)
 	}
 	if op.N[0] != 16 {

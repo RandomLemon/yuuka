@@ -5,6 +5,7 @@ package hip
 import (
 	"testing"
 
+	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -57,7 +58,7 @@ func TestPlanOpShadow(t *testing.T) {
 		t.Fatalf("plan holds %d operations, want 4", len(ops))
 	}
 	gemv := ops[0]
-	if gemv.Index != 0 || gemv.Code != OpGemv || gemv.Name() != "gemv" {
+	if gemv.Index != 0 || gemv.Code != opinfo.OpGemv || gemv.Name() != "gemv" {
 		t.Fatalf("gemv shadow: %+v", gemv)
 	}
 	if gemv.N[0] != 256 || gemv.N[1] != 4 {
@@ -69,18 +70,18 @@ func TestPlanOpShadow(t *testing.T) {
 	if gemv.Bufs[0] != w.ID() || gemv.Bufs[1] != x.ID() || gemv.Bufs[2] != out.ID() {
 		t.Fatalf("gemv buffers %v do not identify the added buffers", gemv.Bufs)
 	}
-	if gemv.Roles[0] != RoleWeight || gemv.Roles[1] != RoleActivation ||
-		gemv.Roles[2] != RoleOutput {
+	if gemv.Roles[0] != opinfo.RoleWeight || gemv.Roles[1] != opinfo.RoleActivation ||
+		gemv.Roles[2] != opinfo.RoleOutput {
 		t.Fatalf("gemv roles: %v", gemv.Roles)
 	}
 	if gemv.Tail() {
 		t.Fatal("operation before MarkTail is marked as tail")
 	}
 	if copyOp := ops[1]; copyOp.Name() != "copy" || copyOp.Bufs[0] != out.ID() ||
-		copyOp.Roles[0] != RoleOutput {
+		copyOp.Roles[0] != opinfo.RoleOutput {
 		t.Fatalf("copy shadow: %+v", copyOp)
 	}
-	if addOp := ops[2]; addOp.Name() != "add" || addOp.Roles[0] != RoleAccumulator {
+	if addOp := ops[2]; addOp.Name() != "add" || addOp.Roles[0] != opinfo.RoleAccumulator {
 		t.Fatalf("add shadow: %+v", addOp)
 	}
 	scale := ops[3]
@@ -89,7 +90,7 @@ func TestPlanOpShadow(t *testing.T) {
 	}
 	// Ops returns a copy: mutating it must not change the plan's record.
 	ops[0].Code = 0
-	if plan.Ops()[0].Code != OpGemv {
+	if plan.Ops()[0].Code != opinfo.OpGemv {
 		t.Fatal("Ops returned an aliased slice")
 	}
 }
@@ -143,8 +144,8 @@ func TestProfiledTailAlignment(t *testing.T) {
 	if len(times) != 1 {
 		t.Fatalf("profiled %d operations without the tail, want 1", len(times))
 	}
-	if times[0].Code != OpCopy {
-		t.Fatalf("profiled operation %d (%s), want copy", times[0].Code, OpName(times[0].Code))
+	if times[0].Code != opinfo.OpCopy {
+		t.Fatalf("profiled operation %d (%s), want copy", times[0].Code, opinfo.OpName(times[0].Code))
 	}
 	full, err := plan.ExecuteProfiled(stream, 0, 0, true, event)
 	if err != nil {

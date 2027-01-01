@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
 )
 
 // TestQwen4PlanFieldsStayInsideGeneratedSchema characterizes the plan fields
@@ -58,7 +59,7 @@ func TestQwen4PlanFieldsStayInsideGeneratedSchema(t *testing.T) {
 		}
 		for i, op := range plan.Ops() {
 			inspected++
-			schema, ok := hip.OpParamSchemaFor(op.Code, op.Route)
+			schema, ok := opinfo.OpParamSchemaFor(op.Code, op.Route)
 			if !ok {
 				t.Errorf("%s op %d (%s): no generated schema for code %d route %d",
 					label, i, op.Name(), op.Code, op.Route)

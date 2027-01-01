@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
 	hiproute "github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"github.com/yuuka-ai/yuuka/gguf"
@@ -685,7 +686,7 @@ func BenchmarkRealQwen4GPUAttribution(b *testing.B) {
 		lastGateLayer := -1
 		for i, op := range ops {
 			route := info[i].Route
-			name := hip.OpRouteName(op.Code, route)
+			name := opinfo.OpRouteName(op.Code, route)
 			switch {
 			case strings.HasPrefix(name, "hc_") && !strings.HasPrefix(name, "hc_up_read_mix"):
 				if !hcDetail {
@@ -701,7 +702,7 @@ func BenchmarkRealQwen4GPUAttribution(b *testing.B) {
 				projection := hcNames.Replace(strings.TrimSuffix(tensorName, ".weight"))
 				key := fmt.Sprintf("%s %s %d->%d dtype=%d", name, projection,
 					info[i].N[0], info[i].N[1], info[i].U[0])
-				if op.Code == hip.OpGemm {
+				if op.Code == opinfo.OpGemm {
 					key += fmt.Sprintf(" route=%d", info[i].U[1])
 				}
 				name = "dense_gemm"
@@ -714,8 +715,8 @@ func BenchmarkRealQwen4GPUAttribution(b *testing.B) {
 			}
 			if moeDiag {
 				switch op.Code {
-				case hip.OpMoEGateUp:
-					if route != hip.RouteMoEMMQ && route != hip.RouteMoEF16 {
+				case opinfo.OpMoEGateUp:
+					if route != opinfo.RouteMoEMMQ && route != opinfo.RouteMoEF16 {
 						break
 					}
 					if tensorName := weightNames[info[i].Bufs[2]]; strings.HasPrefix(tensorName, "blk.") {
@@ -726,23 +727,23 @@ func BenchmarkRealQwen4GPUAttribution(b *testing.B) {
 							layers[idx].gateDType = r.model.weights[pfx+"ffn_gate_exps.weight"].dtype.String()
 							layers[idx].fused = info[i].U[1] != 0
 							layers[idx].gateTile = info[i].N[5]
-							if route == hip.RouteMoEF16 {
+							if route == opinfo.RouteMoEF16 {
 								layers[idx].gateTile = hiproute.MoEF16Tile
 							}
 							layers[idx].gateUpNanos += op.Nanos
 							lastGateLayer = idx
 						}
 					}
-				case hip.OpSiluMulQuantQ8_1:
+				case opinfo.OpSiluMulQuantQ8_1:
 					if lastGateLayer >= 0 && lastGateLayer < len(layers) {
 						layers[lastGateLayer].siluNanos += op.Nanos
 					}
-				case hip.OpMoEDown:
-					if route != hip.RouteMoEMMQ && route != hip.RouteMoEF16 {
+				case opinfo.OpMoEDown:
+					if route != opinfo.RouteMoEMMQ && route != opinfo.RouteMoEF16 {
 						break
 					}
 					downBuf := info[i].Bufs[2]
-					if route == hip.RouteMoEF16 {
+					if route == opinfo.RouteMoEF16 {
 						downBuf = info[i].Bufs[1]
 					}
 					if tensorName := weightNames[downBuf]; strings.HasPrefix(tensorName, "blk.") {
@@ -752,7 +753,7 @@ func BenchmarkRealQwen4GPUAttribution(b *testing.B) {
 							layers[idx].seen = true
 							layers[idx].downDType = r.model.weights[pfx+"ffn_down_exps.weight"].dtype.String()
 							layers[idx].downTile = info[i].N[5]
-							if route == hip.RouteMoEF16 {
+							if route == opinfo.RouteMoEF16 {
 								layers[idx].downTile = hiproute.MoEF16Tile
 							}
 							layers[idx].downNanos += op.Nanos

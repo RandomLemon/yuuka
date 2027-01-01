@@ -3,11 +3,12 @@
 package qwen4exp
 
 import (
-	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"strings"
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	modelqwen4exp "github.com/yuuka-ai/yuuka/model/qwen4exp"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
@@ -140,9 +141,9 @@ func TestQwen4PrefillSharedOverlapEligibleAndPlan(t *testing.T) {
 	if len(serialOps) != 3 || len(overlapOps) != 3 {
 		t.Fatalf("shared op counts: serial=%d overlap=%d", len(serialOps), len(overlapOps))
 	}
-	if overlapOps[0].Code != hip.OpQuantQ8_1 ||
-		overlapOps[1].Code != hip.OpGemmSwigluQ8Tiled ||
-		overlapOps[2].Code != hip.OpGemm {
+	if overlapOps[0].Code != opinfo.OpQuantQ8_1 ||
+		overlapOps[1].Code != opinfo.OpGemmSwigluQ8Tiled ||
+		overlapOps[2].Code != opinfo.OpGemm {
 		t.Fatalf("unexpected overlap shared ops: %v", qwen4SharedOpNames(overlapOps))
 	}
 	for i := range serialOps {

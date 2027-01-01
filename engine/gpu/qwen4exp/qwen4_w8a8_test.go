@@ -3,10 +3,11 @@
 package qwen4exp
 
 import (
-	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	modelqwen4exp "github.com/yuuka-ai/yuuka/model/qwen4exp"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
@@ -101,7 +102,7 @@ func TestQwen4PrefillHCW8A8(t *testing.T) {
 	if noRank.qwen4PrefillHCW8A8Eligible(&qwen4PlanBuildContext{}, "", 0, rows, width, rank) {
 		t.Fatal("HC W8A8 route admitted without low-rank output scratch")
 	}
-	build := func(m *Qwen4Model, row0, n int64) []hip.OpInfo {
+	build := func(m *Qwen4Model, row0, n int64) []opinfo.OpInfo {
 		plan, err := device.NewPlan()
 		qwen4OK(t, err)
 		t.Cleanup(func() { qwen4OK(t, plan.Close()) })
@@ -113,16 +114,16 @@ func TestQwen4PrefillHCW8A8(t *testing.T) {
 	var upRoute uint32
 	for _, op := range ops {
 		switch op.Code {
-		case hip.OpHCWriteNormQuantQ8, hip.OpHCNormQuantQ8:
+		case opinfo.OpHCWriteNormQuantQ8, opinfo.OpHCNormQuantQ8:
 			quantTiled = op.Flags&hip.QuantFlagQ8TiledOut != 0
-		case hip.OpGemm:
+		case opinfo.OpGemm:
 			if op.Flags&hip.GemmFlagMMQTiledAct != 0 && op.Flags&hip.GemmFlagMMQSiluF16 != 0 &&
 				op.N[0] == width && op.N[1] == rank && op.N[2] == rows &&
 				op.Slots[1] == fast.prefill.xQ8.ID() && op.Offsets[1] == uint64(512)*uint64(width) &&
 				op.Offsets[2] == uint64(512)*uint64(rank)*2 {
 				downF16 = true
 			}
-		case hip.OpHCUpReadMixQ8:
+		case opinfo.OpHCUpReadMixQ8:
 			if op.Flags&hip.HCFlagInputF16 != 0 && op.Offsets[1] == uint64(512)*uint64(rank)*2 &&
 				op.U[1] == 0 {
 				upF16 = true
@@ -140,13 +141,13 @@ func TestQwen4PrefillHCW8A8(t *testing.T) {
 	legacyOps := build(fastLegacy, 512, rows)
 	var legacyUpRoute uint32
 	for _, op := range legacyOps {
-		if op.Code == hip.OpHCUpReadMixQ8 {
+		if op.Code == opinfo.OpHCUpReadMixQ8 {
 			if op.Flags&hip.HCFlagInputF16 != 0 && op.U[1] == 0 {
 				legacyUpRoute = op.Route
 			}
 		}
 	}
-	if len(legacyOps) != 3 || legacyUpRoute != hip.RouteHCMixLegacy {
+	if len(legacyOps) != 3 || legacyUpRoute != opinfo.RouteHCMixLegacy {
 		t.Fatalf("unexpected P5.2 legacy HC plan: ops=%v route=%d",
 			qwen4SharedOpNames(legacyOps), legacyUpRoute)
 	}
@@ -156,13 +157,13 @@ func TestQwen4PrefillHCW8A8(t *testing.T) {
 	var oldRoute uint32
 	for _, op := range oldOps {
 		switch op.Code {
-		case hip.OpHCWriteNormQuantQ8, hip.OpHCNormQuantQ8:
+		case opinfo.OpHCWriteNormQuantQ8, opinfo.OpHCNormQuantQ8:
 			oldQuant = op.Flags&hip.QuantFlagQ8TiledOut == 0
-		case hip.OpGemm:
+		case opinfo.OpGemm:
 			oldMatmul = op.Flags&hip.GemmFlagMMQTiledAct == 0
-		case hip.OpHCScaleSiLU:
+		case opinfo.OpHCScaleSiLU:
 			oldScale = true
-		case hip.OpHCUpReadMixQ8:
+		case opinfo.OpHCUpReadMixQ8:
 			oldUp = op.Flags&hip.HCFlagInputF16 == 0
 			oldRoute = op.Route
 			oldSilu = op.U[1] == uint32(hip.HCMixInputScaledSilu)
@@ -180,11 +181,11 @@ func TestQwen4PrefillHCW8A8(t *testing.T) {
 	var oldLegacyScale, oldLegacyReady, oldLegacyRoute bool
 	for _, op := range oldLegacyOps {
 		switch op.Code {
-		case hip.OpHCScaleSiLU:
+		case opinfo.OpHCScaleSiLU:
 			oldLegacyScale = true
-		case hip.OpHCUpReadMixQ8:
+		case opinfo.OpHCUpReadMixQ8:
 			oldLegacyReady = op.Flags&hip.HCFlagInputF16 == 0 && op.U[1] == 0
-			oldLegacyRoute = op.Route == hip.RouteHCMixLegacy
+			oldLegacyRoute = op.Route == opinfo.RouteHCMixLegacy
 		}
 	}
 	if len(oldLegacyOps) != 4 || !oldLegacyScale || !oldLegacyReady || !oldLegacyRoute {
@@ -230,7 +231,7 @@ func TestQwen4PrefillGenericW8A8Plan(t *testing.T) {
 			},
 		}
 	}
-	build := func(m *Qwen4Model, ready bool) []hip.OpInfo {
+	build := func(m *Qwen4Model, ready bool) []opinfo.OpInfo {
 		plan, err := device.NewPlan()
 		qwen4OK(t, err)
 		t.Cleanup(func() { qwen4OK(t, plan.Close()) })
@@ -238,16 +239,16 @@ func TestQwen4PrefillGenericW8A8Plan(t *testing.T) {
 			qwen4Projection{name: "w", out: out, width: nOut}))
 		return plan.Ops()
 	}
-	check := func(name string, ops []hip.OpInfo, tiled, quantized bool) {
+	check := func(name string, ops []opinfo.OpInfo, tiled, quantized bool) {
 		t.Helper()
 		want := 1
 		if quantized {
 			want = 2
-			if ops[0].Code != hip.OpQuantQ8_1 {
+			if ops[0].Code != opinfo.OpQuantQ8_1 {
 				t.Fatalf("%s plan ops: %v", name, qwen4SharedOpNames(ops))
 			}
 		}
-		if len(ops) != want || ops[want-1].Code != hip.OpGemm {
+		if len(ops) != want || ops[want-1].Code != opinfo.OpGemm {
 			t.Fatalf("%s plan ops: %v", name, qwen4SharedOpNames(ops))
 		}
 		gotTiled := quantized && ops[0].Flags&hip.QuantFlagQ8TiledOut != 0

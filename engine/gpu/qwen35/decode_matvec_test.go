@@ -6,7 +6,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
 	hiproute "github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"github.com/yuuka-ai/yuuka/engine/gpu/internal/gputest"
@@ -115,15 +115,15 @@ type matvecCounts struct {
 }
 
 // countMatvec counts the matvec operations of a decode plan by route.
-func countMatvec(ops []hip.OpInfo) matvecCounts {
+func countMatvec(ops []opinfo.OpInfo) matvecCounts {
 	var counts matvecCounts
 	for _, op := range ops {
 		switch op.Code {
-		case hip.OpGemvQ8_1:
+		case opinfo.OpGemvQ8_1:
 			counts.int8++
-		case hip.OpLMHead:
+		case opinfo.OpLMHead:
 			counts.streaming++
-		case hip.OpGemv:
+		case opinfo.OpGemv:
 			counts.perRow++
 		}
 	}
@@ -132,13 +132,13 @@ func countMatvec(ops []hip.OpInfo) matvecCounts {
 
 // opMatvecPath maps a matvec op code to the route it runs, and reports false for
 // the non-matvec operations.
-func opMatvecPath(op hip.OpInfo) (hiproute.DecodeGemvPath, bool) {
+func opMatvecPath(op opinfo.OpInfo) (hiproute.DecodeGemvPath, bool) {
 	switch op.Code {
-	case hip.OpGemvQ8_1:
+	case opinfo.OpGemvQ8_1:
 		return hiproute.DecodeGemvInt8, true
-	case hip.OpLMHead:
+	case opinfo.OpLMHead:
 		return hiproute.DecodeGemvStreaming, true
-	case hip.OpGemv:
+	case opinfo.OpGemv:
 		return hiproute.DecodeGemvPerRow, true
 	default:
 		return hiproute.DecodeGemvPerRow, false
@@ -148,7 +148,7 @@ func opMatvecPath(op hip.OpInfo) (hiproute.DecodeGemvPath, bool) {
 // checkDecodeRule verifies that a default decode plan follows the dispatch rule
 // operation by operation: every matvec the rule covers runs the route it
 // selects, and the per-row operations are exactly the shapes it does not cover.
-func checkDecodeRule(t *testing.T, ops []hip.OpInfo, fp32Streaming bool) {
+func checkDecodeRule(t *testing.T, ops []opinfo.OpInfo, fp32Streaming bool) {
 	t.Helper()
 	for _, op := range ops {
 		got, isMatvec := opMatvecPath(op)
@@ -183,7 +183,7 @@ func logitDiff(a, b []float32) (float64, int) {
 }
 
 // opDType returns the weight dtype an op carries in u[0].
-func opDType(op hip.OpInfo) tensor.DType { return tensor.DType(op.U[0]) }
+func opDType(op opinfo.OpInfo) tensor.DType { return tensor.DType(op.U[0]) }
 
 // TestGPUInt8MatvecMatchesFp32 isolates the arithmetic change of the int8 route.
 // The int8 session dots the Q8_1 activation with the int8 digits of each packed

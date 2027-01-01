@@ -16,6 +16,7 @@ import (
 	"sync"
 	"unsafe"
 
+	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
 	hiproute "github.com/yuuka-ai/yuuka/backend/hip/route"
 )
 
@@ -214,7 +215,7 @@ const (
 	// GemmF16Default selects the production register-prefetched kernel.
 	GemmF16Default GemmF16Variant = 0
 	// GemmF16Legacy selects the pre-P5.1 kernel for A/B measurement.
-	GemmF16Legacy GemmF16Variant = GemmF16Variant(RouteGemmF16Legacy)
+	GemmF16Legacy GemmF16Variant = GemmF16Variant(opinfo.RouteGemmF16Legacy)
 )
 
 // HCMixVariant selects the HC_UP_READ_MIX_Q8 epilogue. The default stages the
@@ -227,7 +228,7 @@ const (
 	// HCMixDefault selects the production staged hyper-connection epilogue.
 	HCMixDefault HCMixVariant = 0
 	// HCMixLegacy selects the pre-P5.2 lane-shuffle epilogue for A/B.
-	HCMixLegacy HCMixVariant = HCMixVariant(RouteHCMixLegacy)
+	HCMixLegacy HCMixVariant = HCMixVariant(opinfo.RouteHCMixLegacy)
 )
 
 // gemmPathBLAS is the rocBLAS route. It is not part of the public path
@@ -685,13 +686,13 @@ func (g *Graph) Close() error {
 // The submission index, the first three slot identities, and the slot roles are
 // derived here, so the returned records never alias the plan's own state. It
 // is a diagnostic path, not a hot-path accessor.
-func (p *Plan) Ops() []OpInfo {
+func (p *Plan) Ops() []opinfo.OpInfo {
 	if p == nil {
 		return nil
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	out := make([]OpInfo, len(p.ops))
+	out := make([]opinfo.OpInfo, len(p.ops))
 	for i := range p.ops {
 		out[i] = p.ops[i].info(i, p.slotBufs, p.slotOffs)
 	}

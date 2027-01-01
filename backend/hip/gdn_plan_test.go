@@ -2,7 +2,11 @@
 
 package hip
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
+)
 
 // TestGDNRowSplitPlan pins the ABI 47 RECURRENT_CHUNK route selector: the
 // default variant marshals to route 0, GDNRowSplit to route 1, and unknown or
@@ -32,8 +36,8 @@ func TestGDNRowSplitPlan(t *testing.T) {
 	args.Variant = GDNRowSplit
 	mustHIP(t, plan.AddRecurrentChunkWithGate(args, GateSigmoid))
 	ops := plan.Ops()
-	if len(ops) != 2 || ops[0].Code != OpRecurrentChunk || ops[0].Route != 0 ||
-		ops[1].Code != OpRecurrentChunk || ops[1].Route != RouteGDNRowSplit {
+	if len(ops) != 2 || ops[0].Code != opinfo.OpRecurrentChunk || ops[0].Route != 0 ||
+		ops[1].Code != opinfo.OpRecurrentChunk || ops[1].Route != opinfo.RouteGDNRowSplit {
 		t.Fatalf("unexpected recurrent chunk ops: %+v", ops)
 	}
 	reject := func(name string, fn func() error) {

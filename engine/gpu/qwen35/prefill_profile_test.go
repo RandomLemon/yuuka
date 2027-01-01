@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
 	"github.com/yuuka-ai/yuuka/gguf"
 	modelqwen35 "github.com/yuuka-ai/yuuka/model/qwen35"
 	"github.com/yuuka-ai/yuuka/tensor"
@@ -161,7 +162,7 @@ func logPrefillProfile(t *testing.T, tokenRows int, kvType tensor.DType, positio
 		tokenRows, kvType, position, float64(wall.Microseconds())/1000,
 		float64(total)/1e6, len(times))
 	for _, item := range rows {
-		t.Logf("  %-22s n=%4d %9.3f ms %5.1f%%", hip.OpName(item.code), item.count,
+		t.Logf("  %-22s n=%4d %9.3f ms %5.1f%%", opinfo.OpName(item.code), item.count,
 			float64(item.ns)/1e6, 100*float64(item.ns)/float64(total))
 	}
 }

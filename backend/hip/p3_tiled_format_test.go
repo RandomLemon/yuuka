@@ -6,6 +6,7 @@ import (
 	"math"
 	"testing"
 
+	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -37,7 +38,7 @@ func TestP3TiledFormatPlan(t *testing.T) {
 	if err := plan.AddQuantizeQ8TiledAt(x, 0, qs, ds, width, rows); err != nil {
 		t.Fatal(err)
 	}
-	if op := plan.Ops()[0]; op.Code != OpQuantQ8_1 || op.Flags&QuantFlagQ8TiledOut == 0 ||
+	if op := plan.Ops()[0]; op.Code != opinfo.OpQuantQ8_1 || op.Flags&QuantFlagQ8TiledOut == 0 ||
 		op.N[0] != width || op.N[1] != rows || op.Slots[0] != x.ID() ||
 		op.Slots[1] != qs.ID() || op.Slots[2] != ds.ID() {
 		t.Fatalf("unexpected tiled quantize op: %+v", op)
@@ -61,7 +62,7 @@ func TestP3TiledFormatPlan(t *testing.T) {
 	if err := plan.AddSiluMulQuantQ8TiledAt(x, 0, x, 0, qs, ds, 0, width, rows); err != nil {
 		t.Fatal(err)
 	}
-	if op := plan.Ops()[1]; op.Code != OpSiluMulQuantQ8_1 || op.Flags&QuantFlagQ8TiledOut == 0 ||
+	if op := plan.Ops()[1]; op.Code != opinfo.OpSiluMulQuantQ8_1 || op.Flags&QuantFlagQ8TiledOut == 0 ||
 		op.N[0] != width || op.N[1] != rows || op.Slots[2] != qs.ID() || op.Slots[3] != ds.ID() {
 		t.Fatalf("unexpected tiled SwiGLU quant op: %+v", op)
 	}
@@ -81,14 +82,14 @@ func TestP3TiledFormatPlan(t *testing.T) {
 	if err := plan.AddGemmMmqTiledLegacyAt(w, 0, qs, 0, out, 0, width, hidden, rows, tensor.Q8_0); err != nil {
 		t.Fatal(err)
 	}
-	if op := plan.Ops()[2]; op.Code != OpGemm || op.Flags&GemmFlagMMQTiledAct == 0 ||
+	if op := plan.Ops()[2]; op.Code != opinfo.OpGemm || op.Flags&GemmFlagMMQTiledAct == 0 ||
 		op.Flags&GemmFlagMMQTiledLegacy == 0 {
 		t.Fatalf("unexpected legacy tiled MMQ op: %+v", op)
 	}
 	if err := plan.AddGemmMmqHcSiluF16At(w, 0, qsBig, 0, outF16, 0, width, hidden, 128, 0.25); err != nil {
 		t.Fatal(err)
 	}
-	if op := plan.Ops()[3]; op.Code != OpGemm || op.Flags&GemmFlagMMQTiledAct == 0 ||
+	if op := plan.Ops()[3]; op.Code != opinfo.OpGemm || op.Flags&GemmFlagMMQTiledAct == 0 ||
 		op.Flags&GemmFlagMMQSiluF16 == 0 {
 		t.Fatalf("unexpected HC SILU_F16 op: %+v", op)
 	}
@@ -111,7 +112,7 @@ func TestP3TiledFormatPlan(t *testing.T) {
 		[7]uint64{}, hidden, streams, rows, 1e-6, tensor.Q8_0); err != nil {
 		t.Fatal(err)
 	}
-	if op := plan.Ops()[5]; op.Code != OpHCNormQuantQ8 || op.Flags&QuantFlagQ8TiledOut == 0 ||
+	if op := plan.Ops()[5]; op.Code != opinfo.OpHCNormQuantQ8 || op.Flags&QuantFlagQ8TiledOut == 0 ||
 		op.Slots[5] != qs.ID() {
 		t.Fatalf("unexpected tiled HC norm/quant op: %+v", op)
 	}
@@ -130,7 +131,7 @@ func TestP3TiledFormatPlan(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if op := plan.Ops()[6]; op.Code != OpHCWriteNormQuantQ8 || op.Flags&QuantFlagQ8TiledOut == 0 ||
+	if op := plan.Ops()[6]; op.Code != opinfo.OpHCWriteNormQuantQ8 || op.Flags&QuantFlagQ8TiledOut == 0 ||
 		op.Slots[7] != qs.ID() {
 		t.Fatalf("unexpected tiled HC write/norm/quant op: %+v", op)
 	}
@@ -148,7 +149,7 @@ func TestP3TiledFormatPlan(t *testing.T) {
 	if err := plan.AddHCUpReadMixQ8(upMixBase); err != nil {
 		t.Fatal(err)
 	}
-	if op := plan.Ops()[7]; op.Code != OpHCUpReadMixQ8 || op.Flags&HCFlagInputF16 == 0 ||
+	if op := plan.Ops()[7]; op.Code != opinfo.OpHCUpReadMixQ8 || op.Flags&HCFlagInputF16 == 0 ||
 		op.Slots[1] != xF16.ID() {
 		t.Fatalf("unexpected F16-input HC up/mix op: %+v", op)
 	}
@@ -187,7 +188,7 @@ func TestHCMixRetilePlan(t *testing.T) {
 	if err := plan.AddHCUpReadMixQ8(mixBase); err != nil {
 		t.Fatal(err)
 	}
-	if op := plan.Ops()[0]; op.Code != OpHCUpReadMixQ8 || op.Route != 0 ||
+	if op := plan.Ops()[0]; op.Code != opinfo.OpHCUpReadMixQ8 || op.Route != 0 ||
 		op.U[0] != uint32(tensor.Q8_0) || op.U[1] != 0 || op.Flags&HCFlagInputF16 != 0 {
 		t.Fatalf("unexpected default HC up/mix op: %+v", op)
 	}
@@ -198,7 +199,7 @@ func TestHCMixRetilePlan(t *testing.T) {
 	if err := plan.AddHCUpReadMixQ8(mixLegacy); err != nil {
 		t.Fatal(err)
 	}
-	if op := plan.Ops()[1]; op.Code != OpHCUpReadMixQ8 || op.Route != RouteHCMixLegacy ||
+	if op := plan.Ops()[1]; op.Code != opinfo.OpHCUpReadMixQ8 || op.Route != opinfo.RouteHCMixLegacy ||
 		op.U[1] != uint32(HCMixInputScaledSilu) || op.Flags&HCFlagInputF16 != 0 {
 		t.Fatalf("unexpected legacy scaled-SiLU HC up/mix op: %+v", op)
 	}

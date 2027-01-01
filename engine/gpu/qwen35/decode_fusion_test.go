@@ -3,11 +3,11 @@
 package qwen35
 
 import (
-	"github.com/yuuka-ai/yuuka/engine/gpu/core"
-	"github.com/yuuka-ai/yuuka/engine/gpu/internal/gputest"
 	"testing"
 
-	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
+	"github.com/yuuka-ai/yuuka/engine/gpu/internal/gputest"
 )
 
 // TestGPUDecodeFusionsMatchUnfused builds the decode plan twice: with the two
@@ -31,7 +31,7 @@ func TestGPUDecodeFusionsMatchUnfused(t *testing.T) {
 
 	// The two plans must actually differ: the fused one has no ADD or SILU_MUL
 	// and adds GEMV_RESIDUAL and GEMV_PAIR instead.
-	count := func(ops []hip.OpInfo) map[uint32]int {
+	count := func(ops []opinfo.OpInfo) map[uint32]int {
 		counts := make(map[uint32]int)
 		for _, op := range ops {
 			counts[op.Code]++
@@ -40,20 +40,20 @@ func TestGPUDecodeFusionsMatchUnfused(t *testing.T) {
 	}
 	fusedCounts, plainCounts := count(fused.session.plan.Ops()), count(plain.session.plan.Ops())
 	t.Logf("fused plan: %d residual, %d pair, %d add, %d silu_mul, %d operations",
-		fusedCounts[hip.OpGemvResidual], fusedCounts[hip.OpGemvPair], fusedCounts[hip.OpAdd],
-		fusedCounts[hip.OpSiluMul], len(fused.session.plan.Ops()))
+		fusedCounts[opinfo.OpGemvResidual], fusedCounts[opinfo.OpGemvPair], fusedCounts[opinfo.OpAdd],
+		fusedCounts[opinfo.OpSiluMul], len(fused.session.plan.Ops()))
 	t.Logf("unfused plan: %d residual, %d pair, %d add, %d silu_mul, %d operations",
-		plainCounts[hip.OpGemvResidual], plainCounts[hip.OpGemvPair], plainCounts[hip.OpAdd],
-		plainCounts[hip.OpSiluMul], len(plain.session.plan.Ops()))
-	if fusedCounts[hip.OpGemvResidual] == 0 || fusedCounts[hip.OpGemvPair] == 0 {
+		plainCounts[opinfo.OpGemvResidual], plainCounts[opinfo.OpGemvPair], plainCounts[opinfo.OpAdd],
+		plainCounts[opinfo.OpSiluMul], len(plain.session.plan.Ops()))
+	if fusedCounts[opinfo.OpGemvResidual] == 0 || fusedCounts[opinfo.OpGemvPair] == 0 {
 		t.Fatalf("the default plan runs %d residual and %d pair operations, want both",
-			fusedCounts[hip.OpGemvResidual], fusedCounts[hip.OpGemvPair])
+			fusedCounts[opinfo.OpGemvResidual], fusedCounts[opinfo.OpGemvPair])
 	}
-	if plainCounts[hip.OpGemvResidual] != 0 || plainCounts[hip.OpGemvPair] != 0 {
+	if plainCounts[opinfo.OpGemvResidual] != 0 || plainCounts[opinfo.OpGemvPair] != 0 {
 		t.Fatalf("the unfused plan still runs %d residual and %d pair operations",
-			plainCounts[hip.OpGemvResidual], plainCounts[hip.OpGemvPair])
+			plainCounts[opinfo.OpGemvResidual], plainCounts[opinfo.OpGemvPair])
 	}
-	if payload := plainCounts[hip.OpAdd] + plainCounts[hip.OpSiluMul]; payload == 0 {
+	if payload := plainCounts[opinfo.OpAdd] + plainCounts[opinfo.OpSiluMul]; payload == 0 {
 		t.Fatal("the unfused plan runs no ADD or SILU_MUL to compare against")
 	}
 

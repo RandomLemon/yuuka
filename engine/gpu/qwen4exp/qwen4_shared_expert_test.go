@@ -3,15 +3,16 @@
 package qwen4exp
 
 import (
-	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	modelqwen4exp "github.com/yuuka-ai/yuuka/model/qwen4exp"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
-func qwen4SharedOpNames(ops []hip.OpInfo) []string {
+func qwen4SharedOpNames(ops []opinfo.OpInfo) []string {
 	names := make([]string, len(ops))
 	for i, op := range ops {
 		names[i] = op.Name()
@@ -187,7 +188,7 @@ func TestQwen4PrefillSharedExpertPlan(t *testing.T) {
 			opts: qwen4ModelOpts(opts, q4), weights: weights, prefill: pf,
 		}
 	}
-	build := func(m *Qwen4Model) ([]hip.OpInfo, bool) {
+	build := func(m *Qwen4Model) ([]opinfo.OpInfo, bool) {
 		plan, err := device.NewPlan()
 		qwen4OK(t, err)
 		t.Cleanup(func() { qwen4OK(t, plan.Close()) })
@@ -195,7 +196,7 @@ func TestQwen4PrefillSharedExpertPlan(t *testing.T) {
 		qwen4OK(t, err)
 		return plan.Ops(), ready
 	}
-	count := func(ops []hip.OpInfo, match func(hip.OpInfo) bool) int {
+	count := func(ops []opinfo.OpInfo, match func(opinfo.OpInfo) bool) int {
 		n := 0
 		for _, op := range ops {
 			if match(op) {
@@ -215,9 +216,9 @@ func TestQwen4PrefillSharedExpertPlan(t *testing.T) {
 		if len(ops) != 3 {
 			t.Fatalf("shared Q8 plan has %d ops, want 3", len(ops))
 		}
-		if ops[0].Code != hip.OpQuantQ8_1 ||
-			ops[1].Code != hip.OpGemmSwigluQ8Tiled ||
-			ops[2].Code != hip.OpGemm || ops[2].Flags&hip.GemmFlagMMQTiledAct == 0 ||
+		if ops[0].Code != opinfo.OpQuantQ8_1 ||
+			ops[1].Code != opinfo.OpGemmSwigluQ8Tiled ||
+			ops[2].Code != opinfo.OpGemm || ops[2].Flags&hip.GemmFlagMMQTiledAct == 0 ||
 			ops[2].Flags&hip.GemmFlagMMQTiledLegacy == 0 {
 			t.Fatalf("unexpected shared Q8 plan: %v", qwen4SharedOpNames(ops))
 		}
@@ -230,12 +231,12 @@ func TestQwen4PrefillSharedExpertPlan(t *testing.T) {
 		m := makeModel(tensor.Q8_0, tensor.Q8_0, tensor.Q8_0, core.Options{},
 			Qwen4ExpOptions{PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{MoE: MoETuning{DisableSharedExpertFusion: true}}})
 		ops, _ := build(m)
-		if count(ops, func(op hip.OpInfo) bool { return op.Code == hip.OpGemmSwigluQ8Tiled }) != 0 ||
-			count(ops, func(op hip.OpInfo) bool { return op.Code == hip.OpSiluMul }) != 1 ||
-			count(ops, func(op hip.OpInfo) bool { return op.Code == hip.OpQuantQ8_1 }) != 2 {
+		if count(ops, func(op opinfo.OpInfo) bool { return op.Code == opinfo.OpGemmSwigluQ8Tiled }) != 0 ||
+			count(ops, func(op opinfo.OpInfo) bool { return op.Code == opinfo.OpSiluMul }) != 1 ||
+			count(ops, func(op opinfo.OpInfo) bool { return op.Code == opinfo.OpQuantQ8_1 }) != 2 {
 			t.Fatalf("unexpected shared Q8 split plan: %v", qwen4SharedOpNames(ops))
 		}
-		if count(ops, func(op hip.OpInfo) bool { return op.Code == hip.OpGemm }) != 3 {
+		if count(ops, func(op opinfo.OpInfo) bool { return op.Code == opinfo.OpGemm }) != 3 {
 			t.Fatalf("shared Q8 split plan GEMM count = %v", qwen4SharedOpNames(ops))
 		}
 	})
@@ -246,12 +247,12 @@ func TestQwen4PrefillSharedExpertPlan(t *testing.T) {
 		if ready {
 			t.Fatal("K-quant wide F16 shared route reported subIn Q8 reuse")
 		}
-		if count(ops, func(op hip.OpInfo) bool { return op.Code == hip.OpCastF16 }) != 1 ||
-			count(ops, func(op hip.OpInfo) bool {
-				return op.Code == hip.OpSiluMul && op.Flags&hip.SiluMulFlagOutF16 != 0
+		if count(ops, func(op opinfo.OpInfo) bool { return op.Code == opinfo.OpCastF16 }) != 1 ||
+			count(ops, func(op opinfo.OpInfo) bool {
+				return op.Code == opinfo.OpSiluMul && op.Flags&hip.SiluMulFlagOutF16 != 0
 			}) != 1 ||
-			count(ops, func(op hip.OpInfo) bool {
-				return op.Code == hip.OpGemm && op.Flags&f16ActFlag != 0
+			count(ops, func(op opinfo.OpInfo) bool {
+				return op.Code == opinfo.OpGemm && op.Flags&f16ActFlag != 0
 			}) != 3 {
 			t.Fatalf("unexpected K-quant wide F16 shared plan: %v", qwen4SharedOpNames(ops))
 		}
@@ -260,11 +261,11 @@ func TestQwen4PrefillSharedExpertPlan(t *testing.T) {
 		m := makeModel(tensor.Q4_K, tensor.Q4_K, tensor.Q4_K, core.Options{},
 			Qwen4ExpOptions{PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{MoE: MoETuning{DisableSharedExpertFusion: true}}})
 		ops, _ := build(m)
-		if count(ops, func(op hip.OpInfo) bool { return op.Code == hip.OpCastF16 }) != 2 ||
-			count(ops, func(op hip.OpInfo) bool {
-				return op.Code == hip.OpSiluMul && op.Flags&hip.SiluMulFlagOutF16 != 0
+		if count(ops, func(op opinfo.OpInfo) bool { return op.Code == opinfo.OpCastF16 }) != 2 ||
+			count(ops, func(op opinfo.OpInfo) bool {
+				return op.Code == opinfo.OpSiluMul && op.Flags&hip.SiluMulFlagOutF16 != 0
 			}) != 0 ||
-			count(ops, func(op hip.OpInfo) bool { return op.Code == hip.OpSiluMul }) != 1 {
+			count(ops, func(op opinfo.OpInfo) bool { return op.Code == opinfo.OpSiluMul }) != 1 {
 			t.Fatalf("unexpected K-quant split shared plan: %v", qwen4SharedOpNames(ops))
 		}
 	})
@@ -272,9 +273,9 @@ func TestQwen4PrefillSharedExpertPlan(t *testing.T) {
 		m := makeModel(tensor.F16, tensor.F16, tensor.Q4_K, core.Options{},
 			Qwen4ExpOptions{PrefillFastNumerics: true})
 		ops, _ := build(m)
-		if len(ops) != 2 || ops[0].Code != hip.OpGemmSwiglu ||
+		if len(ops) != 2 || ops[0].Code != opinfo.OpGemmSwiglu ||
 			ops[0].Flags&hip.GemmSwigluFlagOutF16 == 0 ||
-			ops[1].Code != hip.OpGemm || ops[1].Flags&0x8000 == 0 {
+			ops[1].Code != opinfo.OpGemm || ops[1].Flags&0x8000 == 0 {
 			t.Fatalf("unexpected WMMA F16 shared plan: %v", qwen4SharedOpNames(ops))
 		}
 	})

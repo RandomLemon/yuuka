@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
 	hiproute "github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"github.com/yuuka-ai/yuuka/gguf"
@@ -93,7 +94,7 @@ func TestRealQwen4ExpGPUPackedHCDown(t *testing.T) {
 		selected := false
 		for key, plan := range planEntries(r.session.plans.Production()) {
 			for _, op := range plan.Ops() {
-				if op.Code == hip.OpGemm && packedIDs[op.Bufs[0]] {
+				if op.Code == opinfo.OpGemm && packedIDs[op.Bufs[0]] {
 					if key.Rows < 32 {
 						t.Fatalf("packed HC down selected for a %d-row plan", key.Rows)
 					}
@@ -1238,7 +1239,7 @@ func TestRealQwen4ExpPrefillGDNRowSplitBitwise(t *testing.T) {
 		{
 			for _, plan := range planEntries(r.session.plans.Production()) {
 				for _, op := range plan.Ops() {
-					if op.Code == hip.OpRecurrentChunk {
+					if op.Code == opinfo.OpRecurrentChunk {
 						out.routes[op.Route]++
 					}
 				}
@@ -1275,10 +1276,10 @@ func TestRealQwen4ExpPrefillGDNRowSplitBitwise(t *testing.T) {
 				name, bad, maxDiff, repeated)
 		}
 	}
-	if current.routes[hip.RouteGDNRowSplit] == 0 || current.routes[0] != 0 {
+	if current.routes[opinfo.RouteGDNRowSplit] == 0 || current.routes[0] != 0 {
 		t.Fatalf("default GDN plan routes = %v, want only row-split", current.routes)
 	}
-	if legacyArm.routes[0] == 0 || legacyArm.routes[hip.RouteGDNRowSplit] != 0 {
+	if legacyArm.routes[0] == 0 || legacyArm.routes[opinfo.RouteGDNRowSplit] != 0 {
 		t.Fatalf("legacy GDN plan routes = %v, want only default route 0", legacyArm.routes)
 	}
 	t.Logf("P5.4 GDN routes: default=%v legacy=%v", current.routes, legacyArm.routes)
@@ -1503,7 +1504,7 @@ func TestRealQwen4ExpPrefillLargeChunk(t *testing.T) {
 				}
 				rows = append(rows, planRows)
 				for _, op := range plan.Ops() {
-					if op.Code == hip.OpQSAAttention {
+					if op.Code == opinfo.OpQSAAttention {
 						routes = append(routes, op.Route)
 					}
 				}
@@ -1586,8 +1587,8 @@ func TestRealQwen4ExpPrefillLargeChunk(t *testing.T) {
 		}
 	}
 	for _, route := range unsplitRoutes {
-		if route != hip.RouteQSAPipeUnsplit {
-			t.Fatalf("unsplit QSA route = %d, want %d", route, hip.RouteQSAPipeUnsplit)
+		if route != opinfo.RouteQSAPipeUnsplit {
+			t.Fatalf("unsplit QSA route = %d, want %d", route, opinfo.RouteQSAPipeUnsplit)
 		}
 	}
 }
@@ -1676,8 +1677,8 @@ func TestRealQwen4ExpPrefillSharedOverlapBitwise(t *testing.T) {
 					t.Fatalf("invalid parallel range %d at %d rows: %+v (ops=%d)",
 						ri, n, rg, plan.OpCount())
 				}
-				if ops[rg.Begin].Code != hip.OpGemmSwigluQ8Tiled ||
-					ops[rg.End-1].Code != hip.OpGemm {
+				if ops[rg.Begin].Code != opinfo.OpGemmSwigluQ8Tiled ||
+					ops[rg.End-1].Code != opinfo.OpGemm {
 					t.Fatalf("range %d at %d rows does not cover the shared Q8 pair: begin=%s end=%s",
 						ri, n, ops[rg.Begin].Name(), ops[rg.End-1].Name())
 				}
@@ -1774,7 +1775,7 @@ func TestRealQwen4ExpPrefillMoEOutF16Numerics(t *testing.T) {
 			}
 			count := 0
 			for _, op := range plan.Ops() {
-				if op.Code == hip.OpMoEReduceHCCombineQ8 {
+				if op.Code == opinfo.OpMoEReduceHCCombineQ8 {
 					if op.Flags&hip.MoEF16FlagOutF16 != 0 {
 						count++
 					}
@@ -1919,7 +1920,7 @@ func TestRealQwen4ExpPrefillPairWideBitwise(t *testing.T) {
 		for _, n := range []int{128, 512, 2048} {
 			// Documented contract: Q8_0 beta/alpha arms below qwen4PairWideMinRows
 			// keep measured route 0; other aligned arms select wide route 1.
-			wantRoute := uint32(hip.RoutePrefillPairWide)
+			wantRoute := uint32(opinfo.RoutePrefillPairWide)
 			if disable || (betaDType == tensor.Q8_0 && n < qwen4PairWideMinRows) {
 				wantRoute = 0
 			}
@@ -1934,7 +1935,7 @@ func TestRealQwen4ExpPrefillPairWideBitwise(t *testing.T) {
 			}
 			routes := make(map[uint32]int)
 			for _, op := range plan.Ops() {
-				if op.Code == hip.OpPrefillQ8Pair {
+				if op.Code == opinfo.OpPrefillQ8Pair {
 					routes[op.Route]++
 				}
 			}

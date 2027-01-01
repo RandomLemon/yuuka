@@ -6,6 +6,7 @@ import (
 	"math"
 	"testing"
 
+	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -50,7 +51,7 @@ func TestPrefillPairVariantPlan(t *testing.T) {
 		wA, 0, wB, 0, act, 0, wideA, 0, wideB, 0, width, rank, rows,
 		tensor.Q8_0, PrefillPairWide))
 	ops := plan.Ops()
-	if len(ops) != 2 || ops[0].Route != 0 || ops[1].Route != RoutePrefillPairWide {
+	if len(ops) != 2 || ops[0].Route != 0 || ops[1].Route != opinfo.RoutePrefillPairWide {
 		t.Fatalf("prefill pair op routes = %+v", []uint32{ops[0].Route, ops[1].Route})
 	}
 	mustHIP(t, plan.Execute(stream, 0, 0, true, nil))

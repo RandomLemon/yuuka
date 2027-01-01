@@ -4,14 +4,15 @@ package qwen35
 
 import (
 	"fmt"
-	"github.com/yuuka-ai/yuuka/engine/gpu/core"
-	"github.com/yuuka-ai/yuuka/engine/gpu/internal/gputest"
 	"os"
 	"sort"
 	"strings"
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
+	"github.com/yuuka-ai/yuuka/engine/gpu/internal/gputest"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -164,7 +165,7 @@ const decodeAttentionPerLayerGate = 0.05
 func checkDecodeAttentionGate(t *testing.T, r *decodeReport, context int) {
 	t.Helper()
 	for _, row := range r.codes {
-		if row.code != hip.OpAttention || row.route != hip.RouteAttentionPaged || row.ops == 0 {
+		if row.code != opinfo.OpAttention || row.route != opinfo.RouteAttentionPaged || row.ops == 0 {
 			continue
 		}
 		perLayer := row.ms / float64(row.ops)
@@ -183,7 +184,7 @@ func checkDecodeAttentionGate(t *testing.T, r *decodeReport, context int) {
 // resolved to a name.
 type decodeSample struct {
 	index int
-	info  hip.OpInfo
+	info  opinfo.OpInfo
 	// role is the resolved name of the buffer that names the operation: the
 	// packed weights for a matmul, otherwise the first slot that is not unused.
 	role string
@@ -219,7 +220,7 @@ func (s decodeSample) gbps() float64 {
 // count for everything else.
 func (s decodeSample) shapeText() string {
 	switch {
-	case s.info.Code == hip.OpGemvPair:
+	case s.info.Code == opinfo.OpGemvPair:
 		return fmt.Sprintf("%d->%d x2", s.nIn, s.nOut)
 	case s.matmul:
 		text := fmt.Sprintf("%d->%d", s.nIn, s.nOut)
@@ -227,11 +228,11 @@ func (s decodeSample) shapeText() string {
 			text = fmt.Sprintf("%s r%d", text, s.rows)
 		}
 		return text
-	case s.info.Code == hip.OpGDN || s.info.Code == hip.OpRecurrentToken:
+	case s.info.Code == opinfo.OpGDN || s.info.Code == opinfo.OpRecurrentToken:
 		return fmt.Sprintf("%d g x %d h x %d", s.info.N[0], s.info.N[1], s.info.N[2])
-	case s.info.Code == hip.OpConvL2Norm:
+	case s.info.Code == opinfo.OpConvL2Norm:
 		return fmt.Sprintf("%d ch k%d", s.info.N[0], s.info.N[1])
-	case s.info.Code == hip.OpAttention || s.info.Code == hip.OpAttentionPrefill:
+	case s.info.Code == opinfo.OpAttention || s.info.Code == opinfo.OpAttentionPrefill:
 		return fmt.Sprintf("%d kv x %d h x %d d", s.info.N[0], s.info.N[1], s.info.N[2])
 	default:
 		return fmt.Sprintf("%d", s.nIn)
@@ -240,7 +241,7 @@ func (s decodeSample) shapeText() string {
 
 // decodeSamples pairs the plan shadow with the profiled times and resolves the
 // buffers each operation touches.
-func decodeSamples(shadow []hip.OpInfo, times []hip.OpTime, names map[uintptr]string) []decodeSample {
+func decodeSamples(shadow []opinfo.OpInfo, times []hip.OpTime, names map[uintptr]string) []decodeSample {
 	samples := make([]decodeSample, 0, len(times))
 	for i, item := range times {
 		info := shadow[i]
@@ -252,13 +253,13 @@ func decodeSamples(shadow []hip.OpInfo, times []hip.OpTime, names map[uintptr]st
 		s.tensor, s.role = resolveOperationNames(info, names)
 		s.moved, s.matmul, s.rows = operationTraffic(info)
 		switch info.Code {
-		case hip.OpGDN, hip.OpRecurrentToken, hip.OpConv1D, hip.OpConvL2Norm:
+		case opinfo.OpGDN, opinfo.OpRecurrentToken, opinfo.OpConv1D, opinfo.OpConvL2Norm:
 			s.stateful = true
 		}
 		switch info.Code {
-		case hip.OpGemv, hip.OpGemm, hip.OpLMHead, hip.OpGemvQ8_1,
-			hip.OpGemmSwiglu, hip.OpQuantQ8_1, hip.OpGemvResidual, hip.OpGemvPair,
-			hip.OpMoEGateUp, hip.OpMoEDown:
+		case opinfo.OpGemv, opinfo.OpGemm, opinfo.OpLMHead, opinfo.OpGemvQ8_1,
+			opinfo.OpGemmSwiglu, opinfo.OpQuantQ8_1, opinfo.OpGemvResidual, opinfo.OpGemvPair,
+			opinfo.OpMoEGateUp, opinfo.OpMoEDown:
 			s.dtype = tensor.DType(info.U[0])
 			s.hasDType = true
 		}
@@ -277,11 +278,11 @@ func decodeSamples(shadow []hip.OpInfo, times []hip.OpTime, names map[uintptr]st
 // by its weights, a stateful operation by its state, and an elementwise
 // operation by its output.
 
-func resolveOperationNames(info hip.OpInfo, names map[uintptr]string) (tensorName, role string) {
-	priority := []hip.OpRole{
-		hip.RoleWeight, hip.RoleState, hip.RoleOutput, hip.RoleAccumulator,
-		hip.RoleActivation, hip.RolePool, hip.RoleTable, hip.RoleControl,
-		hip.RoleScratch,
+func resolveOperationNames(info opinfo.OpInfo, names map[uintptr]string) (tensorName, role string) {
+	priority := []opinfo.OpRole{
+		opinfo.RoleWeight, opinfo.RoleState, opinfo.RoleOutput, opinfo.RoleAccumulator,
+		opinfo.RoleActivation, opinfo.RolePool, opinfo.RoleTable, opinfo.RoleControl,
+		opinfo.RoleScratch,
 	}
 	for _, want := range priority {
 		for slot := range info.Bufs {
@@ -298,23 +299,23 @@ func resolveOperationNames(info hip.OpInfo, names map[uintptr]string) (tensorNam
 
 // operationTraffic returns the bytes an operation is expected to move, whether
 // it is a packed-matrix read, and the row count it covers.
-func operationTraffic(info hip.OpInfo) (moved uint64, matmul bool, rows int64) {
+func operationTraffic(info opinfo.OpInfo) (moved uint64, matmul bool, rows int64) {
 	batch := info.N[2]
 	if batch <= 0 {
 		batch = 1
 	}
 	switch info.Code {
-	case hip.OpGemv, hip.OpLMHead, hip.OpGemvQ8_1, hip.OpGemvResidual:
+	case opinfo.OpGemv, opinfo.OpLMHead, opinfo.OpGemvQ8_1, opinfo.OpGemvResidual:
 		dtype := tensor.DType(info.U[0])
 		rowBytes, err := dtype.RowBytes(info.N[0])
 		if err != nil {
 			return 0, false, 0
 		}
-		if info.Code == hip.OpGemv && info.Route == hip.RouteGemvBatch {
+		if info.Code == opinfo.OpGemv && info.Route == opinfo.RouteGemvBatch {
 			return uint64(rowBytes) * uint64(info.N[1]), true, batch
 		}
 		return uint64(rowBytes) * uint64(info.N[1]), true, 1
-	case hip.OpGemvPair:
+	case opinfo.OpGemvPair:
 		// Two packed matrices read by one launch; they may differ in dtype and
 		// width.
 		rowA, errA := tensor.DType(info.U[0]).RowBytes(info.N[0])
@@ -323,31 +324,31 @@ func operationTraffic(info hip.OpInfo) (moved uint64, matmul bool, rows int64) {
 			return 0, false, 0
 		}
 		return uint64(rowA)*uint64(info.N[1]) + uint64(rowB)*uint64(info.N[2]), true, 1
-	case hip.OpGemm:
+	case opinfo.OpGemm:
 		dtype := tensor.DType(info.U[0])
 		rowBytes, err := dtype.RowBytes(info.N[0])
 		if err != nil {
 			return 0, false, 0
 		}
 		return uint64(rowBytes) * uint64(info.N[1]), true, batch
-	case hip.OpGemmSwiglu:
+	case opinfo.OpGemmSwiglu:
 		dtype := tensor.DType(info.U[0])
 		rowBytes, err := dtype.RowBytes(info.N[0])
 		if err != nil {
 			return 0, false, 0
 		}
 		return 2 * uint64(rowBytes) * uint64(info.N[1]), true, batch
-	case hip.OpGDN:
+	case opinfo.OpGDN:
 		// groups, heads, state size: one 4-byte element per state cell, moved
 		// by the decay, the two S^T products, and the rank-1 update.
 		state := uint64(info.N[1]) * uint64(info.N[2]) * uint64(info.N[2]) * 4
 		return 5 * state, false, 1
-	case hip.OpRecurrentToken:
+	case opinfo.OpRecurrentToken:
 		// The fused per-token operator reads the head state into registers once
 		// and writes it back once.
 		state := uint64(info.N[1]) * uint64(info.N[2]) * uint64(info.N[2]) * 4
 		return 2 * state, false, 1
-	case hip.OpConvL2Norm:
+	case opinfo.OpConvL2Norm:
 		// The convolution ring state is read and written, the weights and the
 		// qkv row are read, the result is written, and the q and k groups are
 		// normalized in place.
@@ -356,7 +357,7 @@ func operationTraffic(info hip.OpInfo) (moved uint64, matmul bool, rows int64) {
 		qk := uint64(info.N[2])
 		return 2*channels*(kernel-1)*4 + channels*kernel*4 + channels*4 + channels*4 +
 			2*qk*4, false, 1
-	case hip.OpEmbedding:
+	case opinfo.OpEmbedding:
 		// One packed weight row per token, read by the gather (both routes).
 		return uint64(info.N[1]) * uint64(batch), false, batch
 	default:
@@ -418,10 +419,10 @@ func newDecodeReport(samples []decodeSample) *decodeReport {
 	dtypes := map[tensor.DType]*decodeDTypeRow{}
 	for _, s := range samples {
 		r.total += s.ms
-		if s.info.Code == hip.OpGemv || s.info.Code == hip.OpLMHead ||
-			s.info.Code == hip.OpGemm ||
-			s.info.Code == hip.OpGemvQ8_1 || s.info.Code == hip.OpGemvResidual ||
-			s.info.Code == hip.OpGemvPair {
+		if s.info.Code == opinfo.OpGemv || s.info.Code == opinfo.OpLMHead ||
+			s.info.Code == opinfo.OpGemm ||
+			s.info.Code == opinfo.OpGemvQ8_1 || s.info.Code == opinfo.OpGemvResidual ||
+			s.info.Code == opinfo.OpGemvPair {
 			r.matmul += s.ms
 		}
 		codeKey := decodeCodeKey{s.info.Code, s.info.Route}
@@ -487,7 +488,7 @@ func printDecodeReport(t *testing.T, rt *Runtime, r *decodeReport) {
 	t.Logf("by operation code:")
 	t.Logf("%-20s %5s %10s %7s", "operation", "ops", "ms", "share")
 	for _, row := range r.codes {
-		t.Logf("%-20s %5d %10.3f %6.1f%%", hip.OpRouteName(row.code, row.route), row.ops, row.ms,
+		t.Logf("%-20s %5d %10.3f %6.1f%%", opinfo.OpRouteName(row.code, row.route), row.ops, row.ms,
 			100*row.ms/r.total)
 	}
 

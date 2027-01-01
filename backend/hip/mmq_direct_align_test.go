@@ -5,6 +5,7 @@ package hip
 import (
 	"testing"
 
+	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -35,7 +36,7 @@ func TestMMQDirectRequiresAlignedSpans(t *testing.T) {
 	directField := func() int64 {
 		t.Helper()
 		ops := p.Ops()
-		return ops[len(ops)-1].N[OpGemmLayoutOrScratch]
+		return ops[len(ops)-1].N[opinfo.OpGemmLayoutOrScratch]
 	}
 
 	if err := p.AddGemmMmqOffPolicyAt(bufs[0], 0, bufs[1], 0, bufs[3], 0, bufs[2], 0,

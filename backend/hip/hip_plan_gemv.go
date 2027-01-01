@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
 	hiproute "github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
@@ -559,7 +560,7 @@ const (
 	// PrefillPairDefault selects the 16-channel-per-matrix paired kernel.
 	PrefillPairDefault PrefillPairVariant = 0
 	// PrefillPairWide selects the wide 64-output paired kernel.
-	PrefillPairWide PrefillPairVariant = PrefillPairVariant(RoutePrefillPairWide)
+	PrefillPairWide PrefillPairVariant = PrefillPairVariant(opinfo.RoutePrefillPairWide)
 )
 
 // AddPrefillQ8Pair appends two equal-shaped Q8_0 projections over a shared

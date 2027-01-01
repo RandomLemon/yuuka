@@ -5,6 +5,7 @@ package hip
 import (
 	"testing"
 
+	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -129,22 +130,22 @@ func TestMoEF16TileLayout(t *testing.T) {
 	if len(ops) != 5 {
 		t.Fatalf("plan holds %d operations, want 5", len(ops))
 	}
-	if ops[0].Code != OpMoERoute || ops[0].Flags&MoEFlagF16Tiles == 0 ||
+	if ops[0].Code != opinfo.OpMoERoute || ops[0].Flags&MoEFlagF16Tiles == 0 ||
 		ops[0].Slots[9] != tiles.ID() {
 		t.Fatalf("unexpected F16 tile route op: %+v", ops[0])
 	}
-	if ops[1].Code != OpMoEGateUp || ops[1].Route != RouteMoEF16 ||
+	if ops[1].Code != opinfo.OpMoEGateUp || ops[1].Route != opinfo.RouteMoEF16 ||
 		ops[1].Flags&MoEFlagF16Tiles == 0 || ops[1].Slots[7] != tiles.ID() {
 		t.Fatalf("unexpected tiled F16 gate/up op: %+v", ops[1])
 	}
-	if ops[2].Code != OpMoEDown || ops[2].Route != RouteMoEF16 ||
+	if ops[2].Code != opinfo.OpMoEDown || ops[2].Route != opinfo.RouteMoEF16 ||
 		ops[2].Flags&MoEFlagF16Tiles == 0 || ops[2].Slots[7] != tiles.ID() {
 		t.Fatalf("unexpected tiled F16 down op: %+v", ops[2])
 	}
-	if ops[3].Code != OpMoEGateUp || ops[3].Flags&MoEF16FlagWide == 0 {
+	if ops[3].Code != opinfo.OpMoEGateUp || ops[3].Flags&MoEF16FlagWide == 0 {
 		t.Fatalf("unexpected wide F16 gate/up op: %+v", ops[3])
 	}
-	if ops[4].Code != OpMoEDown || ops[4].Flags&MoEF16FlagWide == 0 {
+	if ops[4].Code != opinfo.OpMoEDown || ops[4].Flags&MoEF16FlagWide == 0 {
 		t.Fatalf("unexpected wide F16 down op: %+v", ops[4])
 	}
 }

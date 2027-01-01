@@ -4,12 +4,13 @@ package qwen4exp
 
 import (
 	"fmt"
-	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"io"
 	"sort"
 	"strings"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -49,9 +50,9 @@ func (s *Qwen4Session) qwen4VerifyProfileNames() map[uintptr]string {
 // dtype and, when it does, returns its name.
 func qwen4VerifyProfileDType(code uint32, u uint32) (string, bool) {
 	switch code {
-	case hip.OpGemv, hip.OpGemm, hip.OpLMHead, hip.OpGemvQ8_1,
-		hip.OpGemmSwiglu, hip.OpGemvResidual, hip.OpGemvPair,
-		hip.OpPrefillQ8Pair, hip.OpMoEGateUp, hip.OpMoEDown:
+	case opinfo.OpGemv, opinfo.OpGemm, opinfo.OpLMHead, opinfo.OpGemvQ8_1,
+		opinfo.OpGemmSwiglu, opinfo.OpGemvResidual, opinfo.OpGemvPair,
+		opinfo.OpPrefillQ8Pair, opinfo.OpMoEGateUp, opinfo.OpMoEDown:
 		return tensor.DType(u).String(), true
 	default:
 		return "", false
@@ -60,10 +61,10 @@ func qwen4VerifyProfileDType(code uint32, u uint32) (string, bool) {
 
 // qwen4VerifyProfileKey formats the diagnostic key of one verify operation:
 // opcode, route, weight dtype, shape, activation row count, and weight leaf.
-func qwen4VerifyProfileKey(info hip.OpInfo, names map[uintptr]string) string {
+func qwen4VerifyProfileKey(info opinfo.OpInfo, names map[uintptr]string) string {
 	weight := "-"
 	for slot := range info.Bufs {
-		if info.Roles[slot] != hip.RoleWeight {
+		if info.Roles[slot] != opinfo.RoleWeight {
 			continue
 		}
 		if name := names[info.Bufs[slot]]; name != "" {
@@ -76,7 +77,7 @@ func qwen4VerifyProfileKey(info hip.OpInfo, names map[uintptr]string) string {
 	// GEMV_PAIR carries the second output width in n[2] and the activation row
 	// block in n[3] (zero on the single-row form), so read the row count from
 	// there instead of misreporting the second matrix width as rows.
-	if info.Code == hip.OpGemvPair {
+	if info.Code == opinfo.OpGemvPair {
 		if info.N[3] > 0 {
 			rows = info.N[3]
 		} else {
@@ -84,7 +85,7 @@ func qwen4VerifyProfileKey(info hip.OpInfo, names map[uintptr]string) string {
 		}
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "op=%s route=%d", hip.OpRouteName(info.Code, info.Route), info.Route)
+	fmt.Fprintf(&b, "op=%s route=%d", opinfo.OpRouteName(info.Code, info.Route), info.Route)
 	if dtype != "" {
 		fmt.Fprintf(&b, " dtype=%s", dtype)
 	}
@@ -104,7 +105,7 @@ func printQwen4MTPProfile(w io.Writer, s *Qwen4Session, label string, rows int, 
 	var total uint64
 	raw := make(map[string]uint64)
 	counts := make(map[string]int)
-	var shadow []hip.OpInfo
+	var shadow []opinfo.OpInfo
 	if plan != nil {
 		shadow = plan.Ops()
 	}
@@ -115,7 +116,7 @@ func printQwen4MTPProfile(w io.Writer, s *Qwen4Session, label string, rows int, 
 		if i < len(shadow) {
 			key = qwen4VerifyProfileKey(shadow[i], names)
 		} else {
-			key = "op=" + hip.OpRouteName(op.Code, 0)
+			key = "op=" + opinfo.OpRouteName(op.Code, 0)
 		}
 		raw[key] += op.Nanos
 		counts[key]++

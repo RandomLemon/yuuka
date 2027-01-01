@@ -17,7 +17,7 @@ func TestOpShadowInfoDerivesDiagnosticFields(t *testing.T) {
 	bufs := []uintptr{0xdead, 0, 0x3000, 0x4000}
 	offsets := []uint64{64, 8, 32, 48}
 	rec := opShadow{
-		code:      OpGemv,
+		code:      opinfo.OpGemv,
 		flags:     opinfo.OpFlagTail,
 		n:         [6]int64{1, 2, 3, 4, 5, 6},
 		u:         [4]uint32{7, 8, 9, 10},
@@ -26,13 +26,13 @@ func TestOpShadowInfoDerivesDiagnosticFields(t *testing.T) {
 	}
 
 	got := rec.info(7, bufs, offsets)
-	want := OpInfo{
+	want := opinfo.OpInfo{
 		Index: 7,
-		Code:  OpGemv,
+		Code:  opinfo.OpGemv,
 		Flags: opinfo.OpFlagTail,
 		N:     rec.n,
 		U:     rec.u,
-		Roles: opRoles(OpGemv, 0),
+		Roles: opinfo.OpRoles(opinfo.OpGemv, 0),
 	}
 	want.Slots[1] = 0x3000
 	want.Offsets[1] = 32
@@ -43,7 +43,7 @@ func TestOpShadowInfoDerivesDiagnosticFields(t *testing.T) {
 	if got != want {
 		t.Fatalf("materialized shadow differs:\ngot  %+v\nwant %+v", got, want)
 	}
-	if !got.Tail() || got.Name() != OpRouteName(OpGemv, 0) {
+	if !got.Tail() || got.Name() != opinfo.OpRouteName(opinfo.OpGemv, 0) {
 		t.Fatalf("derived tail or name is wrong: tail=%v name=%q", got.Tail(), got.Name())
 	}
 }

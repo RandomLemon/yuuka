@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
 	hiproute "github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"github.com/yuuka-ai/yuuka/engine/gpu/internal/gputest"
@@ -424,7 +425,7 @@ func TestQwen4FusedMTPPrefillMatchesCPU(t *testing.T) {
 			t.Fatalf("%d-row plan exceeds the prefill cap", key.Rows)
 		}
 		for _, op := range plan.Ops() {
-			if op.Code == hip.OpGemv && op.Route == hip.RouteGemvBatch &&
+			if op.Code == opinfo.OpGemv && op.Route == opinfo.RouteGemvBatch &&
 				op.N[1] == model.Config.HCCount {
 				planned++
 			}
@@ -1125,9 +1126,9 @@ func TestQwen4DecodePairAndStreamingRoutes(t *testing.T) {
 		for _, op := range test.r.session.plan.Ops() {
 			var path hiproute.DecodeGemvPath
 			switch op.Code {
-			case hip.OpGemv:
+			case opinfo.OpGemv:
 				path = hiproute.DecodeGemvPerRow
-			case hip.OpLMHead:
+			case opinfo.OpLMHead:
 				path = hiproute.DecodeGemvStreaming
 			default:
 				continue
@@ -1452,7 +1453,7 @@ func TestQwen4PrefillSSMConvPlan(t *testing.T) {
 	ops := plan.Ops()
 	var gemms int
 	for _, op := range ops {
-		if op.Code == hip.OpGemm {
+		if op.Code == opinfo.OpGemm {
 			gemms++
 			const f16Act, ssmConv = 0x8000, 0x20000
 			if op.Flags&(f16Act|ssmConv) != f16Act|ssmConv {
@@ -1489,12 +1490,12 @@ func TestQwen4PrefillSSMConvPlan(t *testing.T) {
 		qwen4Projection{name: "w", out: out, width: nOut, ssmConv: conv}))
 	var legacyGEMMs int
 	for _, op := range legacyPlan.Ops() {
-		if op.Code != hip.OpGemm {
+		if op.Code != opinfo.OpGemm {
 			continue
 		}
 		legacyGEMMs++
-		if op.Route != hip.RouteGemmF16Legacy {
-			t.Fatalf("legacy fused GEMM route = %d, want %d", op.Route, hip.RouteGemmF16Legacy)
+		if op.Route != opinfo.RouteGemmF16Legacy {
+			t.Fatalf("legacy fused GEMM route = %d, want %d", op.Route, opinfo.RouteGemmF16Legacy)
 		}
 	}
 	if legacyGEMMs != 1 {
@@ -1557,7 +1558,7 @@ func TestQwen4ProjectionsQ8Reuse(t *testing.T) {
 	}
 	x, qs, ds, out := alloc(uint64(rows*nIn)*4), alloc(uint64(rows*nIn)),
 		alloc(uint64(rows*(nIn/32))*8), alloc(uint64(rows*nOut)*4)
-	build := func(ready bool) []hip.OpInfo {
+	build := func(ready bool) []opinfo.OpInfo {
 		plan, err := device.NewPlan()
 		qwen4OK(t, err)
 		t.Cleanup(func() { qwen4OK(t, plan.Close()) })
@@ -1565,7 +1566,7 @@ func TestQwen4ProjectionsQ8Reuse(t *testing.T) {
 			qwen4Projection{name: "w", out: out, width: nOut}))
 		return plan.Ops()
 	}
-	count := func(ops []hip.OpInfo, code uint32) int {
+	count := func(ops []opinfo.OpInfo, code uint32) int {
 		n := 0
 		for _, op := range ops {
 			if op.Code == code {
@@ -1584,10 +1585,10 @@ func TestQwen4ProjectionsQ8Reuse(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ops := build(test.ready)
-			if got := count(ops, hip.OpQuantQ8_1); got != test.want {
+			if got := count(ops, opinfo.OpQuantQ8_1); got != test.want {
 				t.Fatalf("quantize ops = %d, want %d", got, test.want)
 			}
-			if got := count(ops, hip.OpGemm); got != 1 {
+			if got := count(ops, opinfo.OpGemm); got != 1 {
 				t.Fatalf("gemm ops = %d, want 1", got)
 			}
 		})

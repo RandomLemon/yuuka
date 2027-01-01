@@ -5,6 +5,7 @@ package hip
 import (
 	"testing"
 
+	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -162,21 +163,21 @@ func TestAttentionProjectionEpiloguePlan(t *testing.T) {
 		t.Fatalf("plan holds %d operations, want 3", len(ops))
 	}
 	attnFlags := GemmFlagAttnNormRope | GemmFlagAttnKVStore
-	if ops[0].Code != OpGemm || ops[0].Flags&attnFlags != GemmFlagAttnNormRope ||
+	if ops[0].Code != opinfo.OpGemm || ops[0].Flags&attnFlags != GemmFlagAttnNormRope ||
 		ops[0].N[3] != headDim || ops[0].N[4] != 2*headDim || ops[0].N[5] != rotDim ||
 		ops[0].U[2] != 0 || ops[0].U[3] != 0 ||
 		ops[0].Slots[2] != output.ID() || ops[0].Offsets[2] != 16 ||
 		ops[0].Slots[3] != norm.ID() || ops[0].Offsets[3] != 0 {
 		t.Fatalf("unexpected query attention op: %+v", ops[0])
 	}
-	if ops[1].Code != OpGemm || ops[1].Flags&attnFlags != attnFlags ||
+	if ops[1].Code != opinfo.OpGemm || ops[1].Flags&attnFlags != attnFlags ||
 		ops[1].N[3] != headDim || ops[1].N[4] != rotDim || ops[1].N[5] != int64(blockSize) ||
 		ops[1].U[2] != uint32(capacity) || ops[1].U[3] != uint32(tensor.F16) ||
 		ops[1].Slots[2] != pool.ID() || ops[1].Slots[3] != table.ID() ||
 		ops[1].Slots[4] != norm.ID() {
 		t.Fatalf("unexpected key attention op: %+v", ops[1])
 	}
-	if ops[2].Code != OpGemm || ops[2].Flags&attnFlags != GemmFlagAttnKVStore ||
+	if ops[2].Code != opinfo.OpGemm || ops[2].Flags&attnFlags != GemmFlagAttnKVStore ||
 		ops[2].N[3] != 0 || ops[2].N[4] != 0 || ops[2].N[5] != int64(blockSize) ||
 		ops[2].U[2] != uint32(capacity) || ops[2].U[3] != uint32(tensor.F16) ||
 		ops[2].Slots[2] != pool.ID() || ops[2].Slots[3] != table.ID() ||

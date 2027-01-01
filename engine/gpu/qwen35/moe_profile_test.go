@@ -6,8 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
-	"github.com/yuuka-ai/yuuka/engine/gpu/core"
-	"github.com/yuuka-ai/yuuka/engine/gpu/internal/gputest"
 	"math"
 	"os"
 	"sort"
@@ -16,6 +14,9 @@ import (
 	"time"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
+	"github.com/yuuka-ai/yuuka/engine/gpu/internal/gputest"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -187,7 +188,7 @@ func TestGPUProfileMoEPrefillLong(t *testing.T) {
 				for i, item := range times {
 					if shadow[i].Code != item.Code || (!last && shadow[i].Tail()) {
 						t.Fatalf("position %d: executed operation %d is %s (tail=%v),"+
-							" plan prefix has %s", start, i, hip.OpName(item.Code),
+							" plan prefix has %s", start, i, opinfo.OpName(item.Code),
 							shadow[i].Tail(), shadow[i].Name())
 					}
 					samples = append(samples, decodeSample{
@@ -195,7 +196,7 @@ func TestGPUProfileMoEPrefillLong(t *testing.T) {
 						info:  shadow[i],
 						ms:    float64(item.Nanos) / 1e6,
 					})
-					if item.Code == hip.OpGemm || item.Code == hip.OpGemmSwiglu {
+					if item.Code == opinfo.OpGemm || item.Code == opinfo.OpGemmSwiglu {
 						info := shadow[i]
 						sample := &samples[len(samples)-1]
 						sample.tensor, sample.role = resolveOperationNames(info, names)
@@ -265,7 +266,7 @@ func float32Bytes(values []float32) []byte {
 // dtype, selected path, and shape, because one OpGemm code covers projections
 // whose subtiles are not distinguishable from the plan.
 func logMoEPrefillLong(t *testing.T, n int, wall time.Duration,
-	samples []decodeSample, shadow []hip.OpInfo) {
+	samples []decodeSample, shadow []opinfo.OpInfo) {
 	t.Helper()
 	type gemmKey struct {
 		tensor string
@@ -303,7 +304,7 @@ func logMoEPrefillLong(t *testing.T, n int, wall time.Duration,
 		(len(shadow)+n-1)/n)
 	for _, item := range rowsOut {
 		t.Logf("  %-24s n=%4d %9.3f ms %5.1f%%",
-			hip.OpRouteName(item.key.code, item.key.route), item.count,
+			opinfo.OpRouteName(item.key.code, item.key.route), item.count,
 			float64(item.ns)/1e6, 100*float64(item.ns)/float64(total))
 	}
 	gemms := make(map[gemmKey]struct {
@@ -311,7 +312,7 @@ func logMoEPrefillLong(t *testing.T, n int, wall time.Duration,
 		count int
 	})
 	for _, sample := range samples {
-		if sample.info.Code != hip.OpGemm && sample.info.Code != hip.OpGemmSwiglu {
+		if sample.info.Code != opinfo.OpGemm && sample.info.Code != opinfo.OpGemmSwiglu {
 			continue
 		}
 		key := gemmKey{sample.tensor, sample.dtype, sample.info.U[1],
@@ -390,7 +391,7 @@ func logMoEProfile(t *testing.T, stage string, rows int, wall time.Duration,
 	t.Logf("%s rows=%d wall=%.3f ms profiled=%.3f ms ops=%d", stage, rows,
 		float64(wall.Microseconds())/1000, float64(total)/1e6, len(times))
 	for _, item := range rowsOut {
-		t.Logf("  %-24s n=%4d %9.3f ms %5.1f%%", hip.OpName(item.code), item.count,
+		t.Logf("  %-24s n=%4d %9.3f ms %5.1f%%", opinfo.OpName(item.code), item.count,
 			float64(item.ns)/1e6, 100*float64(item.ns)/float64(total))
 	}
 }
@@ -462,7 +463,7 @@ func TestGPUProfileMoEDecodeContexts(t *testing.T) {
 					for i, item := range times {
 						if shadow[i].Code != item.Code {
 							t.Fatalf("step %d operation %d is %s, plan holds %s",
-								j, i, hip.OpName(item.Code), shadow[i].Name())
+								j, i, opinfo.OpName(item.Code), shadow[i].Name())
 						}
 					}
 					samples = append(samples, decodeSamples(shadow, times, names)...)
@@ -495,27 +496,27 @@ type moeDecodeGroupKey struct {
 // residual accumulation.
 func moeDecodeCategory(s decodeSample) string {
 	switch s.info.Code {
-	case hip.OpMoERoute:
+	case opinfo.OpMoERoute:
 		return "router_topk"
-	case hip.OpMoEGateUp:
+	case opinfo.OpMoEGateUp:
 		return "selected_gate_up"
-	case hip.OpMoEDown:
+	case opinfo.OpMoEDown:
 		return "selected_down"
-	case hip.OpMoEReduceAdd:
+	case opinfo.OpMoEReduceAdd:
 		return "routed_reduce"
-	case hip.OpMoESharedAdd:
+	case opinfo.OpMoESharedAdd:
 		return "shared_add"
-	case hip.OpGDN, hip.OpRecurrentToken, hip.OpConv1D, hip.OpConvL2Norm:
+	case opinfo.OpGDN, opinfo.OpRecurrentToken, opinfo.OpConv1D, opinfo.OpConvL2Norm:
 		return "recurrent"
-	case hip.OpAttention:
-		if s.info.Route == hip.RouteAttentionPaged {
+	case opinfo.OpAttention:
+		if s.info.Route == opinfo.RouteAttentionPaged {
 			return "paged_attention"
 		}
 		return "other"
-	case hip.OpAdd:
+	case opinfo.OpAdd:
 		return "residual_add"
-	case hip.OpGemv, hip.OpGemvResidual, hip.OpGemvPair,
-		hip.OpGemvQ8_1, hip.OpLMHead:
+	case opinfo.OpGemv, opinfo.OpGemvResidual, opinfo.OpGemvPair,
+		opinfo.OpGemvQ8_1, opinfo.OpLMHead:
 		switch s.tensor {
 		case "ffn_gate_inp.weight":
 			return "router_projection"
@@ -581,7 +582,7 @@ func logMoEDecodeContexts(t *testing.T, prompt, planOps int, samples []decodeSam
 	}
 	for _, item := range rowsOut {
 		t.Logf("  op %-24s %-28s %-4v %-16s %9.3f ms %8.3f ms/step",
-			hip.OpRouteName(item.key.code, item.key.route), item.key.tensor,
+			opinfo.OpRouteName(item.key.code, item.key.route), item.key.tensor,
 			item.key.dtype, item.key.shape, float64(item.ns)/1e6,
 			float64(item.ns)/1e6/float64(steps))
 	}

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
 	"github.com/yuuka-ai/yuuka/gguf"
 	modelqwen35 "github.com/yuuka-ai/yuuka/model/qwen35"
 	"github.com/yuuka-ai/yuuka/tests/fixture"
@@ -68,7 +69,7 @@ func TestPlanFieldsStayInsideGeneratedSchema(t *testing.T) {
 		}
 		for i, op := range plan.Ops() {
 			inspected++
-			schema, ok := hip.OpParamSchemaFor(op.Code, op.Route)
+			schema, ok := opinfo.OpParamSchemaFor(op.Code, op.Route)
 			if !ok {
 				t.Errorf("%s op %d (%s): no generated schema for code %d route %d",
 					label, i, op.Name(), op.Code, op.Route)

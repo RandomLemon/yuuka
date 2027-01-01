@@ -3,10 +3,11 @@
 package qwen4exp
 
 import (
-	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 )
 
 // TestQwen4PrefillQSAVariant pins the P5.3/P5.5 QSA route selector: the
@@ -49,7 +50,7 @@ func TestQwen4PrefillQSADenseSplitPlan(t *testing.T) {
 		}
 		var out []uint32
 		for _, op := range plan.Ops() {
-			if op.Code == hip.OpQSAAttention {
+			if op.Code == opinfo.OpQSAAttention {
 				out = append(out, op.Route)
 			}
 		}
@@ -61,7 +62,7 @@ func TestQwen4PrefillQSADenseSplitPlan(t *testing.T) {
 		t.Fatalf("QSA attention routes: default=%v unsplit=%v", gotDefault, gotUnsplit)
 	}
 	for i := range gotDefault {
-		if gotDefault[i] != 0 || gotUnsplit[i] != hip.RouteQSAPipeUnsplit {
+		if gotDefault[i] != 0 || gotUnsplit[i] != opinfo.RouteQSAPipeUnsplit {
 			t.Fatalf("QSA route %d: default=%d unsplit=%d", i, gotDefault[i], gotUnsplit[i])
 		}
 	}

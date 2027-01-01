@@ -5,6 +5,7 @@ package hip
 import (
 	"testing"
 
+	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
 	"github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
@@ -56,10 +57,10 @@ func TestRouterTileFlag(t *testing.T) {
 	if len(ops) != 2 {
 		t.Fatalf("plan holds %d operations, want 2", len(ops))
 	}
-	if ops[0].Code != OpGemm || ops[0].Flags != 0 {
+	if ops[0].Code != opinfo.OpGemm || ops[0].Flags != 0 {
 		t.Fatalf("unexpected default router op: %+v", ops[0])
 	}
-	if ops[1].Code != OpGemm || ops[1].Flags != GemmFlagRouterLegacy {
+	if ops[1].Code != opinfo.OpGemm || ops[1].Flags != GemmFlagRouterLegacy {
 		t.Fatalf("unexpected legacy router op: %+v", ops[1])
 	}
 }

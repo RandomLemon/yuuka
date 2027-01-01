@@ -8,6 +8,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -129,9 +130,9 @@ func TestQSAVariantPlan(t *testing.T) {
 	args.Variant = QSAPipeUnsplit
 	mustHIP(t, plan.AddQSAAttention(args))
 	ops := plan.Ops()
-	if len(ops) != 3 || ops[0].Code != OpQSAAttention || ops[0].Route != 0 ||
-		ops[1].Code != OpQSAAttention || ops[1].Route != RouteQSALegacy ||
-		ops[2].Code != OpQSAAttention || ops[2].Route != RouteQSAPipeUnsplit {
+	if len(ops) != 3 || ops[0].Code != opinfo.OpQSAAttention || ops[0].Route != 0 ||
+		ops[1].Code != opinfo.OpQSAAttention || ops[1].Route != opinfo.RouteQSALegacy ||
+		ops[2].Code != opinfo.OpQSAAttention || ops[2].Route != opinfo.RouteQSAPipeUnsplit {
 		t.Fatalf("unexpected QSA variant ops: %+v", ops)
 	}
 	args.Variant = QSAVariant(7)

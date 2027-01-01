@@ -5,6 +5,7 @@ package hip
 import (
 	"testing"
 
+	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -60,7 +61,7 @@ func TestHCWriteNormQuantPlan(t *testing.T) {
 		t.Fatalf("plan holds %d operations, want 1", len(ops))
 	}
 	op := ops[0]
-	if op.Code != OpHCWriteNormQuantQ8 || op.N[0] != hidden || op.N[1] != streams ||
+	if op.Code != opinfo.OpHCWriteNormQuantQ8 || op.N[0] != hidden || op.N[1] != streams ||
 		op.N[2] != rows || op.U[0] != uint32(tensor.Q8_0) || op.U[1] != 1 {
 		t.Fatalf("unexpected fused HC write/norm/quant op: %+v", op)
 	}

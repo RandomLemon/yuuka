@@ -5,6 +5,7 @@ package hip
 import (
 	"testing"
 
+	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
 	"github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
@@ -152,24 +153,24 @@ func TestSharedExpertFormatPlan(t *testing.T) {
 	if len(ops) != 4 {
 		t.Fatalf("plan holds %d successful operations, want 4", len(ops))
 	}
-	if ops[0].Code != OpGemmSwigluQ8Tiled || ops[0].N[0] != nIn || ops[0].N[1] != nOut ||
+	if ops[0].Code != opinfo.OpGemmSwigluQ8Tiled || ops[0].N[0] != nIn || ops[0].N[1] != nOut ||
 		ops[0].N[2] != rows || ops[0].U[0] != uint32(tensor.Q8_0) ||
 		ops[0].Bufs[0] != gate.ID() || ops[0].Bufs[1] != up.ID() ||
 		ops[0].Slots[4] != tiled.ID() {
 		t.Fatalf("unexpected fused shared SwiGLU op: %+v", ops[0])
 	}
-	if ops[1].Code != OpGemm || ops[1].Flags != GemmFlagMMQTiledAct ||
+	if ops[1].Code != opinfo.OpGemm || ops[1].Flags != GemmFlagMMQTiledAct ||
 		ops[1].U[0] != uint32(tensor.Q8_0) || ops[1].U[1] != uint32(route.GemmMMQ) ||
 		ops[1].N[0] != nIn || ops[1].N[1] != 128 || ops[1].N[2] != rows ||
 		ops[1].Bufs[0] != downW.ID() || ops[1].Bufs[1] != tiledDownBuf.ID() ||
 		ops[1].Bufs[2] != out.ID() || ops[1].Slots[3] != 0 {
 		t.Fatalf("unexpected tiled MMQ op: %+v", ops[1])
 	}
-	if ops[2].Code != OpGemmSwiglu || ops[2].Flags != GemmSwigluFlagOutF16 ||
+	if ops[2].Code != opinfo.OpGemmSwiglu || ops[2].Flags != GemmSwigluFlagOutF16 ||
 		ops[2].Slots[3] != f16Out.ID() || ops[2].N[0] != nIn || ops[2].N[1] != nOut {
 		t.Fatalf("unexpected fused F16 SwiGLU op: %+v", ops[2])
 	}
-	if ops[3].Code != OpSiluMul || ops[3].Flags != SiluMulFlagOutF16 ||
+	if ops[3].Code != opinfo.OpSiluMul || ops[3].Flags != SiluMulFlagOutF16 ||
 		ops[3].Slots[2] != f16Out.ID() || ops[3].N[0] != nIn*rows {
 		t.Fatalf("unexpected F16 SILU_MUL op: %+v", ops[3])
 	}

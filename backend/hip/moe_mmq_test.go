@@ -5,6 +5,7 @@ package hip
 import (
 	"testing"
 
+	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -150,12 +151,12 @@ func TestPlanMoEMMQShapeRules(t *testing.T) {
 		t.Fatalf("plan holds %d operations, want 4", got)
 	}
 	ops := plan.Ops()
-	if ops[0].Code != OpMoEGateUp || ops[0].Route != RouteMoEMMQ ||
+	if ops[0].Code != opinfo.OpMoEGateUp || ops[0].Route != opinfo.RouteMoEMMQ ||
 		ops[0].N[0] != hidden || ops[0].N[1] != ffn ||
 		ops[0].N[5] != 32 || ops[0].U[0] != uint32(tensor.Q4_K) {
 		t.Fatalf("unexpected gate/up op: %+v", ops[0])
 	}
-	if ops[1].Code != OpMoEDown || ops[1].Route != RouteMoEMMQ ||
+	if ops[1].Code != opinfo.OpMoEDown || ops[1].Route != opinfo.RouteMoEMMQ ||
 		ops[1].N[0] != ffn || ops[1].N[1] != hidden ||
 		ops[1].N[5] != 64 || ops[1].U[0] != uint32(tensor.Q6_K) {
 		t.Fatalf("unexpected down op: %+v", ops[1])

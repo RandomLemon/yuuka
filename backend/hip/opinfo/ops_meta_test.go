@@ -44,6 +44,6 @@ func TestMoERouteRolesFromOpsDef(t *testing.T) {
 		t.Fatalf("out-of-range OpName = %q, want unknown", got)
 	}
 	if got := OpRoles(99999, 0); got != [3]OpRole{} {
-		t.Fatalf("out-of-range opRoles = %v, want zero", got)
+		t.Fatalf("out-of-range OpRoles = %v, want zero", got)
 	}
 }

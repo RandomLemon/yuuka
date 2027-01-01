@@ -3,10 +3,11 @@
 package qwen4exp
 
 import (
-	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	modelqwen4exp "github.com/yuuka-ai/yuuka/model/qwen4exp"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
@@ -152,7 +153,7 @@ func TestQwen4PrefillAttentionEpiloguePlan(t *testing.T) {
 	ops := plan.Ops()
 	var gemms int
 	for _, op := range ops {
-		if op.Code != hip.OpGemm {
+		if op.Code != opinfo.OpGemm {
 			continue
 		}
 		gemms++

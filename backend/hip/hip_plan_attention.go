@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
 	hiproute "github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
@@ -177,7 +178,7 @@ func checkKVDType(dtype tensor.DType, kvDim int64) error {
 
 // AddKVWritePagedFormatAt appends one K/V row write with an explicit pool dtype.
 func (p *Plan) AddKVWritePagedFormatAt(k, v, kPool, vPool, table *Buffer, kvDim, capacity int64, blockSize int, dtype tensor.DType) error {
-	return p.addKVWritePaged(k, v, kPool, vPool, table, kvDim, 1, capacity, blockSize, dtype, RouteKVWritePaged)
+	return p.addKVWritePaged(k, v, kPool, vPool, table, kvDim, 1, capacity, blockSize, dtype, opinfo.RouteKVWritePaged)
 }
 
 // AddKVWriteBatchPagedFormatAt appends rows K/V writes with an explicit pool
@@ -186,7 +187,7 @@ func (p *Plan) AddKVWriteBatchPagedFormatAt(k *Buffer, kOff uint64, v *Buffer, v
 	if kOff != 0 || vOff != 0 {
 		return errors.New("hip: paged batch KV write does not take source offsets")
 	}
-	return p.addKVWritePaged(k, v, kPool, vPool, table, kvDim, rows, capacity, blockSize, dtype, RouteKVWritePagedBatch)
+	return p.addKVWritePaged(k, v, kPool, vPool, table, kvDim, rows, capacity, blockSize, dtype, opinfo.RouteKVWritePagedBatch)
 }
 
 func (p *Plan) addKVWritePaged(k, v, kPool, vPool, table *Buffer, kvDim, rows, capacity int64, blockSize int, dtype tensor.DType, route uint32) error {
@@ -204,7 +205,7 @@ func (p *Plan) addKVWritePaged(k, v, kPool, vPool, table *Buffer, kvDim, rows, c
 		{Buf: vPool},
 		{Buf: table},
 	}
-	if route == RouteKVWritePagedBatch {
+	if route == opinfo.RouteKVWritePagedBatch {
 		return p.AddOp(KVWriteBatchPagedSpec{
 			KvDim:     uint64(kvDim),
 			Rows:      uint64(rows),
@@ -439,7 +440,7 @@ const (
 	GDNDefault GDNVariant = 0
 	// GDNRowSplit runs the fused per-value-head row-split kernel with its
 	// windowed LDS prefetch and fused gated RMSNorm epilogue.
-	GDNRowSplit GDNVariant = GDNVariant(RouteGDNRowSplit)
+	GDNRowSplit GDNVariant = GDNVariant(opinfo.RouteGDNRowSplit)
 )
 
 // RecurrentChunkArgs groups the per-layer tensors used by a gated delta-net

@@ -3,11 +3,11 @@
 package qwen35
 
 import (
-	"github.com/yuuka-ai/yuuka/engine/gpu/core"
-	"github.com/yuuka-ai/yuuka/engine/gpu/internal/gputest"
 	"testing"
 
-	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
+	"github.com/yuuka-ai/yuuka/engine/gpu/internal/gputest"
 )
 
 // TestGPUFusedDeltaNetMatchesLegacy compares the two ways the decode plan can build
@@ -37,16 +37,16 @@ func TestGPUFusedDeltaNetMatchesLegacy(t *testing.T) {
 	// The two plans must actually differ: the fused pair on one side, the five
 	// separate operators on the other.
 	type deltaNetCounts struct{ fused, separate, layers int }
-	count := func(ops []hip.OpInfo) deltaNetCounts {
+	count := func(ops []opinfo.OpInfo) deltaNetCounts {
 		var counts deltaNetCounts
 		for _, op := range ops {
 			switch op.Code {
-			case hip.OpConvL2Norm, hip.OpRecurrentToken:
+			case opinfo.OpConvL2Norm, opinfo.OpRecurrentToken:
 				counts.fused++
-			case hip.OpConv1D, hip.OpGDN, hip.OpGatedRMSNorm:
+			case opinfo.OpConv1D, opinfo.OpGDN, opinfo.OpGatedRMSNorm:
 				counts.separate++
 			}
-			if op.Code == hip.OpRecurrentToken {
+			if op.Code == opinfo.OpRecurrentToken {
 				counts.layers++
 			}
 		}
