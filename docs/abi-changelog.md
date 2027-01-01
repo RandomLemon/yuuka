@@ -8,8 +8,8 @@ and the single-source tables `backend/hip/bridge/ops.def` and
 where they were introduced; later entries (especially ABI 51 removing the 22
 variant opcodes and ABI 53 removing C-side `getenv` and launcher shape branches)
 supersede earlier variant names and parameter mechanisms. Kernel performance
-measurements and register/LDS figures belong to `benchmarks/` and
-`plans/` reports rather than this file.
+measurements and register/LDS figures belong to `benchmarks/` reports rather
+than this file.
 
 - ABI 21 reports packed BF16 HC down support for the opened device and native
   build through `yuuka_device_info`.
