@@ -128,7 +128,7 @@ func TestQuantTraitsMatchNativeAndGenerated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	goLits := parseGeneratedTraits(t, filepath.Join(root, "backend", "hip", "quant_traits_gen.go"))
+	goLits := parseGeneratedTraits(t, filepath.Join(root, "backend", "hip", "route", "quant_traits_gen.go"))
 	decodeNames := []string{"UNSUP", "DENSE", "Q4", "Q5", "Q8", "KQUANT", "Q2", "IQ4", "IQCODE"}
 	decodeConstNames := []string{
 		"DecodeUnsupported", "DecodeDense", "DecodeQ4", "DecodeQ5", "DecodeQ8",

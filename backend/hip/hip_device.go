@@ -18,6 +18,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"unsafe"
+
+	"github.com/yuuka-ai/yuuka/backend/hip/route"
 )
 
 // Error classification sentinels for C ABI statuses and Go capability
@@ -26,7 +28,9 @@ var (
 	// ErrInvalidArgument reports malformed dimensions, offsets, ranges, or ABI arguments.
 	ErrInvalidArgument = errors.New("hip: invalid argument")
 	// ErrUnsupported reports a capability limit in a plan operation or dtype.
-	ErrUnsupported = errors.New("hip: unsupported")
+	// It shares the route package sentinel so errors.Is classifies route
+	// policy rejections with the same identity.
+	ErrUnsupported = route.ErrUnsupported
 	// ErrDevice reports a HIP device, launch, stream, event, or graph failure.
 	ErrDevice = errors.New("hip: device error")
 	// ErrAllocation reports device memory allocation failure.

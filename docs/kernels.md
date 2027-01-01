@@ -75,11 +75,12 @@ The int8 WMMA expert path accepts input widths divisible by 128 for
 `IQ4_NL` and `Q2_0`, and by 256 for the other supported types.
 
 Quantization route capabilities and alignment/floor constraints for HIP are
-described by `hip.QuantTraits` in `backend/hip` (`DTypeTraits` single query
-entry, `AllQuantTraits`). Their single source of truth is the native
+described by `route.QuantTraits` in `backend/hip/route` (`DTypeTraits` single
+query entry, `AllQuantTraits`). Their single source of truth is the native
 `backend/hip/bridge/quant_traits.def` table consumed by `quant_traits.cpp`;
 `python3 scripts/gen_quant_traits.py` generates
-`backend/hip/quant_traits_gen.go` from it (and `--check` verifies freshness).
+`backend/hip/route/quant_traits_gen.go` from it (and `--check` verifies
+freshness).
 Pure GGML block layouts remain in `tensor` (`BlockLayout`/`RowBytes`) and CPU
 scalar decoder support in `tensor/quant` (`quant.Supported`). The Go and native
 validators, the expert-route policy, and the prefill/decode selectors read
@@ -351,7 +352,7 @@ The Go planner may select a wider device-specific tile for aligned K-quant
 shapes on gfx1151, including a Direct FP16 form for short chunks and a Direct
 MMQ form for measured cells. Every other cell keeps the generic tile. The
 measured cell set is recorded in the model reports and encoded in Go
-`backend/hip/route_policy.go` (`MMQDirectShape`,
+`backend/hip/route/route_policy.go` (`MMQDirectShape`,
 `SelectMMQDirectTileJ`, `SelectMMQDirectSwizzle`): the kernel TU keeps only the
 generic tile selection and receives the resolved direct flag, Q8_0 token tile,
 and swizzle as explicit launcher arguments written into the plan op. The table
@@ -1989,7 +1990,7 @@ test-only harness inputs that populate grouped `Qwen4TuningOptions` fields
 passed as explicit plan fields (`u[2]`, `u[3]`, `n[3]` documented in
 `architecture.md` ABI 54). Launchers in `.hip` files contain no
 model-coordinate special cases: MoE MMQ direct-all schedule is selected by Go
-`SelectMoEMMQDirectAll` (`backend/hip/route_policy.go`) and passed in
+`SelectMoEMMQDirectAll` (`backend/hip/route/route_policy.go`) and passed in
 `MOE_GATE_UP` `u[2]`; the direct MMQ shape, tile, and swizzle values are
 resolved by Go `ResolveMMQDirectDecision` and written as `n[3]`/`u[2]`/`u[3]`,
 and every direct launcher branch in `mmq_gemm.hip` passes that explicit

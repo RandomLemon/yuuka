@@ -1,6 +1,6 @@
 //go:build hip && linux
 
-package hip
+package route
 
 import (
 	"testing"

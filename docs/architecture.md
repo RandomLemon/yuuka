@@ -84,6 +84,10 @@ Execution Planner / Operator Dispatch / Allocation (Go)
 | Backend | Device allocation, streams, events, structural plan validation, explicit-parameter kernel launch, graph capture | GGUF parsing, model architecture decisions, measured route-policy tables consulted during dispatch |
 | Kernels | Device-side computation | Model metadata, request lifecycle |
 
+Measured route selection and quantization trait tables live in the pure-Go
+`backend/hip/route` subpackage (no cgo, no device handles), while the cgo core
+`backend/hip` owns the device, buffer, and plan bindings.
+
 **Dependency rule:** higher layers depend on interfaces, not on HIP. A
 replacement kernel or backend must not require changes to the GGUF reader or
 model definitions.
@@ -651,7 +655,7 @@ be zero.
   compile-time `op_field_schema_checks` (slot bounds, schema counts, active-row
   coverage, unique route overrides) beside the `kOpDesc` assertions.
   Quantization route traits live separately in `quant_traits.def` ->
-  `backend/hip/quant_traits_gen.go` (`gen_quant_traits.py`). The pure-Go
+  `backend/hip/route/quant_traits_gen.go` (`gen_quant_traits.py`). The pure-Go
   `tests/opbindings` parity tests cross-check `ops.def`, `quant_traits.def`,
   header enums, generated Go tables and schema constants, and C++ static
   assertions without requiring cgo; `backend/hip` tests exercise the compiled
@@ -706,7 +710,7 @@ be zero.
   ignored on fused `SWIGLU_Q8` which always passes `0`). Paged prefill
   attention split counts are written as explicit `PREFILL_SPLIT_*` flags where
   flag value `0` is the single-pass route, not an automatic policy lookup.
-  Measured shape tables live only in Go `backend/hip/route_policy.go`:
+  Measured shape tables live only in Go `backend/hip/route/route_policy.go`:
   `SelectMoEMMQDirectAll`, `MMQDirectShape`, `SelectMMQDirectTileJ`,
   `SelectMMQDirectSwizzle`, and `AttentionPrefillSplitCount`. C++ dispatch
   never evaluates a measured table. `position` in the `.hip` attention launcher
@@ -1340,10 +1344,11 @@ dst, x)`, `cpu.MatMul(m, dst, x, batch)`) and uses `tensor/quant` for packed
 block decoding. Model loaders, the `engine/gpu` packages, and the root model
 packages use `tensor/quant` directly for dtype capability and scalar encoding,
 so the model layer has no dependency on `backend/cpu`. HIP quantization traits (`QuantTraits`,
-`DecodeKind`, `DTypeTraits`, `AllQuantTraits`) live in `backend/hip` and are
-generated into `backend/hip/quant_traits_gen.go` by
-`python3 scripts/gen_quant_traits.py` from the single native
-`quant_traits.def` table (CPU column excluded from HIP traits). Static gates in
+`DecodeKind`, `DTypeTraits`, `AllQuantTraits`) live in the pure-Go
+`backend/hip/route` package and are generated into
+`backend/hip/route/quant_traits_gen.go` by `python3 scripts/gen_quant_traits.py`
+from the single native `quant_traits.def` table (CPU column excluded from HIP
+traits). Static gates in
 `tests/kernelpolicy` pin `tensor` and `tensor/quant` importing no backend/model
 packages, root `model/*` production files importing no backend packages, and
 `backend/cpu` importing neither HIP nor model/GGUF packages.

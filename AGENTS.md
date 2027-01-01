@@ -148,7 +148,8 @@ yuuka/
 ├── memory/                    # Allocators, KV cache, prefix cache
 ├── backend/
 │   ├── cpu/                   # Reference backend
-│   ├── hip/                   # HIP runtime binding and bridge
+│   ├── hip/                   # HIP runtime binding, bridge, and cgo core
+│   │   └── route/             # Pure-Go measured route policy and quant traits
 │   └── npu/                   # Reserved; no first-release dependency
 ├── kernels/hip/               # Device kernels by operator family
 ├── bench/                     # Benchmark harnesses

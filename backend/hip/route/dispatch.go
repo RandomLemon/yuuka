@@ -1,6 +1,12 @@
 //go:build hip && linux
 
-package hip
+// Package route owns the measured HIP route-selection policy and the
+// quantization trait tables consumed by the Go planners.
+//
+// It contains no device handles, performs no I/O, and has no cgo dependency,
+// so policy changes that follow benchmark measurements stay separate from the
+// backend ABI.
+package route
 
 import (
 	"fmt"
@@ -601,10 +607,10 @@ func SelectWideF16Threads(tile uint32) uint32 {
 // tile for the whole range, and order 1 and 2 force the row-major and
 // column-major grid for an A/B measurement.
 func SelectF32RouterSchedule(nIn, nOut, rows int64, legacy bool, order int) F32RouterSchedule {
-	if nIn != 2048 || nOut != 256 || rows <= 0 || rows > f32RouterMaxRows {
+	if nIn != 2048 || nOut != 256 || rows <= 0 || rows > F32RouterMaxRows {
 		return F32ScheduleScalar
 	}
-	if !legacy && rows >= f32RouterWideMinRows {
+	if !legacy && rows >= F32RouterWideMinRows {
 		return F32ScheduleWide104
 	}
 	switch order {
@@ -613,7 +619,7 @@ func SelectF32RouterSchedule(nIn, nOut, rows int64, legacy bool, order int) F32R
 	case 2:
 		return F32ScheduleTile64ColumnFirst
 	}
-	if rows <= f32RouterOrderRows {
+	if rows <= F32RouterOrderRows {
 		return F32ScheduleTile64RowFirst
 	}
 	return F32ScheduleTile64ColumnFirst

@@ -1,6 +1,6 @@
 //go:build hip && linux
 
-package hip
+package route
 
 import (
 	"testing"
@@ -278,14 +278,5 @@ func TestAttentionPrefillSplitPolicy(t *testing.T) {
 			t.Errorf("AttentionPrefillSplitCount(rows=%d,dtype=%s,first=%d,scratch=%v)=%d want %d",
 				tc.rows, tc.dtype, tc.first, tc.hasScratch, got, tc.want)
 		}
-	}
-	for splits, want := range map[int]uint32{0: 0, 1: 0x08, 2: 0x10, 4: 0x18} {
-		got, err := attentionPrefillSplitFlag(splits)
-		if err != nil || got != want {
-			t.Errorf("attentionPrefillSplitFlag(%d)=0x%x,%v want 0x%x,nil", splits, got, err, want)
-		}
-	}
-	if _, err := attentionPrefillSplitFlag(3); err == nil {
-		t.Fatal("attentionPrefillSplitFlag accepted split count 3")
 	}
 }

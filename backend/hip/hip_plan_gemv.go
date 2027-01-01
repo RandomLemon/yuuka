@@ -953,11 +953,6 @@ func (p *Plan) addGemmSwiglu(gate *Buffer, gateOff uint64, up *Buffer, upOff uin
 	})
 }
 
-// MaxLMHeadRows is the row-block cap of the streaming LM head kernel. The
-// prefill tail uses one row, and speculative verification uses at most one row
-// per draft token, which is the same cap.
-const MaxLMHeadRows = 16
-
 // AddLMHeadAt appends the streaming prefill LM head: out[rows, nOut] =
 // W * x[rows, nIn] with packed weights that may be any dtype the GEMV family
 // supports. Each weight element is read once and reused across rows, so this is
@@ -981,10 +976,6 @@ func (p *Plan) AddLMHeadAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, out *
 		},
 	})
 }
-
-// MaxLMHeadWSRows is the row-block cap of the weight-staged multi-row
-// streaming kernel. It bounds one prefill submission, not a 16-row group.
-const MaxLMHeadWSRows = 512
 
 // AddLMHeadWSAt appends the weight-staged multi-row streaming head: out[rows,
 // nOut] = W * x[rows, nIn] for 1..MaxLMHeadWSRows rows. Each 16-row group of the
