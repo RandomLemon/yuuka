@@ -8,6 +8,7 @@ import (
 	"math/rand"
 	"testing"
 
+	"github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 	"github.com/yuuka-ai/yuuka/tensor/quant"
 )
@@ -189,7 +190,7 @@ func TestPlanLMHeadMatchesDequant(t *testing.T) {
 	}
 	defer out.Close()
 	if err := plan.AddLMHeadAt(weights, 0, x, 0, out, 0, 512, nOut,
-		MaxLMHeadRows+1, tensor.Q8_0); err == nil {
+		route.MaxLMHeadRows+1, tensor.Q8_0); err == nil {
 		t.Fatal("row block above the kernel cap was accepted")
 	}
 	if err := plan.AddLMHeadAt(weights, 0, x, 0, out, 0, 384, nOut, 1,

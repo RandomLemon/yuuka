@@ -6,6 +6,7 @@ import (
 	"math"
 	"testing"
 
+	"github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -32,22 +33,22 @@ func TestKernelPolicyBuildersFieldsAndValidation(t *testing.T) {
 	}
 
 	// 1. F32 kernel form in u[2] resolved by the planner and validated natively.
-	if err := p.AddGemmPathFlagsOrderAt(b[0], 0, b[1], 0, b[2], 0, 2048, 256, 255, tensor.F32, GemmAuto, 0, 1); err != nil {
+	if err := p.AddGemmPathFlagsOrderAt(b[0], 0, b[1], 0, b[2], 0, 2048, 256, 255, tensor.F32, route.GemmAuto, 0, 1); err != nil {
 		t.Fatalf("AddGemmPathFlagsOrderAt order=1 rejected by native validator: %v", err)
 	}
 	// 255 rows with the row-major override resolves to the 64x64 row-first form.
-	if ops := p.Ops(); F32RouterSchedule(ops[len(ops)-1].U[2]) != F32ScheduleTile64RowFirst {
-		t.Fatalf("F32 kernel form U[2] = %d, want %d", ops[len(ops)-1].U[2], F32ScheduleTile64RowFirst)
+	if ops := p.Ops(); route.F32RouterSchedule(ops[len(ops)-1].U[2]) != route.F32ScheduleTile64RowFirst {
+		t.Fatalf("F32 kernel form U[2] = %d, want %d", ops[len(ops)-1].U[2], route.F32ScheduleTile64RowFirst)
 	}
 	// The same override at 512 rows keeps the measured wide tile: an order
 	// override chooses a grid, never a tile.
-	if err := p.AddGemmPathFlagsOrderAt(b[0], 0, b[1], 0, b[2], 0, 2048, 256, 512, tensor.F32, GemmAuto, 0, 1); err != nil {
+	if err := p.AddGemmPathFlagsOrderAt(b[0], 0, b[1], 0, b[2], 0, 2048, 256, 512, tensor.F32, route.GemmAuto, 0, 1); err != nil {
 		t.Fatalf("AddGemmPathFlagsOrderAt at 512 rows rejected: %v", err)
 	}
-	if ops := p.Ops(); F32RouterSchedule(ops[len(ops)-1].U[2]) != F32ScheduleWide104 {
-		t.Fatalf("F32 kernel form U[2] = %d, want %d", ops[len(ops)-1].U[2], F32ScheduleWide104)
+	if ops := p.Ops(); route.F32RouterSchedule(ops[len(ops)-1].U[2]) != route.F32ScheduleWide104 {
+		t.Fatalf("F32 kernel form U[2] = %d, want %d", ops[len(ops)-1].U[2], route.F32ScheduleWide104)
 	}
-	if err := p.AddGemmPathFlagsOrderAt(b[0], 0, b[1], 0, b[2], 0, 2048, 256, 512, tensor.F32, GemmAuto, 0, 3); err == nil {
+	if err := p.AddGemmPathFlagsOrderAt(b[0], 0, b[1], 0, b[2], 0, 2048, 256, 512, tensor.F32, route.GemmAuto, 0, 3); err == nil {
 		t.Fatal("routerOrder=3 accepted by Go builder")
 	}
 
@@ -76,11 +77,11 @@ func TestKernelPolicyBuildersFieldsAndValidation(t *testing.T) {
 	}
 
 	// 4. SelectMoEMMQDirectAll measured table.
-	if !SelectMoEMMQDirectAll(tensor.IQ2XXS, 32, 512, 2048, 512) {
+	if !route.SelectMoEMMQDirectAll(tensor.IQ2XXS, 32, 512, 2048, 512) {
 		t.Fatal("SelectMoEMMQDirectAll should match measured IQ2_XXS cell")
 	}
-	if SelectMoEMMQDirectAll(tensor.IQ2XXS, 64, 512, 2048, 512) ||
-		SelectMoEMMQDirectAll(tensor.IQ2XS, 32, 512, 2048, 512) {
+	if route.SelectMoEMMQDirectAll(tensor.IQ2XXS, 64, 512, 2048, 512) ||
+		route.SelectMoEMMQDirectAll(tensor.IQ2XS, 32, 512, 2048, 512) {
 		t.Fatal("SelectMoEMMQDirectAll matched outside measured cell")
 	}
 }
@@ -143,7 +144,7 @@ func TestKernelPolicyRouterOrderExecutionBitwise(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer p.Close()
-		if err := p.AddGemmPathFlagsOrderAt(w, 0, x, 0, dst, 0, nIn, nOut, rows, tensor.F32, GemmAuto, 0, order); err != nil {
+		if err := p.AddGemmPathFlagsOrderAt(w, 0, x, 0, dst, 0, nIn, nOut, rows, tensor.F32, route.GemmAuto, 0, order); err != nil {
 			t.Fatalf("order=%d: %v", order, err)
 		}
 		s, err := dev.NewStream()

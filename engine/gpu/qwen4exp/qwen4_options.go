@@ -4,9 +4,9 @@ package qwen4exp
 
 import (
 	"fmt"
-	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 
-	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/backend/hip/route"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 )
 
 // Qwen4ExpOptions configures production behavior and optional tuning overrides
@@ -180,7 +180,7 @@ type MoETuning struct {
 	// ExpertRoute forces the qwen4exp routed-expert prefill route. Auto keeps
 	// the measured dispatch; MMQ, Q8, F32, and F16 select one explicit route,
 	// and an unsupported dtype or shape fails plan construction.
-	ExpertRoute hip.MoEPrefillRoute
+	ExpertRoute route.MoEPrefillRoute
 
 	// VerifySelected routes the qwen4exp speculative-verify experts through the
 	// selected-expert kernels with rows greater than one instead of the grouped
@@ -238,7 +238,7 @@ type MoETuning struct {
 
 // Validate checks the MoE tuning conflict and domain rules.
 func (m MoETuning) Validate(opts core.Options) error {
-	if m.ExpertRoute != hip.MoEPrefillRouteAuto && (opts.ForceMoEQ8 || m.ForceF32Grouped) {
+	if m.ExpertRoute != route.MoEPrefillRouteAuto && (opts.ForceMoEQ8 || m.ForceF32Grouped) {
 		return fmt.Errorf("gpu: PrefillExpertRoute %s cannot be combined with ForceMoEQ8 or ForceMoEF32Grouped",
 			m.ExpertRoute)
 	}

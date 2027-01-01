@@ -8,6 +8,7 @@ import (
 	"math"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -33,7 +34,7 @@ func (m *Qwen4Model) addDecodeMatvecAt(p *hip.Plan, name string, x *hip.Buffer, 
 	if !m.opts.PrefillFastNumerics {
 		minOutputs = qwen4ExactDecodeFloor
 	}
-	if !m.opts.ForceDecodeGemv && hip.SelectDecodeGemvPathWithFloor(w.dtype, nIn, nOut, false, minOutputs) == hip.DecodeGemvStreaming {
+	if !m.opts.ForceDecodeGemv && route.SelectDecodeGemvPathWithFloor(w.dtype, nIn, nOut, false, minOutputs) == route.DecodeGemvStreaming {
 		err = p.AddLMHeadAt(w.buf, 0, x, xOff, out, outOff, nIn, nOut, 1, w.dtype)
 	} else {
 		err = p.AddGemvAt(w.buf, 0, x, xOff, out, outOff, nIn, nOut, w.dtype)
@@ -197,7 +198,7 @@ func (m *Qwen4Model) qwen4DecodePairEligible(a, b weight, nIn int64) bool {
 	return m.opts.PrefillFastNumerics && !m.opts.NoPairFusion &&
 		!m.opts.ForceDecodeGemv && a.dtype == b.dtype &&
 		nIn > 0 && nIn%512 == 0 &&
-		hip.DTypeTraits(a.dtype).HIPDense
+		route.DTypeTraits(a.dtype).HIPDense
 }
 
 func (m *Qwen4Model) addQwen4GDN(p *hip.Plan, s *Qwen4Session, layer int, prefix string) error {
@@ -313,7 +314,7 @@ func (m *Qwen4Model) addQwen4MoE(p *hip.Plan, a *qwen4Activations, prefix string
 	up = m.weights[prefix+"ffn_up_shexp.weight"]
 	shared := c.SharedFFNSize
 	if !m.opts.NoPairFusion && !m.opts.ForceDecodeGemv && gate.dtype == up.dtype &&
-		hip.SelectDecodeGemvPath(gate.dtype, hidden, shared, false) == hip.DecodeGemvStreaming {
+		route.SelectDecodeGemvPath(gate.dtype, hidden, shared, false) == route.DecodeGemvStreaming {
 		if err := p.AddGemvPairAt(gate.buf, 0, up.buf, 0, a.subIn, 0, a.sharedGate, 0, nil, 0,
 			hidden, shared, shared, gate.dtype, up.dtype, hip.PairSwiglu); err != nil {
 			return err

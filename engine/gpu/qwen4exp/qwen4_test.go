@@ -6,9 +6,6 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
-	"github.com/yuuka-ai/yuuka/engine/gpu/core"
-	"github.com/yuuka-ai/yuuka/engine/gpu/internal/gputest"
-	qwen4ref "github.com/yuuka-ai/yuuka/model/qwen4exp/ref"
 	"math"
 	"os"
 	"path/filepath"
@@ -17,9 +14,13 @@ import (
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	hiproute "github.com/yuuka-ai/yuuka/backend/hip/route"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
+	"github.com/yuuka-ai/yuuka/engine/gpu/internal/gputest"
 	"github.com/yuuka-ai/yuuka/gguf"
 	"github.com/yuuka-ai/yuuka/memory"
 	modelqwen4exp "github.com/yuuka-ai/yuuka/model/qwen4exp"
+	qwen4ref "github.com/yuuka-ai/yuuka/model/qwen4exp/ref"
 	"github.com/yuuka-ai/yuuka/tensor"
 	"github.com/yuuka-ai/yuuka/tests/fixture"
 )
@@ -33,22 +34,22 @@ func qwen4OK(t *testing.T, err error) { gputest.OK(t, err) }
 // YUUKA_QWEN4_EXPERT_ROUTE for benchmark and differential runs. The empty
 // value and "auto" keep the measured dispatch; an unknown value fails instead
 // of silently profiling another route.
-func qwen4ExpertRouteEnv(t testing.TB) hip.MoEPrefillRoute {
+func qwen4ExpertRouteEnv(t testing.TB) hiproute.MoEPrefillRoute {
 	t.Helper()
 	switch route := os.Getenv("YUUKA_QWEN4_EXPERT_ROUTE"); route {
 	case "", "auto":
-		return hip.MoEPrefillRouteAuto
+		return hiproute.MoEPrefillRouteAuto
 	case "mmq":
-		return hip.MoEPrefillRouteMMQ
+		return hiproute.MoEPrefillRouteMMQ
 	case "q8":
-		return hip.MoEPrefillRouteQ8
+		return hiproute.MoEPrefillRouteQ8
 	case "f32":
-		return hip.MoEPrefillRouteF32
+		return hiproute.MoEPrefillRouteF32
 	case "f16":
-		return hip.MoEPrefillRouteF16
+		return hiproute.MoEPrefillRouteF16
 	default:
 		t.Fatalf("YUUKA_QWEN4_EXPERT_ROUTE=%q is not auto, mmq, q8, f32, or f16", route)
-		return hip.MoEPrefillRouteAuto
+		return hiproute.MoEPrefillRouteAuto
 	}
 }
 
@@ -168,7 +169,7 @@ func TestQwen4ValidateAndMemoryGate(t *testing.T) {
 	}
 	if _, err := OpenQwen4(model, core.Options{
 		BlockSize: 16, Blocks: 4, ForceMoEQ8: true,
-	}, Qwen4ExpOptions{Tuning: Qwen4TuningOptions{MoE: MoETuning{ExpertRoute: hip.MoEPrefillRouteMMQ}}}); err == nil || !strings.Contains(err.Error(), "cannot be combined") {
+	}, Qwen4ExpOptions{Tuning: Qwen4TuningOptions{MoE: MoETuning{ExpertRoute: hiproute.MoEPrefillRouteMMQ}}}); err == nil || !strings.Contains(err.Error(), "cannot be combined") {
 		t.Fatalf("forced expert route did not reject the legacy A/B flag: %v", err)
 	}
 }
@@ -1122,12 +1123,12 @@ func TestQwen4DecodePairAndStreamingRoutes(t *testing.T) {
 			weightByID[w.buf.ID()] = w
 		}
 		for _, op := range test.r.session.plan.Ops() {
-			var path hip.DecodeGemvPath
+			var path hiproute.DecodeGemvPath
 			switch op.Code {
 			case hip.OpGemv:
-				path = hip.DecodeGemvPerRow
+				path = hiproute.DecodeGemvPerRow
 			case hip.OpLMHead:
-				path = hip.DecodeGemvStreaming
+				path = hiproute.DecodeGemvStreaming
 			default:
 				continue
 			}
@@ -1135,7 +1136,7 @@ func TestQwen4DecodePairAndStreamingRoutes(t *testing.T) {
 			if !ok {
 				t.Fatalf("%s plan matvec %s has an unknown weight buffer", test.name, op.Name())
 			}
-			want := hip.SelectDecodeGemvPathWithFloor(w.dtype, op.N[0], op.N[1], false, test.floor)
+			want := hiproute.SelectDecodeGemvPathWithFloor(w.dtype, op.N[0], op.N[1], false, test.floor)
 			if path != want {
 				t.Fatalf("%s plan matvec %s %dx%d dtype %s runs %s, want %s",
 					test.name, op.Name(), op.N[0], op.N[1], w.dtype, path, want)
@@ -1231,38 +1232,38 @@ func TestSelectQwen4PrefillPath(t *testing.T) {
 		name          string
 		dtype         tensor.DType
 		rows, in, out int64
-		want          hip.PrefillPath
-		fast          hip.PrefillPath
+		want          hiproute.PrefillPath
+		fast          hiproute.PrefillPath
 	}{
 		// Rows below qwen4FastPrefillMinRows take the tier-1 route in both
 		// columns: the fast route exists only above its row floor.
-		{"bf16 inject", tensor.BF16, 512, 10240, 4, hip.PrefillBatchedGemv, hip.PrefillTile},
-		{"bf16 narrow 32", tensor.BF16, 17, 2560, 32, hip.PrefillBatchedGemv, hip.PrefillBatchedGemv},
-		{"bf16 recurrent gate", tensor.BF16, 512, 2560, 48, hip.PrefillBatchedGemv, hip.PrefillTile},
-		{"bf16 down below BLAS", tensor.BF16, 17, 10240, 320, hip.PrefillBatchedGemv, hip.PrefillBatchedGemv},
-		{"bf16 down BLAS", tensor.BF16, 32, 10240, 320, hip.PrefillBatchedGemv, hip.PrefillBatchedGemv},
-		{"bf16 up irregular", tensor.BF16, 73, 320, 10240, hip.PrefillBatchedGemv, hip.PrefillBatchedGemv},
-		{"bf16 up 128", tensor.BF16, 128, 320, 10240, hip.PrefillBatchedGemv, hip.PrefillBLAS},
-		{"bf16 up 512", tensor.BF16, 512, 320, 10240, hip.PrefillBatchedGemv, hip.PrefillBLAS},
-		{"bf16 up 1024", tensor.BF16, 1024, 320, 10240, hip.PrefillBatchedGemv, hip.PrefillBLAS},
-		{"bf16 indexer BLAS", tensor.BF16, 128, 2560, 512, hip.PrefillBatchedGemv, hip.PrefillBLAS},
-		{"iq4nl short", tensor.IQ4NL, 16, 640, 2560, hip.PrefillStreaming, hip.PrefillStreaming},
-		{"iq4nl medium", tensor.IQ4NL, 64, 640, 2560, hip.PrefillBatchedGemv, hip.PrefillBatchedGemv},
-		{"iq4nl mmq 128", tensor.IQ4NL, 128, 640, 2560, hip.PrefillBatchedGemv, hip.PrefillMMQ},
-		{"iq4nl mmq 512", tensor.IQ4NL, 512, 640, 2560, hip.PrefillBatchedGemv, hip.PrefillMMQ},
-		{"iq4nl unaligned K", tensor.IQ4NL, 512, 672, 2560, hip.PrefillBatchedGemv, hip.PrefillWMMA},
-		{"iq4xs short", tensor.IQ4XS, 16, 2560, 6144, hip.PrefillStreaming, hip.PrefillStreaming},
-		{"iq4xs medium", tensor.IQ4XS, 64, 2560, 6144, hip.PrefillBatchedGemv, hip.PrefillBatchedGemv},
-		{"iq4xs mmq boundary", tensor.IQ4XS, 128, 2560, 6144, hip.PrefillBatchedGemv, hip.PrefillMMQ},
-		{"iq4xs mmq irregular", tensor.IQ4XS, 347, 2560, 640, hip.PrefillBatchedGemv, hip.PrefillMMQ},
-		{"iq4xs mmq aligned", tensor.IQ4XS, 512, 2560, 6144, hip.PrefillBatchedGemv, hip.PrefillMMQ},
-		{"q8_0 qkv", tensor.Q8_0, 512, 2048, 12288, hip.PrefillBatchedGemv, hip.PrefillMMQ},
-		{"q8_0 shared expert gate", tensor.Q8_0, 512, 2048, 512, hip.PrefillBatchedGemv, hip.PrefillMMQ},
-		{"q8_0 below the fast row floor", tensor.Q8_0, 127, 2048, 12288, hip.PrefillBatchedGemv, hip.PrefillBatchedGemv},
-		{"q4_k down", tensor.Q4_K, 512, 512, 2048, hip.PrefillStreamingWS, hip.PrefillMMQ},
-		{"q8_0 shared expert down", tensor.Q8_0, 512, 512, 2048, hip.PrefillStreamingWS, hip.PrefillMMQ},
-		{"q8_0 hc inject", tensor.Q8_0, 512, 8192, 260, hip.PrefillBatchedGemv, hip.PrefillWMMA},
-		{"q4_k rows above the WS cap", tensor.Q4_K, 1024, 2048, 8192, hip.PrefillBatchedGemv, hip.PrefillMMQ},
+		{"bf16 inject", tensor.BF16, 512, 10240, 4, hiproute.PrefillBatchedGemv, hiproute.PrefillTile},
+		{"bf16 narrow 32", tensor.BF16, 17, 2560, 32, hiproute.PrefillBatchedGemv, hiproute.PrefillBatchedGemv},
+		{"bf16 recurrent gate", tensor.BF16, 512, 2560, 48, hiproute.PrefillBatchedGemv, hiproute.PrefillTile},
+		{"bf16 down below BLAS", tensor.BF16, 17, 10240, 320, hiproute.PrefillBatchedGemv, hiproute.PrefillBatchedGemv},
+		{"bf16 down BLAS", tensor.BF16, 32, 10240, 320, hiproute.PrefillBatchedGemv, hiproute.PrefillBatchedGemv},
+		{"bf16 up irregular", tensor.BF16, 73, 320, 10240, hiproute.PrefillBatchedGemv, hiproute.PrefillBatchedGemv},
+		{"bf16 up 128", tensor.BF16, 128, 320, 10240, hiproute.PrefillBatchedGemv, hiproute.PrefillBLAS},
+		{"bf16 up 512", tensor.BF16, 512, 320, 10240, hiproute.PrefillBatchedGemv, hiproute.PrefillBLAS},
+		{"bf16 up 1024", tensor.BF16, 1024, 320, 10240, hiproute.PrefillBatchedGemv, hiproute.PrefillBLAS},
+		{"bf16 indexer BLAS", tensor.BF16, 128, 2560, 512, hiproute.PrefillBatchedGemv, hiproute.PrefillBLAS},
+		{"iq4nl short", tensor.IQ4NL, 16, 640, 2560, hiproute.PrefillStreaming, hiproute.PrefillStreaming},
+		{"iq4nl medium", tensor.IQ4NL, 64, 640, 2560, hiproute.PrefillBatchedGemv, hiproute.PrefillBatchedGemv},
+		{"iq4nl mmq 128", tensor.IQ4NL, 128, 640, 2560, hiproute.PrefillBatchedGemv, hiproute.PrefillMMQ},
+		{"iq4nl mmq 512", tensor.IQ4NL, 512, 640, 2560, hiproute.PrefillBatchedGemv, hiproute.PrefillMMQ},
+		{"iq4nl unaligned K", tensor.IQ4NL, 512, 672, 2560, hiproute.PrefillBatchedGemv, hiproute.PrefillWMMA},
+		{"iq4xs short", tensor.IQ4XS, 16, 2560, 6144, hiproute.PrefillStreaming, hiproute.PrefillStreaming},
+		{"iq4xs medium", tensor.IQ4XS, 64, 2560, 6144, hiproute.PrefillBatchedGemv, hiproute.PrefillBatchedGemv},
+		{"iq4xs mmq boundary", tensor.IQ4XS, 128, 2560, 6144, hiproute.PrefillBatchedGemv, hiproute.PrefillMMQ},
+		{"iq4xs mmq irregular", tensor.IQ4XS, 347, 2560, 640, hiproute.PrefillBatchedGemv, hiproute.PrefillMMQ},
+		{"iq4xs mmq aligned", tensor.IQ4XS, 512, 2560, 6144, hiproute.PrefillBatchedGemv, hiproute.PrefillMMQ},
+		{"q8_0 qkv", tensor.Q8_0, 512, 2048, 12288, hiproute.PrefillBatchedGemv, hiproute.PrefillMMQ},
+		{"q8_0 shared expert gate", tensor.Q8_0, 512, 2048, 512, hiproute.PrefillBatchedGemv, hiproute.PrefillMMQ},
+		{"q8_0 below the fast row floor", tensor.Q8_0, 127, 2048, 12288, hiproute.PrefillBatchedGemv, hiproute.PrefillBatchedGemv},
+		{"q4_k down", tensor.Q4_K, 512, 512, 2048, hiproute.PrefillStreamingWS, hiproute.PrefillMMQ},
+		{"q8_0 shared expert down", tensor.Q8_0, 512, 512, 2048, hiproute.PrefillStreamingWS, hiproute.PrefillMMQ},
+		{"q8_0 hc inject", tensor.Q8_0, 512, 8192, 260, hiproute.PrefillBatchedGemv, hiproute.PrefillWMMA},
+		{"q4_k rows above the WS cap", tensor.Q4_K, 1024, 2048, 8192, hiproute.PrefillBatchedGemv, hiproute.PrefillMMQ},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
@@ -1275,8 +1276,8 @@ func TestSelectQwen4PrefillPath(t *testing.T) {
 		})
 	}
 	t.Run("dense multi-row disabled", func(t *testing.T) {
-		if got := blocked.selectQwen4PrefillPath(&qwen4PlanBuildContext{}, tensor.Q8_0, 512, 512, 2048); got != hip.PrefillBatchedGemv {
-			t.Fatalf("blocked prefill path = %s, want %s", got, hip.PrefillBatchedGemv)
+		if got := blocked.selectQwen4PrefillPath(&qwen4PlanBuildContext{}, tensor.Q8_0, 512, 512, 2048); got != hiproute.PrefillBatchedGemv {
+			t.Fatalf("blocked prefill path = %s, want %s", got, hiproute.PrefillBatchedGemv)
 		}
 	})
 }
@@ -1617,11 +1618,11 @@ func TestQwen4FastPrefillRows(t *testing.T) {
 	if qwen4FastPrefillRowCap < qwen4FastPrefillMinRows {
 		t.Fatalf("fast row cap %d is below the row floor %d", qwen4FastPrefillRowCap, qwen4FastPrefillMinRows)
 	}
-	if got := fast.selectQwen4PrefillPath(&qwen4PlanBuildContext{}, tensor.Q8_0, qwen4FastPrefillMinRows-1, 2048, 12288); got == hip.PrefillMMQ {
+	if got := fast.selectQwen4PrefillPath(&qwen4PlanBuildContext{}, tensor.Q8_0, qwen4FastPrefillMinRows-1, 2048, 12288); got == hiproute.PrefillMMQ {
 		t.Fatalf("Q8_0 at %d rows took the int8 route", qwen4FastPrefillMinRows-1)
 	}
-	if got := fast.selectQwen4PrefillPath(&qwen4PlanBuildContext{}, tensor.Q8_0, qwen4FastPrefillMinRows, 2048, 12288); got != hip.PrefillMMQ {
-		t.Fatalf("Q8_0 at %d rows took %s, want %s", qwen4FastPrefillMinRows, got, hip.PrefillMMQ)
+	if got := fast.selectQwen4PrefillPath(&qwen4PlanBuildContext{}, tensor.Q8_0, qwen4FastPrefillMinRows, 2048, 12288); got != hiproute.PrefillMMQ {
+		t.Fatalf("Q8_0 at %d rows took %s, want %s", qwen4FastPrefillMinRows, got, hiproute.PrefillMMQ)
 	}
 }
 func TestQwen4QSAPrefillStripRows(t *testing.T) {

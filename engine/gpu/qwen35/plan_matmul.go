@@ -4,7 +4,9 @@ package qwen35
 
 import (
 	"fmt"
+
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -28,27 +30,27 @@ const gdnPreparedMinRows = 2
 func (m *Model) prefillMatmul(plan *hip.Plan, w weight, x *hip.Buffer, xOff uint64,
 	out *hip.Buffer, outOff uint64, nIn, nOut, rows int64) error {
 	return m.prefillMatmulPath(plan, w, x, xOff, out, outOff, nIn, nOut, rows,
-		hip.SelectPrefillPath(w.dtype, rows, nIn, nOut))
+		route.SelectPrefillPath(w.dtype, rows, nIn, nOut))
 }
 
 func (m *Model) prefillMatmulPath(plan *hip.Plan, w weight, x *hip.Buffer, xOff uint64,
-	out *hip.Buffer, outOff uint64, nIn, nOut, rows int64, path hip.PrefillPath) error {
+	out *hip.Buffer, outOff uint64, nIn, nOut, rows int64, path route.PrefillPath) error {
 	switch path {
-	case hip.PrefillBatchedGemv:
+	case route.PrefillBatchedGemv:
 		return plan.AddGemvBatchAt(w.buf, 0, x, xOff, out, outOff, nIn, nOut, rows, w.dtype)
-	case hip.PrefillStreaming:
+	case route.PrefillStreaming:
 		return plan.AddLMHeadAt(w.buf, 0, x, xOff, out, outOff, nIn, nOut, rows, w.dtype)
-	case hip.PrefillBLAS:
+	case route.PrefillBLAS:
 		if err := plan.AddCastF16At(x, xOff, m.prefill.xF16, 0, rows*nIn); err != nil {
 			return err
 		}
 		return plan.AddGemmBlasAt(w.buf, 0, m.prefill.xF16, m.prefill.yF16, out,
 			outOff, nIn, nOut, rows)
-	case hip.PrefillMMQ:
+	case route.PrefillMMQ:
 		return m.prefillMMQPrepared(plan, w, x, xOff, out, outOff, nIn, nOut, rows)
 	default:
 		return plan.AddGemmPathAt(w.buf, 0, x, xOff, out, outOff,
-			nIn, nOut, rows, w.dtype, hip.GemmWMMA)
+			nIn, nOut, rows, w.dtype, route.GemmWMMA)
 	}
 }
 
@@ -63,12 +65,12 @@ func (m *Model) prefillMatmulPath(plan *hip.Plan, w weight, x *hip.Buffer, xOff 
 // fails here rather than reading stale activations.
 func (m *Model) decodeMatmul(bc *planBuildContext, plan *hip.Plan, w weight, x, out *hip.Buffer,
 	nIn, nOut int64) error {
-	path := hip.DecodeGemvPerRow
+	path := route.DecodeGemvPerRow
 	if !m.forceDecodeGemv {
-		path = hip.SelectDecodeGemvPath(w.dtype, nIn, nOut, m.int8Matvec)
+		path = route.SelectDecodeGemvPath(w.dtype, nIn, nOut, m.int8Matvec)
 	}
 	switch path {
-	case hip.DecodeGemvInt8:
+	case route.DecodeGemvInt8:
 		if !m.prequantizedInt8 {
 			// The block quantizes the row it reads, so no quantization
 			// operation is submitted for the group.
@@ -76,10 +78,10 @@ func (m *Model) decodeMatmul(bc *planBuildContext, plan *hip.Plan, w weight, x, 
 		}
 		if bc.int8Act != x || bc.int8ActWidth != nIn {
 			return fmt.Errorf("gpu: %s matvec on an activation row that was not"+
-				" quantized for the group", hip.DecodeGemvInt8)
+				" quantized for the group", route.DecodeGemvInt8)
 		}
 		return plan.AddGemvQ8_1At(w.buf, 0, m.act8.qs, m.act8.ds, out, nIn, nOut, w.dtype)
-	case hip.DecodeGemvStreaming:
+	case route.DecodeGemvStreaming:
 		return plan.AddLMHeadAt(w.buf, 0, x, 0, out, 0, nIn, nOut, 1, w.dtype)
 	default:
 		return plan.AddGemv(w.buf, x, out, nIn, nOut, w.dtype)
@@ -94,7 +96,7 @@ func (m *Model) decodeMatmul(bc *planBuildContext, plan *hip.Plan, w weight, x, 
 func (m *Model) decodeMatmulResidual(bc *planBuildContext, plan *hip.Plan, w weight, x, out, res *hip.Buffer,
 	nIn, nOut int64) error {
 	if !m.noResidualFusion && !m.forceDecodeGemv && !m.int8Matvec &&
-		hip.SelectDecodeGemvPath(w.dtype, nIn, nOut, false) == hip.DecodeGemvStreaming {
+		route.SelectDecodeGemvPath(w.dtype, nIn, nOut, false) == route.DecodeGemvStreaming {
 		return plan.AddGemvResidualAt(w.buf, 0, x, 0, out, 0, res, 0, nIn, nOut, 1, w.dtype)
 	}
 	if err := m.decodeMatmul(bc, plan, w, x, m.act.tmp, nIn, nOut); err != nil {
@@ -115,9 +117,9 @@ func (m *Model) decodeMatmulPair(bc *planBuildContext, plan *hip.Plan, a, b weig
 	// The pair kernel decodes both matrices with one instantiation, so it needs
 	// one weight dtype; a mixed pair keeps the two matvecs. That is a plan-build
 	// decision, not a silent route change.
-	streaming := hip.SelectDecodeGemvPath(a.dtype, nIn, nOutA, false) ==
-		hip.DecodeGemvStreaming &&
-		hip.SelectDecodeGemvPath(b.dtype, nIn, nOutB, false) == hip.DecodeGemvStreaming
+	streaming := route.SelectDecodeGemvPath(a.dtype, nIn, nOutA, false) ==
+		route.DecodeGemvStreaming &&
+		route.SelectDecodeGemvPath(b.dtype, nIn, nOutB, false) == route.DecodeGemvStreaming
 	// A narrow equal-shape pair (the recurrent beta/alpha rank projection) takes
 	// the same fused launch even though each matrix alone is below the streaming
 	// crossover: one launch over both rows is what pays, and the pair kernel
@@ -176,7 +178,7 @@ func (m *Model) decodeActGroup(bc *planBuildContext, plan *hip.Plan, x *hip.Buff
 	}
 	needed := false
 	for _, dtype := range consumers {
-		if hip.IsInt8DecodeDType(dtype) {
+		if route.IsInt8DecodeDType(dtype) {
 			needed = true
 			break
 		}
@@ -209,7 +211,7 @@ func (m *Model) prefillProjections(plan *hip.Plan, x *hip.Buffer, nIn, rows int6
 	projections []prefillProjection) error {
 	mmq := 0
 	for _, projection := range projections {
-		if hip.SelectPrefillPath(projection.w.dtype, rows, nIn, projection.nOut) == hip.PrefillMMQ {
+		if route.SelectPrefillPath(projection.w.dtype, rows, nIn, projection.nOut) == route.PrefillMMQ {
 			mmq++
 		}
 	}
@@ -219,7 +221,7 @@ func (m *Model) prefillProjections(plan *hip.Plan, x *hip.Buffer, nIn, rows int6
 		}
 	}
 	for _, projection := range projections {
-		if mmq > 1 && hip.SelectPrefillPath(projection.w.dtype, rows, nIn, projection.nOut) == hip.PrefillMMQ {
+		if mmq > 1 && route.SelectPrefillPath(projection.w.dtype, rows, nIn, projection.nOut) == route.PrefillMMQ {
 			if err := plan.AddGemmMmqAt(projection.w.buf, 0, m.prefill.xQ8, m.prefill.xDS,
 				projection.out, 0, nIn, projection.nOut, rows, projection.w.dtype); err != nil {
 				return err

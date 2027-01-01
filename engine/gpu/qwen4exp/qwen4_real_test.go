@@ -7,8 +7,6 @@ import (
 	"cmp"
 	"encoding/binary"
 	"fmt"
-	"github.com/yuuka-ai/yuuka/engine/gpu/core"
-	qwen4ref "github.com/yuuka-ai/yuuka/model/qwen4exp/ref"
 	"math"
 	"os"
 	"os/exec"
@@ -22,9 +20,12 @@ import (
 	"time"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	hiproute "github.com/yuuka-ai/yuuka/backend/hip/route"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"github.com/yuuka-ai/yuuka/gguf"
 	"github.com/yuuka-ai/yuuka/memory"
 	modelqwen4exp "github.com/yuuka-ai/yuuka/model/qwen4exp"
+	qwen4ref "github.com/yuuka-ai/yuuka/model/qwen4exp/ref"
 	"github.com/yuuka-ai/yuuka/tensor"
 	"github.com/yuuka-ai/yuuka/tokenizer"
 )
@@ -758,7 +759,7 @@ func TestRealQwen4ExpGPUPrefillFastNumerics(t *testing.T) {
 	}
 	route := qwen4ExpertRouteEnv(t)
 	t.Logf("expert_route=%s", route)
-	run := func(fast bool, route hip.MoEPrefillRoute, chunk int, lengths []int, perplexity bool) arm {
+	run := func(fast bool, route hiproute.MoEPrefillRoute, chunk int, lengths []int, perplexity bool) arm {
 		t.Helper()
 		opts := core.Options{PrefillChunk: chunk}
 		q4 := Qwen4ExpOptions{PrefillFastNumerics: fast, Tuning: Qwen4TuningOptions{Prefill:
@@ -861,12 +862,12 @@ func TestRealQwen4ExpGPUPrefillFastNumerics(t *testing.T) {
 		}
 	}
 	all := append(append([]int{}, fixed...), diverse...)
-	baseTier1 := run(false, hip.MoEPrefillRouteAuto, qwen4PrefillRowCap, all, true)
+	baseTier1 := run(false, hiproute.MoEPrefillRouteAuto, qwen4PrefillRowCap, all, true)
 	fastTier2 := run(true, route, qwen4PrefillRowCap, all, true)
 	check("tier-2 128 rows", baseTier1, fastTier2, all, fixed)
 
 	wide := append(append([]int{}, wideFixed...), wideDiverse...)
-	wideTier1 := run(false, hip.MoEPrefillRouteAuto, qwen4FastPrefillRowCap, wide, false)
+	wideTier1 := run(false, hiproute.MoEPrefillRouteAuto, qwen4FastPrefillRowCap, wide, false)
 	wideTier2 := run(true, route, qwen4FastPrefillRowCap, wide, false)
 	check("tier-2 512 rows", wideTier1, wideTier2, wide, wideFixed)
 

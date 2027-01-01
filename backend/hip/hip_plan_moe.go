@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -458,7 +459,7 @@ func (p *Plan) addMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignR
 	if mode != C.YUUKA_MOE_GATE_UP_MMQ_SWIGLU_Q8 {
 		switch schedule {
 		case 0:
-			directAll = SelectMoEMMQDirectAll(dtype, tileJ, rows, hidden, ffn)
+			directAll = route.SelectMoEMMQDirectAll(dtype, tileJ, rows, hidden, ffn)
 		case 1:
 			directAll = true
 		}

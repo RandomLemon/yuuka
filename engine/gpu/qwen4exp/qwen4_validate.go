@@ -4,14 +4,14 @@ package qwen4exp
 
 import (
 	"fmt"
-	"github.com/yuuka-ai/yuuka/backend/hip"
-	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"math"
+	"strings"
 
+	"github.com/yuuka-ai/yuuka/backend/hip/route"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"github.com/yuuka-ai/yuuka/model/binding"
 	modelqwen4exp "github.com/yuuka-ai/yuuka/model/qwen4exp"
 	"github.com/yuuka-ai/yuuka/tensor"
-	"strings"
 )
 
 type qwen4WeightSpec struct {
@@ -42,8 +42,8 @@ func qwen4ReencodeEligible(w qwen4WeightSpec) bool {
 	if !w.matrix || len(w.packed) == 0 {
 		return false
 	}
-	traits := hip.DTypeTraits(w.dtype)
-	if traits.Block.Bytes == 0 || traits.Decode == hip.DecodeDense || w.dtype == tensor.Q8_0 {
+	traits := route.DTypeTraits(w.dtype)
+	if traits.Block.Bytes == 0 || traits.Decode == route.DecodeDense || w.dtype == tensor.Q8_0 {
 		return false
 	}
 	if w.expert {

@@ -5,6 +5,7 @@ package hip
 import (
 	"testing"
 
+	"github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -12,15 +13,15 @@ import (
 // SelectGemmPath resolves the measured implementation for a weight dtype, and
 // every builder that accepts GemmAuto writes the resolved value into u[1].
 func TestGemmPathIsAlwaysExplicit(t *testing.T) {
-	for dtype, want := range map[tensor.DType]GemmPath{
-		tensor.F32:   GemmF32Native,
-		tensor.BF16:  GemmBF16Native,
-		tensor.F16:   GemmWMMA,
-		tensor.Q4_K:  GemmWMMA,
-		tensor.Q8_0:  GemmWMMA,
-		tensor.IQ4XS: GemmWMMA,
+	for dtype, want := range map[tensor.DType]route.GemmPath{
+		tensor.F32:   route.GemmF32Native,
+		tensor.BF16:  route.GemmBF16Native,
+		tensor.F16:   route.GemmWMMA,
+		tensor.Q4_K:  route.GemmWMMA,
+		tensor.Q8_0:  route.GemmWMMA,
+		tensor.IQ4XS: route.GemmWMMA,
 	} {
-		if got := SelectGemmPath(dtype); got != want {
+		if got := route.SelectGemmPath(dtype); got != want {
 			t.Errorf("SelectGemmPath(%s) = %d, want %d", dtype, got, want)
 		}
 	}
@@ -36,20 +37,20 @@ func TestGemmPathIsAlwaysExplicit(t *testing.T) {
 
 	// The implicit builder and the explicit GemmAuto request both resolve.
 	mustHIP(t, plan.AddGemmAt(weights, 0, input, 0, out, 0, nIn, nOut, rows, tensor.F32))
-	mustHIP(t, plan.AddGemmPathAt(weights, 0, input, 0, out, 0, nIn, nOut, rows, tensor.F32, GemmAuto))
-	mustHIP(t, plan.AddGemmPathAt(weights, 0, input, 0, out, 0, nIn, nOut, rows, tensor.BF16, GemmAuto))
+	mustHIP(t, plan.AddGemmPathAt(weights, 0, input, 0, out, 0, nIn, nOut, rows, tensor.F32, route.GemmAuto))
+	mustHIP(t, plan.AddGemmPathAt(weights, 0, input, 0, out, 0, nIn, nOut, rows, tensor.BF16, route.GemmAuto))
 	// An explicit path is written as given.
-	mustHIP(t, plan.AddGemmPathAt(weights, 0, input, 0, out, 0, nIn, nOut, rows, tensor.F32, GemmWMMA))
+	mustHIP(t, plan.AddGemmPathAt(weights, 0, input, 0, out, 0, nIn, nOut, rows, tensor.F32, route.GemmWMMA))
 
 	ops := plan.Ops()
 	if len(ops) != 4 {
 		t.Fatalf("plan holds %d operations, want 4", len(ops))
 	}
-	for i, want := range []GemmPath{GemmF32Native, GemmF32Native, GemmBF16Native, GemmWMMA} {
-		if got := GemmPath(ops[i].U[1]); got != want {
+	for i, want := range []route.GemmPath{route.GemmF32Native, route.GemmF32Native, route.GemmBF16Native, route.GemmWMMA} {
+		if got := route.GemmPath(ops[i].U[1]); got != want {
 			t.Errorf("op %d path = %d, want %d", i, got, want)
 		}
-		if GemmPath(ops[i].U[1]) == GemmAuto {
+		if route.GemmPath(ops[i].U[1]) == route.GemmAuto {
 			t.Errorf("op %d carries the AUTO path", i)
 		}
 	}
@@ -66,10 +67,10 @@ func TestWideF16TileIsAlwaysExplicit(t *testing.T) {
 		{128, 128, 256},
 		{384, 128, 256},
 	} {
-		tile := SelectWideF16Tile(tc.nOut)
-		if tile != tc.wantTile || SelectWideF16Threads(tile) != tc.wantThreads {
+		tile := route.SelectWideF16Tile(tc.nOut)
+		if tile != tc.wantTile || route.SelectWideF16Threads(tile) != tc.wantThreads {
 			t.Errorf("nOut=%d: tile=%d threads=%d, want %d/%d",
-				tc.nOut, tile, SelectWideF16Threads(tile), tc.wantTile, tc.wantThreads)
+				tc.nOut, tile, route.SelectWideF16Threads(tile), tc.wantTile, tc.wantThreads)
 		}
 	}
 
@@ -90,7 +91,7 @@ func TestWideF16TileIsAlwaysExplicit(t *testing.T) {
 	mustHIP(t, plan.AddGemmF16ActAt(weights, 0, x16, 0, out, 0, nIn, 256, rows,
 		tensor.Q8_0, 128, 0, GemmF16Default))
 	// The FP32-activation reference form names its fixed tile.
-	mustHIP(t, plan.AddGemmPathAt(weights, 0, xb, 0, out, 0, nIn, 256, rows, tensor.Q8_0, GemmF16))
+	mustHIP(t, plan.AddGemmPathAt(weights, 0, xb, 0, out, 0, nIn, 256, rows, tensor.Q8_0, route.GemmF16))
 
 	ops := plan.Ops()
 	if len(ops) != 3 {

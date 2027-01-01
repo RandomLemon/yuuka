@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 
+	hiproute "github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -305,7 +306,7 @@ func (p *Plan) AddAttentionPrefillPagedBlasOffsetFormatAt(q *Buffer, qOff uint64
 		Capacity:       uint32(capacity),
 		PoolDtype:      tensor.F16,
 		Scale:          scale,
-		RouteMinPrefix: AttentionPrefillBLASMinPrefix,
+		RouteMinPrefix: hiproute.AttentionPrefillBLASMinPrefix,
 		Flags:          uint32(C.YUUKA_OP_FLAG_PREFILL_BLAS) | PrefillFlagAttentionTiled,
 		Slots: [7]BufferSlot{
 			{Buf: q, Off: qOff},
@@ -341,7 +342,7 @@ func (p *Plan) AddAttentionPrefillPagedOffsetFormatAt(q *Buffer, qOff uint64, kP
 // not select the split route, the op carries the explicit single-pass flag
 // value 0 and the borrowed scratch remains unused.
 func (p *Plan) AddAttentionPrefillPagedSplitTypedAt(q *Buffer, qOff uint64, kPool, vPool, out *Buffer, outOff uint64, table, partial *Buffer, kvHeads, heads, headDim, kvDim, rows, capacity, blockSize int, scale float32, dtype tensor.DType, position int64, displacement uint32) error {
-	splitFlag, err := attentionPrefillSplitFlag(AttentionPrefillSplitCount(int64(rows), dtype, position+int64(displacement), true))
+	splitFlag, err := attentionPrefillSplitFlag(hiproute.AttentionPrefillSplitCount(int64(rows), dtype, position+int64(displacement), true))
 	if err != nil {
 		return err
 	}
@@ -395,11 +396,11 @@ func (p *Plan) addAttentionPrefillPagedFlag(q *Buffer, qOff uint64, kPool, vPool
 	// travel in the threshold fields, so no measured constant stays in native
 	// code.
 	flags := splitFlag
-	if tiled || !AttentionPrefillWMMAEligible(int64(heads), int64(kvHeads), int64(headDim),
+	if tiled || !hiproute.AttentionPrefillWMMAEligible(int64(heads), int64(kvHeads), int64(headDim),
 		int64(blockSize), dtype, false) {
 		flags |= PrefillFlagAttentionTiled
 	}
-	minRows, minPrefix, q8MinPosition := AttentionPrefillWMMAThresholds(dtype,
+	minRows, minPrefix, q8MinPosition := hiproute.AttentionPrefillWMMAThresholds(dtype,
 		int64(rows)+int64(displacement))
 	return p.AddOp(AttentionPrefillPagedSpec{
 		KvHeads:           uint64(kvHeads),

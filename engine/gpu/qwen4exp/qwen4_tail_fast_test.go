@@ -4,7 +4,6 @@ package qwen4exp
 
 import (
 	"cmp"
-	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"math"
 	"os"
 	"slices"
@@ -12,7 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/backend/hip/route"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	modelqwen4exp "github.com/yuuka-ai/yuuka/model/qwen4exp"
 	"github.com/yuuka-ai/yuuka/tensor"
 	"github.com/yuuka-ai/yuuka/tokenizer"
@@ -95,23 +95,23 @@ func TestQwen4FastTailPrefillRoutes(t *testing.T) {
 		opts:        qwen4ModelOpts(core.Options{}, Qwen4ExpOptions{PrefillFastNumerics: true}),
 		prefillRows: qwen4FastPrefillRowCap,
 	}
-	if got := fast.selectQwen4PrefillPath(bcLast, tensor.Q8_0, 64, 2048, 12288); got != hip.PrefillBatchedGemv {
+	if got := fast.selectQwen4PrefillPath(bcLast, tensor.Q8_0, 64, 2048, 12288); got != route.PrefillBatchedGemv {
 		t.Fatalf("tier-1 tail path = %s, want batched-gemv", got)
 	}
-	if got := tail.selectQwen4PrefillPath(bcTail, tensor.Q8_0, 64, 2048, 12288); got != hip.PrefillMMQ {
+	if got := tail.selectQwen4PrefillPath(bcTail, tensor.Q8_0, 64, 2048, 12288); got != route.PrefillMMQ {
 		t.Fatalf("fast tail path = %s, want mmq", got)
 	}
 	optedOut := &Qwen4Model{
 		opts:        qwen4ModelOpts(core.Options{}, Qwen4ExpOptions{PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{DisableTailFast: true}}}),
 		prefillRows: qwen4FastPrefillRowCap,
 	}
-	if got := optedOut.selectQwen4PrefillPath(bcTail, tensor.Q8_0, 64, 2048, 12288); got != hip.PrefillBatchedGemv {
+	if got := optedOut.selectQwen4PrefillPath(bcTail, tensor.Q8_0, 64, 2048, 12288); got != route.PrefillBatchedGemv {
 		t.Fatalf("opted-out tail path = %s, want batched-gemv", got)
 	}
-	if got := tail.selectQwen4PrefillPath(bcTail, tensor.Q8_0, qwen4FastTailMinRows-1, 2048, 12288); got == hip.PrefillMMQ {
+	if got := tail.selectQwen4PrefillPath(bcTail, tensor.Q8_0, qwen4FastTailMinRows-1, 2048, 12288); got == route.PrefillMMQ {
 		t.Fatalf("below the tail floor took mmq: %s", got)
 	}
-	if got := tail.selectQwen4PrefillPath(bcTail, tensor.Q8_0, qwen4FastPrefillMinRows, 2048, 12288); got != hip.PrefillMMQ {
+	if got := tail.selectQwen4PrefillPath(bcTail, tensor.Q8_0, qwen4FastPrefillMinRows, 2048, 12288); got != route.PrefillMMQ {
 		t.Fatalf("128-row fast route = %s, want mmq", got)
 	}
 }

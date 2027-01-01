@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -904,11 +905,11 @@ func nativeGateCases() []nativeGateCase {
 
 		{"gemmPath/n_in=0", gemmPathCase(func(k *gateKit, a *gemmArgs) { a.nIn = 0 })},
 		{"gemmPath/batch=0", gemmPathCase(func(k *gateKit, a *gemmArgs) { a.batch = 0 })},
-		{"gemmPath/unknown path", gemmPathCase(func(k *gateKit, a *gemmArgs) { a.path = GemmPath(9) })},
+		{"gemmPath/unknown path", gemmPathCase(func(k *gateKit, a *gemmArgs) { a.path = route.GemmPath(9) })},
 		{"gemmPath/unsupported dtype", gemmPathCase(func(k *gateKit, a *gemmArgs) { a.dtype = unknown })},
 		{"gemmPath/legacy flag shape", gemmPathCase(func(k *gateKit, a *gemmArgs) {
 			a.dtype = tensor.F32
-			a.path = GemmF32Native
+			a.path = route.GemmF32Native
 			a.flags = GemmFlagRouterLegacy
 		})},
 		{"gemmPath/wide F16 dtype", gemmPathCase(func(k *gateKit, a *gemmArgs) {
@@ -994,7 +995,7 @@ type gemmArgs struct {
 	wOff, xOff, outOff       uint64
 	nIn, nOut, batch         int64
 	dtype                    tensor.DType
-	path                     GemmPath
+	path                     route.GemmPath
 	flags                    uint32
 	routerOrder              uint32
 	wBytes, xBytes, outBytes uint64
@@ -1003,7 +1004,7 @@ type gemmArgs struct {
 func gemmPathCase(mutate func(k *gateKit, a *gemmArgs)) func(k *gateKit) error {
 	return func(k *gateKit) error {
 		a := gemmArgs{
-			nIn: 256, nOut: 64, batch: 4, dtype: tensor.F16, path: GemmWMMA,
+			nIn: 256, nOut: 64, batch: 4, dtype: tensor.F16, path: route.GemmWMMA,
 			wBytes: 512 * 64, xBytes: 4 * 256 * 4, outBytes: 4 * 64 * 4,
 		}
 		a.w, a.x, a.out = k.buf(a.wBytes), k.buf(a.xBytes), k.buf(a.outBytes)
@@ -1014,7 +1015,7 @@ func gemmPathCase(mutate func(k *gateKit, a *gemmArgs)) func(k *gateKit) error {
 }
 
 func wideF16(k *gateKit, a *gemmArgs) {
-	a.path = GemmF16
+	a.path = route.GemmF16
 	a.batch = 128
 	a.w = k.buf(512 * 64)
 	a.x = k.buf(128 * uint64(a.nIn) * 4)
@@ -1845,7 +1846,7 @@ func goOnlyCases() []goOnlyCase {
 			gap:  "the planner resolves the F32 router order into an explicit kernel form before submission",
 			run: gemmPathCase(func(k *gateKit, a *gemmArgs) {
 				a.dtype = tensor.F32
-				a.path = GemmF32Native
+				a.path = route.GemmF32Native
 				a.nIn, a.nOut = 2048, 256
 				a.wBytes = 2048 * 4 * 256
 				a.xBytes = 4 * 2048 * 4

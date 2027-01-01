@@ -6,6 +6,7 @@ import (
 	"math"
 	"testing"
 
+	"github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -47,7 +48,7 @@ func TestGemmF16WideRoute(t *testing.T) {
 	xb := testBuffer(t, dev, rows*nIn*4)
 	mustHIP(t, dev.UploadFloats(xb, x))
 	out := testBuffer(t, dev, rows*nOut*4)
-	mustHIP(t, plan.AddGemmPathAt(w, 0, xb, 0, out, 0, nIn, nOut, rows, tensor.Q8_0, GemmF16))
+	mustHIP(t, plan.AddGemmPathAt(w, 0, xb, 0, out, 0, nIn, nOut, rows, tensor.Q8_0, route.GemmF16))
 	mustHIP(t, plan.Execute(stream, 0, 0, true, nil))
 	mustHIP(t, stream.Synchronize())
 
@@ -102,7 +103,7 @@ func TestGemmF16ActRoute(t *testing.T) {
 	planRef, err := dev.NewPlan()
 	mustHIP(t, err)
 	defer planRef.Close()
-	mustHIP(t, planRef.AddGemmPathAt(w, 0, xb, 0, outRef, 0, nIn, nOut, rows, tensor.Q8_0, GemmF16))
+	mustHIP(t, planRef.AddGemmPathAt(w, 0, xb, 0, outRef, 0, nIn, nOut, rows, tensor.Q8_0, route.GemmF16))
 	mustHIP(t, planRef.Execute(stream, 0, 0, true, nil))
 	mustHIP(t, stream.Synchronize())
 
@@ -196,12 +197,12 @@ func TestGemmF16WideRouteRejects(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := plan.AddGemmPathAt(w, 0, x, 0, out, 0, tc.in, tc.out, tc.rows, tc.dtype, GemmF16); err == nil {
+			if err := plan.AddGemmPathAt(w, 0, x, 0, out, 0, tc.in, tc.out, tc.rows, tc.dtype, route.GemmF16); err == nil {
 				t.Fatalf("invalid wide F16 GEMM was accepted")
 			}
 		})
 	}
-	if err := plan.AddGemmPathAt(w, 0, x, 0, out, 0, 2048, 512, 512, tensor.Q8_0, GemmMMQ); err == nil {
+	if err := plan.AddGemmPathAt(w, 0, x, 0, out, 0, 2048, 512, 512, tensor.Q8_0, route.GemmMMQ); err == nil {
 		t.Fatal("int8 MMQ was accepted through AddGemmPathAt")
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/backend/hip/route"
 )
 
 // buildMTPPlan builds the single-row MTP draft step using the host token
@@ -96,7 +97,7 @@ func (m *Qwen4Model) buildMTPPlanMode(bc *qwen4PlanBuildContext, s *Qwen4Session
 		}
 	}
 	eh := m.weights[prefix+"nextn.eh_proj.weight"]
-	if hip.SelectVerifyStreamingPath(eh.dtype, hc, 2*hidden, hidden) {
+	if route.SelectVerifyStreamingPath(eh.dtype, hc, 2*hidden, hidden) {
 		// The draft step's eh_proj is a four-row batch over one shared packed
 		// weight matrix; the packed-span streaming form reuses each decoded span
 		// across the hyper-connection streams instead of the scalar batched GEMV.

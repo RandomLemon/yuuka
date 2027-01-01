@@ -5,6 +5,7 @@ package hip
 import (
 	"testing"
 
+	"github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -70,7 +71,7 @@ func TestAttentionPrefillBLASRoute(t *testing.T) {
 		{"displacement reaches it", 0, 64, 1984, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := AttentionPrefillBLASPreferred(AttentionPrefillBLASMinPrefix,
+			got := route.AttentionPrefillBLASPreferred(route.AttentionPrefillBLASMinPrefix,
 				tc.position, tc.rows, tc.displacement)
 			if got != tc.want {
 				t.Fatalf("blas preferred = %t, want %t", got, tc.want)

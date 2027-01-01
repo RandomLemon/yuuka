@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -163,60 +164,60 @@ func qwen4MoEPrefillTile(rows int64) int64 {
 // (Qwen4ExpOptions.PrefillFastNumerics above qwen4FastPrefillMinRows) takes the
 // quantized multi-row routes, which are faster but only meet the
 // diverse-criteria gate.
-func (m *Qwen4Model) selectQwen4PrefillPath(bc *qwen4PlanBuildContext, dtype tensor.DType, rows, nIn, nOut int64) hip.PrefillPath {
+func (m *Qwen4Model) selectQwen4PrefillPath(bc *qwen4PlanBuildContext, dtype tensor.DType, rows, nIn, nOut int64) route.PrefillPath {
 	// Small batches keep the decode activation precision for all-row
 	// verification. The dedicated verify route serves every dense projection
 	// shape with the packed-span multi-row streaming matvec instead of letting
 	// narrow outputs fall through to the scalar batched GEMV.
-	if m.verifyStreamingRows(bc, rows) && hip.SelectVerifyStreamingPath(dtype, rows, nIn, nOut) {
-		return hip.PrefillStreaming
+	if m.verifyStreamingRows(bc, rows) && route.SelectVerifyStreamingPath(dtype, rows, nIn, nOut) {
+		return route.PrefillStreaming
 	}
-	if rows <= hip.MaxLMHeadRows {
-		if hip.SelectLMHeadPath(dtype, rows, nIn, nOut) {
-			return hip.PrefillStreaming
+	if rows <= route.MaxLMHeadRows {
+		if route.SelectLMHeadPath(dtype, rows, nIn, nOut) {
+			return route.PrefillStreaming
 		}
-		return hip.PrefillBatchedGemv
+		return route.PrefillBatchedGemv
 	}
 	if !m.fastPrefillOrTail(bc, rows) {
-		if hip.SelectLMHeadWSPath(dtype, rows, nIn, nOut) && !m.opts.Tuning.Prefill.DisableDenseMultiRow {
-			return hip.PrefillStreamingWS
+		if route.SelectLMHeadWSPath(dtype, rows, nIn, nOut) && !m.opts.Tuning.Prefill.DisableDenseMultiRow {
+			return route.PrefillStreamingWS
 		}
-		return hip.PrefillBatchedGemv
+		return route.PrefillBatchedGemv
 	}
 	if m.qwen4DenseF16Eligible(dtype, rows, nIn, nOut) {
-		return hip.PrefillF16
+		return route.PrefillF16
 	}
 	// The dtype sub-table lives in the shared quantization descriptor; the
 	// qwen4 fast selector adds the model-specific shape rule on top.
-	trait := hip.DTypeTraits(dtype)
+	trait := route.DTypeTraits(dtype)
 	switch {
 	case dtype == tensor.BF16:
 		if nOut < 64 {
-			return hip.PrefillTile
+			return route.PrefillTile
 		}
 		if rows >= 32 {
-			return hip.PrefillBLAS
+			return route.PrefillBLAS
 		}
-	case trait.Int8Digits && trait.Decode == hip.DecodeIQ4:
+	case trait.Int8Digits && trait.Decode == route.DecodeIQ4:
 		if nIn%trait.MMQKAlign == 0 && nOut >= 64 && rows >= 64 {
-			return hip.PrefillMMQ
+			return route.PrefillMMQ
 		}
-	case trait.Int8Digits && trait.Decode == hip.DecodeQ8:
+	case trait.Int8Digits && trait.Decode == route.DecodeQ8:
 		// The Q8_0 int8 tile fills a 128-channel block and the direct layout
 		// serves every 128-aligned shape from 64 rows. Narrower outputs keep the
 		// FP16 WMMA route, which is the only other Q8_0 form.
 		if rows >= 64 && nIn%trait.MMQKAlign == 0 && nOut%trait.MMQNAlign == 0 {
-			return hip.PrefillMMQ
+			return route.PrefillMMQ
 		}
 	}
-	return hip.SelectPrefillPath(dtype, rows, nIn, nOut)
+	return route.SelectPrefillPath(dtype, rows, nIn, nOut)
 }
 
 // qwen4DenseF16ShapeEligible delegates the measured wide F16 dense shape table
 // to the shared route policy. The table is keyed by device, dtype, shape, and
 // row bucket; an unmeasured cell falls back to the portable prefill selector.
 func qwen4DenseF16ShapeEligible(dtype tensor.DType, rows, nIn, nOut int64) bool {
-	return hip.DenseF16ShapeEligible("gfx1151", dtype, rows, nIn, nOut)
+	return route.DenseF16ShapeEligible("gfx1151", dtype, rows, nIn, nOut)
 }
 
 // qwen4DenseF16Available reports whether this model may select the wide F16
@@ -295,19 +296,19 @@ func (m *Qwen4Model) addQwen4ProjectionsQ8(bc *qwen4PlanBuildContext, p *hip.Pla
 		if proj.ssmConv != nil && proj.attn != nil {
 			return fmt.Errorf("gpu: qwen4exp prefill projection %q: the SSM convolution and attention epilogues are mutually exclusive", proj.name)
 		}
-		if proj.ssmConv != nil && path != hip.PrefillF16 {
+		if proj.ssmConv != nil && path != route.PrefillF16 {
 			return fmt.Errorf("gpu: qwen4exp prefill projection %q: the fused SSM convolution needs the wide F16 route", proj.name)
 		}
-		if proj.attn != nil && path != hip.PrefillF16 {
+		if proj.attn != nil && path != route.PrefillF16 {
 			return fmt.Errorf("gpu: qwen4exp prefill projection %q: the fused attention epilogue needs the wide F16 route", proj.name)
 		}
 		var err error
 		switch path {
-		case hip.PrefillStreaming:
+		case route.PrefillStreaming:
 			err = p.AddLMHeadAt(w.buf, 0, x, off, proj.out, 0, nIn, nOut, rows, w.dtype)
-		case hip.PrefillStreamingWS:
+		case route.PrefillStreamingWS:
 			err = m.addQwen4ProjectionWS(p, proj, x, off, nIn, rows)
-		case hip.PrefillMMQ:
+		case route.PrefillMMQ:
 			useW8A8 := m.qwen4PrefillW8A8Available(bc, rows) && w.dtype == tensor.Q8_0 &&
 				rows >= 64 && nIn%128 == 0 && nOut%128 == 0 &&
 				qs != nil && ds != nil &&
@@ -336,7 +337,7 @@ func (m *Qwen4Model) addQwen4ProjectionsQ8(bc *qwen4PlanBuildContext, p *hip.Pla
 				err = p.AddGemmMmqOffPolicyAt(w.buf, 0, qs, 0, ds, 0, proj.out, 0, nIn, nOut, rows, w.dtype,
 					uint32(m.opts.Tuning.Prefill.MMQDirectTileJ), uint32(m.opts.Tuning.Prefill.MMQDirectSwizzle))
 			}
-		case hip.PrefillF16:
+		case route.PrefillF16:
 			if !f16Ready {
 				if pf.xF16 == nil {
 					return fmt.Errorf("gpu: qwen4exp prefill projection %q: the wide F16 route needs the F16 scratch", proj.name)
@@ -366,7 +367,7 @@ func (m *Qwen4Model) addQwen4ProjectionsQ8(bc *qwen4PlanBuildContext, p *hip.Pla
 				err = p.AddGemmF16ActRasterAt(w.buf, 0, pf.xF16, 0, proj.out, 0, nIn, nOut, rows, w.dtype,
 					m.qwen4DenseChannelTile(), m.qwen4DenseThreads(), m.qwen4DenseVariant(), m.opts.Tuning.Prefill.DisableDenseLargeRaster)
 			}
-		case hip.PrefillBLAS:
+		case route.PrefillBLAS:
 			if castDType != w.dtype {
 				if w.dtype == tensor.BF16 {
 					err = p.AddCastBF16At(x, off, pf.xF16, 0, rows*nIn)
@@ -384,13 +385,13 @@ func (m *Qwen4Model) addQwen4ProjectionsQ8(bc *qwen4PlanBuildContext, p *hip.Pla
 			} else {
 				err = p.AddGemmBlasAt(w.buf, 0, pf.xF16, pf.yF16, proj.out, 0, nIn, nOut, rows)
 			}
-		case hip.PrefillTile:
-			err = p.AddGemmPathAt(w.buf, 0, x, off, proj.out, 0, nIn, nOut, rows, w.dtype, hip.GemmAuto)
-		case hip.PrefillWMMA:
-			err = p.AddGemmPathAt(w.buf, 0, x, off, proj.out, 0, nIn, nOut, rows, w.dtype, hip.GemmWMMA)
+		case route.PrefillTile:
+			err = p.AddGemmPathAt(w.buf, 0, x, off, proj.out, 0, nIn, nOut, rows, w.dtype, route.GemmAuto)
+		case route.PrefillWMMA:
+			err = p.AddGemmPathAt(w.buf, 0, x, off, proj.out, 0, nIn, nOut, rows, w.dtype, route.GemmWMMA)
 		default:
-			if rows > hip.MaxLMHeadRows {
-				err = m.addQwen4ProjectionsBlocked(p, x, off, nIn, rows, hip.MaxLMHeadRows, proj)
+			if rows > route.MaxLMHeadRows {
+				err = m.addQwen4ProjectionsBlocked(p, x, off, nIn, rows, route.MaxLMHeadRows, proj)
 				break
 			}
 			err = p.AddGemvBatchAt(w.buf, 0, x, off, proj.out, 0, nIn, nOut, rows, w.dtype)
@@ -414,7 +415,7 @@ func (m *Qwen4Model) addQwen4ProjectionsBlocked(p *hip.Plan, x *hip.Buffer, off 
 			n := min(limit, rows-i)
 			xOff, outOff := off+uint64(i*nIn)*4, uint64(i*nOut)*4
 			var err error
-			if hip.SelectLMHeadPath(w.dtype, n, nIn, nOut) {
+			if route.SelectLMHeadPath(w.dtype, n, nIn, nOut) {
 				err = p.AddLMHeadAt(w.buf, 0, x, xOff, proj.out, outOff, nIn, nOut, n, w.dtype)
 			} else {
 				err = p.AddGemvBatchAt(w.buf, 0, x, xOff, proj.out, outOff, nIn, nOut, n, w.dtype)
@@ -433,12 +434,12 @@ func (m *Qwen4Model) addQwen4ProjectionsBlocked(p *hip.Plan, x *hip.Buffer, off 
 func (m *Qwen4Model) addQwen4ProjectionWS(p *hip.Plan, proj qwen4Projection, x *hip.Buffer, off uint64, nIn, rows int64) error {
 	w := m.prefillWeight(proj.name)
 	nOut := proj.width
-	blocks := rows - rows%hip.MaxLMHeadRows
+	blocks := rows - rows%route.MaxLMHeadRows
 	err := p.AddLMHeadWSAt(w.buf, 0, x, off, proj.out, 0, nIn, nOut, blocks, w.dtype)
 	if err == nil && blocks < rows {
 		rest := rows - blocks
 		xOff, outOff := off+uint64(blocks*nIn)*4, uint64(blocks*nOut)*4
-		if hip.SelectLMHeadPath(w.dtype, rest, nIn, nOut) {
+		if route.SelectLMHeadPath(w.dtype, rest, nIn, nOut) {
 			err = p.AddLMHeadAt(w.buf, 0, x, xOff, proj.out, outOff, nIn, nOut, rest, w.dtype)
 		} else {
 			err = p.AddGemvBatchAt(w.buf, 0, x, xOff, proj.out, outOff, nIn, nOut, rest, w.dtype)
@@ -625,8 +626,8 @@ func (m *Qwen4Model) buildPrefillPlan(bc *qwen4PlanBuildContext, s *Qwen4Session
 		return nil, err
 	}
 	w := m.weights[m.outputName]
-	if hip.SelectLMHeadPath(w.dtype, n, c.HiddenSize, c.VocabSize) ||
-		(m.verifyStreamingRows(bc, n) && hip.SelectVerifyStreamingPath(w.dtype, n, c.HiddenSize, c.VocabSize)) {
+	if route.SelectLMHeadPath(w.dtype, n, c.HiddenSize, c.VocabSize) ||
+		(m.verifyStreamingRows(bc, n) && route.SelectVerifyStreamingPath(w.dtype, n, c.HiddenSize, c.VocabSize)) {
 		if err := p.AddLMHeadAt(w.buf, 0, a.subIn, 0, m.specLogits, 0, c.HiddenSize, c.VocabSize, n, w.dtype); err != nil {
 			return nil, err
 		}
@@ -671,7 +672,7 @@ func (m *Qwen4Model) qwen4PrefillSSMConvEligible(bc *qwen4PlanBuildContext, rows
 		return false
 	}
 	return m.qwen4DenseF16Available() &&
-		m.selectQwen4PrefillPath(bc, dtype, rows, nIn, nOut) == hip.PrefillF16
+		m.selectQwen4PrefillPath(bc, dtype, rows, nIn, nOut) == route.PrefillF16
 }
 
 // qwen4PrefillAttnProjectionBase reports whether one QSA projection may take
@@ -697,7 +698,7 @@ func (m *Qwen4Model) qwen4PrefillAttnProjectionBase(bc *qwen4PlanBuildContext, w
 	if w.buf == nil {
 		return false
 	}
-	return m.selectQwen4PrefillPath(bc, w.dtype, rows, nIn, nOut) == hip.PrefillF16
+	return m.selectQwen4PrefillPath(bc, w.dtype, rows, nIn, nOut) == route.PrefillF16
 }
 
 // usePrefillAttnQueryFusion reports whether the gated query projection can
@@ -765,7 +766,7 @@ func (m *Qwen4Model) addQwen4PrefillGDN(bc *qwen4PlanBuildContext, p *hip.Plan, 
 	// over the shared activation tile. It is measured faster than the two
 	// separate WMMA projections at the fast-route chunk sizes for the mixed
 	// checkpoint's BF16 and K-quant recurrent weights as well as Q8_0.
-	pairTrait := hip.DTypeTraits(betaW.dtype)
+	pairTrait := route.DTypeTraits(betaW.dtype)
 	pair := m.fastPrefill(rows) && !m.opts.NoPairFusion && rows >= 128 && arch == "gfx1151" &&
 		betaW.dtype == alphaW.dtype &&
 		(betaW.dtype == tensor.Q8_0 || betaW.dtype == tensor.BF16 ||
@@ -775,7 +776,7 @@ func (m *Qwen4Model) addQwen4PrefillGDN(bc *qwen4PlanBuildContext, p *hip.Plan, 
 		c.SSMTimeStepRank%16 == 0
 	verifyPair := m.verifyStreamingRows(bc, rows) && !m.opts.NoPairFusion && arch == "gfx1151" &&
 		betaW.dtype == alphaW.dtype &&
-		hip.SelectVerifyStreamingPath(betaW.dtype, rows, c.HiddenSize, c.SSMTimeStepRank) &&
+		route.SelectVerifyStreamingPath(betaW.dtype, rows, c.HiddenSize, c.SSMTimeStepRank) &&
 		c.HiddenSize%16 == 0
 	qkvProj := qwen4Projection{name: prefix + "attn_qkv.weight", out: pf.qkv, width: w.conv}
 	var fusedConv bool

@@ -15,6 +15,8 @@ import (
 	"runtime"
 	"sync"
 	"unsafe"
+
+	hiproute "github.com/yuuka-ai/yuuka/backend/hip/route"
 )
 
 // Plan batches generic device operations into one submission. It keeps a
@@ -231,7 +233,7 @@ const (
 // gemmPathBLAS is the rocBLAS route. It is not part of the public path
 // selection: it needs an FP16 output scratch in addition to FP16 weights and
 // activations, so it is only appended through AddGemmBlasAt.
-const gemmPathBLAS GemmPath = 1
+const gemmPathBLAS hiproute.GemmPath = 1
 
 // AddParallel registers one side-stream schedule range [begin, end) whose
 // completion the main stream waits for before operation join. Ranges must be

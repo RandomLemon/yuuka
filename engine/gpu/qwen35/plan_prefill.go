@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -106,7 +107,7 @@ func (m *Model) buildPrefillPlan(s *Session, rows int, outputMode prefillOutput)
 			cfg.RMSNormEps); err != nil {
 			return nil, err
 		}
-		if hip.SelectLMHeadPath(output.dtype, rows64, int64(cfg.HiddenSize), int64(cfg.VocabSize)) {
+		if route.SelectLMHeadPath(output.dtype, rows64, int64(cfg.HiddenSize), int64(cfg.VocabSize)) {
 			// One streaming pass over the output matrix for every candidate
 			// row instead of one GEMV per row.
 			if err := plan.AddLMHeadAt(output.buf, 0, p.norm, 0, m.specLogits, 0,
@@ -129,7 +130,7 @@ func (m *Model) buildPrefillPlan(s *Session, rows int, outputMode prefillOutput)
 		int64(cfg.HiddenSize), cfg.RMSNormEps); err != nil {
 		return nil, err
 	}
-	if hip.SelectLMHeadPath(output.dtype, 1, int64(cfg.HiddenSize), int64(cfg.VocabSize)) {
+	if route.SelectLMHeadPath(output.dtype, 1, int64(cfg.HiddenSize), int64(cfg.VocabSize)) {
 		// The chunk tail needs the last row only. The projection reads the
 		// output matrix once at streaming bandwidth instead of running the
 		// decode GEMV, which is latency bound at a single row.
@@ -221,7 +222,7 @@ func (m *Model) addPrefillFullAttention(plan *hip.Plan, s *Session, layerIndex i
 				return err
 			}
 		}
-		qPath := hip.SelectPrefillPath(q.dtype, rows, hidden, qDim)
+		qPath := route.SelectPrefillPath(q.dtype, rows, hidden, qDim)
 		if err := m.prefillMatmulPath(plan, q, p.norm, lastOff, p.q, 0, hidden, qDim, queryRows, qPath); err != nil {
 			return err
 		}
@@ -239,14 +240,14 @@ func (m *Model) addPrefillFullAttention(plan *hip.Plan, s *Session, layerIndex i
 	// geometry, or where the measured position thresholds keep the chunk on the
 	// tiled route, so F16 KV never selects the slower kernel by default. The
 	// chunk's kernel row count is queryRows plus displacement, which is rows.
-	wmmaRoute := hip.AttentionPrefillWMMAEligible(int64(cfg.HeadCount), int64(cfg.KVHeadCount),
+	wmmaRoute := route.AttentionPrefillWMMAEligible(int64(cfg.HeadCount), int64(cfg.KVHeadCount),
 		int64(headDim), int64(m.blockSize), m.kvType, false) &&
-		hip.AttentionPrefillWMMAPreferred(m.kvType, int64(rows), int64(s.position))
+		route.AttentionPrefillWMMAPreferred(m.kvType, int64(rows), int64(s.position))
 	// The dispatch selects rocBLAS only when the chunk reaches the prefix
 	// threshold, so a planner that knows the position does not request a route
 	// the dispatch will not take.
 	useBlas := m.attentionBlasEnabled && !m.forceTiledAttention && !wmmaRoute &&
-		hip.AttentionPrefillBLASPreferred(hip.AttentionPrefillBLASMinPrefix,
+		route.AttentionPrefillBLASPreferred(route.AttentionPrefillBLASMinPrefix,
 			int64(s.position), int64(queryRows), int64(displacement))
 	if useBlas {
 		if err := plan.AddAttentionPrefillPagedBlasOffsetFormatAt(p.q, 0, m.poolK[layerIndex],
@@ -270,7 +271,7 @@ func (m *Model) addPrefillFullAttention(plan *hip.Plan, s *Session, layerIndex i
 		s.capacity, m.blockSize, scale, m.kvType, displacement, m.forceTiledAttention); err != nil {
 		return err
 	}
-	oPath := hip.SelectPrefillPath(o.dtype, rows, oDim, hidden)
+	oPath := route.SelectPrefillPath(o.dtype, rows, oDim, hidden)
 	if err := m.prefillMatmulPath(plan, o, p.attn, 0, p.tmp, 0, oDim, hidden, queryRows, oPath); err != nil {
 		return err
 	}
@@ -439,16 +440,16 @@ func (m *Model) addPrefillSwiGLU(plan *hip.Plan, gate, up, down weight, norm *hi
 	// Fuse the gate/up pair when both matmuls select the custom WMMA path.
 	// The fused kernel shares one activation tile and applies SwiGLU in the
 	// epilogue, so neither intermediate is written.
-	gatePath := hip.SelectPrefillPath(gate.dtype, dispatchRows, hidden, ffn)
-	upPath := hip.SelectPrefillPath(up.dtype, dispatchRows, hidden, ffn)
-	downPath := hip.SelectPrefillPath(down.dtype, dispatchRows, ffn, hidden)
-	fused := gate.dtype == up.dtype && gatePath == hip.PrefillWMMA
+	gatePath := route.SelectPrefillPath(gate.dtype, dispatchRows, hidden, ffn)
+	upPath := route.SelectPrefillPath(up.dtype, dispatchRows, hidden, ffn)
+	downPath := route.SelectPrefillPath(down.dtype, dispatchRows, ffn, hidden)
+	fused := gate.dtype == up.dtype && gatePath == route.PrefillWMMA
 	if fused {
 		if err := plan.AddGemmSwigluAt(gate.buf, 0, up.buf, 0, norm, 0,
 			p.ffnGate, 0, hidden, ffn, rows, gate.dtype); err != nil {
 			return err
 		}
-	} else if gatePath == hip.PrefillMMQ && upPath == hip.PrefillMMQ {
+	} else if gatePath == route.PrefillMMQ && upPath == route.PrefillMMQ {
 		// The two projections read exactly the same activation tile, so the
 		// Q8_1 quantization runs once for the pair. The MoE shared expert
 		// already has that tile from the routed expert quantizer.
@@ -463,7 +464,7 @@ func (m *Model) addPrefillSwiGLU(plan *hip.Plan, gate, up, down weight, norm *hi
 		if err := plan.AddGemmMmqAt(up.buf, 0, p.xQ8, p.xDS, p.ffnUp, 0, hidden, ffn, rows, up.dtype); err != nil {
 			return err
 		}
-		if downPath == hip.PrefillMMQ {
+		if downPath == route.PrefillMMQ {
 			// Both projections have consumed the activation tile. Reuse its
 			// Q8_1 scratch for the down projection on the same stream.
 			if err := plan.AddSiluMulQuantQ8_1At(p.ffnGate, 0, p.ffnUp, 0, p.xQ8, 0, p.xDS, 0, ffn, rows); err != nil {
@@ -540,7 +541,7 @@ func (m *Model) addMoEPrefillFFN(plan *hip.Plan, prefix string, postNorm weight,
 		rows, hidden, hidden, hidden, cfg.RMSNormEps); err != nil {
 		return err
 	}
-	routerPath := hip.SelectPrefillPath(router.dtype, dispatchRows, hidden, experts)
+	routerPath := route.SelectPrefillPath(router.dtype, dispatchRows, hidden, experts)
 	if router.dtype == tensor.F32 {
 		// The router decides which experts run, and this model is routing
 		// sensitive: perturbing its router weights by 1e-4 relative moves the
@@ -550,7 +551,7 @@ func (m *Model) addMoEPrefillFFN(plan *hip.Plan, prefix string, postNorm weight,
 		// keeps the activations at full width. Other router dtypes keep the
 		// measured prefill dispatch.
 		if err := plan.AddGemmPathAt(router.buf, 0, p.norm, 0, p.moeLogits, 0,
-			hidden, experts, rows, tensor.F32, hip.GemmAuto); err != nil {
+			hidden, experts, rows, tensor.F32, route.GemmAuto); err != nil {
 			return err
 		}
 	} else if err := m.prefillMatmulPath(plan, router, p.norm, 0, p.moeLogits, 0,
@@ -568,17 +569,17 @@ func (m *Model) addMoEPrefillFFN(plan *hip.Plan, prefix string, postNorm weight,
 	// plan keeps them on the same quantized form: a mixed pair (one end
 	// quantized, the other not) has no measured plan and keeps the FP32 grouped
 	// path.
-	gatePath, gateTile := hip.SelectMoEPrefillPath(gate.dtype, rows, used, experts,
+	gatePath, gateTile := route.SelectMoEPrefillPath(gate.dtype, rows, used, experts,
 		hidden, ffn, m.forceMoEQ8)
-	downPath, downTile := hip.SelectMoEPrefillPath(down.dtype, rows, used, experts,
+	downPath, downTile := route.SelectMoEPrefillPath(down.dtype, rows, used, experts,
 		ffn, hidden, m.forceMoEQ8)
 	quantized := gatePath == downPath &&
-		(gatePath == hip.MoEPrefillMMQ || gatePath == hip.MoEPrefillQ8)
+		(gatePath == route.MoEPrefillMMQ || gatePath == route.MoEPrefillQ8)
 	if quantized {
 		if err := plan.AddQuantizeQ8_1At(p.norm, 0, p.xQ8, p.xDS, hidden, rows); err != nil {
 			return err
 		}
-		if gatePath == hip.MoEPrefillMMQ {
+		if gatePath == route.MoEPrefillMMQ {
 			if err := plan.AddMoEGateUpMMQ(p.xQ8, p.xDS, gate.buf, up.buf, p.moeCounts,
 				p.moeAssignRows, p.moeAssignSlots, p.moeGate, p.moeUp, hidden, ffn,
 				rows, experts, used, gateTile, gate.dtype); err != nil {
@@ -593,7 +594,7 @@ func (m *Model) addMoEPrefillFFN(plan *hip.Plan, prefix string, postNorm weight,
 			p.moeDS, 0, ffn, rows*used); err != nil {
 			return err
 		}
-		if downPath == hip.MoEPrefillMMQ {
+		if downPath == route.MoEPrefillMMQ {
 			if err := plan.AddMoEDownMMQ(p.moeQ8, p.moeDS, down.buf, p.moeCounts,
 				p.moeAssignRows, p.moeAssignSlots, p.moeOut, ffn, hidden, rows,
 				experts, used, downTile, down.dtype); err != nil {

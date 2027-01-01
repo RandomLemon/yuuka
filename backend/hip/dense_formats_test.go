@@ -9,6 +9,7 @@ import (
 	"math"
 	"testing"
 
+	"github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 	"github.com/yuuka-ai/yuuka/tensor/quant"
 )
@@ -269,7 +270,7 @@ func TestDenseFormats(t *testing.T) {
 				// relative to the FP32 reference's peak, with an absolute floor.
 				tolerance := max(1e-5, 2e-3*float64(peak))
 				run(t, func(p *Plan) error {
-					return p.AddGemmPathAt(w, 0, x, 0, out, 0, k, n, rows, tc.dtype, GemmWMMA)
+					return p.AddGemmPathAt(w, 0, x, 0, out, 0, k, n, rows, tc.dtype, route.GemmWMMA)
 				}, 0, ref, tolerance)
 			})
 			t.Run("residual", func(t *testing.T) {

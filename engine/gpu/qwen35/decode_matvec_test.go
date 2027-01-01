@@ -3,12 +3,13 @@
 package qwen35
 
 import (
-	"github.com/yuuka-ai/yuuka/engine/gpu/core"
-	"github.com/yuuka-ai/yuuka/engine/gpu/internal/gputest"
 	"math"
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	hiproute "github.com/yuuka-ai/yuuka/backend/hip/route"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
+	"github.com/yuuka-ai/yuuka/engine/gpu/internal/gputest"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -131,16 +132,16 @@ func countMatvec(ops []hip.OpInfo) matvecCounts {
 
 // opMatvecPath maps a matvec op code to the route it runs, and reports false for
 // the non-matvec operations.
-func opMatvecPath(op hip.OpInfo) (hip.DecodeGemvPath, bool) {
+func opMatvecPath(op hip.OpInfo) (hiproute.DecodeGemvPath, bool) {
 	switch op.Code {
 	case hip.OpGemvQ8_1:
-		return hip.DecodeGemvInt8, true
+		return hiproute.DecodeGemvInt8, true
 	case hip.OpLMHead:
-		return hip.DecodeGemvStreaming, true
+		return hiproute.DecodeGemvStreaming, true
 	case hip.OpGemv:
-		return hip.DecodeGemvPerRow, true
+		return hiproute.DecodeGemvPerRow, true
 	default:
-		return hip.DecodeGemvPerRow, false
+		return hiproute.DecodeGemvPerRow, false
 	}
 }
 
@@ -154,7 +155,7 @@ func checkDecodeRule(t *testing.T, ops []hip.OpInfo, fp32Streaming bool) {
 		if !isMatvec {
 			continue
 		}
-		want := hip.SelectDecodeGemvPath(opDType(op), op.N[0], op.N[1], fp32Streaming)
+		want := hiproute.SelectDecodeGemvPath(opDType(op), op.N[0], op.N[1], fp32Streaming)
 		if got != want {
 			t.Fatalf("plan runs %s/%dx%d on the %s route, but the rule selects %s",
 				op.Name(), op.N[0], op.N[1], got, want)

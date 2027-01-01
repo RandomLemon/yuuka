@@ -5,6 +5,7 @@ package hip
 import (
 	"testing"
 
+	"github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -45,7 +46,7 @@ func TestValidatorsAcceptOnlyDecodableDTypes(t *testing.T) {
 	}
 
 	const cols = 256
-	for _, traits := range AllQuantTraits() {
+	for _, traits := range route.AllQuantTraits() {
 		dtype := traits.DType
 		rowBytes, rowErr := dtype.RowBytes(cols)
 		if rowErr != nil {

@@ -4,12 +4,13 @@ package qwen4exp
 
 import (
 	"fmt"
-	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	hiproute "github.com/yuuka-ai/yuuka/backend/hip/route"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -41,7 +42,7 @@ func TestSelectVerifyStreamingPath(t *testing.T) {
 		{"zero output", tensor.F32, 4, 2048, 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := hip.SelectVerifyStreamingPath(tc.dtype, tc.rows, tc.in, tc.out); got != tc.want {
+			if got := hiproute.SelectVerifyStreamingPath(tc.dtype, tc.rows, tc.in, tc.out); got != tc.want {
 				t.Fatalf("SelectVerifyStreamingPath(%s, %d, %d, %d) = %t, want %t",
 					tc.dtype, tc.rows, tc.in, tc.out, got, tc.want)
 			}
@@ -74,13 +75,13 @@ func TestSelectQwen4VerifyRoutePath(t *testing.T) {
 	bcLast := &qwen4PlanBuildContext{Mode: prefillLastLogit}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
-			if got := tier1.selectQwen4PrefillPath(bcLast, test.dtype, test.rows, test.in, test.out); got != hip.PrefillBatchedGemv {
+			if got := tier1.selectQwen4PrefillPath(bcLast, test.dtype, test.rows, test.in, test.out); got != hiproute.PrefillBatchedGemv {
 				t.Fatalf("tier-1 verify path = %s, want batched-gemv", got)
 			}
-			if got := tier2.selectQwen4PrefillPath(bcVerify, test.dtype, test.rows, test.in, test.out); got != hip.PrefillStreaming {
+			if got := tier2.selectQwen4PrefillPath(bcVerify, test.dtype, test.rows, test.in, test.out); got != hiproute.PrefillStreaming {
 				t.Fatalf("verify path = %s, want streaming", got)
 			}
-			if got := disabled.selectQwen4PrefillPath(bcVerify, test.dtype, test.rows, test.in, test.out); got != hip.PrefillBatchedGemv {
+			if got := disabled.selectQwen4PrefillPath(bcVerify, test.dtype, test.rows, test.in, test.out); got != hiproute.PrefillBatchedGemv {
 				t.Fatalf("disabled verify path = %s, want batched-gemv", got)
 			}
 		})
@@ -98,7 +99,7 @@ func TestSelectQwen4VerifyRoutePath(t *testing.T) {
 		{"q4_k two rows", tensor.Q4_K, 2048, 8192},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := tier2.selectQwen4PrefillPath(bcVerify, test.dtype, 4, test.in, test.out); got != hip.PrefillStreaming {
+			if got := tier2.selectQwen4PrefillPath(bcVerify, test.dtype, 4, test.in, test.out); got != hiproute.PrefillStreaming {
 				t.Fatalf("wide verify path = %s, want streaming", got)
 			}
 		})
@@ -106,7 +107,7 @@ func TestSelectQwen4VerifyRoutePath(t *testing.T) {
 	// A non-verify output mode keeps the tier-1 route even with the fast option.
 	outside := &Qwen4Model{opts: qwen4ModelOpts(core.Options{},
 		Qwen4ExpOptions{PrefillFastNumerics: true})}
-	if got := outside.selectQwen4PrefillPath(bcLast, tensor.Q8_0, 4, 8192, 256); got != hip.PrefillBatchedGemv {
+	if got := outside.selectQwen4PrefillPath(bcLast, tensor.Q8_0, 4, 8192, 256); got != hiproute.PrefillBatchedGemv {
 		t.Fatalf("non-verify small-row path = %s, want batched-gemv", got)
 	}
 }

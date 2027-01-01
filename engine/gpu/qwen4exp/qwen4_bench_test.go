@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"io"
 	"os"
 	"path/filepath"
@@ -20,6 +19,8 @@ import (
 	"time"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	hiproute "github.com/yuuka-ai/yuuka/backend/hip/route"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"github.com/yuuka-ai/yuuka/gguf"
 	modelqwen4exp "github.com/yuuka-ai/yuuka/model/qwen4exp"
 	"github.com/yuuka-ai/yuuka/tokenizer"
@@ -109,9 +110,9 @@ func dumpQwen4MoELayerSnapshot(
 	require(err)
 	path := gatePath
 	if gatePath != downPath || r.model.opts.Tuning.MoE.ForceF32Grouped {
-		path = hip.MoEPrefillF32Grouped
+		path = hiproute.MoEPrefillF32Grouped
 	}
-	if path == hip.MoEPrefillF32Grouped || pf.moeQ8 == nil || pf.moeDS == nil {
+	if path == hiproute.MoEPrefillF32Grouped || pf.moeQ8 == nil || pf.moeDS == nil {
 		b.Fatalf("MoE snapshot layer %d requires a Q8/MMQ path (rows=%d > %d, gatePath=%v, downPath=%v, ffn=%d)",
 			layerIdx, rows, maxSpecDraft, gatePath, downPath, f)
 	}
@@ -172,7 +173,7 @@ func dumpQwen4MoELayerSnapshot(
 	modelHash, err := quickModelFingerprint(modelPath)
 	require(err)
 	layoutName := "compact_routing_slot_indexed_act"
-	if path == hip.MoEPrefillMMQ && pf.moeTiles != nil {
+	if path == hiproute.MoEPrefillMMQ && pf.moeTiles != nil {
 		layoutName = "compact_routing_compact_act"
 	}
 	meta := moeLayerSnapshotMeta{
@@ -201,7 +202,7 @@ func dumpQwen4MoELayerSnapshot(
 		DownShard:        downT.Shard,
 		DownAbsolute:     downT.Absolute,
 		DownBytes:        downT.Bytes,
-		GateFused:        path == hip.MoEPrefillMMQ && (gateTile == 16 || gateTile == 32),
+		GateFused:        path == hiproute.MoEPrefillMMQ && (gateTile == 16 || gateTile == 32),
 		GateTileJ:        gateTile,
 		DownTileJ:        downTile,
 		AssignmentLayout: layoutName,
@@ -726,7 +727,7 @@ func BenchmarkRealQwen4GPUAttribution(b *testing.B) {
 							layers[idx].fused = info[i].U[1] != 0
 							layers[idx].gateTile = info[i].N[5]
 							if route == hip.RouteMoEF16 {
-								layers[idx].gateTile = hip.MoEF16Tile
+								layers[idx].gateTile = hiproute.MoEF16Tile
 							}
 							layers[idx].gateUpNanos += op.Nanos
 							lastGateLayer = idx
@@ -752,7 +753,7 @@ func BenchmarkRealQwen4GPUAttribution(b *testing.B) {
 							layers[idx].downDType = r.model.weights[pfx+"ffn_down_exps.weight"].dtype.String()
 							layers[idx].downTile = info[i].N[5]
 							if route == hip.RouteMoEF16 {
-								layers[idx].downTile = hip.MoEF16Tile
+								layers[idx].downTile = hiproute.MoEF16Tile
 							}
 							layers[idx].downNanos += op.Nanos
 							lastGateLayer = -1

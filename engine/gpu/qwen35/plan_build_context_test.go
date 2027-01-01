@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -37,7 +38,7 @@ func TestDecodeBuildContextIsPerBuild(t *testing.T) {
 			ds: alloc((nIn / 32) * 8),
 		},
 	}
-	if got := hip.SelectDecodeGemvPath(tensor.Q8_0, nIn, nOut, true); got != hip.DecodeGemvInt8 {
+	if got := route.SelectDecodeGemvPath(tensor.Q8_0, nIn, nOut, true); got != route.DecodeGemvInt8 {
 		t.Fatalf("shape %dx%d selects %v, not the int8 route this test pins", nIn, nOut, got)
 	}
 	w := weight{buf: alloc(256 << 10), dtype: tensor.Q8_0}

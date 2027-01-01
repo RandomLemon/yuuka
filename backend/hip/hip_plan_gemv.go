@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 
+	hiproute "github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -66,11 +67,11 @@ func (p *Plan) AddGemvBatchAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, ou
 // span whose offsets are not 16-byte aligned. Device allocations are at least
 // 16-byte aligned, and the native validator re-checks the effective addresses,
 // so an unaligned offset takes the scalar kernel the launcher used to choose.
-func f32ScheduleFor(nIn, nOut, rows int64, legacy bool, order int, wOff, xOff uint64) F32RouterSchedule {
-	schedule := SelectF32RouterSchedule(nIn, nOut, rows, legacy, order)
-	if schedule != F32ScheduleScalar &&
-		(wOff%f32RouterAlign != 0 || xOff%f32RouterAlign != 0) {
-		return F32ScheduleScalar
+func f32ScheduleFor(nIn, nOut, rows int64, legacy bool, order int, wOff, xOff uint64) hiproute.F32RouterSchedule {
+	schedule := hiproute.SelectF32RouterSchedule(nIn, nOut, rows, legacy, order)
+	if schedule != hiproute.F32ScheduleScalar &&
+		(wOff%hiproute.F32RouterAlign != 0 || xOff%hiproute.F32RouterAlign != 0) {
+		return hiproute.F32ScheduleScalar
 	}
 	return schedule
 }
@@ -94,14 +95,14 @@ func (p *Plan) AddGemmAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, out *Bu
 		NOut:  uint64(nOut),
 		Rows:  uint64(batch),
 		Dtype: dtype,
-		Path:  uint32(SelectGemmPath(dtype)),
+		Path:  uint32(hiproute.SelectGemmPath(dtype)),
 		Slots: [5]BufferSlot{
 			{Buf: w, Off: wOff},
 			{Buf: x, Off: xOff},
 			{Buf: out, Off: outOff},
 		},
 	}
-	if SelectGemmPath(dtype) == GemmF32Native {
+	if hiproute.SelectGemmPath(dtype) == hiproute.GemmF32Native {
 		spec.TileOrSchedule = uint32(f32ScheduleFor(nIn, nOut, batch, false, 0, wOff, xOff))
 	}
 	return p.AddOp(spec)
@@ -197,14 +198,14 @@ func (p *Plan) AddGemvPairRowsAt(a *Buffer, aOff uint64, b *Buffer, bOff uint64,
 // are written as given. The rocBLAS route is appended with AddGemmBlasAt
 // because it needs an FP16 output scratch, and the int8 route is appended with
 // AddGemmMmqAt because it needs a Q8_1 activation pair.
-func (p *Plan) AddGemmPathAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType, path GemmPath) error {
+func (p *Plan) AddGemmPathAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType, path hiproute.GemmPath) error {
 	return p.AddGemmPathFlagsAt(w, wOff, x, xOff, out, outOff, nIn, nOut, batch, dtype, path, 0)
 }
 
 // AddGemmPathFlagsAt appends a GEMM with an explicit implementation path,
 // byte offsets, and ABI flags. GemmFlagRouterLegacy is the only accepted flag:
 // it keeps the legacy 64x64 FP32 router tile for a 2048->256 F32 GEMM.
-func (p *Plan) AddGemmPathFlagsAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType, path GemmPath, flags uint32) error {
+func (p *Plan) AddGemmPathFlagsAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType, path hiproute.GemmPath, flags uint32) error {
 	return p.AddGemmPathFlagsOrderAt(w, wOff, x, xOff, out, outOff, nIn, nOut, batch, dtype, path, flags, 0)
 }
 
@@ -212,12 +213,12 @@ func (p *Plan) AddGemmPathFlagsAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64
 // grid order override in u[2]: 0 measured default (row-major up to 512 rows),
 // 1 force row-major, 2 force column-major. Non-zero routerOrder requires the
 // native F32 path, which is the only one that reads the order.
-func (p *Plan) AddGemmPathFlagsOrderAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType, path GemmPath, flags uint32, routerOrder uint32) error {
-	if path == GemmAuto {
-		path = SelectGemmPath(dtype)
+func (p *Plan) AddGemmPathFlagsOrderAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType, path hiproute.GemmPath, flags uint32, routerOrder uint32) error {
+	if path == hiproute.GemmAuto {
+		path = hiproute.SelectGemmPath(dtype)
 	}
 	if routerOrder > 2 || (routerOrder != 0 &&
-		(dtype != tensor.F32 || path != GemmF32Native)) {
+		(dtype != tensor.F32 || path != hiproute.GemmF32Native)) {
 		return fmt.Errorf("hip: invalid F32 router order %d (want 0..2 on the native F32 path)", routerOrder)
 	}
 	if err := p.check(w, x, out); err != nil {
@@ -237,10 +238,10 @@ func (p *Plan) AddGemmPathFlagsOrderAt(w *Buffer, wOff uint64, x *Buffer, xOff u
 		},
 	}
 	switch path {
-	case GemmF32Native:
+	case hiproute.GemmF32Native:
 		spec.TileOrSchedule = uint32(f32ScheduleFor(nIn, nOut, batch,
 			flags&GemmFlagRouterLegacy != 0, int(routerOrder), wOff, xOff))
-	case GemmF16:
+	case hiproute.GemmF16:
 		// The FP32-activation wide F16 form is the 128-channel reference tile
 		// with its 256-thread wave layout; there is nothing to resolve.
 		spec.TileOrSchedule = 128
@@ -276,10 +277,10 @@ func (p *Plan) AddGemmF16ActRasterAt(w *Buffer, wOff uint64, x16 *Buffer, x16Off
 	// The plan names the tile and the wave layout; a zero request resolves the
 	// measured pair, with the wave layout following the resolved tile.
 	if channelTile == 0 {
-		channelTile = SelectWideF16Tile(nOut)
+		channelTile = hiproute.SelectWideF16Tile(nOut)
 	}
 	if threads == 0 {
-		threads = SelectWideF16Threads(channelTile)
+		threads = hiproute.SelectWideF16Threads(channelTile)
 	}
 	switch variant {
 	case GemmF16Default, GemmF16Legacy:
@@ -306,7 +307,7 @@ func (p *Plan) AddGemmF16ActRasterAt(w *Buffer, wOff uint64, x16 *Buffer, x16Off
 			Rows:            uint64(batch),
 			LayoutOrScratch: layoutOrScratch,
 			Dtype:           dtype,
-			Path:            uint32(GemmF16),
+			Path:            uint32(hiproute.GemmF16),
 			TileOrSchedule:  channelTile,
 			ThreadsOrPool:   threads,
 			Flags:           uint32(C.YUUKA_OP_FLAG_F16_ACT),
@@ -319,7 +320,7 @@ func (p *Plan) AddGemmF16ActRasterAt(w *Buffer, wOff uint64, x16 *Buffer, x16Off
 		Rows:            uint64(batch),
 		LayoutOrScratch: layoutOrScratch,
 		Dtype:           dtype,
-		Path:            uint32(GemmF16),
+		Path:            uint32(hiproute.GemmF16),
 		TileOrSchedule:  channelTile,
 		ThreadsOrPool:   threads,
 		Flags:           uint32(C.YUUKA_OP_FLAG_F16_ACT),
@@ -371,7 +372,7 @@ func (p *Plan) AddGemmF16ActSSMConvAt(w *Buffer, wOff uint64, x16 *Buffer, x16Of
 			NOut:           uint64(nOut),
 			Rows:           uint64(batch),
 			Dtype:          dtype,
-			Path:           uint32(GemmF16),
+			Path:           uint32(hiproute.GemmF16),
 			TileOrSchedule: 256,
 			ThreadsOrPool:  512,
 			Flags:          flags,
@@ -383,7 +384,7 @@ func (p *Plan) AddGemmF16ActSSMConvAt(w *Buffer, wOff uint64, x16 *Buffer, x16Of
 		NOut:           uint64(nOut),
 		Rows:           uint64(batch),
 		Dtype:          dtype,
-		Path:           uint32(GemmF16),
+		Path:           uint32(hiproute.GemmF16),
 		TileOrSchedule: 256,
 		ThreadsOrPool:  512,
 		Flags:          flags,
@@ -517,7 +518,7 @@ func (p *Plan) AddGemmF16AttnAt(a AttentionProjectionArgs) error {
 			HeadStride:        headStride,
 			RotDimOrBlock:     rotDimOrBlock,
 			Dtype:             a.DType,
-			Path:              uint32(GemmF16),
+			Path:              uint32(hiproute.GemmF16),
 			TileOrSchedule:    tileOrSchedule,
 			ThreadsOrPool:     threadsOrPool,
 			ScaleOrEps:        scaleOrEps,
@@ -535,7 +536,7 @@ func (p *Plan) AddGemmF16AttnAt(a AttentionProjectionArgs) error {
 		HeadStride:        headStride,
 		RotDimOrBlock:     rotDimOrBlock,
 		Dtype:             a.DType,
-		Path:              uint32(GemmF16),
+		Path:              uint32(hiproute.GemmF16),
 		TileOrSchedule:    tileOrSchedule,
 		ThreadsOrPool:     threadsOrPool,
 		ScaleOrEps:        scaleOrEps,
@@ -626,7 +627,7 @@ func (p *Plan) AddPrefillNarrowPairVariantAt(a *Buffer, aOff uint64, b *Buffer, 
 }
 
 func (p *Plan) addGemmBlasTypedAt(w *Buffer, wOff uint64, x16, out16, out *Buffer, outOff uint64, nIn, nOut, batch int64,
-	dtype tensor.DType, route GemmPath, flags C.uint32_t) error {
+	dtype tensor.DType, route hiproute.GemmPath, flags C.uint32_t) error {
 	// Dtype validation (F16/BF16 only) is authoritative in C++ yuuka_plan_add.
 	if err := p.check(w, x16, out16, out); err != nil {
 		return err
@@ -795,7 +796,7 @@ func (p *Plan) AddGemmMmqOffAt(w *Buffer, wOff uint64, qs *Buffer, qsOff uint64,
 // with the measured direct-shape policy into the concrete ABI fields
 // n[3]=direct, u[2]=tile_j, and u[3]=swizzle before yuuka_plan_add.
 func (p *Plan) AddGemmMmqOffPolicyAt(w *Buffer, wOff uint64, qs *Buffer, qsOff uint64, ds *Buffer, dsOff uint64, out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType, tileJOverride, swizzleOverride uint32) error {
-	decision, err := ResolveMMQDirectDecision(dtype, nIn, nOut, batch, tileJOverride, swizzleOverride)
+	decision, err := hiproute.ResolveMMQDirectDecision(dtype, nIn, nOut, batch, tileJOverride, swizzleOverride)
 	if err != nil {
 		return err
 	}
@@ -803,7 +804,7 @@ func (p *Plan) AddGemmMmqOffPolicyAt(w *Buffer, wOff uint64, qs *Buffer, qsOff u
 	// vector loads, so an unaligned byte offset rules the route out. The
 	// native validator enforces the same precondition and the launcher no
 	// longer falls back silently.
-	if decision.Direct && (wOff%MMQDirectAlign != 0 || qsOff%MMQDirectAlign != 0) {
+	if decision.Direct && (wOff%hiproute.MMQDirectAlign != 0 || qsOff%hiproute.MMQDirectAlign != 0) {
 		decision.Direct = false
 	}
 	if err := p.check(w, qs, ds, out); err != nil {
@@ -815,7 +816,7 @@ func (p *Plan) AddGemmMmqOffPolicyAt(w *Buffer, wOff uint64, qs *Buffer, qsOff u
 		Rows:            uint64(batch),
 		LayoutOrScratch: boolU64(decision.Direct),
 		Dtype:           dtype,
-		Path:            uint32(GemmMMQ),
+		Path:            uint32(hiproute.GemmMMQ),
 		TileOrSchedule:  decision.TileJ,
 		ThreadsOrPool:   boolU32(decision.Swizzle),
 		Slots: [5]BufferSlot{
@@ -862,7 +863,7 @@ func (p *Plan) addGemmMmqTiled(w *Buffer, wOff uint64, xTiled *Buffer, xTiledOff
 	if err := p.check(w, xTiled, out); err != nil {
 		return err
 	}
-	decision, err := ResolveMMQDirectDecision(dtype, nIn, nOut, batch, 0, 0)
+	decision, err := hiproute.ResolveMMQDirectDecision(dtype, nIn, nOut, batch, 0, 0)
 	if err != nil {
 		return err
 	}
@@ -872,7 +873,7 @@ func (p *Plan) addGemmMmqTiled(w *Buffer, wOff uint64, xTiled *Buffer, xTiledOff
 		Rows:            uint64(batch),
 		LayoutOrScratch: boolU64(decision.Direct),
 		Dtype:           dtype,
-		Path:            uint32(GemmMMQ),
+		Path:            uint32(hiproute.GemmMMQ),
 		TileOrSchedule:  decision.TileJ,
 		ThreadsOrPool:   boolU32(decision.Swizzle),
 		Flags:           flags,

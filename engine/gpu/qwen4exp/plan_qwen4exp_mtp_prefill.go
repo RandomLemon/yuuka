@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/backend/hip/route"
 )
 
 // buildMTPPrefillPlan builds the batched draft-KV prefill plan. Prompt
@@ -62,7 +63,7 @@ func (m *Qwen4Model) buildMTPPrefillPlan(bc *qwen4PlanBuildContext, s *Qwen4Sess
 	}
 	eh := m.weights[prefix+"nextn.eh_proj.weight"]
 	if err := p.AddGemmPathAt(eh.buf, 0, pf.mtpConcat, 0, pf.residual, 0,
-		2*hidden, hidden, n*hc, eh.dtype, hip.GemmAuto); err != nil {
+		2*hidden, hidden, n*hc, eh.dtype, route.GemmAuto); err != nil {
 		return nil, fmt.Errorf("gpu: MTP prefill eh_proj: %w", err)
 	}
 	if _, err := m.addPrefillHCMix(bc, p, prefix+"hc_attn_", n, false, nil, false); err != nil {

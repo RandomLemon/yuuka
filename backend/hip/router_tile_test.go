@@ -5,6 +5,7 @@ package hip
 import (
 	"testing"
 
+	"github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -20,35 +21,35 @@ func TestRouterTileFlag(t *testing.T) {
 	mustHIP(t, err)
 	defer plan.Close()
 	if err := plan.AddGemmPathFlagsAt(weights, 0, input, 0, out, 0,
-		nIn, nOut, rows, tensor.F32, GemmAuto, 0); err != nil {
+		nIn, nOut, rows, tensor.F32, route.GemmAuto, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := plan.AddGemmPathFlagsAt(weights, 0, input, 0, out, 0,
-		nIn, nOut, rows, tensor.F32, GemmAuto, GemmFlagRouterLegacy); err != nil {
+		nIn, nOut, rows, tensor.F32, route.GemmAuto, GemmFlagRouterLegacy); err != nil {
 		t.Fatal(err)
 	}
 	if err := plan.AddGemmPathFlagsAt(weights, 0, input, 0, out, 0,
-		nIn, nOut, rows, tensor.F32, GemmAuto, 0x400000); err == nil {
+		nIn, nOut, rows, tensor.F32, route.GemmAuto, 0x400000); err == nil {
 		t.Fatal("GEMM accepted an unknown flag")
 	}
 	if err := plan.AddGemmPathFlagsAt(weights, 0, input, 0, out, 0,
-		nIn, nOut, rows, tensor.F16, GemmAuto, GemmFlagRouterLegacy); err == nil {
+		nIn, nOut, rows, tensor.F16, route.GemmAuto, GemmFlagRouterLegacy); err == nil {
 		t.Fatal("legacy router flag accepted F16 weights")
 	}
 	if err := plan.AddGemmPathFlagsAt(weights, 0, input, 0, out, 0,
-		1024, nOut, rows, tensor.F32, GemmAuto, GemmFlagRouterLegacy); err == nil {
+		1024, nOut, rows, tensor.F32, route.GemmAuto, GemmFlagRouterLegacy); err == nil {
 		t.Fatal("legacy router flag accepted a wrong input width")
 	}
 	if err := plan.AddGemmPathFlagsAt(weights, 0, input, 0, out, 0,
-		nIn, 128, rows, tensor.F32, GemmAuto, GemmFlagRouterLegacy); err == nil {
+		nIn, 128, rows, tensor.F32, route.GemmAuto, GemmFlagRouterLegacy); err == nil {
 		t.Fatal("legacy router flag accepted a wrong output width")
 	}
 	if err := plan.AddGemmPathFlagsAt(weights, 0, input, 0, out, 0,
-		nIn, nOut, 4097, tensor.F32, GemmAuto, GemmFlagRouterLegacy); err == nil {
+		nIn, nOut, 4097, tensor.F32, route.GemmAuto, GemmFlagRouterLegacy); err == nil {
 		t.Fatal("legacy router flag accepted more than 4096 rows")
 	}
 	if err := plan.AddGemmPathFlagsAt(weights, 0, input, 0, out, 0,
-		nIn, nOut, rows, tensor.F32, GemmMMQ, GemmFlagRouterLegacy); err == nil {
+		nIn, nOut, rows, tensor.F32, route.GemmMMQ, GemmFlagRouterLegacy); err == nil {
 		t.Fatal("legacy router flag accepted the MMQ path")
 	}
 	ops := plan.Ops()

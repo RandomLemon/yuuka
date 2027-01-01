@@ -3,11 +3,12 @@
 package qwen4exp
 
 import (
-	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"slices"
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/backend/hip/route"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"github.com/yuuka-ai/yuuka/memory"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
@@ -63,7 +64,7 @@ func TestApplyTuningEnvPrecedenceAndValidate(t *testing.T) {
 	}{
 		{"verify selected conflict", core.Options{}, Qwen4ExpOptions{Tuning: Qwen4TuningOptions{MoE: MoETuning{VerifySelected: true, DisableVerifySelected: true}}}},
 		{"packed hc down conflict", core.Options{}, Qwen4ExpOptions{PackedHCDown: true, DisablePackedHCDown: true}},
-		{"expert route vs force q8", core.Options{ForceMoEQ8: true}, Qwen4ExpOptions{Tuning: Qwen4TuningOptions{MoE: MoETuning{ExpertRoute: hip.MoEPrefillRouteF16}}}},
+		{"expert route vs force q8", core.Options{ForceMoEQ8: true}, Qwen4ExpOptions{Tuning: Qwen4TuningOptions{MoE: MoETuning{ExpertRoute: route.MoEPrefillRouteF16}}}},
 		{"bad dense tile", core.Options{}, Qwen4ExpOptions{Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{DenseTile: 64}}}},
 		{"bad dense threads", core.Options{}, Qwen4ExpOptions{Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{DenseThreads: 128}}}},
 		{"negative row limit", core.Options{}, Qwen4ExpOptions{Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{RowLimit: -5}}}},

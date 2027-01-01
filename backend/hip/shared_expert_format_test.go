@@ -5,6 +5,7 @@ package hip
 import (
 	"testing"
 
+	"github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -158,7 +159,7 @@ func TestSharedExpertFormatPlan(t *testing.T) {
 		t.Fatalf("unexpected fused shared SwiGLU op: %+v", ops[0])
 	}
 	if ops[1].Code != OpGemm || ops[1].Flags != GemmFlagMMQTiledAct ||
-		ops[1].U[0] != uint32(tensor.Q8_0) || ops[1].U[1] != uint32(GemmMMQ) ||
+		ops[1].U[0] != uint32(tensor.Q8_0) || ops[1].U[1] != uint32(route.GemmMMQ) ||
 		ops[1].N[0] != nIn || ops[1].N[1] != 128 || ops[1].N[2] != rows ||
 		ops[1].Bufs[0] != downW.ID() || ops[1].Bufs[1] != tiledDownBuf.ID() ||
 		ops[1].Bufs[2] != out.ID() || ops[1].Slots[3] != 0 {

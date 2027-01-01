@@ -6,6 +6,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -23,15 +24,15 @@ func TestPlanMoEQ8CodebooksFromTraits(t *testing.T) {
 	supported := []tensor.DType{tensor.IQ2XXS, tensor.IQ2XS, tensor.IQ2S, tensor.IQ3S}
 	for _, dt := range supported {
 		t.Run(dt.String(), func(t *testing.T) {
-			if tr := DTypeTraits(dt); !tr.MoEDP4A {
+			if tr := route.DTypeTraits(dt); !tr.MoEDP4A {
 				t.Fatalf("dtype %s expected MoEDP4A trait", dt)
 			}
-			path, tile := SelectMoEPrefillPath(dt, rows, used, experts, hidden, ffn, true)
-			if path != MoEPrefillQ8 {
+			path, tile := route.SelectMoEPrefillPath(dt, rows, used, experts, hidden, ffn, true)
+			if path != route.MoEPrefillQ8 {
 				t.Fatalf("SelectMoEPrefillPath(forceQ8=true) for %s = %v, want MoEPrefillQ8", dt, path)
 			}
-			fpath, _, err := SelectMoEPrefillPathForced(MoEPrefillRouteQ8, dt, rows, used, experts, hidden, ffn)
-			if err != nil || fpath != MoEPrefillQ8 {
+			fpath, _, err := route.SelectMoEPrefillPathForced(route.MoEPrefillRouteQ8, dt, rows, used, experts, hidden, ffn)
+			if err != nil || fpath != route.MoEPrefillQ8 {
 				t.Fatalf("SelectMoEPrefillPathForced Q8 for %s = (%v, %v), want MoEPrefillQ8", dt, fpath, err)
 			}
 			_ = tile
@@ -56,11 +57,11 @@ func TestPlanMoEQ8CodebooksFromTraits(t *testing.T) {
 
 	unsupported := []tensor.DType{tensor.Q4_K, tensor.Q8_0, tensor.IQ1M, tensor.IQ3XXS}
 	for _, dt := range unsupported {
-		if DTypeTraits(dt).MoEDP4A {
+		if route.DTypeTraits(dt).MoEDP4A {
 			t.Fatalf("test fixture dtype %s unexpectedly has MoEDP4A", dt)
 		}
-		path, _ := SelectMoEPrefillPath(dt, rows, used, experts, hidden, ffn, true)
-		if path == MoEPrefillQ8 {
+		path, _ := route.SelectMoEPrefillPath(dt, rows, used, experts, hidden, ffn, true)
+		if path == route.MoEPrefillQ8 {
 			t.Fatalf("SelectMoEPrefillPath(forceQ8) chose Q8 for non-dp4a %s", dt)
 		}
 		plan, err := dev.NewPlan()
