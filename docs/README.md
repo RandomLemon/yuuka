@@ -112,6 +112,7 @@ and NPU Linux runtime support are not assumed from marketing specifications.
 - [Qwen3.6-35B-A3B benchmark](benchmarks/qwen3.6_35b_a3b.md) — The matched 128/512/2048/8192-token `qwen35moe` HIP prefill comparison next to llama.cpp, the per-operation attribution, the assignment-tile table, and the correctness gates.
 - [Qwen4-35B-A3B benchmark](benchmarks/qwen4_35b_a3b.md) — Matched single-request prefill and decode against llama.cpp, the current fast/exact route, attribution, and correctness gates.
 - [Qwen4-35B-A3B GSQ-RCO IQ3_XXS benchmark](benchmarks/qwen4_35b_a3b_gsq_rco_iq3_xxs.md) — Mixed-quantization prefill/decode, wide F16 route attribution, and correctness gates with the auxiliary Q8_0 PLE shard.
+- [Large-package split plan](plans/large-package-split.md) — Structural decomposition of `backend/hip` into cgo core plus pure-Go `route` and `opinfo` subpackages, the `bridge.cpp` seam split, and `qwen4exp` file reorganization: audited inventory, invariants, per-phase gates, and deferred items.
 - [Qwen4exp UD MTP verify-route regression](issues/qwen4exp-ud-mtp-verify-route-regression.md) — Root cause of the UD-Q4_K_M MTP decode regression: the selected-expert verify route from `2d4a9e0`, with the bisection, the opt-out A/B, and the fix options.
 - [Qwen3.8-Flash-Next benchmark](benchmarks/qwen3.8_flash_next_iq3_s.md) — HIP prefill and decode comparisons, long-prompt PLE reads, per-operation timings, graph replay, and HTTP first-token latency.
 
