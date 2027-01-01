@@ -691,9 +691,10 @@ func TestOpsDefMatchesHeaderAndGeneratedGo(t *testing.T) {
 		}
 	}
 
-	// 2. Generated opinfo_gen.go constants and tables match ops.def and bind C constants.
+	// 2. Generated opinfo package constants and tables match ops.def, and the
+	// generated cgo bindings pin them to the C enum constants.
 	fset := token.NewFileSet()
-	genPath := filepath.Join(root, "backend", "hip", "opinfo_gen.go")
+	genPath := filepath.Join(root, "backend", "hip", "opinfo", "opinfo_gen.go")
 	genAST, err := parser.ParseFile(fset, genPath, nil, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -739,10 +740,10 @@ func TestOpsDefMatchesHeaderAndGeneratedGo(t *testing.T) {
 		}
 	}
 	for num, args := range opDescByNum {
-		goName, cEnum := args[2], args[1]
-		want := fmt.Sprintf("uint32(C.%s)", cEnum)
+		goName := args[2]
+		want := strconv.Itoa(num)
 		if got := constVals[goName]; got != want {
-			t.Errorf("opinfo_gen.go %s = %q, want C-bound %q", goName, got, want)
+			t.Errorf("opinfo_gen.go %s = %q, want %q", goName, got, want)
 		}
 		if entries := compositeVals["opBaseNameTable"]; entries[strconv.Itoa(num)] != args[3] {
 			t.Errorf("opBaseNameTable[%d] = %q, want %q", num, entries[strconv.Itoa(num)], args[3])
@@ -785,17 +786,92 @@ func TestOpsDefMatchesHeaderAndGeneratedGo(t *testing.T) {
 	}
 	for _, r := range rows {
 		if r.macro == "YUUKA_ROUTE_CONST" {
-			want := fmt.Sprintf("uint32(C.%s)", r.args[0])
+			want := strconv.Itoa(routeEnums[r.args[0]])
 			if got := constVals[r.args[1]]; got != want {
-				t.Errorf("opinfo_gen.go route %s = %q, want C-bound %q", r.args[1], got, want)
+				t.Errorf("opinfo_gen.go route %s = %q, want %q", r.args[1], got, want)
 			}
 		}
 	}
-	if got := constVals["opFlagTail"]; got != "uint32(C.YUUKA_OP_FLAG_TAIL)" {
-		t.Errorf("opFlagTail = %q, want C.YUUKA_OP_FLAG_TAIL", got)
+	if got := constVals["OpFlagTail"]; got != fmt.Sprintf("0x%x", knownFlags["YUUKA_OP_FLAG_TAIL"]) {
+		t.Errorf("opFlagTail = %q, want the YUUKA_OP_FLAG_TAIL value", got)
 	}
 	if got := constVals["MaxOpCode"]; got != "OpGemmSwigluQ8Tiled" {
 		t.Errorf("MaxOpCode = %q, want OpGemmSwigluQ8Tiled", got)
+	}
+
+	// The generated cgo file binds every C opcode and route enum and carries a
+	// compile-time parity assertion against the numeric opinfo constants.
+	cgoPath := filepath.Join(root, "backend", "hip", "opinfo_cgo_gen.go")
+	cgoAST, err := parser.ParseFile(fset, cgoPath, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cgoConsts := map[string]string{}
+	cgoAsserts := map[string]bool{}
+	for _, decl := range cgoAST.Decls {
+		gd, ok := decl.(*ast.GenDecl)
+		if !ok {
+			continue
+		}
+		for _, spec := range gd.Specs {
+			vs, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			for i, name := range vs.Names {
+				if i >= len(vs.Values) {
+					continue
+				}
+				if name.Name == "_" {
+					cgoAsserts[renderExpr(vs.Values[i])] = true
+				} else {
+					cgoConsts[name.Name] = renderExpr(vs.Values[i])
+				}
+			}
+		}
+	}
+	goOpByC := map[string]string{}
+	goRouteByC := map[string]string{}
+	for _, r := range rows {
+		switch r.macro {
+		case "YUUKA_OP_DESC":
+			goOpByC[r.args[1]] = r.args[2]
+		case "YUUKA_ROUTE_CONST":
+			goRouteByC[r.args[0]] = r.args[1]
+		}
+	}
+	for num, args := range opDescByNum {
+		_ = num
+		cEnum, goName := args[1], args[2]
+		want := fmt.Sprintf("uint32(C.%s)", cEnum)
+		if got := cgoConsts["c"+cEnum]; got != want {
+			t.Errorf("opinfo_cgo_gen.go c%s = %q, want %q", cEnum, got, want)
+		}
+		wantAssert := fmt.Sprintf("[1]struct{}{}[c%s-opinfo.%s]", cEnum, goName)
+		if !cgoAsserts[wantAssert] {
+			t.Errorf("opinfo_cgo_gen.go lacks compile-time parity assertion %q", wantAssert)
+		}
+	}
+	wantFlagAssert := "[1]struct{}{}[cYUUKA_OP_FLAG_TAIL-opinfo.OpFlagTail]"
+	if !cgoAsserts[wantFlagAssert] {
+		t.Errorf("opinfo_cgo_gen.go lacks compile-time parity assertion %q", wantFlagAssert)
+	}
+	if got := cgoConsts["cYUUKA_OP_FLAG_TAIL"]; got != "uint32(C.YUUKA_OP_FLAG_TAIL)" {
+		t.Errorf("opinfo_cgo_gen.go cYUUKA_OP_FLAG_TAIL = %q, want C-bound", got)
+	}
+	for _, r := range rows {
+		if r.macro != "YUUKA_ROUTE_CONST" {
+			continue
+		}
+		cEnum, goName := r.args[0], r.args[1]
+		want := fmt.Sprintf("uint32(C.%s)", cEnum)
+		if got := cgoConsts["c"+cEnum]; got != want {
+			t.Errorf("opinfo_cgo_gen.go c%s = %q, want %q", cEnum, got, want)
+		}
+		wantAssert := fmt.Sprintf("[1]struct{}{}[c%s-opinfo.%s]", cEnum, goName)
+		if !cgoAsserts[wantAssert] {
+			t.Errorf("opinfo_cgo_gen.go lacks compile-time parity assertion %q", wantAssert)
+		}
 	}
 
 	// Name and role override maps must match ops.def exactly.
@@ -805,7 +881,7 @@ func TestOpsDefMatchesHeaderAndGeneratedGo(t *testing.T) {
 		if r.macro != "YUUKA_ROUTE_OP" {
 			continue
 		}
-		key := fmt.Sprintf("uint64(C.%s)<<32|uint64(C.%s)", r.args[2], r.args[3])
+		key := fmt.Sprintf("uint64(%s)<<32|uint64(%s)", goOpByC[r.args[2]], goRouteByC[r.args[3]])
 		if r.args[4] != `""` {
 			wantRouteNames[key] = r.args[4]
 		}

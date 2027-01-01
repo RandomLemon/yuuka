@@ -38,6 +38,15 @@ func TestEveryOpcodeHasGoBinding(t *testing.T) {
 	for _, match := range opcodes {
 		declared[match[1]] = true
 	}
+	opsDefData, err := os.ReadFile(filepath.Join(root, "backend", "hip", "bridge", "ops.def"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	goOpToC := map[string]string{}
+	for _, m := range regexp.MustCompile(`(?m)^YUUKA_OP_DESC\(\d+,\s*([A-Z0-9_]+),\s*([A-Za-z0-9_]+),`).
+		FindAllStringSubmatch(string(opsDefData), -1) {
+		goOpToC[m[2]] = m[1]
+	}
 
 	// The bridge is split across several files by operator family, so scan the
 	// whole package. opinfo.go and generated opinfo_gen.go are metadata tables
@@ -68,7 +77,7 @@ func TestEveryOpcodeHasGoBinding(t *testing.T) {
 	// as a binding. The generated registry does not: it names every opcode.
 	opcodeBySpec := map[string]string{}
 	genFile, err := parser.ParseFile(token.NewFileSet(),
-		filepath.Join(root, "backend", "hip", "opinfo_gen.go"), nil, 0)
+		filepath.Join(root, "backend", "hip", "op_spec_gen.go"), nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,9 +104,16 @@ func TestEveryOpcodeHasGoBinding(t *testing.T) {
 				return true
 			}
 			pkg, ok := sel.X.(*ast.Ident)
-			if ok && pkg.Name == "C" && strings.HasPrefix(sel.Sel.Name, "YUUKA_OP_") &&
+			if !ok {
+				return true
+			}
+			if pkg.Name == "C" && strings.HasPrefix(sel.Sel.Name, "YUUKA_OP_") &&
 				!strings.HasPrefix(sel.Sel.Name, "YUUKA_OP_FLAG_") {
 				opName = sel.Sel.Name
+			} else if pkg.Name == "opinfo" {
+				if cName, ok := goOpToC[sel.Sel.Name]; ok {
+					opName = cName
+				}
 			}
 			return true
 		})
@@ -107,7 +123,7 @@ func TestEveryOpcodeHasGoBinding(t *testing.T) {
 		return true
 	})
 	if len(opcodeBySpec) == 0 {
-		t.Fatal("opinfo_gen.go has no opSpecRegistry entries")
+		t.Fatal("op_spec_gen.go has no opSpecRegistry entries")
 	}
 
 	bound := make(map[string]bool)

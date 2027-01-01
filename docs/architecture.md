@@ -85,8 +85,9 @@ Execution Planner / Operator Dispatch / Allocation (Go)
 | Kernels | Device-side computation | Model metadata, request lifecycle |
 
 Measured route selection and quantization trait tables live in the pure-Go
-`backend/hip/route` subpackage (no cgo, no device handles), while the cgo core
-`backend/hip` owns the device, buffer, and plan bindings.
+`backend/hip/route` subpackage, and operator metadata and query tables live in
+the pure-Go `backend/hip/opinfo` subpackage (no cgo, no device handles), while
+the cgo core `backend/hip` owns the device, buffer, and plan bindings.
 
 **Dependency rule:** higher layers depend on interfaces, not on HIP. A
 replacement kernel or backend must not require changes to the GGUF reader or
@@ -645,15 +646,18 @@ be zero.
   declared in the same file with `YUUKA_OP_FIELDS` and `YUUKA_ROUTE_FIELDS`
   (named `n[]`/`u[]`/`f[]` descriptors and route overrides); `ops.def` is the
   single source for opcode numbers, roles, capture policies, and field
-  schemas. Go constants, route constants, `opFlagTail`, name tables, role
+  schemas. Go constants, route constants, `OpFlagTail`, name tables, role
   tables, field-index constants, and base/route parameter schema tables are
-  generated into `backend/hip/opinfo_gen.go` by `scripts/gen_opinfo.py`
-  (`go generate` in `backend/hip` or direct; `--check` verifies freshness) with
-  `Op*`/`Route*`/`opFlagTail` bound directly to `C.YUUKA_*` constants and
-  retired holes mapped to `unknown` with zero roles. The same generator writes
-  `backend/hip/bridge/op_schema_gen.h`; `bridge.cpp` includes it and runs
-  compile-time `op_field_schema_checks` (slot bounds, schema counts, active-row
-  coverage, unique route overrides) beside the `kOpDesc` assertions.
+  generated into the pure-Go `backend/hip/opinfo/opinfo_gen.go` by
+  `scripts/gen_opinfo.py` (`--check` verifies freshness) with numeric opcode
+  and route constants emitted from `ops.def`/`yuuka_hip.h` and retired holes
+  mapped to `unknown` with zero roles. The same generator emits the typed op
+  specs into `backend/hip/op_spec_gen.go`, C enum bindings with compile-time
+  parity assertions against `opinfo` into `backend/hip/opinfo_cgo_gen.go`, and
+  the native schema descriptor header
+  `backend/hip/bridge/op_schema_gen.h`; `bridge.cpp` includes the header and
+  runs compile-time `op_field_schema_checks` (slot bounds, schema counts,
+  active-row coverage, unique route overrides) beside the `kOpDesc` assertions.
   Quantization route traits live separately in `quant_traits.def` ->
   `backend/hip/route/quant_traits_gen.go` (`gen_quant_traits.py`). The pure-Go
   `tests/opbindings` parity tests cross-check `ops.def`, `quant_traits.def`,

@@ -48,6 +48,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BRIDGE = os.path.join(ROOT, "backend", "hip", "bridge")
 GO_DIR = os.path.join(ROOT, "backend", "hip")
+OPINFO_GEN = os.path.join(GO_DIR, "opinfo", "opinfo_gen.go")
 
 OP_DESC_RE = re.compile(r"YUUKA_OP_DESC\((\d+),\s*([A-Za-z0-9_]+),")
 OP_FIELDS_RE = re.compile(r'YUUKA_OP_FIELDS\((\d+),\s*"([^"]*)",\s*"([^"]*)",\s*"([^"]*)"\)')
@@ -66,7 +67,7 @@ ROUTE_FLAGS_RE = re.compile(
 FLAG_DEF_RE = re.compile(r"#define\s+(YUUKA_OP_FLAG_[A-Z0-9_]+)\s+(0x[0-9a-fA-F]+|\d+)u?")
 ROUTE_DEF_RE = re.compile(r"^\s*(YUUKA_ROUTE_[A-Z0-9_]+)\s*=\s*(\d+)", re.M)
 GO_ROUTE_CONST_RE = re.compile(
-    r"^\t(Route[A-Za-z0-9]+)\s+uint32\s*=\s*uint32\(C\.(YUUKA_ROUTE_[A-Z0-9_]+)\)", re.M
+    r"^\t(Route[A-Za-z0-9]+)\s+uint32\s*=\s*(\d+)$", re.M
 )
 
 GO_FN_RE = re.compile(r"^func\s+(?:\([^)]*\)\s*)?([A-Za-z0-9_]+)\s*\(", re.M)
@@ -215,18 +216,13 @@ def read_schema(flags: dict[str, int]):
 
 def go_route_constants() -> dict[str, int]:
     """Return {Go route constant: numeric route value}."""
-    values = read_route_values()
-    text = open(os.path.join(GO_DIR, "opinfo_gen.go")).read()
-    out: dict[str, int] = {}
-    for name, enum in GO_ROUTE_CONST_RE.findall(text):
-        if enum in values:
-            out[name] = values[enum]
-    return out
+    text = open(OPINFO_GEN).read()
+    return {name: int(value) for name, value in GO_ROUTE_CONST_RE.findall(text)}
 
 
 def go_field_constants() -> dict[str, int]:
     """Return the generated field-index constants, e.g. OpGemmNIn = 0."""
-    text = open(os.path.join(GO_DIR, "opinfo_gen.go")).read()
+    text = open(OPINFO_GEN).read()
     return {name: int(value) for name, value in GO_FIELD_CONST_RE.findall(text)}
 
 

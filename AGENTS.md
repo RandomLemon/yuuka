@@ -149,6 +149,7 @@ yuuka/
 ├── backend/
 │   ├── cpu/                   # Reference backend
 │   ├── hip/                   # HIP runtime binding, bridge, and cgo core
+│   │   ├── opinfo/            # Pure-Go operator metadata and query tables
 │   │   └── route/             # Pure-Go measured route policy and quant traits
 │   └── npu/                   # Reserved; no first-release dependency
 ├── kernels/hip/               # Device kernels by operator family

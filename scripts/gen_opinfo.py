@@ -4,9 +4,11 @@
 ops.def is the single source for opcode numbers, C enum bindings, Go Op*/Route*
 constant bindings, base short names, base buffer roles, per-route name/role
 overrides, and per-op parameter field schemas. C++ consumes the descriptor
-tables through bridge.cpp, while this script emits both the Go metadata
-(backend/hip/opinfo_gen.go) and the native schema descriptor header
-(backend/hip/bridge/op_schema_gen.h).
+tables through bridge.cpp, while this script emits the pure-Go operator
+metadata package (backend/hip/opinfo/opinfo_gen.go), the generated typed op
+specs (backend/hip/op_spec_gen.go), the C enum bindings with compile-time
+parity assertions (backend/hip/opinfo_cgo_gen.go), and the native schema
+descriptor header (backend/hip/bridge/op_schema_gen.h).
 
 Usage:
     python3 scripts/gen_opinfo.py          # write generated files
@@ -23,7 +25,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DEF_PATH = ROOT / "backend" / "hip" / "bridge" / "ops.def"
-OUT_PATH = ROOT / "backend" / "hip" / "opinfo_gen.go"
+OPINFO_OUT_PATH = ROOT / "backend" / "hip" / "opinfo" / "opinfo_gen.go"
+SPEC_OUT_PATH = ROOT / "backend" / "hip" / "op_spec_gen.go"
+CGO_OUT_PATH = ROOT / "backend" / "hip" / "opinfo_cgo_gen.go"
 CXX_OUT_PATH = ROOT / "backend" / "hip" / "bridge" / "op_schema_gen.h"
 
 ROLE_GO = {
@@ -93,6 +97,15 @@ def known_flags() -> dict[str, int]:
     """Return the YUUKA_OP_FLAG_* constants yuuka_types.h defines."""
     text = (DEF_PATH.parent / "yuuka_types.h").read_text(encoding="utf-8")
     return {m.group(1): int(m.group(2), 0) for m in FLAG_DEF_RE.finditer(text)}
+
+
+ROUTE_DEF_RE = re.compile(r"^\s*(YUUKA_ROUTE_[A-Z0-9_]+)\s*=\s*(\d+)", re.M)
+
+
+def route_values() -> dict[str, int]:
+    """Return the YUUKA_ROUTE_* enum values yuuka_hip.h declares."""
+    text = (DEF_PATH.parent / "yuuka_hip.h").read_text(encoding="utf-8")
+    return {m.group(1): int(m.group(2)) for m in ROUTE_DEF_RE.finditer(text)}
 
 
 def parse_flag_spec(path: Path, lineno: int, spec: str, label: str, known: dict[str, int]) -> list[str]:
@@ -534,9 +547,9 @@ def route_spec_type_name(go_name: str, base_short: str, route_short: str) -> str
     return go_name[2:] + pascal + "Spec"
 
 
-def go_spec_block(num: int, go_name: str, base_name: str, c_enum: str,
+def go_spec_block(num: int, go_name: str, base_name: str,
                   fields: tuple[list[tuple[str, str]], ...], slot_count: int,
-                  route: int = 0, c_route: str = "", route_name: str = "",
+                  route: int = 0, route_go: str = "", route_name: str = "",
                   type_name: str | None = None) -> list[str]:
     """Render one generated op spec and its opRecord encoder."""
     type_name = type_name or spec_type_name(go_name)
@@ -569,10 +582,10 @@ def go_spec_block(num: int, go_name: str, base_name: str, c_enum: str,
     lines.append(f"func (s {type_name}) opRecord() opRecord {{")
     if route:
         lines.append(
-            f"\trec := opRecord{{code: uint32(C.{c_enum}), route: uint32(C.{c_route}), flags: s.Flags}}"
+            f"\trec := opRecord{{code: opinfo.{go_name}, route: opinfo.{route_go}, flags: s.Flags}}"
         )
     else:
-        lines.append(f"\trec := opRecord{{code: uint32(C.{c_enum}), flags: s.Flags}}")
+        lines.append(f"\trec := opRecord{{code: opinfo.{go_name}, flags: s.Flags}}")
     for slot_name, slot_fields in zip(("n", "u", "f"), fields):
         for index, (name, typ) in enumerate(slot_fields):
             field = pascal_field(name)
@@ -595,13 +608,43 @@ def go_spec_block(num: int, go_name: str, base_name: str, c_enum: str,
     return lines
 
 
-def go_flag_mask(names: list[str]) -> str:
+def go_flag_mask(names: list[str], flags: dict[str, int]) -> str:
     if not names:
         return "0"
-    return " | ".join(f"uint32(C.{FLAG_PREFIX}{name})" for name in names)
+    total = 0
+    for name in names:
+        key = FLAG_PREFIX + name
+        if key not in flags:
+            raise SystemExit(f"ops.def declares unknown flag {name!r}")
+        total |= flags[key]
+    return f"0x{total:x}"
 
 
-def render_go() -> str:
+def go_route_name_maps(routes_const: list[tuple[str, str]], op_rows: list[list[str]]):
+    route_go = {c: g for c, g in routes_const}
+    op_go = {int(r[0]): r[2] for r in op_rows}
+    return op_go, route_go
+
+
+def go_route_key(code: int, c_route: str, op_go: dict[int, str],
+                  route_go: dict[str, str]) -> str:
+    if c_route not in route_go:
+        raise SystemExit(f"route enum {c_route} has no YUUKA_ROUTE_CONST row")
+    return f"uint64({op_go[code]})<<32 | uint64({route_go[c_route]})"
+
+
+def gofmt_go(text: str) -> str:
+    try:
+        proc = subprocess.run(["gofmt"], input=text.encode(), capture_output=True, check=True)
+        return proc.stdout.decode()
+    except subprocess.CalledProcessError as exc:
+        stderr = exc.stderr.decode(errors="replace")
+        raise SystemExit(f"gofmt failed on generated Go:\n{stderr}") from exc
+    except FileNotFoundError as exc:
+        raise SystemExit("gofmt not found on PATH") from exc
+
+
+def render_opinfo_go() -> str:
     (
         op_rows,
         routes_const,
@@ -616,40 +659,50 @@ def render_go() -> str:
     ) = parse_def(DEF_PATH)
     max_num = max(int(r[0]) for r in op_rows)
     max_go = next(r[2] for r in op_rows if int(r[0]) == max_num)
+    op_go, route_go = go_route_name_maps(routes_const, op_rows)
+    known = known_flags()
+    route_vals = route_values()
+    for r in routes_op:
+        c_route = r[3]
+        if c_route not in route_vals:
+            raise SystemExit(f"route op row names unknown route enum {c_route}")
+        if route_vals[c_route] != int(r[1]):
+            raise SystemExit(
+                f"route op {r[0]}/{r[1]} does not match {c_route}={route_vals[c_route]}"
+            )
+    for c_enum, _go_name in routes_const:
+        if c_enum not in route_vals:
+            raise SystemExit(f"route constant {c_enum} is missing from yuuka_hip.h")
+    tail_flag = known.get(FLAG_PREFIX + "TAIL")
+    if tail_flag is None:
+        raise SystemExit("yuuka_types.h does not define YUUKA_OP_FLAG_TAIL")
 
     out: list[str] = [
         "// Code generated by scripts/gen_opinfo.py from backend/hip/bridge/ops.def. DO NOT EDIT.",
         "",
         "//go:build hip && linux",
         "",
-        "package hip",
+        "package opinfo",
         "",
-        "/*",
-        '#include "yuuka_hip.h"',
-        "*/",
-        'import "C"',
-        "",
-        'import "github.com/yuuka-ai/yuuka/tensor"',
-        "",
-        "// Op codes from the yuuka_op_code enum, bound to C constants.",
+        "// Op codes from the yuuka_op_code enum, emitted from ops.def.",
         "const (",
     ]
     for r in op_rows:
-        _, c_enum, go_name = r[0], r[1], r[2]
-        out.append(f"\t{go_name} uint32 = uint32(C.{c_enum})")
-    out.append("\t// MaxOpCode is the highest op code declared by the bound ABI.")
+        _, num, go_name = r[0], int(r[0]), r[2]
+        out.append(f"\t{go_name} uint32 = {num}")
+    out.append("\t// MaxOpCode is the highest op code declared by ops.def.")
     out.append(f"\tMaxOpCode uint32 = {max_go}")
     out.append(")")
     out += [
         "",
-        "// opFlagTail is bound to YUUKA_OP_FLAG_TAIL.",
-        "const opFlagTail uint32 = uint32(C.YUUKA_OP_FLAG_TAIL)",
+        "// OpFlagTail is the YUUKA_OP_FLAG_TAIL bit.",
+        f"const OpFlagTail uint32 = 0x{tail_flag:x}",
         "",
-        "// Route selectors from yuuka_route, bound to C enum constants.",
+        "// Route selectors from yuuka_route, emitted from the ABI header values.",
         "const (",
     ]
     for c_enum, go_name in routes_const:
-        out.append(f"\t{go_name} uint32 = uint32(C.{c_enum})")
+        out.append(f"\t{go_name} uint32 = {route_vals[c_enum]}")
     out += [
         ")",
         "",
@@ -682,24 +735,25 @@ def render_go() -> str:
     out += ["}", "", "var opRouteNameOverrides = map[uint64]string{"]
     for r in routes_op:
         if r[4]:
-            out.append(f'\tuint64(C.{r[2]})<<32 | uint64(C.{r[3]}): "{r[4]}",')
+            key = go_route_key(int(r[0]), r[3], op_go, route_go)
+            out.append(f'\t{key}: "{r[4]}",')
     out += ["}", "", "var opBaseRolesTable = [MaxOpCode + 1][3]OpRole{"]
     for r in op_rows:
         out.append(f"\t{r[0]}: {role_literal(r[7], r[8], r[9])},")
     out += ["}", "", "var opRouteRolesOverrides = map[uint64][3]OpRole{"]
     for r in routes_op:
-        out.append(f"\tuint64(C.{r[2]})<<32 | uint64(C.{r[3]}): {role_literal(r[5], r[6], r[7])},")
+        key = go_route_key(int(r[0]), r[3], op_go, route_go)
+        out.append(f"\t{key}: {role_literal(r[5], r[6], r[7])},")
     out += ["}", "", "// opBaseFlagMasks holds the flag bits ops.def declares for each active op code."]
     out.append("var opBaseFlagMasks = [MaxOpCode + 1]uint32{")
     for r in op_rows:
         num = int(r[0])
-        out.append(f"\t{num}: {go_flag_mask(op_flags[num])},")
+        out.append(f"\t{num}: {go_flag_mask(op_flags[num], known)},")
     out += ["}", "", "// opRouteFlagMasks holds route-specific flag declarations."]
     out.append("var opRouteFlagMasks = map[uint64]uint32{")
     for (code, route), (c_code, c_route, names) in sorted(route_flags.items()):
-        out.append(
-            f"\tuint64(C.{c_code})<<32 | uint64(C.{c_route}): {go_flag_mask(names)},"
-        )
+        key = go_route_key(code, c_route, op_go, route_go)
+        out.append(f"\t{key}: {go_flag_mask(names, known)},")
     out += ["}", "", "// opBaseSlotRO and opBaseSlotRW hold the declared per-slot access masks",
             "// (bit i = slot i) for each active op code."]
     out.append("var opBaseSlotRO = [MaxOpCode + 1]uint32{")
@@ -715,12 +769,14 @@ def render_go() -> str:
     out += ["}", "", "// opRouteSlotRO and opRouteSlotRW hold route-specific slot declarations."]
     out.append("var opRouteSlotRO = map[uint64]uint32{")
     for (code, route), (c_code, c_route, tokens) in sorted(route_slots.items()):
+        key = go_route_key(code, c_route, op_go, route_go)
         ro, _rw = slot_masks(tokens)
-        out.append(f"\tuint64(C.{c_code})<<32 | uint64(C.{c_route}): {ro:#x},")
+        out.append(f"\t{key}: {ro:#x},")
     out += ["}", "", "var opRouteSlotRW = map[uint64]uint32{"]
     for (code, route), (c_code, c_route, tokens) in sorted(route_slots.items()):
+        key = go_route_key(code, c_route, op_go, route_go)
         _ro, rw = slot_masks(tokens)
-        out.append(f"\tuint64(C.{c_code})<<32 | uint64(C.{c_route}): {rw:#x},")
+        out.append(f"\t{key}: {rw:#x},")
     out += ["}", "", "// opBaseSlotCounts holds the number of declared buffer slots per op code."]
     out.append("var opBaseSlotCounts = [MaxOpCode + 1]uint8{")
     for r in op_rows:
@@ -728,19 +784,64 @@ def render_go() -> str:
         out.append(f"\t{num}: {len(op_slots[num])},")
     out += ["}", "", "var opRouteSlotCounts = map[uint64]uint8{"]
     for (code, route), (c_code, c_route, tokens) in sorted(route_slots.items()):
-        out.append(f"\tuint64(C.{c_code})<<32 | uint64(C.{c_route}): {len(tokens)},")
-    out += ["}", "", "// opSpecRegistry maps every active op code to a zero spec of its base row."]
-    out.append("var opSpecRegistry = map[uint32]OpSpec{")
-    for r in sorted(op_rows, key=lambda row: int(row[0])):
-        out.append(f"\tuint32(C.{r[1]}): {spec_type_name(r[2])}{{}},")
-    out += ["}", "", "// opRouteSpecRegistry maps every declared (opcode, route) row to a zero spec."]
-    out.append("var opRouteSpecRegistry = map[uint64]OpSpec{")
+        key = go_route_key(code, c_route, op_go, route_go)
+        out.append(f"\t{key}: {len(tokens)},")
+    out += ["}", "", "// opBaseParamSchemas holds the base parameter schema for each active op code."]
+    out.append("var opBaseParamSchemas = [MaxOpCode + 1]OpParamSchema{")
+    for r in op_rows:
+        num = int(r[0])
+        out.append(f"\t{num}: {go_schema_literal(op_fields[num])},")
+    out += ["}", "", "// opRouteParamSchemas holds route-specific parameter schema overrides."]
+    out.append("var opRouteParamSchemas = map[uint64]OpParamSchema{")
+    for (code, route), (c_code, c_route, fields) in sorted(route_fields.items()):
+        key = go_route_key(code, c_route, op_go, route_go)
+        out.append(f"\t{key}: {go_schema_literal(fields)},")
+    out += ["}", ""]
+    return gofmt_go("\n".join(out))
+
+
+def render_spec_go() -> str:
+    (
+        op_rows,
+        routes_const,
+        routes_op,
+        op_fields,
+        route_fields,
+        _op_flags,
+        _route_flags,
+        op_slots,
+        route_slots,
+        _field_attrs,
+    ) = parse_def(DEF_PATH)
+    op_go, route_go = go_route_name_maps(routes_const, op_rows)
     base_by_code = {int(r[0]): r for r in op_rows}
     route_names = {(int(r[0]), int(r[1])): r[4] for r in routes_op}
+    out: list[str] = [
+        "// Code generated by scripts/gen_opinfo.py from backend/hip/bridge/ops.def. DO NOT EDIT.",
+        "",
+        "//go:build hip && linux",
+        "",
+        "package hip",
+        "",
+        "import (",
+        '\t"github.com/yuuka-ai/yuuka/backend/hip/opinfo"',
+        '\t"github.com/yuuka-ai/yuuka/tensor"',
+        ")",
+        "",
+        "// opSpecRegistry maps every active op code to a zero spec of its base row.",
+        "var opSpecRegistry = map[uint32]OpSpec{",
+    ]
+    for r in sorted(op_rows, key=lambda row: int(row[0])):
+        out.append(f"\topinfo.{r[2]}: {spec_type_name(r[2])}{{}},")
+    out += ["}", "", "// opRouteSpecRegistry maps every declared (opcode, route) row to a zero spec."]
+    out.append("var opRouteSpecRegistry = map[uint64]OpSpec{")
     for (code, route), (c_code, c_route, _tokens) in sorted(route_slots.items()):
         base = base_by_code[code]
         type_name = route_spec_type_name(base[2], base[3], route_names[(code, route)])
-        out.append(f"\tuint64(C.{c_code})<<32 | uint64(C.{c_route}): {type_name}{{}},")
+        if c_route not in route_go:
+            raise SystemExit(f"route enum {c_route} has no YUUKA_ROUTE_CONST row")
+        key = f"uint64(opinfo.{base[2]})<<32 | uint64(opinfo.{route_go[c_route]})"
+        out.append(f"\t{key}: {type_name}{{}},")
     out += ["}", "", "// Generated op specs: one typed struct per base and route schema row plus its",
             "// opRecord encoder. Plan.AddOp turns a spec into a planned operation."]
     seen_specs: set[str] = set()
@@ -750,7 +851,7 @@ def render_go() -> str:
         if type_name in seen_specs:
             raise SystemExit(f"duplicate generated spec name {type_name!r}")
         seen_specs.add(type_name)
-        out += go_spec_block(num, r[2], r[3], r[1], op_fields[num], len(op_slots[num]))
+        out += go_spec_block(num, r[2], r[3], op_fields[num], len(op_slots[num]))
     for (code, route), (c_code, c_route, _tokens) in sorted(route_slots.items()):
         base = base_by_code[code]
         route_name = route_names[(code, route)]
@@ -758,30 +859,74 @@ def render_go() -> str:
         if type_name in seen_specs:
             raise SystemExit(f"duplicate generated spec name {type_name!r}")
         seen_specs.add(type_name)
+        if c_route not in route_go:
+            raise SystemExit(f"route enum {c_route} has no YUUKA_ROUTE_CONST row")
         fields = route_fields[(code, route)][2]
-        out += go_spec_block(code, base[2], base[3], base[1], fields, len(_tokens),
-                             route=route, c_route=c_route, route_name=route_name,
+        out += go_spec_block(code, base[2], base[3], fields, len(_tokens),
+                             route=route, route_go=route_go[c_route], route_name=route_name,
                              type_name=type_name)
-    out += ["// opBaseParamSchemas holds the base parameter schema for each active op code."]
-    out.append("var opBaseParamSchemas = [MaxOpCode + 1]OpParamSchema{")
-    for r in op_rows:
-        num = int(r[0])
-        out.append(f"\t{num}: {go_schema_literal(op_fields[num])},")
-    out += ["}", "", "// opRouteParamSchemas holds route-specific parameter schema overrides."]
-    out.append("var opRouteParamSchemas = map[uint64]OpParamSchema{")
-    for (code, route), (c_code, c_route, fields) in sorted(route_fields.items()):
-        out.append(
-            f"\tuint64(C.{c_code})<<32 | uint64(C.{c_route}): {go_schema_literal(fields)},"
-        )
-    out += ["}", ""]
+    out += [""]
+    return gofmt_go("\n".join(out))
 
-    text = "\n".join(out)
+
+def render_cgo_go() -> str:
+    (
+        op_rows,
+        routes_const,
+        _routes_op,
+        _op_fields,
+        _route_fields,
+        _op_flags,
+        _route_flags,
+        _op_slots,
+        _route_slots,
+        _field_attrs,
+    ) = parse_def(DEF_PATH)
+    out: list[str] = [
+        "// Code generated by scripts/gen_opinfo.py from backend/hip/bridge/ops.def. DO NOT EDIT.",
+        "",
+        "//go:build hip && linux",
+        "",
+        "package hip",
+        "",
+        "/*",
+        '#include "yuuka_hip.h"',
+        "*/",
+        'import "C"',
+        "",
+        'import "github.com/yuuka-ai/yuuka/backend/hip/opinfo"',
+        "",
+        "// C-bound op code and route enum constants. The compile-time assertions below",
+        "// pin the pure-Go numeric constants in backend/hip/opinfo to the ABI header.",
+        "const (",
+    ]
+    for r in op_rows:
+        out.append(f"\tc{r[1]} uint32 = uint32(C.{r[1]})")
+    out.append(")")
+    out.append("")
+    out.append("const (")
+    for c_enum, _go_name in routes_const:
+        out.append(f"\tc{c_enum} uint32 = uint32(C.{c_enum})")
+    out.append("\tcYUUKA_OP_FLAG_TAIL uint32 = uint32(C.YUUKA_OP_FLAG_TAIL)")
+    out.append(")")
+    out.append("")
+    out.append("// Compile-time parity: a mismatch makes the array index non-zero and fails")
+    out.append("// the build instead of leaving the numeric tables out of step with C.")
+    out.append("var (")
+    for r in op_rows:
+        out.append(f"\t_ = [1]struct{{}}{{}}[c{r[1]}-opinfo.{r[2]}]")
+    for c_enum, go_name in routes_const:
+        out.append(f"\t_ = [1]struct{{}}{{}}[c{c_enum}-opinfo.{go_name}]")
+    out.append("\t_ = [1]struct{}{}[cYUUKA_OP_FLAG_TAIL-opinfo.OpFlagTail]")
+    out.append(")")
+    out.append("")
     try:
+        text = "\n".join(out)
         proc = subprocess.run(["gofmt"], input=text.encode(), capture_output=True, check=True)
         return proc.stdout.decode()
     except subprocess.CalledProcessError as exc:
         stderr = exc.stderr.decode(errors="replace")
-        raise SystemExit(f"gofmt failed on generated opinfo:\n{stderr}") from exc
+        raise SystemExit(f"gofmt failed on generated cgo bindings:\n{stderr}") from exc
     except FileNotFoundError as exc:
         raise SystemExit("gofmt not found on PATH") from exc
 
@@ -1107,7 +1252,9 @@ def check_or_write(path: Path, text: str, check: bool) -> bool:
 
 def main() -> int:
     check = "--check" in sys.argv[1:]
-    ok = check_or_write(OUT_PATH, render_go(), check)
+    ok = check_or_write(OPINFO_OUT_PATH, render_opinfo_go(), check)
+    ok = check_or_write(SPEC_OUT_PATH, render_spec_go(), check) and ok
+    ok = check_or_write(CGO_OUT_PATH, render_cgo_go(), check) and ok
     ok = check_or_write(CXX_OUT_PATH, render_cxx(), check) and ok
     return 0 if ok else 1
 

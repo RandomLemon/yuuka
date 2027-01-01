@@ -2,7 +2,11 @@
 
 package hip
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
+)
 
 // TestOpShadowInfoDerivesDiagnosticFields pins what Plan.Ops materializes from
 // a stored record: the submission index, the roles of the (code, route) pair,
@@ -14,7 +18,7 @@ func TestOpShadowInfoDerivesDiagnosticFields(t *testing.T) {
 	offsets := []uint64{64, 8, 32, 48}
 	rec := opShadow{
 		code:      OpGemv,
-		flags:     opFlagTail,
+		flags:     opinfo.OpFlagTail,
 		n:         [6]int64{1, 2, 3, 4, 5, 6},
 		u:         [4]uint32{7, 8, 9, 10},
 		slotStart: 1,
@@ -25,7 +29,7 @@ func TestOpShadowInfoDerivesDiagnosticFields(t *testing.T) {
 	want := OpInfo{
 		Index: 7,
 		Code:  OpGemv,
-		Flags: opFlagTail,
+		Flags: opinfo.OpFlagTail,
 		N:     rec.n,
 		U:     rec.u,
 		Roles: opRoles(OpGemv, 0),

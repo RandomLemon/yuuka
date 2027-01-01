@@ -12,6 +12,8 @@ import "C"
 import (
 	"errors"
 	"fmt"
+
+	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
 )
 
 // OpSpec is the sealed interface every generated op spec implements. A spec
@@ -50,16 +52,14 @@ func (p *Plan) AddOp(spec OpSpec) error {
 		return errors.New("hip: nil op spec")
 	}
 	rec := spec.opRecord()
-	if rec.code > MaxOpCode || opBaseNameTable[rec.code] == "" {
+	if !opinfo.OpIsActive(rec.code) {
 		return fmt.Errorf("%w: hip: op spec names unknown op code %d", ErrInvalidArgument, rec.code)
 	}
-	name := OpRouteName(rec.code, rec.route)
-	if extra := rec.flags &^ OpFlagMask(rec.code, rec.route); extra != 0 {
+	name := opinfo.OpRouteName(rec.code, rec.route)
+	if extra := opinfo.OpUndeclaredFlags(rec.code, rec.route, rec.flags); extra != 0 {
 		return fmt.Errorf("%w: hip: op %s sets undeclared flag bits %#x",
 			ErrInvalidArgument, name, extra)
 	}
-	ro, rw := OpSlotAccess(rec.code, rec.route)
-	declared := ro | rw
 
 	op := C.yuuka_op{
 		code:  C.uint32_t(rec.code),
@@ -80,7 +80,7 @@ func (p *Plan) AddOp(spec OpSpec) error {
 		if slot.Buf == nil {
 			continue
 		}
-		if declared>>uint(i)&1 == 0 {
+		if !opinfo.OpSlotDeclared(rec.code, rec.route, i) {
 			return fmt.Errorf("%w: hip: op %s binds slot %d, which its schema does not declare",
 				ErrInvalidArgument, name, i)
 		}
