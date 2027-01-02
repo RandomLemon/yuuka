@@ -320,8 +320,7 @@ func ResolveAttentionPrefillSplit(rows int64, dtype tensor.DType, first, capacit
 
 	// Select is the exact plan decision at the execution position.
 	selected := false
-	if rows > 0 && first >= minPosition && first <= attentionPrefillSplitMaxPosition &&
-		capacity >= first+rows {
+	if rows > 0 && first >= minPosition && first <= attentionPrefillSplitMaxPosition {
 		switch {
 		case rows == 512:
 			selected = true
