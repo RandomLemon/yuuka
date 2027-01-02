@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"github.com/yuuka-ai/yuuka/memory"
 	"github.com/yuuka-ai/yuuka/model/binding"
@@ -716,13 +717,8 @@ func (m *Model) prefillSpecsInto(p *prefillActivations, rows int) ([]core.Buffer
 	}
 	p.attentionBlas = nil
 	p.attentionSplit = nil
-	measured := core.IsMeasuredTarget(m.device.Info().GCNArch)
-	measuredRows := rows == 512 || (m.kvType == tensor.F16 && (rows == 1024 || rows == 2048))
-	splitMinPosition := 6144
-	if m.kvType == tensor.Q8_0 {
-		splitMinPosition = 8192
-	}
-	if measured && measuredRows && m.capacity >= splitMinPosition+512 &&
+	split := route.ResolveAttentionPrefillSplit(int64(rows), m.kvType, 0, int64(m.capacity))
+	if core.IsMeasuredTarget(m.device.Info().GCNArch) && split.NeedsScratch &&
 		cfg.HeadDim == 256 && cfg.HeadCount == 4*cfg.KVHeadCount &&
 		!m.forceTiledAttention {
 		values := 4*(cfg.HeadDim+2) + 1

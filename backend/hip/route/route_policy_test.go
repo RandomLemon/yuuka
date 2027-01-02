@@ -3,6 +3,7 @@
 package route
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/tensor"
@@ -277,6 +278,66 @@ func TestAttentionPrefillSplitPolicy(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("AttentionPrefillSplitCount(rows=%d,dtype=%s,first=%d,scratch=%v)=%d want %d",
 				tc.rows, tc.dtype, tc.first, tc.hasScratch, got, tc.want)
+		}
+	}
+}
+
+// TestAttentionPrefillSplitRowSetsEnumeration enumerates the split-attention
+// row sets and workspace scratch requirement from the single predicate.
+func TestAttentionPrefillSplitRowSetsEnumeration(t *testing.T) {
+	const capacity = int64(1 << 20)
+	expected := func(dtype tensor.DType, first int64) []int64 {
+		switch dtype {
+		case tensor.F32:
+			return []int64{512}
+		case tensor.F16:
+			if first >= 7680 {
+				return []int64{64, 512, 513, 1024, 2048}
+			}
+			return []int64{512, 1024, 2048}
+		case tensor.Q8_0:
+			if first >= 8192 {
+				return []int64{512}
+			}
+			return nil
+		}
+		return nil
+	}
+	for _, dtype := range []tensor.DType{tensor.F32, tensor.F16, tensor.Q8_0} {
+		for _, first := range []int64{7000, 7680, 8192, 14336} {
+			var got []int64
+			for rows := int64(0); rows <= 2048; rows++ {
+				if ResolveAttentionPrefillSplit(rows, dtype, first, capacity).Select {
+					got = append(got, rows)
+				}
+			}
+			want := expected(dtype, first)
+			if !slices.Equal(got, want) {
+				t.Errorf("selected rows dtype=%v first=%d = %v, want %v", dtype, first, got, want)
+			}
+		}
+	}
+
+	// Scratch requirement for workspaces of increasing maximum rows.
+	for _, tt := range []struct {
+		dtype    tensor.DType
+		capacity int64
+		minRows  int64
+	}{
+		{tensor.F32, capacity, 512},
+		{tensor.F16, capacity, 64},
+		{tensor.Q8_0, capacity, 512},
+		{tensor.F32, 7000, 512},
+		{tensor.F16, 7000, 512},
+		{tensor.Q8_0, 7000, -1},
+	} {
+		for rows := int64(0); rows <= 2048; rows++ {
+			got := ResolveAttentionPrefillSplit(rows, tt.dtype, 0, tt.capacity).NeedsScratch
+			want := tt.minRows >= 0 && rows >= tt.minRows
+			if got != want {
+				t.Fatalf("NeedsScratch(dtype=%v capacity=%d rows=%d) = %v, want %v",
+					tt.dtype, tt.capacity, rows, got, want)
+			}
 		}
 	}
 }

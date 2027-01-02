@@ -343,7 +343,15 @@ func (p *Plan) AddAttentionPrefillPagedOffsetFormatAt(q *Buffer, qOff uint64, kP
 // not select the split route, the op carries the explicit single-pass flag
 // value 0 and the borrowed scratch remains unused.
 func (p *Plan) AddAttentionPrefillPagedSplitTypedAt(q *Buffer, qOff uint64, kPool, vPool, out *Buffer, outOff uint64, table, partial *Buffer, kvHeads, heads, headDim, kvDim, rows, capacity, blockSize int, scale float32, dtype tensor.DType, position int64, displacement uint32) error {
-	splitFlag, err := attentionPrefillSplitFlag(hiproute.AttentionPrefillSplitCount(int64(rows), dtype, position+int64(displacement), true))
+	splits := 0
+	if partial != nil {
+		decision := hiproute.ResolveAttentionPrefillSplit(int64(rows), dtype,
+			position+int64(displacement), int64(capacity))
+		if decision.Select {
+			splits = 4
+		}
+	}
+	splitFlag, err := attentionPrefillSplitFlag(splits)
 	if err != nil {
 		return err
 	}

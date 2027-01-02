@@ -288,23 +288,77 @@ func ResolveMMQDirectDecision(dtype tensor.DType, nIn, nOut, rows int64, tileOve
 	}, nil
 }
 
-// AttentionPrefillSplitCount returns the explicit split-key count for a paged
-// prefill attention op. It returns 4 for the measured split cells when split
-// scratch is present, and 0 for the single-pass route. It replaces the former
-// native attention_prefill_measured_splits helper; the Go planner writes the
-// concrete PREFILL_SPLIT_* flag and C++ dispatch never evaluates a policy.
+// AttentionPrefillSplitDecision is the single measured split-attention
+// predicate shared by workspace allocation and plan emission. NeedsScratch
+// reports whether a workspace whose maximum submission rows is rows must
+// reserve split partial scratch at capacity; Select reports whether the exact
+// (rows, first, capacity) plan selects the split route. Both answers come from
+// the same row sets and position gates so the allocator and emitter cannot
+// disagree.
+type AttentionPrefillSplitDecision struct {
+	NeedsScratch bool
+	Select       bool
+}
+
+const (
+	attentionPrefillSplitMinPosition     = int64(6144)
+	attentionPrefillSplitQ8MinPosition   = int64(8192)
+	attentionPrefillSplitTailMinPosition = int64(7680)
+	attentionPrefillSplitMaxPosition     = int64(14336)
+)
+
+// ResolveAttentionPrefillSplit evaluates the measured split-attention cell.
+// The row set is {512} plus {1024, 2048} for F16 KV, plus the F16 tail set
+// {64, 513} which selects only at first >= 7680. Every non-tail cell requires
+// first in [6144, 14336] (Q8_0 KV: [8192, 14336]).
+func ResolveAttentionPrefillSplit(rows int64, dtype tensor.DType, first, capacity int64) AttentionPrefillSplitDecision {
+	f16 := dtype == tensor.F16
+	minPosition := attentionPrefillSplitMinPosition
+	if dtype == tensor.Q8_0 {
+		minPosition = attentionPrefillSplitQ8MinPosition
+	}
+
+	// Select is the exact plan decision at the execution position.
+	selected := false
+	if rows > 0 && first >= minPosition && first <= attentionPrefillSplitMaxPosition &&
+		capacity >= first+rows {
+		switch {
+		case rows == 512:
+			selected = true
+		case f16 && (rows == 1024 || rows == 2048):
+			selected = true
+		case f16 && (rows == 64 || rows == 513) && first >= attentionPrefillSplitTailMinPosition:
+			selected = true
+		}
+	}
+
+	// NeedsScratch considers every row set a workspace bounded by rows can
+	// submit at this capacity, so a smaller final chunk or tail can never select
+	// split without the scratch having been reserved.
+	needsScratch := false
+	possible := func(candidate int64, minFirst int64) {
+		if candidate <= rows && capacity >= minFirst+candidate {
+			needsScratch = true
+		}
+	}
+	possible(512, minPosition)
+	if f16 {
+		possible(1024, attentionPrefillSplitMinPosition)
+		possible(2048, attentionPrefillSplitMinPosition)
+		possible(64, attentionPrefillSplitTailMinPosition)
+		possible(513, attentionPrefillSplitTailMinPosition)
+	}
+	return AttentionPrefillSplitDecision{NeedsScratch: needsScratch, Select: selected}
+}
+
+// AttentionPrefillSplitCount is the legacy split-count view retained for
+// callers that only need the selected split count; it delegates to
+// ResolveAttentionPrefillSplit so there is one policy owner.
 func AttentionPrefillSplitCount(rows int64, dtype tensor.DType, first int64, hasScratch bool) int {
 	if !hasScratch {
 		return 0
 	}
-	f16 := dtype == tensor.F16
-	measuredRows := rows == 512 || (f16 && (rows == 1024 || rows == 2048))
-	measuredTail := f16 && (rows == 64 || rows == 513) && first >= 7680
-	minPosition := int64(6144)
-	if dtype == tensor.Q8_0 {
-		minPosition = 8192
-	}
-	if (measuredRows || measuredTail) && first >= minPosition && first <= 14336 {
+	if ResolveAttentionPrefillSplit(rows, dtype, first, 1<<62).Select {
 		return 4
 	}
 	return 0
