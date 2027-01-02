@@ -1,6 +1,6 @@
 # Architecture Improvement Plan
 
-Status: partially executed on branch `arch/improvement-plan`.
+Status: executed on branch `arch/improvement-plan`.
 
 Completed:
 
