@@ -23,6 +23,8 @@ type fakeMTPBackend struct {
 	bytes         uint64
 	resumeMutates bool
 	copies        atomic.Int64
+	cycleEntered  chan struct{}
+	cycleRelease  chan struct{}
 }
 
 const fakeMTPSnapshotMagic = "FMTP"
@@ -50,12 +52,18 @@ func (b *fakeMTPBackend) NewSession(table *memory.Table, capacity, position int,
 	if err != nil {
 		return nil, err
 	}
-	return &fakeMTPSequence{Sequence: seq, available: b.available}, nil
+	return &fakeMTPSequence{
+		Sequence: seq, available: b.available,
+		cycleEntered: b.cycleEntered, cycleRelease: b.cycleRelease,
+	}, nil
 }
 
 type fakeMTPSequence struct {
 	Sequence
-	available bool
+	available    bool
+	cycleEntered chan struct{}
+	cycleRelease chan struct{}
+	cycleOnce    sync.Once
 }
 
 func (s *fakeMTPSequence) MTPAvailable() bool { return s.available }
@@ -74,6 +82,14 @@ func (s *fakeMTPSequence) PrefillMTPStep(tokens []int32, final bool) ([]float32,
 
 func (s *fakeMTPSequence) MTPDecodeCycle(ctx context.Context, anchor int32, limit int) (
 	[]int32, int, int, int32, error) {
+	if s.cycleRelease != nil {
+		s.cycleOnce.Do(func() {
+			if s.cycleEntered != nil {
+				close(s.cycleEntered)
+			}
+		})
+		<-s.cycleRelease
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, 0, 0, 0, err
 	}
@@ -108,6 +124,11 @@ func newFakeMTPBackendWithResume(t *testing.T, h *tinyHarness, available bool, b
 
 func newMTPTestManager(t *testing.T, h *tinyHarness, backend Backend, budget uint64, prefix bool, cfg scheduler.Config) *Manager {
 	t.Helper()
+	return newMTPTestManagerWithGrace(t, h, backend, budget, prefix, 0, cfg)
+}
+
+func newMTPTestManagerWithGrace(t *testing.T, h *tinyHarness, backend Backend, budget uint64, prefix bool, grace time.Duration, cfg scheduler.Config) *Manager {
+	t.Helper()
 	if cfg.MaxActive == 0 {
 		cfg.MaxActive = 2
 	}
@@ -128,13 +149,75 @@ func newMTPTestManager(t *testing.T, h *tinyHarness, backend Backend, budget uin
 	}
 	manager, err := NewManager(backend, h.tok, Options{
 		ContextSize: 96, PrefixEnabled: prefix, PrefixEntries: 8, PrefixCapacityBlocks: 48,
-		MTPCheckpointBudgetBytes: budget, Scheduler: cfg,
+		MTPCheckpointBudgetBytes: budget, CancelGrace: grace, Scheduler: cfg,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = manager.Close() })
 	return manager
+}
+
+func TestMTPBudgetHeldUntilTaskClosesAfterCancelGrace(t *testing.T) {
+	h := newTinyHarness(t)
+	backend := newFakeMTPBackendWithResume(t, h, true, 1024, true)
+	backend.cycleEntered = make(chan struct{})
+	backend.cycleRelease = make(chan struct{})
+	manager := newMTPTestManagerWithGrace(t, h, backend, 4096, false, 40*time.Millisecond,
+		scheduler.Config{MaxActive: 1, MaxQueue: 2})
+	if err := manager.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	reserved := func() uint64 {
+		manager.mtpMu.Lock()
+		defer manager.mtpMu.Unlock()
+		return manager.mtpReservedBytes
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	type out struct {
+		res *Result
+		err error
+	}
+	done := make(chan out, 1)
+	go func() {
+		res, err := manager.Generate(ctx, Request{
+			ID: "mtp-cancel-grace", Prompt: h.prompt(t, "Hello"), MaxTokens: 16,
+			IgnoreEOS: true, Sink: func(int32, string) error { return nil },
+			MTP: &MTPOptions{MaxDraft: 1},
+		})
+		done <- out{res, err}
+	}()
+
+	select {
+	case <-backend.cycleEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("MTP decode cycle never entered blocking step")
+	}
+	cancel()
+	var got out
+	select {
+	case got = <-done:
+	case <-time.After(250 * time.Millisecond):
+		t.Fatal("Generate did not return within cancel grace while MTP step was blocked")
+	}
+	if !errors.Is(got.err, context.Canceled) {
+		t.Fatalf("cancel grace error = %v, want wrapping context.Canceled", got.err)
+	}
+	if got := reserved(); got != 1024 {
+		t.Fatalf("MTP budget released while task still alive: reserved=%d, want 1024", got)
+	}
+	close(backend.cycleRelease)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if reserved() == 0 && manager.sched.Metrics().Active == 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("MTP budget/active not released after blocked task finished: reserved=%d metrics=%+v",
+		reserved(), manager.sched.Metrics())
 }
 
 func TestServingMTPMatchesPlain(t *testing.T) {

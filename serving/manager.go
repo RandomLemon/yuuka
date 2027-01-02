@@ -194,6 +194,55 @@ func (m *Manager) Shutdown(ctx context.Context) error {
 	return m.sched.Shutdown(ctx)
 }
 
+// mtpBudgetRelease owns one admitted MTP request's checkpoint budget
+// reservation. Ownership starts with the Generate call and transfers to the
+// managed task once the task is built, so the reservation lifetime matches the
+// task/KV lifetime and is never released while an in-flight model step still
+// references the checkpoint. Release is idempotent.
+type mtpBudgetRelease struct {
+	m        *Manager
+	mu       sync.Mutex
+	released bool
+	owned    bool
+}
+
+func (r *mtpBudgetRelease) bindTask(t *managedTask) {
+	r.mu.Lock()
+	if r.released {
+		r.mu.Unlock()
+		return
+	}
+	r.owned = true
+	r.mu.Unlock()
+	t.mtpRelease = r
+}
+
+// releaseIfUnowned releases the reservation when a request failed before its
+// managed task took ownership (submit rejection, build failure, or a grace
+// expiry before the task was built). Once bound, the task Close path is the
+// sole release owner.
+func (r *mtpBudgetRelease) releaseIfUnowned() {
+	r.mu.Lock()
+	if r.released || r.owned {
+		r.mu.Unlock()
+		return
+	}
+	r.released = true
+	r.mu.Unlock()
+	r.m.releaseMTP()
+}
+
+func (r *mtpBudgetRelease) release() {
+	r.mu.Lock()
+	if r.released {
+		r.mu.Unlock()
+		return
+	}
+	r.released = true
+	r.mu.Unlock()
+	r.m.releaseMTP()
+}
+
 // reserveMTP reserves one MTP session's checkpoint and draft-state bytes
 // against the configured aggregate budget.
 func (m *Manager) reserveMTP() error {
@@ -279,11 +328,7 @@ func (m *Manager) Generate(ctx context.Context, req Request) (*Result, error) {
 	req.MaxTokens = maxTokens
 	req.Sampler = sampler
 
-	mtpReserved := false
-	var mtpReleaseOnce sync.Once
-	releaseMTPReservation := func() {
-		mtpReleaseOnce.Do(m.releaseMTP)
-	}
+	var mtpRelease *mtpBudgetRelease
 	if req.MTP != nil {
 		if !sampler.Greedy() {
 			return nil, fmt.Errorf("serving: MTP speculative decode requires greedy sampling")
@@ -294,8 +339,8 @@ func (m *Manager) Generate(ctx context.Context, req Request) (*Result, error) {
 		if err := m.reserveMTP(); err != nil {
 			return nil, err
 		}
-		mtpReserved = true
-		defer releaseMTPReservation()
+		mtpRelease = &mtpBudgetRelease{m: m}
+		defer mtpRelease.releaseIfUnowned()
 	}
 
 	var built *managedTask
@@ -307,6 +352,9 @@ func (m *Manager) Generate(ctx context.Context, req Request) (*Result, error) {
 			task, err := m.build(req, maxTokens, arrival)
 			if err != nil {
 				return nil, err
+			}
+			if mtpRelease != nil {
+				mtpRelease.bindTask(task)
 			}
 			built = task
 			// Fired only after KV block table allocation and sequence creation
@@ -334,14 +382,9 @@ func (m *Manager) Generate(ctx context.Context, req Request) (*Result, error) {
 			// The scheduler is still inside an in-flight model step. It owns
 			// task.Close (sequence + table release + queue close) and will run
 			// it in finishRun as soon as the step returns; never touch task
-			// fields concurrently from this goroutine. Keep the MTP budget
-			// reservation until the task actually finishes.
-			if mtpReserved {
-				go func() {
-					<-handle.Done()
-					releaseMTPReservation()
-				}()
-			}
+			// fields concurrently from this goroutine. An MTP budget
+			// reservation bound to the managed task stays held until the task
+			// closes, which happens before Handle.Done closes.
 			return nil, fmt.Errorf("serving: cancellation cleanup grace %s exceeded: %w",
 				m.cancelGrace, ctx.Err())
 		}
@@ -604,9 +647,10 @@ func (m *Manager) BlockSize() int { return m.backend.BlockSize() }
 // after the scheduler closes the generation task.
 type managedTask struct {
 	*generationTask
-	manager   *Manager
-	table     *memory.Table
-	recordMTP sync.Once
+	manager    *Manager
+	table      *memory.Table
+	recordMTP  sync.Once
+	mtpRelease *mtpBudgetRelease
 }
 
 func (t *managedTask) Close() error {
@@ -617,6 +661,9 @@ func (t *managedTask) Close() error {
 	err := t.generationTask.Close()
 	t.manager.finalize(t)
 	t.table.Release()
+	if t.mtpRelease != nil {
+		t.mtpRelease.release()
+	}
 	return err
 }
 
