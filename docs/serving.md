@@ -346,6 +346,30 @@ request.
 Hit rate and cache occupancy are reported by `/metrics`. `CacheStats` reports
 `StateBytes` and `MaxStateBytes` alongside entry and block occupancy.
 
+**Open question: plain→MTP prefix upgrade (mixed greedy/non-greedy traffic).**
+Plain requests can restore MTP-tagged entries, but an MTP request accepts only
+MTP-ready entries. For the same prompt cached only as a plain entry, the MTP
+request misses and fully re-prefills the target even though the target KV
+blocks are reusable; the draft sidecar and draft KV rows are missing. Under
+`--mtp-draft`, mixed greedy/non-greedy traffic caches the same prompt under
+both tags, and "plain first, MTP second" sequences lose all prefix benefit.
+This is the documented current limitation (option C). Options considered:
+
+- **A (candidate experiment):** when the model has an MTP block, plain prefill
+  also builds draft KV so every cached entry is MTP-ready. Plain requests pay
+  the draft-KV overhead; it must be measured before adoption.
+- **B (rejected as uneconomical):** rebuild draft KV from plain cached blocks.
+  The draft KV needs every target hidden row, which requires re-running the
+  trunk; expected to cost as much as a fresh re-prefill without the benefit.
+  Record the rejection rationale and do not implement without new evidence.
+- **C (current default):** keep the status quo and document that MTP requests
+  fully re-prefill after plain-only cached prefixes in mixed traffic.
+
+Decision gate: measure option A's prefill overhead against its prefix-hit
+benefit on gfx1151 with recorded model hash, quantization, ROCm/driver version,
+warmup, and repetitions before changing behavior. Option A remains a follow-up
+experiment; this round lands only option C's documentation.
+
 For `qwen4exp`, page copy-on-write copies both main KV and compressed indexer
 keys. The versioned YQ4S snapshot also carries PLE token and convolution
 history and the raw indexer keys of each incomplete QSA block. Restore
