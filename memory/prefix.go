@@ -24,20 +24,26 @@ type PrefixConfig struct {
 	// MaxBlocks bounds the number of blocks held by cached prefixes. Zero is
 	// bounded only by the allocator.
 	MaxBlocks int
+	// MaxStateBytes bounds the aggregate host memory retained by cached
+	// snapshot state and logits (len(state)+len(logits) per entry). Zero means
+	// unlimited.
+	MaxStateBytes int64
 }
 
 // CacheStats reports prefix-cache effectiveness and occupancy.
 type CacheStats struct {
-	Entries    int    `json:"entries"`
-	Blocks     int    `json:"blocks"`
-	Hits       uint64 `json:"hits"`
-	Misses     uint64 `json:"misses"`
-	Inserts    uint64 `json:"inserts"`
-	Evictions  uint64 `json:"evictions"`
-	Rejected   uint64 `json:"rejected"`
-	BlockSize  int    `json:"block_size"`
-	MaxEntries int    `json:"max_entries"`
-	MaxBlocks  int    `json:"max_blocks"`
+	Entries       int    `json:"entries"`
+	Blocks        int    `json:"blocks"`
+	Hits          uint64 `json:"hits"`
+	Misses        uint64 `json:"misses"`
+	Inserts       uint64 `json:"inserts"`
+	Evictions     uint64 `json:"evictions"`
+	Rejected      uint64 `json:"rejected"`
+	BlockSize     int    `json:"block_size"`
+	MaxEntries    int    `json:"max_entries"`
+	MaxBlocks     int    `json:"max_blocks"`
+	StateBytes    int64  `json:"state_bytes"`
+	MaxStateBytes int64  `json:"max_state_bytes"`
 }
 
 type entryKey struct {
@@ -59,20 +65,22 @@ type prefixEntry struct {
 // the model state snapshot at that prefix length. It is safe for concurrent
 // use.
 type PrefixCache struct {
-	alloc     *Allocator
-	keyPrefix []byte
-	maxEntry  int
-	maxBlocks int
+	alloc         *Allocator
+	keyPrefix     []byte
+	maxEntry      int
+	maxBlocks     int
+	maxStateBytes int64
 
-	mu       sync.Mutex
-	entries  map[entryKey]*prefixEntry
-	order    *list.List // most recently used at the front
-	blocks   int
-	hits     uint64
-	misses   uint64
-	inserts  uint64
-	evicted  uint64
-	rejected uint64
+	mu         sync.Mutex
+	entries    map[entryKey]*prefixEntry
+	order      *list.List // most recently used at the front
+	blocks     int
+	stateBytes int64
+	hits       uint64
+	misses     uint64
+	inserts    uint64
+	evicted    uint64
+	rejected   uint64
 }
 
 // NewPrefixCache installs a cache as the allocator's eviction source.
@@ -81,12 +89,13 @@ func NewPrefixCache(a *Allocator, cfg PrefixConfig) *PrefixCache {
 		cfg.MaxEntries = 64
 	}
 	c := &PrefixCache{
-		alloc:     a,
-		keyPrefix: []byte(cfg.Key),
-		maxEntry:  cfg.MaxEntries,
-		maxBlocks: cfg.MaxBlocks,
-		entries:   make(map[entryKey]*prefixEntry),
-		order:     list.New(),
+		alloc:         a,
+		keyPrefix:     []byte(cfg.Key),
+		maxEntry:      cfg.MaxEntries,
+		maxBlocks:     cfg.MaxBlocks,
+		maxStateBytes: cfg.MaxStateBytes,
+		entries:       make(map[entryKey]*prefixEntry),
+		order:         list.New(),
 	}
 	a.SetEvictor(c.EvictBlocks)
 	return c
@@ -241,6 +250,7 @@ func (c *PrefixCache) InsertTagged(tag string, tokens []int32, blocks []int, sta
 		}
 	}
 	key := entryKey{hash: c.Key(tokens), tag: tag}
+	entryBytes := int64(len(state) + len(logits))
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -248,17 +258,24 @@ func (c *PrefixCache) InsertTagged(tag string, tokens []int32, blocks []int, sta
 		c.rejected++
 		return ErrCacheFull
 	}
+	if c.maxStateBytes > 0 && entryBytes > c.maxStateBytes {
+		c.rejected++
+		return ErrCacheFull
+	}
 	existing := c.entries[key]
 	simCount := len(c.entries)
 	simBlocks := c.blocks
+	simStateBytes := c.stateBytes
 	if existing != nil {
 		simCount--
 		simBlocks -= len(existing.blocks)
+		simStateBytes -= entryStateBytes(existing)
 	}
 	var victims []*prefixEntry
 	for el := c.order.Back(); el != nil; el = el.Prev() {
 		if simCount+1 <= c.maxEntry &&
-			(c.maxBlocks <= 0 || simBlocks+len(blocks) <= c.maxBlocks) {
+			(c.maxBlocks <= 0 || simBlocks+len(blocks) <= c.maxBlocks) &&
+			(c.maxStateBytes <= 0 || simStateBytes+entryBytes <= c.maxStateBytes) {
 			break
 		}
 		cand := el.Value.(*prefixEntry)
@@ -268,9 +285,11 @@ func (c *PrefixCache) InsertTagged(tag string, tokens []int32, blocks []int, sta
 		victims = append(victims, cand)
 		simCount--
 		simBlocks -= len(cand.blocks)
+		simStateBytes -= entryStateBytes(cand)
 	}
 	if simCount+1 > c.maxEntry ||
-		(c.maxBlocks > 0 && simBlocks+len(blocks) > c.maxBlocks) {
+		(c.maxBlocks > 0 && simBlocks+len(blocks) > c.maxBlocks) ||
+		(c.maxStateBytes > 0 && simStateBytes+entryBytes > c.maxStateBytes) {
 		c.rejected++
 		return ErrCacheFull
 	}
@@ -291,8 +310,13 @@ func (c *PrefixCache) InsertTagged(tag string, tokens []int32, blocks []int, sta
 	entry.elem = c.order.PushFront(entry)
 	c.entries[key] = entry
 	c.blocks += len(blocks)
+	c.stateBytes += entryBytes
 	c.inserts++
 	return nil
+}
+
+func entryStateBytes(entry *prefixEntry) int64 {
+	return int64(len(entry.state) + len(entry.logits))
 }
 
 // EvictBlocks releases least-recently-used entries and returns the number of
@@ -348,16 +372,18 @@ func (c *PrefixCache) Stats() CacheStats {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return CacheStats{
-		Entries:    len(c.entries),
-		Blocks:     c.blocks,
-		Hits:       c.hits,
-		Misses:     c.misses,
-		Inserts:    c.inserts,
-		Evictions:  c.evicted,
-		Rejected:   c.rejected,
-		BlockSize:  c.alloc.BlockSize(),
-		MaxEntries: c.maxEntry,
-		MaxBlocks:  c.maxBlocks,
+		Entries:       len(c.entries),
+		Blocks:        c.blocks,
+		Hits:          c.hits,
+		Misses:        c.misses,
+		Inserts:       c.inserts,
+		Evictions:     c.evicted,
+		Rejected:      c.rejected,
+		BlockSize:     c.alloc.BlockSize(),
+		MaxEntries:    c.maxEntry,
+		MaxBlocks:     c.maxBlocks,
+		StateBytes:    c.stateBytes,
+		MaxStateBytes: c.maxStateBytes,
 	}
 }
 
@@ -380,6 +406,7 @@ func (c *PrefixCache) removeLocked(entry *prefixEntry, eviction bool) int {
 		}
 	}
 	c.blocks -= len(entry.blocks)
+	c.stateBytes -= entryStateBytes(entry)
 	if eviction {
 		c.evicted++
 	}

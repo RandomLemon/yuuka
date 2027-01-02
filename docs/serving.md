@@ -131,6 +131,7 @@ Admission policy:
 | `--prefix-cache` | true | Enable prompt prefix caching |
 | `--prefix-entries` | 64 | Maximum cached prompt prefixes |
 | `--prefix-blocks` | 0 (pool bound) | Maximum blocks held by the prefix cache |
+| `--prefix-state-mb` | 0 (unlimited) | Maximum host MiB retained by cached prefix snapshot state and logits (`0` unlimited; negative rejected) |
 | `--graph` | false | Enable HIP Graph capture/replay with fallback, including the qwen4exp draft step |
 | `--mtp-draft` | 0 | Greedy qwen4exp MTP draft tokens per request (0 disables) |
 | `--mtp-checkpoint-mb` | 512 | Aggregate per-session MTP checkpoint and draft-state budget in MiB |
@@ -330,11 +331,20 @@ request.
 - **Transactional insertion:** `Insert` / `InsertTagged` check hard capacity
   limits and simulate LRU victims (excluding an existing entry with the same
   key+tag) before removing anything. Commit happens only when the new entry is
-  guaranteed to fit `MaxEntries` and `MaxBlocks`; a rejected insert (`ErrCacheFull`
-  or argument validation failure) leaves existing cache entries, LRU order, and
-  caller block references untouched.
+  guaranteed to fit `MaxEntries`, `MaxBlocks`, and `MaxStateBytes`; a rejected
+  insert (`ErrCacheFull` or argument validation failure) leaves existing cache
+  entries, LRU order, and caller block references untouched.
+- **Host state-byte budget:** `PrefixConfig.MaxStateBytes` caps the aggregate
+  `len(state)+len(logits)` bytes retained by cached entries (`0` is unlimited
+  for compatibility). It is exposed on `serving.Options.PrefixStateBytes` and
+  the server `--prefix-state-mb` flag (default `0`). Without a bound, cached
+  MTP envelopes can pin multiple GiB of host RAM (each embeds a full YQ4S
+  snapshot, about 93 MiB class for the 35B model, and dual plain/MTP tags can
+  double the entry count per prompt); deployments enabling MTP traffic should
+  set a conservative bound.
 
-Hit rate and cache occupancy are reported by `/metrics`.
+Hit rate and cache occupancy are reported by `/metrics`. `CacheStats` reports
+`StateBytes` and `MaxStateBytes` alongside entry and block occupancy.
 
 For `qwen4exp`, page copy-on-write copies both main KV and compressed indexer
 keys. The versioned YQ4S snapshot also carries PLE token and convolution

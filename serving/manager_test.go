@@ -128,6 +128,66 @@ func TestPrefixCapacityRequiresEnable(t *testing.T) {
 	}
 }
 
+func TestPrefixStateBytesPassThrough(t *testing.T) {
+	h := newTinyHarness(t)
+	prompt := h.prompt(t, "Hello world")
+	for _, tc := range []struct {
+		name   string
+		budget int64
+	}{
+		{"unlimited", 0},
+		{"bounded", 1 << 20},
+		{"rejected", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend, err := newTestQwen35Backend(h.model, "tiny-qwen35-state-test", 16, 8)
+			if err != nil {
+				t.Fatal(err)
+			}
+			manager, err := NewManager(backend, h.tok, Options{
+				ContextSize:          64,
+				PrefixEnabled:        true,
+				PrefixEntries:        4,
+				PrefixCapacityBlocks: 8,
+				PrefixStateBytes:     tc.budget,
+				Scheduler: scheduler.Config{
+					MaxActive: 1, MaxQueue: 4, MaxBatch: 1,
+					PrefillChunk: 4, PrefillPerCycle: 1, DecodePerCycle: 1,
+					RequestTimeout: time.Minute,
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = manager.Close() })
+			if err := manager.Start(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			result, err := manager.Generate(context.Background(), Request{
+				Prompt: prompt, MaxTokens: 2, Sampler: samplerFor(t, h.tok.VocabSize()), IgnoreEOS: true,
+			})
+			if err != nil || len(result.Tokens) != 2 {
+				t.Fatalf("generate = %+v, err %v", result, err)
+			}
+			stats := manager.Metrics().Prefix
+			if stats.MaxStateBytes != tc.budget {
+				t.Fatalf("max state bytes = %d, want %d", stats.MaxStateBytes, tc.budget)
+			}
+			switch tc.name {
+			case "rejected":
+				if stats.StateBytes != 0 || stats.Rejected == 0 || stats.Entries != 0 {
+					t.Fatalf("bounded prefix stats = %+v, want rejection", stats)
+				}
+			default:
+				if stats.StateBytes <= 0 || stats.Entries != 1 || stats.Rejected != 0 {
+					t.Fatalf("prefix stats = %+v, want retained state", stats)
+				}
+			}
+			_ = manager.Close()
+		})
+	}
+}
+
 func TestConcurrentRequestsMatchIsolatedRuns(t *testing.T) {
 	h := newTinyHarness(t)
 	isolated := h.newManager(t, 32, 8, 96, false, scheduler.Config{MaxActive: 1, MaxQueue: 4, RequestTimeout: time.Minute})

@@ -110,9 +110,10 @@ func NewManager(backend Backend, tok *tokenizer.Tokenizer, opts Options) (*Manag
 	}
 	if opts.PrefixEnabled {
 		m.cache = memory.NewPrefixCache(m.alloc, memory.PrefixConfig{
-			Key:        backend.ModelKey(),
-			MaxEntries: opts.PrefixEntries,
-			MaxBlocks:  opts.PrefixCapacityBlocks,
+			Key:           backend.ModelKey(),
+			MaxEntries:    opts.PrefixEntries,
+			MaxBlocks:     opts.PrefixCapacityBlocks,
+			MaxStateBytes: opts.PrefixStateBytes,
 		})
 	}
 	cfg := opts.Scheduler

@@ -59,6 +59,7 @@ func main() {
 	prefixCache := flag.Bool("prefix-cache", true, "enable prompt prefix caching")
 	prefixEntries := flag.Int("prefix-entries", 64, "maximum cached prefixes")
 	prefixBlocks := flag.Int("prefix-blocks", 0, "maximum blocks held by the prefix cache (0 = pool)")
+	prefixStateMB := flag.Int("prefix-state-mb", 0, "maximum cached prefix snapshot state and logits in MiB (0 = unlimited)")
 	graph := flag.Bool("graph", false, "enable HIP Graph decode replay with fallback")
 	mtpDraft := flag.Int("mtp-draft", 0, "greedy qwen4exp MTP draft tokens per request (0 disables)")
 	mtpCheckpointMB := flag.Int("mtp-checkpoint-mb", 512, "aggregate per-session MTP checkpoint and draft-state budget in MiB")
@@ -98,6 +99,9 @@ func main() {
 	}
 	if *mtpCheckpointMB < 0 {
 		log.Fatal("--mtp-checkpoint-mb must not be negative")
+	}
+	if *prefixStateMB < 0 {
+		log.Fatal("--prefix-state-mb must not be negative")
 	}
 	if *readHeaderTimeout < 0 || *readTimeout < 0 || *idleTimeout < 0 || *streamWriteTimeout < 0 {
 		log.Fatal("HTTP timeouts must not be negative")
@@ -206,6 +210,7 @@ func main() {
 		PrefixEnabled:            *prefixCache,
 		PrefixEntries:            *prefixEntries,
 		PrefixCapacityBlocks:     *prefixBlocks,
+		PrefixStateBytes:         int64(*prefixStateMB) << 20,
 		MTPCheckpointBudgetBytes: uint64(*mtpCheckpointMB) << 20,
 		Scheduler: scheduler.Config{
 			MaxActive:       *concurrency,
@@ -258,9 +263,9 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	log.Printf("effective config: %+v", srv.EffectiveConfigSummary())
-	log.Printf("yuuka-server listening on %s model=%s backend=%s context=%d blocks=%d block_size=%d concurrency=%d prefix_cache=%v graph=%v mtp_draft=%d mtp_checkpoint_mb=%d",
+	log.Printf("yuuka-server listening on %s model=%s backend=%s context=%d blocks=%d block_size=%d concurrency=%d prefix_cache=%v prefix_state_mb=%d graph=%v mtp_draft=%d mtp_checkpoint_mb=%d",
 		*addr, *modelPath, *backendName, *contextSize, *kvBlocks, *blockSize,
-		*concurrency, *prefixCache, *graph, *mtpDraft, *mtpCheckpointMB)
+		*concurrency, *prefixCache, *prefixStateMB, *graph, *mtpDraft, *mtpCheckpointMB)
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpServer.ListenAndServe() }()
 	select {

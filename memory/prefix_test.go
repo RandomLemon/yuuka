@@ -217,6 +217,101 @@ func TestPrefixEvictionUnblocksAllocator(t *testing.T) {
 	}
 }
 
+func TestPrefixStateByteBudget(t *testing.T) {
+	a, err := NewAllocator(16, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := NewPrefixCache(a, PrefixConfig{Key: "model", MaxEntries: 4, MaxStateBytes: 10})
+	first := tokens(4)
+	second := append(tokens(4), 50, 51, 52, 53)
+	if err := cache.Insert(first, acquireBlocks(t, a, 1), []byte("123456"), []byte{1, 2}); err != nil {
+		t.Fatal(err)
+	}
+	if stats := cache.Stats(); stats.StateBytes != 8 || stats.MaxStateBytes != 10 || stats.Entries != 1 {
+		t.Fatalf("stats after first insert: %+v", stats)
+	}
+	// The second entry fits only if the least-recently-used first entry is
+	// evicted for the byte dimension.
+	if err := cache.Insert(second, acquireBlocks(t, a, 2), []byte("12345"), nil); err != nil {
+		t.Fatal(err)
+	}
+	stats := cache.Stats()
+	if stats.StateBytes != 5 || stats.Entries != 1 || stats.Evictions != 1 {
+		t.Fatalf("stats after byte eviction: %+v", stats)
+	}
+	if match := cache.Lookup(first); match != nil {
+		match.Release(a)
+		t.Fatal("byte-budget eviction kept the oldest entry")
+	}
+	// An entry whose own state exceeds the budget is rejected without taking
+	// ownership or disturbing the existing entry.
+	oversized := acquireBlocks(t, a, 1)
+	if err := cache.Insert(tokens(4), oversized, make([]byte, 11), nil); !errors.Is(err, ErrCacheFull) {
+		t.Fatalf("oversized insert error = %v, want ErrCacheFull", err)
+	}
+	if stats := cache.Stats(); stats.StateBytes != 5 || stats.Entries != 1 || stats.Rejected != 1 {
+		t.Fatalf("stats after oversized rejection: %+v", stats)
+	}
+	for _, id := range oversized {
+		if refs := a.Refs(id); refs != 1 {
+			t.Fatalf("rejected block %d refs = %d, want 1", id, refs)
+		}
+		if err := a.Release(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cache.Purge()
+	if stats := cache.Stats(); stats.StateBytes != 0 || stats.Entries != 0 {
+		t.Fatalf("purge left state: %+v", stats)
+	}
+	if stats := a.Stats(); stats.Used != 0 {
+		t.Fatalf("purge leaked blocks: %+v", stats)
+	}
+}
+
+func TestPrefixStateByteTransactionality(t *testing.T) {
+	a, err := NewAllocator(16, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// MaxBlocks=1 and MaxEntries=2: replacing an existing key with a larger
+	// payload cannot fit the byte budget and must leave the old entry and its
+	// references untouched.
+	cache := NewPrefixCache(a, PrefixConfig{
+		Key: "model", MaxEntries: 2, MaxBlocks: 1, MaxStateBytes: 8,
+	})
+	prompt := tokens(4)
+	if err := cache.Insert(prompt, acquireBlocks(t, a, 1), []byte("abcd"), []byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	blocks := acquireBlocks(t, a, 1)
+	if err := cache.Insert(prompt, blocks, []byte("12345678"), []byte{1}); !errors.Is(err, ErrCacheFull) {
+		t.Fatalf("same-key oversized insert error = %v, want ErrCacheFull", err)
+	}
+	stats := cache.Stats()
+	if stats.Entries != 1 || stats.StateBytes != 5 || stats.Rejected != 1 || stats.Evictions != 0 {
+		t.Fatalf("rejected same-key insert changed cache: %+v", stats)
+	}
+	for _, id := range blocks {
+		if refs := a.Refs(id); refs != 1 {
+			t.Fatalf("rejected block %d refs = %d, want 1", id, refs)
+		}
+		if err := a.Release(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	match := cache.Lookup(prompt)
+	if match == nil || string(match.State) != "abcd" {
+		t.Fatal("rejected same-key insert destroyed the existing entry")
+	}
+	match.Release(a)
+	cache.Purge()
+	if stats := a.Stats(); stats.Used != 0 {
+		t.Fatalf("transactionality test leaked blocks: %+v", stats)
+	}
+}
+
 func TestTableSplitThenCacheInsert(t *testing.T) {
 	a, err := NewAllocator(8, 4)
 	if err != nil {

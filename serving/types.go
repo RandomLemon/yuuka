@@ -190,6 +190,10 @@ type Options struct {
 	PrefixEnabled        bool
 	PrefixEntries        int
 	PrefixCapacityBlocks int
+	// PrefixStateBytes caps the aggregate host bytes retained by cached prefix
+	// snapshot state and logits (len(state)+len(logits) per entry). Zero means
+	// unlimited.
+	PrefixStateBytes int64
 	// MTPCheckpointBudgetBytes caps the aggregate per-session target
 	// checkpoint and draft-state bytes of concurrently admitted MTP requests.
 	// MTP requests require a positive budget and an MTPBackend.

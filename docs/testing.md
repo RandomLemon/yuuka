@@ -635,8 +635,9 @@ Serving tests are split by layer:
 
 - **memory:** allocator reference counting, double-release rejection, table
   mapping and rollback, aligned and partial prefix splits with copy-on-write,
-  longest-prefix lookup, exact-key comparison, LRU eviction, and allocation
-  unblocking. These run with `-race`.
+  longest-prefix lookup, exact-key comparison, LRU eviction, state-byte budget
+  rejection/eviction and transactional rejection, and allocation unblocking.
+  These run with `-race`.
 - **scheduler:** queue limits, admission rejection, queue and request timeouts,
   cancellation, build-failure slot release, decode-priority interleaving,
   explicit batch composition, shutdown drain, and latency summaries.
@@ -648,7 +649,8 @@ Serving tests are split by layer:
   release, interleaved requests, MTP prefix snapshot reuse (exact prompt and
   suffix, with plain-only miss and full-block copy-on-hit), plain envelope
   restore, cancellation cleanup, and a real-checkpoint parity gate on the HIP
-  backend.
+  backend. `TestPrefixStateBytesPassThrough` covers `Options.PrefixStateBytes`
+  pass-through to the cache stats and rejection path.
 - **HTTP API:** streaming, errors, stop handling, cancellation, and request
   limits, using the deterministic tiny fixture so the tests do not depend on a
   real model. `TestMTPObservabilityInChatAndMetrics` covers the chat response
