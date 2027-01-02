@@ -11,10 +11,12 @@ Completed:
   drivers, 4.3 shared MTP token-delivery wrapper, 4.4 GGUF tensor-name
   vocabulary, 4.5 shared CPU reference scaffolding, 4.6 shared tolerance table,
   4.7 unused ABI shim labels, 4.8 design-document trim.
+- Phase 3.1 follow-up: packed HC-down gfx1151 benchmark record and parity gate
+  in `docs/benchmarks/qwen3.8_flash_next_iq3_s_abliterated.md`.
 
 Remaining:
 
-- Phase 3.1 follow-up: a formal benchmark record on gfx1151.
+- None.
 
 Every step below cites the evidence that motivated it; the evidence was
 verified against the working tree at the time of writing.

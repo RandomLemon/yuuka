@@ -30,6 +30,7 @@ target model in the section.
 | [Qwen4-35B-A3B](benchmarks/qwen4_35b_a3b.md) | `Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf` and `-00002-of-00002.gguf` | `qwen4exp` | UD-Q4_K_M | `gfx1151` | Matched 128- through 8192-token prefill and decode comparisons against llama.cpp, the fast/exact route policy, current attribution, and correctness gates |
 | [Qwen4-35B-A3B GSQ-RCO IQ3_XXS](benchmarks/qwen4_35b_a3b_gsq_rco_iq3_xxs.md) | `Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf` and `Qwen4-35B-A3B-ngram-Q8_0.gguf` | `qwen4exp` | GSQ-RCO-IQ3_XXS | `gfx1151` | Single-request prefill/decode, mixed-quantization wide F16 route attribution, and correctness gates |
 | [Qwen3.8-Flash-Next](benchmarks/qwen3.8_flash_next_iq3_s.md) | `Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf` and `Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf` | `qwen4exp` | GSQ-RCO-IQ3_S | `gfx1151` | Matched prefill and decode, long-prompt PLE reads and HTTP latency, graph replay, and assignment tiles. Chronological follow-up trials are in [trials/](benchmarks/qwen3.8_flash_next_iq3_s/trials/) |
+| [Qwen3.8-Flash-Next abliterated](benchmarks/qwen3.8_flash_next_iq3_s_abliterated.md) | `Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_S-00001-of-00002.gguf` and `Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_S-00002-of-00002.gguf` | `qwen4exp` | GSQ-RCO-IQ3_S | `gfx1151` | Focused packed BF16 HC-down capability-path A/B and parity gate (Plan 3.1) |
 
 ## Adding a model report
 

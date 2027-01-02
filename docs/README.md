@@ -117,6 +117,7 @@ and NPU Linux runtime support are not assumed from marketing specifications.
 - [Qwen4-35B-A3B GSQ-RCO IQ3_XXS benchmark](benchmarks/qwen4_35b_a3b_gsq_rco_iq3_xxs.md) — Mixed-quantization prefill/decode, wide F16 route attribution, and correctness gates with the auxiliary Q8_0 PLE shard.
 - [Qwen4exp UD MTP verify-route regression](issues/qwen4exp-ud-mtp-verify-route-regression.md) — Root cause of the UD-Q4_K_M MTP decode regression: the selected-expert verify route from `2d4a9e0`, with the bisection, the opt-out A/B, and the fix options.
 - [Qwen3.8-Flash-Next benchmark](benchmarks/qwen3.8_flash_next_iq3_s.md) — HIP prefill and decode comparisons, long-prompt PLE reads, per-operation timings, graph replay, and HTTP first-token latency.
+- [Qwen3.8-Flash-Next abliterated benchmark](benchmarks/qwen3.8_flash_next_iq3_s_abliterated.md) — Focused packed BF16 HC-down capability-path A/B and parity gate on gfx1151.
   - [HC/MoE sparse QSA follow-up](benchmarks/qwen3.8_flash_next_iq3_s/trials/hc-moe-sparse-qsa-follow-up.md) — Follow-up trial for sparse QSA, HC, and MoE route measurements.
   - [Long-context prefill baseline](benchmarks/qwen3.8_flash_next_iq3_s/trials/long-context-prefill-baseline.md) — Long-context prefill baseline measurements.
   - [Prefill optimization follow-up](benchmarks/qwen3.8_flash_next_iq3_s/trials/prefill-optimization-follow-up.md) — Prefill optimization follow-up trial measurements.
