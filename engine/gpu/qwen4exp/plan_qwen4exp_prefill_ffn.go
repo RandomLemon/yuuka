@@ -3,6 +3,8 @@
 package qwen4exp
 
 import (
+	"github.com/yuuka-ai/yuuka/model/tensorname"
+
 	"errors"
 	"fmt"
 
@@ -42,9 +44,9 @@ func (m *Qwen4Model) addQwen4PrefillSharedExpertPlan(bc *qwen4PlanBuildContext, 
 	var err error
 	subInQ8Ready := false
 	shared := c.SharedFFNSize
-	shGate := m.prefillWeight(prefix + "ffn_gate_shexp.weight")
-	shUp := m.prefillWeight(prefix + "ffn_up_shexp.weight")
-	shDown := m.prefillWeight(prefix + "ffn_down_shexp.weight")
+	shGate := m.prefillWeight(prefix + tensorname.FFNGateSHEXP)
+	shUp := m.prefillWeight(prefix + tensorname.FFNUpSHEXP)
+	shDown := m.prefillWeight(prefix + tensorname.FFNDownSHEXP)
 	sharedQ8Pair := m.qwen4PrefillSharedQ8PairEligible(bc, rows, h, shared, shGate.dtype, shUp.dtype, shDown.dtype)
 	if overlap && !sharedQ8Pair {
 		return result, fmt.Errorf("gpu: %s shared expert overlap requires the Q8_0 shared pair", prefix)
@@ -78,8 +80,8 @@ func (m *Qwen4Model) addQwen4PrefillSharedExpertPlan(bc *qwen4PlanBuildContext, 
 	} else {
 		subInQ8Ready = m.qwen4SharedQuantizesSubIn(bc, rows, h, shared, shGate.dtype, shUp.dtype)
 		if err = m.addQwen4Projections(bc, p, pf.subIn, 0, h, rows, false,
-			qwen4Projection{name: prefix + "ffn_gate_shexp.weight", out: pf.sharedGate, width: shared},
-			qwen4Projection{name: prefix + "ffn_up_shexp.weight", out: pf.sharedUp, width: shared}); err != nil {
+			qwen4Projection{name: prefix + tensorname.FFNGateSHEXP, out: pf.sharedGate, width: shared},
+			qwen4Projection{name: prefix + tensorname.FFNUpSHEXP, out: pf.sharedUp, width: shared}); err != nil {
 			return result, err
 		}
 		if sharedF16Out {
@@ -110,7 +112,7 @@ func (m *Qwen4Model) addQwen4PrefillSharedExpertPlan(bc *qwen4PlanBuildContext, 
 			m.qwen4DenseVariant(), m.opts.Tuning.Prefill.DisableDenseLargeRaster)
 	default:
 		err = m.addQwen4ProjectionsQ8(bc, p, pf.sharedGate, 0, shared, rows, pf.sharedQ8, pf.sharedDS, false,
-			qwen4Projection{name: prefix + "ffn_down_shexp.weight", out: pf.sharedOut, width: h})
+			qwen4Projection{name: prefix + tensorname.FFNDownSHEXP, out: pf.sharedOut, width: h})
 	}
 	if err != nil {
 		return result, err
@@ -132,7 +134,7 @@ func (m *Qwen4Model) addQwen4PrefillFFN(bc *qwen4PlanBuildContext, p *hip.Plan, 
 	// consumes the row it owns instead of the first one.
 	mixer := row * uint64(c.HiddenSize) * 4
 	a := pf.qwen4Activations
-	ffnPrefix := prefix + "hc_ffn_"
+	ffnPrefix := prefix + tensorname.HCFFNPrefix
 	if m.usePrefillHCFusion(ffnPrefix, rows) {
 		next, err := m.addPrefillHCWriteNorm(p, ffnPrefix, rows, activeInject, true)
 		if err != nil {
@@ -377,10 +379,10 @@ func (m *Qwen4Model) addQwen4PrefillMoE(bc *qwen4PlanBuildContext, p *hip.Plan, 
 		return false, m.addQwen4VerifyMoESelected(bc, p, prefix, rows)
 	}
 	h, f, e, u := c.HiddenSize, c.ExpertFFNSize, c.ExpertCount, c.ExpertUsedCount
-	router := m.weights[prefix+"ffn_gate_inp.weight"]
-	gate := m.prefillWeight(prefix + "ffn_gate_exps.weight")
-	up := m.prefillWeight(prefix + "ffn_up_exps.weight")
-	down := m.prefillWeight(prefix + "ffn_down_exps.weight")
+	router := m.weights[prefix+tensorname.FFNGateInp]
+	gate := m.prefillWeight(prefix + tensorname.FFNGateExps)
+	up := m.prefillWeight(prefix + tensorname.FFNUpExps)
+	down := m.prefillWeight(prefix + tensorname.FFNDownExps)
 	gatePath, gateTile, downPath, downTile, err := m.selectQwen4MoEPaths(
 		gate.dtype, down.dtype, rows, u, e, h, f)
 	if err != nil {
@@ -494,9 +496,9 @@ func (m *Qwen4Model) addQwen4PrefillMoE(bc *qwen4PlanBuildContext, p *hip.Plan, 
 	// projection uses a separate Q8 scratch, so that staging survives for the
 	// routed experts and the second quantization pass can be skipped.
 	shared := c.SharedFFNSize
-	shGate := m.prefillWeight(prefix + "ffn_gate_shexp.weight")
-	shUp := m.prefillWeight(prefix + "ffn_up_shexp.weight")
-	shDown := m.prefillWeight(prefix + "ffn_down_shexp.weight")
+	shGate := m.prefillWeight(prefix + tensorname.FFNGateSHEXP)
+	shUp := m.prefillWeight(prefix + tensorname.FFNUpSHEXP)
+	shDown := m.prefillWeight(prefix + tensorname.FFNDownSHEXP)
 	overlap := !dumpThis && m.qwen4PrefillSharedOverlapEligible(bc, rows, h, shared,
 		shGate.dtype, shUp.dtype, shDown.dtype)
 	sharedPlan, err := m.addQwen4PrefillSharedExpertPlan(bc, p, prefix, rows, dumpThis, overlap)
@@ -692,7 +694,7 @@ func (m *Qwen4Model) addQwen4PrefillMoE(bc *qwen4PlanBuildContext, p *hip.Plan, 
 		}
 		return expertF16, nil
 	}
-	gateVec := m.weights[prefix+"ffn_gate_inp_shexp.weight"]
+	gateVec := m.weights[prefix+tensorname.FFNGateInpSHEXP]
 	join := p.OpCount()
 	if err := p.AddMoEReduceSharedAddMode(pf.subOut, pf.moeOut, pf.moeWeights, pf.sharedOut,
 		gateVec.buf, pf.subIn, h, rows, u, true, gateVec.dtype, 0); err != nil {
@@ -716,7 +718,7 @@ func (m *Qwen4Model) addQwen4PrefillMoE(bc *qwen4PlanBuildContext, p *hip.Plan, 
 func (m *Qwen4Model) addQwen4VerifyMoESelected(bc *qwen4PlanBuildContext, p *hip.Plan, prefix string, rows int64) error {
 	pf, c := &m.prefill, m.config
 	h, f, e, u := c.HiddenSize, c.ExpertFFNSize, c.ExpertCount, c.ExpertUsedCount
-	router := m.weights[prefix+"ffn_gate_inp.weight"]
+	router := m.weights[prefix+tensorname.FFNGateInp]
 	if m.verifyStreamingRows(bc, rows) && hiproute.SelectVerifyStreamingPath(router.dtype, rows, h, e) {
 		if err := p.AddLMHeadAt(router.buf, 0, pf.subIn, 0, pf.moeLogits, 0, h, e, rows, router.dtype); err != nil {
 			return err
@@ -733,9 +735,9 @@ func (m *Qwen4Model) addQwen4VerifyMoESelected(bc *qwen4PlanBuildContext, p *hip
 	if err := p.AddMoERouteSelectedRows(pf.moeLogits, pf.moeIDs, pf.moeWeights, rows, e, u); err != nil {
 		return err
 	}
-	gate := m.prefillWeight(prefix + "ffn_gate_exps.weight")
-	up := m.prefillWeight(prefix + "ffn_up_exps.weight")
-	down := m.prefillWeight(prefix + "ffn_down_exps.weight")
+	gate := m.prefillWeight(prefix + tensorname.FFNGateExps)
+	up := m.prefillWeight(prefix + tensorname.FFNUpExps)
+	down := m.prefillWeight(prefix + tensorname.FFNDownExps)
 	if err := p.AddMoEGateUpSelected(pf.subIn, pf.moeIDs, gate.buf, up.buf, pf.moeGate,
 		h, f, rows, u, e, gate.dtype); err != nil {
 		return err
@@ -745,8 +747,8 @@ func (m *Qwen4Model) addQwen4VerifyMoESelected(bc *qwen4PlanBuildContext, p *hip
 		return err
 	}
 	shared := c.SharedFFNSize
-	shGate := m.prefillWeight(prefix + "ffn_gate_shexp.weight")
-	shUp := m.prefillWeight(prefix + "ffn_up_shexp.weight")
+	shGate := m.prefillWeight(prefix + tensorname.FFNGateSHEXP)
+	shUp := m.prefillWeight(prefix + tensorname.FFNUpSHEXP)
 	if !m.opts.NoPairFusion && shGate.dtype == shUp.dtype &&
 		m.verifyStreamingRows(bc, rows) &&
 		hiproute.SelectVerifyStreamingPath(shGate.dtype, rows, h, shared) {
@@ -757,17 +759,17 @@ func (m *Qwen4Model) addQwen4VerifyMoESelected(bc *qwen4PlanBuildContext, p *hip
 		}
 	} else if err := errors.Join(
 		m.addQwen4Projections(bc, p, pf.subIn, 0, h, rows, false,
-			qwen4Projection{name: prefix + "ffn_gate_shexp.weight", out: pf.sharedGate, width: shared},
-			qwen4Projection{name: prefix + "ffn_up_shexp.weight", out: pf.sharedUp, width: shared}),
+			qwen4Projection{name: prefix + tensorname.FFNGateSHEXP, out: pf.sharedGate, width: shared},
+			qwen4Projection{name: prefix + tensorname.FFNUpSHEXP, out: pf.sharedUp, width: shared}),
 		p.AddSiluMul(pf.sharedGate, pf.sharedUp, pf.sharedGate, rows*shared),
 	); err != nil {
 		return err
 	}
 	if err := m.addQwen4Projections(bc, p, pf.sharedGate, 0, shared, rows, false,
-		qwen4Projection{name: prefix + "ffn_down_shexp.weight", out: pf.sharedOut, width: h}); err != nil {
+		qwen4Projection{name: prefix + tensorname.FFNDownSHEXP, out: pf.sharedOut, width: h}); err != nil {
 		return err
 	}
-	gateVec := m.weights[prefix+"ffn_gate_inp_shexp.weight"]
+	gateVec := m.weights[prefix+tensorname.FFNGateInpSHEXP]
 	return p.AddMoEReduceSharedAddMode(pf.subOut, pf.moeOut, pf.moeWeights, pf.sharedOut,
 		gateVec.buf, pf.subIn, h, rows, u, true, gateVec.dtype, 0)
 }

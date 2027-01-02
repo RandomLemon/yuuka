@@ -1,6 +1,8 @@
 package qwen4exp
 
 import (
+	"github.com/yuuka-ai/yuuka/model/tensorname"
+
 	"fmt"
 	"github.com/yuuka-ai/yuuka/tensor/quant"
 	"strconv"
@@ -11,7 +13,7 @@ import (
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
-const pleTableName = "per_layer_token_embd.weight"
+const pleTableName = tensorname.PLETable
 
 // HyperConnection holds the weights for mixing residual streams and injecting
 // a sublayer result. The final output mix has no injection weights.
@@ -126,14 +128,14 @@ func Load(r *gguf.Reader) (*Model, error) {
 	}
 	m := &Model{Config: c}
 	l := tensorLoader{reader: r, vecRefs: make(map[string]vectorRef)}
-	m.Embedding = l.lookup("token_embd.weight", c.HiddenSize, c.VocabSize)
-	if _, ok := r.Tensor("output.weight"); ok {
-		m.Output = l.matrix("output.weight", c.HiddenSize, c.VocabSize)
+	m.Embedding = l.lookup(tensorname.TokenEmbedding, c.HiddenSize, c.VocabSize)
+	if _, ok := r.Tensor(tensorname.Output); ok {
+		m.Output = l.matrix(tensorname.Output, c.HiddenSize, c.VocabSize)
 	} else {
 		m.Output = m.Embedding
 		m.outputTied = true
 	}
-	m.OutputHC = l.hyperConnection(c, "output_hc_", false)
+	m.OutputHC = l.hyperConnection(c, tensorname.OutputHCPrefix, false)
 	var pleRows int64
 	if info, ok := r.Tensor(pleTableName); ok {
 		pleRows = info.Rows()
@@ -151,18 +153,18 @@ func Load(r *gguf.Reader) (*Model, error) {
 		m.Layers[i].PLE = &PLE{}
 	}
 	for i, ratio := range c.CompressRatios {
-		l.prefix = fmt.Sprintf("blk.%d.", i)
+		l.prefix = tensorname.LayerPrefix(i)
 		layer := &m.Layers[i]
-		layer.AttnHC = l.hyperConnection(c, "hc_attn_", true)
-		layer.FFNHC = l.hyperConnection(c, "hc_ffn_", true)
+		layer.AttnHC = l.hyperConnection(c, tensorname.HCAttnPrefix, true)
+		layer.FFNHC = l.hyperConnection(c, tensorname.HCFFNPrefix, true)
 		if layer.PLE != nil {
 			*layer.PLE = PLE{
-				Key:       l.matrix("ple_key.weight", c.HiddenSize, c.hcWidth),
-				Value:     l.matrix("ple_value.weight", c.HiddenSize, c.HiddenSize),
-				NormKey:   l.floats("ple_norm_key.weight", c.hcWidth),
-				NormQuery: l.floats("ple_norm_query.weight", c.hcWidth),
-				NormConv:  l.floats("ple_norm_conv.weight", c.hcWidth),
-				Conv:      l.floats("ple_conv1d.weight", c.PLE.ConvKernel, c.hcWidth),
+				Key:       l.matrix(tensorname.PLEKey, c.HiddenSize, c.hcWidth),
+				Value:     l.matrix(tensorname.PLEValue, c.HiddenSize, c.HiddenSize),
+				NormKey:   l.floats(tensorname.PLENormKey, c.hcWidth),
+				NormQuery: l.floats(tensorname.PLENormQuery, c.hcWidth),
+				NormConv:  l.floats(tensorname.PLENormConv, c.hcWidth),
+				Conv:      l.floats(tensorname.PLEConv1D, c.PLE.ConvKernel, c.hcWidth),
 			}
 		}
 		if ratio == 0 {
@@ -176,16 +178,16 @@ func Load(r *gguf.Reader) (*Model, error) {
 		}
 	}
 	if c.NextNPredictLayers == 1 {
-		l.prefix = fmt.Sprintf("blk.%d.", c.BlockCount)
+		l.prefix = tensorname.LayerPrefix(int(c.BlockCount))
 		mtp := &MTP{
 			Ratio:  c.MTPCompressRatio,
-			EHProj: l.matrix("nextn.eh_proj.weight", 2*c.HiddenSize, c.HiddenSize),
-			ENorm:  l.floats("nextn.enorm.weight", c.HiddenSize),
-			HNorm:  l.floats("nextn.hnorm.weight", c.hcWidth),
-			HeadHC: l.hyperConnection(c, "nextn.hc_head_", false),
+			EHProj: l.matrix(tensorname.NextNEHProj, 2*c.HiddenSize, c.HiddenSize),
+			ENorm:  l.floats(tensorname.NextNENorm, c.HiddenSize),
+			HNorm:  l.floats(tensorname.NextNHNorm, c.hcWidth),
+			HeadHC: l.hyperConnection(c, tensorname.NextNHCHeadPrefix, false),
 		}
-		mtp.Block.AttnHC = l.hyperConnection(c, "hc_attn_", true)
-		mtp.Block.FFNHC = l.hyperConnection(c, "hc_ffn_", true)
+		mtp.Block.AttnHC = l.hyperConnection(c, tensorname.HCAttnPrefix, true)
+		mtp.Block.FFNHC = l.hyperConnection(c, tensorname.HCFFNPrefix, true)
 		mtp.Block.QSA = l.qsa(c)
 		mtp.Block.MoE = l.moe(c)
 		if l.err != nil {
@@ -215,16 +217,16 @@ func Load(r *gguf.Reader) (*Model, error) {
 // current layer prefix.
 func (l *tensorLoader) qsa(c *Config) *QSA {
 	qsa := &QSA{
-		Q:            l.matrix("attn_q.weight", c.HiddenSize, c.queryWidth*2),
-		K:            l.matrix("attn_k.weight", c.HiddenSize, c.kvWidth),
-		V:            l.matrix("attn_v.weight", c.HiddenSize, c.kvWidth),
-		O:            l.matrix("attn_output.weight", c.queryWidth, c.HiddenSize),
-		QNorm:        l.floats("attn_q_norm.weight", c.HeadDim),
-		KNorm:        l.floats("attn_k_norm.weight", c.HeadDim),
-		IndexerQ:     l.matrix("indexer.q_proj.weight", c.HiddenSize, c.indexerWidth),
-		IndexerK:     l.matrix("indexer.k_proj.weight", c.HiddenSize, c.IndexerHeadDim),
-		IndexerQNorm: l.floats("indexer.q_norm.weight", c.IndexerHeadDim),
-		IndexerKNorm: l.floats("indexer.k_norm.weight", c.IndexerHeadDim),
+		Q:            l.matrix(tensorname.AttnQ, c.HiddenSize, c.queryWidth*2),
+		K:            l.matrix(tensorname.AttnK, c.HiddenSize, c.kvWidth),
+		V:            l.matrix(tensorname.AttnV, c.HiddenSize, c.kvWidth),
+		O:            l.matrix(tensorname.AttnOutput, c.queryWidth, c.HiddenSize),
+		QNorm:        l.floats(tensorname.AttnQNorm, c.HeadDim),
+		KNorm:        l.floats(tensorname.AttnKNorm, c.HeadDim),
+		IndexerQ:     l.matrix(tensorname.IndexerQProj, c.HiddenSize, c.indexerWidth),
+		IndexerK:     l.matrix(tensorname.IndexerKProj, c.HiddenSize, c.IndexerHeadDim),
+		IndexerQNorm: l.floats(tensorname.IndexerQNorm, c.IndexerHeadDim),
+		IndexerKNorm: l.floats(tensorname.IndexerKNorm, c.IndexerHeadDim),
 	}
 	return qsa
 }
@@ -233,14 +235,14 @@ func (l *tensorLoader) qsa(c *Config) *QSA {
 // prefix and requires the two routed gate/up matrices to share a dtype.
 func (l *tensorLoader) moe(c *Config) MoE {
 	moe := MoE{
-		Router:        l.matrix("ffn_gate_inp.weight", c.HiddenSize, c.ExpertCount),
-		SharedGate:    l.floats("ffn_gate_inp_shexp.weight", c.HiddenSize),
-		SharedGateMat: l.matrix("ffn_gate_shexp.weight", c.HiddenSize, c.SharedFFNSize),
-		SharedUp:      l.matrix("ffn_up_shexp.weight", c.HiddenSize, c.SharedFFNSize),
-		SharedDown:    l.matrix("ffn_down_shexp.weight", c.SharedFFNSize, c.HiddenSize),
-		GateExps:      l.matrix("ffn_gate_exps.weight", c.HiddenSize, c.ExpertFFNSize, c.ExpertCount),
-		UpExps:        l.matrix("ffn_up_exps.weight", c.HiddenSize, c.ExpertFFNSize, c.ExpertCount),
-		DownExps:      l.matrix("ffn_down_exps.weight", c.ExpertFFNSize, c.HiddenSize, c.ExpertCount),
+		Router:        l.matrix(tensorname.FFNGateInp, c.HiddenSize, c.ExpertCount),
+		SharedGate:    l.floats(tensorname.FFNGateInpSHEXP, c.HiddenSize),
+		SharedGateMat: l.matrix(tensorname.FFNGateSHEXP, c.HiddenSize, c.SharedFFNSize),
+		SharedUp:      l.matrix(tensorname.FFNUpSHEXP, c.HiddenSize, c.SharedFFNSize),
+		SharedDown:    l.matrix(tensorname.FFNDownSHEXP, c.SharedFFNSize, c.HiddenSize),
+		GateExps:      l.matrix(tensorname.FFNGateExps, c.HiddenSize, c.ExpertFFNSize, c.ExpertCount),
+		UpExps:        l.matrix(tensorname.FFNUpExps, c.HiddenSize, c.ExpertFFNSize, c.ExpertCount),
+		DownExps:      l.matrix(tensorname.FFNDownExps, c.ExpertFFNSize, c.HiddenSize, c.ExpertCount),
 	}
 	if l.err != nil {
 		return moe
@@ -256,7 +258,7 @@ func (l *tensorLoader) moe(c *Config) MoE {
 // text-trunk blocks. The MTP draft block is bound for the draft head but kept
 // out of the trunk backbone budget.
 func trunkTensor(name string, blocks int64) bool {
-	rest, ok := strings.CutPrefix(name, "blk.")
+	rest, ok := strings.CutPrefix(name, tensorname.LayerRoot)
 	if !ok {
 		return true
 	}
@@ -302,18 +304,18 @@ type tensorLoader struct {
 }
 
 func (l *tensorLoader) hyperConnection(c *Config, prefix string, inject bool) HyperConnection {
-	hc := HyperConnection{Norm: l.floats(prefix+"norm.weight", c.hcWidth)}
+	hc := HyperConnection{Norm: l.floats(prefix+tensorname.NormWeight, c.hcWidth)}
 	if inject && l.exists(prefix+"down_inject.weight") {
 		fused := l.matrix(prefix+"down_inject.weight", c.hcWidth, c.HCLowRank+c.HCCount)
 		hc.Down = l.split("down_inject.weight", fused, 0, c.HCLowRank)
 		hc.Inject = l.split("down_inject.weight", fused, c.HCLowRank, c.HCCount)
 	} else {
-		hc.Down = l.matrix(prefix+"down.weight", c.hcWidth, c.HCLowRank)
+		hc.Down = l.matrix(prefix+tensorname.DownWeight, c.hcWidth, c.HCLowRank)
 		if inject {
-			hc.Inject = l.matrix(prefix+"inject.weight", c.hcWidth, c.HCCount)
+			hc.Inject = l.matrix(prefix+tensorname.InjectWeight, c.hcWidth, c.HCCount)
 		}
 	}
-	hc.Up = l.matrix(prefix+"up.weight", c.HCLowRank, c.hcWidth)
+	hc.Up = l.matrix(prefix+tensorname.UpWeight, c.HCLowRank, c.hcWidth)
 	return hc
 }
 
@@ -322,27 +324,27 @@ func (l *tensorLoader) hyperConnection(c *Config, prefix string, inject bool) Hy
 // one tensor, so both layouts are accepted.
 func (l *tensorLoader) recurrent(c *Config) *Recurrent {
 	rec := &Recurrent{
-		Out:  l.matrix("ssm_out.weight", c.SSMInnerSize, c.HiddenSize),
-		Conv: l.floats("ssm_conv1d.weight", c.SSMConvKernel, c.convWidth),
-		DT:   l.floats("ssm_dt.bias", c.SSMTimeStepRank),
-		A:    l.floats("ssm_a", c.SSMTimeStepRank),
-		Norm: l.floats("ssm_norm.weight", c.SSMStateSize),
+		Out:  l.matrix(tensorname.SSMOut, c.SSMInnerSize, c.HiddenSize),
+		Conv: l.floats(tensorname.SSMConv1D, c.SSMConvKernel, c.convWidth),
+		DT:   l.floats(tensorname.SSMTimeStepBias, c.SSMTimeStepRank),
+		A:    l.floats(tensorname.SSMA, c.SSMTimeStepRank),
+		Norm: l.floats(tensorname.SSMNorm, c.SSMStateSize),
 	}
-	if l.exists("attn_qkv_gate.weight") {
-		fused := l.matrix("attn_qkv_gate.weight", c.HiddenSize, c.convWidth+c.SSMInnerSize)
-		rec.QKV = l.split("attn_qkv_gate.weight", fused, 0, c.convWidth)
-		rec.Gate = l.split("attn_qkv_gate.weight", fused, c.convWidth, c.SSMInnerSize)
+	if l.exists(tensorname.AttnQKVGate) {
+		fused := l.matrix(tensorname.AttnQKVGate, c.HiddenSize, c.convWidth+c.SSMInnerSize)
+		rec.QKV = l.split(tensorname.AttnQKVGate, fused, 0, c.convWidth)
+		rec.Gate = l.split(tensorname.AttnQKVGate, fused, c.convWidth, c.SSMInnerSize)
 	} else {
-		rec.QKV = l.matrix("attn_qkv.weight", c.HiddenSize, c.convWidth)
-		rec.Gate = l.matrix("attn_gate.weight", c.HiddenSize, c.SSMInnerSize)
+		rec.QKV = l.matrix(tensorname.AttnQKV, c.HiddenSize, c.convWidth)
+		rec.Gate = l.matrix(tensorname.AttnGate, c.HiddenSize, c.SSMInnerSize)
 	}
-	if l.exists("ssm_beta_alpha.weight") {
-		fused := l.matrix("ssm_beta_alpha.weight", c.HiddenSize, 2*c.SSMTimeStepRank)
-		rec.Beta = l.split("ssm_beta_alpha.weight", fused, 0, c.SSMTimeStepRank)
-		rec.Alpha = l.split("ssm_beta_alpha.weight", fused, c.SSMTimeStepRank, c.SSMTimeStepRank)
+	if l.exists(tensorname.SSMBetaAlpha) {
+		fused := l.matrix(tensorname.SSMBetaAlpha, c.HiddenSize, 2*c.SSMTimeStepRank)
+		rec.Beta = l.split(tensorname.SSMBetaAlpha, fused, 0, c.SSMTimeStepRank)
+		rec.Alpha = l.split(tensorname.SSMBetaAlpha, fused, c.SSMTimeStepRank, c.SSMTimeStepRank)
 	} else {
-		rec.Alpha = l.matrix("ssm_alpha.weight", c.HiddenSize, c.SSMTimeStepRank)
-		rec.Beta = l.matrix("ssm_beta.weight", c.HiddenSize, c.SSMTimeStepRank)
+		rec.Alpha = l.matrix(tensorname.SSMAlpha, c.HiddenSize, c.SSMTimeStepRank)
+		rec.Beta = l.matrix(tensorname.SSMBeta, c.HiddenSize, c.SSMTimeStepRank)
 	}
 	return rec
 }

@@ -3,6 +3,8 @@
 package qwen4exp
 
 import (
+	"github.com/yuuka-ai/yuuka/model/tensorname"
+
 	"fmt"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
@@ -19,8 +21,8 @@ func (m *Qwen4Model) usePrefillHCFusion(prefix string, rows int64) bool {
 	c := m.config
 	return m.fastPrefill(rows) && m.prefillBLAS &&
 		core.IsMeasuredTarget(m.DeviceArchitecture()) && c.HCCount == 4 && c.HiddenSize%64 == 0 && c.HCLowRank%64 == 0 &&
-		m.weights[prefix+"down.weight"].dtype == tensor.BF16 &&
-		m.weights[prefix+"up.weight"].dtype == tensor.BF16
+		m.weights[prefix+tensorname.DownWeight].dtype == tensor.BF16 &&
+		m.weights[prefix+tensorname.UpWeight].dtype == tensor.BF16
 }
 
 // usePrefillHCFusionQ8 reports whether the Qwen4 fast prefill may run the
@@ -44,8 +46,8 @@ func (m *Qwen4Model) usePrefillHCFusionQ8(prefix string, rows int64) bool {
 		return dtype == tensor.Q8_0 || dtype == tensor.Q4_K ||
 			dtype == tensor.Q5_K || dtype == tensor.Q6_K
 	}
-	down, up := m.weights[prefix+"down.weight"], m.weights[prefix+"up.weight"]
-	inject := m.weights[prefix+"inject.weight"]
+	down, up := m.weights[prefix+tensorname.DownWeight], m.weights[prefix+tensorname.UpWeight]
+	inject := m.weights[prefix+tensorname.InjectWeight]
 	if !allowed(down.dtype) || !allowed(inject.dtype) || !allowed(up.dtype) {
 		return false
 	}
@@ -108,9 +110,9 @@ func (m *Qwen4Model) qwen4PrefillHCW8A8Eligible(bc *qwen4PlanBuildContext, prefi
 		width <= 0 || rank <= 0 || width%128 != 0 || rank%128 != 0 {
 		return false
 	}
-	down := m.weights[prefix+"down.weight"]
-	up := m.weights[prefix+"up.weight"]
-	inject := m.weights[prefix+"inject.weight"]
+	down := m.weights[prefix+tensorname.DownWeight]
+	up := m.weights[prefix+tensorname.UpWeight]
+	inject := m.weights[prefix+tensorname.InjectWeight]
 	if down.dtype != tensor.Q8_0 || up.dtype != tensor.Q8_0 || inject.dtype != tensor.Q8_0 {
 		return false
 	}
@@ -173,10 +175,10 @@ func (m *Qwen4Model) addQwen4HCMixQ8RowsUpdate(bc *qwen4PlanBuildContext, p *hip
 	row0, rows int64, normReady bool, update *qwen4HCUpdate) error {
 	pf, c := &m.prefill, m.config
 	width := m.width.hc
-	down := m.weights[prefix+"down.weight"]
-	injectW := m.weights[prefix+"inject.weight"]
-	normW := m.weights[prefix+"norm.weight"].buf
-	up := m.weights[prefix+"up.weight"]
+	down := m.weights[prefix+tensorname.DownWeight]
+	injectW := m.weights[prefix+tensorname.InjectWeight]
+	normW := m.weights[prefix+tensorname.NormWeight].buf
+	up := m.weights[prefix+tensorname.UpWeight]
 	residualBytes := uint64(row0) * uint64(width) * 4
 	streamBytes := uint64(row0) * uint64(c.HCCount) * 4
 	q8Bytes := uint64(row0) * uint64(width)
@@ -384,7 +386,7 @@ func (m *Qwen4Model) usePrefillReduceCombine(ffnPrefix, nextPrefix string, rows 
 	if !m.usePrefillHCFusionQ8(ffnPrefix, rows) || !m.usePrefillHCFusionQ8(nextPrefix, rows) {
 		return false
 	}
-	switch m.weights[nextPrefix+"inject.weight"].dtype {
+	switch m.weights[nextPrefix+tensorname.InjectWeight].dtype {
 	case tensor.Q8_0, tensor.Q4_K, tensor.Q5_K, tensor.Q6_K:
 	default:
 		return false
@@ -420,8 +422,8 @@ func (m *Qwen4Model) addQwen4ReduceCombineRows(bc *qwen4PlanBuildContext, p *hip
 	row0, rows int64, inject, nextInject *hip.Buffer, expertF16 bool) error {
 	pf, c := &m.prefill, m.config
 	width, h, u := m.width.hc, c.HiddenSize, c.ExpertUsedCount
-	gateVec := m.weights[layerPrefix+"ffn_gate_inp_shexp.weight"]
-	injectW := m.weights[nextPrefix+"inject.weight"]
+	gateVec := m.weights[layerPrefix+tensorname.FFNGateInpSHEXP]
+	injectW := m.weights[nextPrefix+tensorname.InjectWeight]
 	expertRowBytes := uint64(4)
 	if expertF16 {
 		expertRowBytes = 2
@@ -451,7 +453,7 @@ func (m *Qwen4Model) addQwen4ReduceCombineRows(bc *qwen4PlanBuildContext, p *hip
 		SharedGate: hip.BufferSlot{Buf: gateVec.buf},
 		SharedNorm: hip.BufferSlot{Buf: pf.subIn, Off: uint64(row0) * uint64(h) * 4},
 		Inject:     hip.BufferSlot{Buf: inject, Off: uint64(row0) * uint64(c.HCCount) * 4},
-		NormWeight: hip.BufferSlot{Buf: m.weights[nextPrefix+"norm.weight"].buf},
+		NormWeight: hip.BufferSlot{Buf: m.weights[nextPrefix+tensorname.NormWeight].buf},
 		InjectW:    hip.BufferSlot{Buf: injectW.buf},
 		InjectOut:  hip.BufferSlot{Buf: nextInject, Off: uint64(row0) * uint64(c.HCCount) * 4},
 		Scales:     hip.BufferSlot{Buf: pf.hcNormScales, Off: uint64(row0) * uint64(c.HCCount) * 4},
@@ -543,7 +545,7 @@ func (m *Qwen4Model) addQwen4PrefillHCMixAfterUpdate(bc *qwen4PlanBuildContext, 
 func (m *Qwen4Model) reconPrefillHCNorm(prefix string, rows int64) bool {
 	return !m.opts.Tuning.HC.NormBF16 && !m.opts.Tuning.HC.DisableRecon &&
 		m.fusePrefillInject(prefix, rows) &&
-		m.weights[prefix+"inject.weight"].dtype == tensor.BF16
+		m.weights[prefix+tensorname.InjectWeight].dtype == tensor.BF16
 }
 
 // fusePrefillInject reports whether the sublayer injection can be accumulated
@@ -553,7 +555,7 @@ func (m *Qwen4Model) reconPrefillHCNorm(prefix string, rows int64) bool {
 // injection is fused for the one-row decode norm instead.
 func (m *Qwen4Model) fusePrefillInject(prefix string, rows int64) bool {
 	return m.usePrefillHCFusion(prefix, rows) &&
-		m.weights[prefix+"inject.weight"].dtype == tensor.BF16
+		m.weights[prefix+tensorname.InjectWeight].dtype == tensor.BF16
 }
 
 // otherInject returns the injection ping-pong buffer that is not active. The
@@ -594,9 +596,9 @@ func (m *Qwen4Model) addPrefillHCMix(bc *qwen4PlanBuildContext, p *hip.Plan, pre
 		}
 		var injectW, injectOut *hip.Buffer
 		if fused {
-			injectW, injectOut = m.weights[prefix+"inject.weight"].buf, pf.hcInject
+			injectW, injectOut = m.weights[prefix+tensorname.InjectWeight].buf, pf.hcInject
 		}
-		normW := m.weights[prefix+"norm.weight"].buf
+		normW := m.weights[prefix+tensorname.NormWeight].buf
 		var err error
 		if recon {
 			err = p.AddHCNormScalesAt(pf.residual, normW, pf.xF16, pf.hcNormScales, injectW,
@@ -614,7 +616,7 @@ func (m *Qwen4Model) addPrefillHCMix(bc *qwen4PlanBuildContext, p *hip.Plan, pre
 	} else if fused && m.opts.Tuning.HC.NormBF16 {
 		return nil, fmt.Errorf("gpu: %s missing fused hyper-connection injection", prefix)
 	}
-	downName := prefix + "down.weight"
+	downName := prefix + tensorname.DownWeight
 	var downErr error
 	if packed := m.packedHCDown[downName]; m.opts.PackedHCDown && packed != nil {
 		cap, ok := route.PackedHCDownSupported(c.HiddenSize, c.HCCount, c.HCLowRank)
@@ -641,7 +643,7 @@ func (m *Qwen4Model) addPrefillHCMix(bc *qwen4PlanBuildContext, p *hip.Plan, pre
 	// Injection gates keep FP32 activations unless the norm kernel fused them.
 	if !injectReady {
 		if err := m.addQwen4Projections(bc, p, pf.hcNorm, 0, width, rows, false,
-			qwen4Projection{name: prefix + "inject.weight", out: pf.hcInject, width: c.HCCount}); err != nil {
+			qwen4Projection{name: prefix + tensorname.InjectWeight, out: pf.hcInject, width: c.HCCount}); err != nil {
 			return nil, err
 		}
 		inject = pf.hcInject
@@ -653,8 +655,8 @@ func (m *Qwen4Model) addPrefillHCMix(bc *qwen4PlanBuildContext, p *hip.Plan, pre
 		return nil, err
 	}
 	if recon {
-		return inject, p.AddHCUpReadMixReconAt(m.weights[prefix+"up.weight"].buf, pf.hcLowRankBF16,
-			pf.residual, pf.hcNormScales, m.weights[prefix+"norm.weight"].buf, pf.subIn,
+		return inject, p.AddHCUpReadMixReconAt(m.weights[prefix+tensorname.UpWeight].buf, pf.hcLowRankBF16,
+			pf.residual, pf.hcNormScales, m.weights[prefix+tensorname.NormWeight].buf, pf.subIn,
 			pf.hcGate, [8]uint64{}, c.HCLowRank, c.HiddenSize, c.HCCount, rows)
 	}
 	normBF16 := fused && m.opts.Tuning.HC.NormBF16
@@ -662,7 +664,7 @@ func (m *Qwen4Model) addPrefillHCMix(bc *qwen4PlanBuildContext, p *hip.Plan, pre
 	if normBF16 {
 		norm = pf.xF16
 	}
-	return inject, p.AddHCUpReadMixAt(m.weights[prefix+"up.weight"].buf, pf.hcLowRankBF16, norm,
+	return inject, p.AddHCUpReadMixAt(m.weights[prefix+tensorname.UpWeight].buf, pf.hcLowRankBF16, norm,
 		pf.subIn, pf.hcGate, [5]uint64{}, c.HCLowRank, c.HiddenSize, c.HCCount, rows, normBF16)
 }
 
@@ -680,14 +682,14 @@ func (m *Qwen4Model) addPrefillHCWriteNorm(p *hip.Plan, prefix string, rows int6
 	var injectW, injectOut *hip.Buffer
 	next := activeInject
 	if fused {
-		injectW = m.weights[prefix+"inject.weight"].buf
+		injectW = m.weights[prefix+tensorname.InjectWeight].buf
 		injectOut = m.otherInject(activeInject)
 		next = injectOut
 		if m.opts.Tuning.HC.NormBF16 {
 			norm = nil
 		}
 	}
-	normW := m.weights[prefix+"norm.weight"].buf
+	normW := m.weights[prefix+tensorname.NormWeight].buf
 	var err error
 	if recon {
 		err = p.AddHCWriteNormScalesAt(pf.residual, pf.subOut, activeInject, normW, pf.xF16,

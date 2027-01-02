@@ -1,6 +1,8 @@
 package qwen35
 
 import (
+	"github.com/yuuka-ai/yuuka/model/tensorname"
+
 	"encoding/binary"
 	"fmt"
 	"github.com/yuuka-ai/yuuka/tensor/quant"
@@ -105,13 +107,13 @@ func Load(r *gguf.Reader) (*Model, error) {
 		boundNames = append(boundNames, name)
 		return loadExperts(r, name, rows, cols, e)
 	}
-	m.Embedding, err = lm("token_embd.weight", cfg.VocabSize, cfg.HiddenSize)
+	m.Embedding, err = lm(tensorname.TokenEmbedding, cfg.VocabSize, cfg.HiddenSize)
 	if err != nil {
 		return nil, err
 	}
 	m.embeddingRowB, _ = m.Embedding.DType.RowBytes(m.Embedding.Cols)
-	if _, ok := r.Tensor("output.weight"); ok {
-		m.Output, err = lm("output.weight", cfg.VocabSize, cfg.HiddenSize)
+	if _, ok := r.Tensor(tensorname.Output); ok {
+		m.Output, err = lm(tensorname.Output, cfg.VocabSize, cfg.HiddenSize)
 		if err != nil {
 			return nil, err
 		}
@@ -119,7 +121,7 @@ func Load(r *gguf.Reader) (*Model, error) {
 		m.Output = m.Embedding
 		m.outputIsTied = true
 	}
-	m.OutputNorm, err = lv("output_norm.weight", cfg.HiddenSize)
+	m.OutputNorm, err = lv(tensorname.OutputNorm, cfg.HiddenSize)
 	if err != nil {
 		return nil, err
 	}
@@ -130,106 +132,106 @@ func Load(r *gguf.Reader) (*Model, error) {
 	convDim := 2*cfg.SSMGroupCount*cfg.SSMStateSize + cfg.SSMInnerSize
 	for i := range m.Layers {
 		layer := &m.Layers[i]
-		if layer.AttnNorm, err = lv(fmt.Sprintf("blk.%d.attn_norm.weight", i), cfg.HiddenSize); err != nil {
+		if layer.AttnNorm, err = lv(tensorname.Layer(i, tensorname.AttnNorm), cfg.HiddenSize); err != nil {
 			return nil, err
 		}
-		if layer.PostNorm, err = lv(fmt.Sprintf("blk.%d.post_attention_norm.weight", i), cfg.HiddenSize); err != nil {
+		if layer.PostNorm, err = lv(tensorname.Layer(i, tensorname.PostAttentionNorm), cfg.HiddenSize); err != nil {
 			return nil, err
 		}
 		if cfg.IsRecurrent(i) {
 			rec := &Recurrent{}
-			prefix := fmt.Sprintf("blk.%d.", i)
-			if rec.QKV, err = lm(prefix+"attn_qkv.weight", convDim, cfg.HiddenSize); err != nil {
+			prefix := tensorname.LayerPrefix(i)
+			if rec.QKV, err = lm(prefix+tensorname.AttnQKV, convDim, cfg.HiddenSize); err != nil {
 				return nil, err
 			}
-			if rec.Gate, err = lm(prefix+"attn_gate.weight", cfg.SSMInnerSize, cfg.HiddenSize); err != nil {
+			if rec.Gate, err = lm(prefix+tensorname.AttnGate, cfg.SSMInnerSize, cfg.HiddenSize); err != nil {
 				return nil, err
 			}
-			if rec.Out, err = lm(prefix+"ssm_out.weight", cfg.HiddenSize, cfg.SSMInnerSize); err != nil {
+			if rec.Out, err = lm(prefix+tensorname.SSMOut, cfg.HiddenSize, cfg.SSMInnerSize); err != nil {
 				return nil, err
 			}
-			if rec.Beta, err = lm(prefix+"ssm_beta.weight", cfg.SSMTimeStepRank, cfg.HiddenSize); err != nil {
+			if rec.Beta, err = lm(prefix+tensorname.SSMBeta, cfg.SSMTimeStepRank, cfg.HiddenSize); err != nil {
 				return nil, err
 			}
-			if rec.Alpha, err = lm(prefix+"ssm_alpha.weight", cfg.SSMTimeStepRank, cfg.HiddenSize); err != nil {
+			if rec.Alpha, err = lm(prefix+tensorname.SSMAlpha, cfg.SSMTimeStepRank, cfg.HiddenSize); err != nil {
 				return nil, err
 			}
-			if rec.Conv, err = lf(prefix+"ssm_conv1d.weight", cfg.SSMConvKernel*convDim); err != nil {
+			if rec.Conv, err = lf(prefix+tensorname.SSMConv1D, cfg.SSMConvKernel*convDim); err != nil {
 				return nil, err
 			}
-			if rec.DT, err = lv(prefix+"ssm_dt.bias", cfg.SSMTimeStepRank); err != nil {
+			if rec.DT, err = lv(prefix+tensorname.SSMTimeStepBias, cfg.SSMTimeStepRank); err != nil {
 				return nil, err
 			}
-			if rec.A, err = lv(prefix+"ssm_a", cfg.SSMTimeStepRank); err != nil {
+			if rec.A, err = lv(prefix+tensorname.SSMA, cfg.SSMTimeStepRank); err != nil {
 				return nil, err
 			}
-			if rec.Norm, err = lv(prefix+"ssm_norm.weight", cfg.SSMStateSize); err != nil {
+			if rec.Norm, err = lv(prefix+tensorname.SSMNorm, cfg.SSMStateSize); err != nil {
 				return nil, err
 			}
 			layer.Rec = rec
 		} else {
 			full := &FullAttention{}
-			prefix := fmt.Sprintf("blk.%d.", i)
-			if full.Q, err = lm(prefix+"attn_q.weight", qDim, cfg.HiddenSize); err != nil {
+			prefix := tensorname.LayerPrefix(i)
+			if full.Q, err = lm(prefix+tensorname.AttnQ, qDim, cfg.HiddenSize); err != nil {
 				return nil, err
 			}
-			if full.K, err = lm(prefix+"attn_k.weight", kvDim, cfg.HiddenSize); err != nil {
+			if full.K, err = lm(prefix+tensorname.AttnK, kvDim, cfg.HiddenSize); err != nil {
 				return nil, err
 			}
-			if full.V, err = lm(prefix+"attn_v.weight", kvDim, cfg.HiddenSize); err != nil {
+			if full.V, err = lm(prefix+tensorname.AttnV, kvDim, cfg.HiddenSize); err != nil {
 				return nil, err
 			}
-			if full.O, err = lm(prefix+"attn_output.weight", cfg.HiddenSize, oDim); err != nil {
+			if full.O, err = lm(prefix+tensorname.AttnOutput, cfg.HiddenSize, oDim); err != nil {
 				return nil, err
 			}
-			if full.QNorm, err = lv(prefix+"attn_q_norm.weight", cfg.HeadDim); err != nil {
+			if full.QNorm, err = lv(prefix+tensorname.AttnQNorm, cfg.HeadDim); err != nil {
 				return nil, err
 			}
-			if full.KNorm, err = lv(prefix+"attn_k_norm.weight", cfg.HeadDim); err != nil {
+			if full.KNorm, err = lv(prefix+tensorname.AttnKNorm, cfg.HeadDim); err != nil {
 				return nil, err
 			}
 			layer.Full = full
 		}
-		prefix := fmt.Sprintf("blk.%d.", i)
+		prefix := tensorname.LayerPrefix(i)
 		if cfg.IsMoE() {
 			moe := &MoEFFN{}
-			if moe.Router, err = lm(prefix+"ffn_gate_inp.weight", cfg.ExpertCount, cfg.HiddenSize); err != nil {
+			if moe.Router, err = lm(prefix+tensorname.FFNGateInp, cfg.ExpertCount, cfg.HiddenSize); err != nil {
 				return nil, err
 			}
-			if moe.SharedGate, err = lv(prefix+"ffn_gate_inp_shexp.weight", cfg.HiddenSize); err != nil {
+			if moe.SharedGate, err = lv(prefix+tensorname.FFNGateInpSHEXP, cfg.HiddenSize); err != nil {
 				return nil, err
 			}
-			if moe.SharedGateMat, err = lm(prefix+"ffn_gate_shexp.weight", cfg.SharedFFNSize, cfg.HiddenSize); err != nil {
+			if moe.SharedGateMat, err = lm(prefix+tensorname.FFNGateSHEXP, cfg.SharedFFNSize, cfg.HiddenSize); err != nil {
 				return nil, err
 			}
-			if moe.SharedUp, err = lm(prefix+"ffn_up_shexp.weight", cfg.SharedFFNSize, cfg.HiddenSize); err != nil {
+			if moe.SharedUp, err = lm(prefix+tensorname.FFNUpSHEXP, cfg.SharedFFNSize, cfg.HiddenSize); err != nil {
 				return nil, err
 			}
-			if moe.SharedDown, err = lm(prefix+"ffn_down_shexp.weight", cfg.HiddenSize, cfg.SharedFFNSize); err != nil {
+			if moe.SharedDown, err = lm(prefix+tensorname.FFNDownSHEXP, cfg.HiddenSize, cfg.SharedFFNSize); err != nil {
 				return nil, err
 			}
-			if moe.GateExps, err = le(prefix+"ffn_gate_exps.weight",
+			if moe.GateExps, err = le(prefix+tensorname.FFNGateExps,
 				cfg.ExpertFFNSize, cfg.HiddenSize, cfg.ExpertCount); err != nil {
 				return nil, err
 			}
-			if moe.UpExps, err = le(prefix+"ffn_up_exps.weight",
+			if moe.UpExps, err = le(prefix+tensorname.FFNUpExps,
 				cfg.ExpertFFNSize, cfg.HiddenSize, cfg.ExpertCount); err != nil {
 				return nil, err
 			}
-			if moe.DownExps, err = le(prefix+"ffn_down_exps.weight",
+			if moe.DownExps, err = le(prefix+tensorname.FFNDownExps,
 				cfg.HiddenSize, cfg.ExpertFFNSize, cfg.ExpertCount); err != nil {
 				return nil, err
 			}
 			layer.MoE = moe
 			continue
 		}
-		if layer.FFN.Gate, err = lm(prefix+"ffn_gate.weight", cfg.FFNSize, cfg.HiddenSize); err != nil {
+		if layer.FFN.Gate, err = lm(prefix+tensorname.FFNGate, cfg.FFNSize, cfg.HiddenSize); err != nil {
 			return nil, err
 		}
-		if layer.FFN.Up, err = lm(prefix+"ffn_up.weight", cfg.FFNSize, cfg.HiddenSize); err != nil {
+		if layer.FFN.Up, err = lm(prefix+tensorname.FFNUp, cfg.FFNSize, cfg.HiddenSize); err != nil {
 			return nil, err
 		}
-		if layer.FFN.Down, err = lm(prefix+"ffn_down.weight", cfg.HiddenSize, cfg.FFNSize); err != nil {
+		if layer.FFN.Down, err = lm(prefix+tensorname.FFNDown, cfg.HiddenSize, cfg.FFNSize); err != nil {
 			return nil, err
 		}
 	}

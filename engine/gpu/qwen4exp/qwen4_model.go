@@ -3,6 +3,8 @@
 package qwen4exp
 
 import (
+	"github.com/yuuka-ai/yuuka/model/tensorname"
+
 	"errors"
 	"fmt"
 	"math"
@@ -224,10 +226,10 @@ func OpenQwen4(model *modelqwen4exp.Model, opts core.Options, q4 Qwen4ExpOptions
 	m := &Qwen4Model{
 		config: model.Config, blocks: opts.Blocks, blockSize: opts.BlockSize, opts: qwen4ModelOptions{Options: opts, Qwen4ExpOptions: q4},
 		runtimeEnv: runtimeEnv,
-		pleTable:   model.PLETable, weights: make(map[string]weight, len(weights)), outputName: "token_embd.weight",
+		pleTable:   model.PLETable, weights: make(map[string]weight, len(weights)), outputName: tensorname.TokenEmbedding,
 	}
 	if !model.OutputTied() {
-		m.outputName = "output.weight"
+		m.outputName = tensorname.Output
 	}
 	m.pleReadAdvice = model.PLEAdviseRandom()
 	m.pleRowBytes, err = model.PLETable.DType.RowBytes(model.Config.PLE.HeadDim)

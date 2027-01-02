@@ -3,6 +3,8 @@
 package qwen4exp
 
 import (
+	"github.com/yuuka-ai/yuuka/model/tensorname"
+
 	"fmt"
 	"math"
 	"strings"
@@ -49,9 +51,9 @@ func qwen4ReencodeEligible(w qwen4WeightSpec) bool {
 	if w.expert {
 		return traits.HIPMoE
 	}
-	if !w.prefillMatrix || strings.HasPrefix(w.name, "output_hc_") ||
-		strings.Contains(w.name, "hc_attn_") || strings.Contains(w.name, "hc_ffn_") ||
-		strings.Contains(w.name, "hc_head_") || strings.Contains(w.name, "ffn_gate_inp") {
+	if !w.prefillMatrix || strings.HasPrefix(w.name, tensorname.OutputHCPrefix) ||
+		strings.Contains(w.name, tensorname.HCAttnPrefix) || strings.Contains(w.name, tensorname.HCFFNPrefix) ||
+		strings.Contains(w.name, tensorname.HCHeadPrefix) || strings.Contains(w.name, tensorname.FFNGateInpPrefix) {
 		return false
 	}
 	return traits.HIPDense
@@ -158,7 +160,7 @@ func qwen4Weights(model *modelqwen4exp.Model, blockSize int) ([]qwen4WeightSpec,
 		addRaw(name, b.Packed, b.DType)
 		spec := &weights[len(weights)-1]
 		spec.cols, spec.rows, spec.matrix, spec.expert = matrix.Cols, matrix.Rows, true, expert
-		spec.prefillMatrix = !expert && name != "token_embd.weight" && name != "output.weight"
+		spec.prefillMatrix = !expert && name != tensorname.TokenEmbedding && name != tensorname.Output
 	}
 	addMatrix := addPackedMatrix
 	// addView uploads a logical row view of a fused parent (or a standalone
@@ -206,69 +208,69 @@ func qwen4Weights(model *modelqwen4exp.Model, blockSize int) ([]qwen4WeightSpec,
 	}
 	packedCap, packedSupported := route.PackedHCDownSupported(model.Config.HiddenSize, model.Config.HCCount, model.Config.HCLowRank)
 	addHC := func(prefix string, h modelqwen4exp.HyperConnection, inject, packDown bool) {
-		addFloats(prefix+"norm.weight", h.Norm)
+		addFloats(prefix+tensorname.NormWeight, h.Norm)
 		before := len(weights)
-		addView(prefix+"down.weight", h.Down, false)
+		addView(prefix+tensorname.DownWeight, h.Down, false)
 		if len(weights) > before {
 			weights[before].packHCDown = packDown && packedSupported && h.Down.DType == tensor.BF16 && h.Up.DType == tensor.BF16 &&
 				h.Down.Cols == packedCap.Hidden*packedCap.Streams && h.Down.Rows == packedCap.LowRank
 		}
-		addMatrix(prefix+"up.weight", h.Up, false)
+		addMatrix(prefix+tensorname.UpWeight, h.Up, false)
 		if inject {
-			addView(prefix+"inject.weight", h.Inject, false)
+			addView(prefix+tensorname.InjectWeight, h.Inject, false)
 		}
 	}
-	addMatrix("token_embd.weight", model.Embedding, false)
+	addMatrix(tensorname.TokenEmbedding, model.Embedding, false)
 	if !model.OutputTied() {
-		addMatrix("output.weight", model.Output, false)
+		addMatrix(tensorname.Output, model.Output, false)
 	}
-	addHC("output_hc_", model.OutputHC, false, false)
+	addHC(tensorname.OutputHCPrefix, model.OutputHC, false, false)
 	for i, layer := range model.Layers {
-		p := fmt.Sprintf("blk.%d.", i)
-		addHC(p+"hc_attn_", layer.AttnHC, true, true)
+		p := tensorname.LayerPrefix(i)
+		addHC(p+tensorname.HCAttnPrefix, layer.AttnHC, true, true)
 		// The final sparse-attention FFN runs one row at a time with or without crop.
 		batchedFFN := i != len(model.Layers)-1 || layer.QSA == nil || layer.PLE != nil
-		addHC(p+"hc_ffn_", layer.FFNHC, true, batchedFFN)
+		addHC(p+tensorname.HCFFNPrefix, layer.FFNHC, true, batchedFFN)
 		if w := layer.PLE; w != nil {
-			addMatrix(p+"ple_key.weight", w.Key, false)
-			addMatrix(p+"ple_value.weight", w.Value, false)
-			addFloats(p+"ple_norm_key.weight", w.NormKey)
-			addFloats(p+"ple_norm_query.weight", w.NormQuery)
-			addFloats(p+"ple_norm_conv.weight", w.NormConv)
-			addSpecial(p+"ple_conv1d.weight", []tensor.DType{tensor.F16, tensor.BF16}, c.PLE.ConvKernel, c.HCCount*c.HiddenSize)
+			addMatrix(p+tensorname.PLEKey, w.Key, false)
+			addMatrix(p+tensorname.PLEValue, w.Value, false)
+			addFloats(p+tensorname.PLENormKey, w.NormKey)
+			addFloats(p+tensorname.PLENormQuery, w.NormQuery)
+			addFloats(p+tensorname.PLENormConv, w.NormConv)
+			addSpecial(p+tensorname.PLEConv1D, []tensor.DType{tensor.F16, tensor.BF16}, c.PLE.ConvKernel, c.HCCount*c.HiddenSize)
 		}
 		if w := layer.Recurrent; w != nil {
-			addView(p+"attn_qkv.weight", w.QKV, false)
-			addView(p+"attn_gate.weight", w.Gate, false)
-			addMatrix(p+"ssm_out.weight", w.Out, false)
-			addView(p+"ssm_alpha.weight", w.Alpha, false)
-			addView(p+"ssm_beta.weight", w.Beta, false)
-			addFloats(p+"ssm_conv1d.weight", w.Conv)
-			addFloats(p+"ssm_dt.bias", w.DT)
-			addFloats(p+"ssm_a", w.A)
-			addFloats(p+"ssm_norm.weight", w.Norm)
+			addView(p+tensorname.AttnQKV, w.QKV, false)
+			addView(p+tensorname.AttnGate, w.Gate, false)
+			addMatrix(p+tensorname.SSMOut, w.Out, false)
+			addView(p+tensorname.SSMAlpha, w.Alpha, false)
+			addView(p+tensorname.SSMBeta, w.Beta, false)
+			addFloats(p+tensorname.SSMConv1D, w.Conv)
+			addFloats(p+tensorname.SSMTimeStepBias, w.DT)
+			addFloats(p+tensorname.SSMA, w.A)
+			addFloats(p+tensorname.SSMNorm, w.Norm)
 		} else {
 			w := layer.QSA
-			addMatrix(p+"attn_q.weight", w.Q, false)
-			addMatrix(p+"attn_k.weight", w.K, false)
-			addMatrix(p+"attn_v.weight", w.V, false)
-			addMatrix(p+"attn_output.weight", w.O, false)
-			addMatrix(p+"indexer.q_proj.weight", w.IndexerQ, false)
-			addMatrix(p+"indexer.k_proj.weight", w.IndexerK, false)
-			addFloats(p+"attn_q_norm.weight", w.QNorm)
-			addFloats(p+"attn_k_norm.weight", w.KNorm)
-			addFloats(p+"indexer.q_norm.weight", w.IndexerQNorm)
-			addFloats(p+"indexer.k_norm.weight", w.IndexerKNorm)
+			addMatrix(p+tensorname.AttnQ, w.Q, false)
+			addMatrix(p+tensorname.AttnK, w.K, false)
+			addMatrix(p+tensorname.AttnV, w.V, false)
+			addMatrix(p+tensorname.AttnOutput, w.O, false)
+			addMatrix(p+tensorname.IndexerQProj, w.IndexerQ, false)
+			addMatrix(p+tensorname.IndexerKProj, w.IndexerK, false)
+			addFloats(p+tensorname.AttnQNorm, w.QNorm)
+			addFloats(p+tensorname.AttnKNorm, w.KNorm)
+			addFloats(p+tensorname.IndexerQNorm, w.IndexerQNorm)
+			addFloats(p+tensorname.IndexerKNorm, w.IndexerKNorm)
 		}
 		w := layer.MoE
-		addMatrix(p+"ffn_gate_inp.weight", w.Router, false)
-		addMatrix(p+"ffn_gate_shexp.weight", w.SharedGateMat, false)
-		addMatrix(p+"ffn_up_shexp.weight", w.SharedUp, false)
-		addMatrix(p+"ffn_down_shexp.weight", w.SharedDown, false)
-		addMatrix(p+"ffn_gate_exps.weight", w.GateExps, true)
-		addMatrix(p+"ffn_up_exps.weight", w.UpExps, true)
-		addMatrix(p+"ffn_down_exps.weight", w.DownExps, true)
-		addSpecial(p+"ffn_gate_inp_shexp.weight", []tensor.DType{tensor.BF16}, c.HiddenSize, 1)
+		addMatrix(p+tensorname.FFNGateInp, w.Router, false)
+		addMatrix(p+tensorname.FFNGateSHEXP, w.SharedGateMat, false)
+		addMatrix(p+tensorname.FFNUpSHEXP, w.SharedUp, false)
+		addMatrix(p+tensorname.FFNDownSHEXP, w.SharedDown, false)
+		addMatrix(p+tensorname.FFNGateExps, w.GateExps, true)
+		addMatrix(p+tensorname.FFNUpExps, w.UpExps, true)
+		addMatrix(p+tensorname.FFNDownExps, w.DownExps, true)
+		addSpecial(p+tensorname.FFNGateInpSHEXP, []tensor.DType{tensor.BF16}, c.HiddenSize, 1)
 		if weightErr != nil {
 			return nil, weightErr
 		}
@@ -277,33 +279,33 @@ func qwen4Weights(model *modelqwen4exp.Model, blockSize int) ([]qwen4WeightSpec,
 		}
 	}
 	if mtp := model.MTP; mtp != nil {
-		p := fmt.Sprintf("blk.%d.", c.BlockCount)
-		addHC(p+"hc_attn_", mtp.Block.AttnHC, true, true)
-		addHC(p+"hc_ffn_", mtp.Block.FFNHC, true, true)
+		p := tensorname.LayerPrefix(int(c.BlockCount))
+		addHC(p+tensorname.HCAttnPrefix, mtp.Block.AttnHC, true, true)
+		addHC(p+tensorname.HCFFNPrefix, mtp.Block.FFNHC, true, true)
 		w := mtp.Block.QSA
-		addMatrix(p+"attn_q.weight", w.Q, false)
-		addMatrix(p+"attn_k.weight", w.K, false)
-		addMatrix(p+"attn_v.weight", w.V, false)
-		addMatrix(p+"attn_output.weight", w.O, false)
-		addMatrix(p+"indexer.q_proj.weight", w.IndexerQ, false)
-		addMatrix(p+"indexer.k_proj.weight", w.IndexerK, false)
-		addFloats(p+"attn_q_norm.weight", w.QNorm)
-		addFloats(p+"attn_k_norm.weight", w.KNorm)
-		addFloats(p+"indexer.q_norm.weight", w.IndexerQNorm)
-		addFloats(p+"indexer.k_norm.weight", w.IndexerKNorm)
+		addMatrix(p+tensorname.AttnQ, w.Q, false)
+		addMatrix(p+tensorname.AttnK, w.K, false)
+		addMatrix(p+tensorname.AttnV, w.V, false)
+		addMatrix(p+tensorname.AttnOutput, w.O, false)
+		addMatrix(p+tensorname.IndexerQProj, w.IndexerQ, false)
+		addMatrix(p+tensorname.IndexerKProj, w.IndexerK, false)
+		addFloats(p+tensorname.AttnQNorm, w.QNorm)
+		addFloats(p+tensorname.AttnKNorm, w.KNorm)
+		addFloats(p+tensorname.IndexerQNorm, w.IndexerQNorm)
+		addFloats(p+tensorname.IndexerKNorm, w.IndexerKNorm)
 		moe := mtp.Block.MoE
-		addMatrix(p+"ffn_gate_inp.weight", moe.Router, false)
-		addMatrix(p+"ffn_gate_shexp.weight", moe.SharedGateMat, false)
-		addMatrix(p+"ffn_up_shexp.weight", moe.SharedUp, false)
-		addMatrix(p+"ffn_down_shexp.weight", moe.SharedDown, false)
-		addMatrix(p+"ffn_gate_exps.weight", moe.GateExps, true)
-		addMatrix(p+"ffn_up_exps.weight", moe.UpExps, true)
-		addMatrix(p+"ffn_down_exps.weight", moe.DownExps, true)
-		addSpecial(p+"ffn_gate_inp_shexp.weight", []tensor.DType{tensor.BF16}, c.HiddenSize, 1)
-		addMatrix(p+"nextn.eh_proj.weight", mtp.EHProj, false)
-		addFloats(p+"nextn.enorm.weight", mtp.ENorm)
-		addFloats(p+"nextn.hnorm.weight", mtp.HNorm)
-		addHC(p+"nextn.hc_head_", mtp.HeadHC, false, false)
+		addMatrix(p+tensorname.FFNGateInp, moe.Router, false)
+		addMatrix(p+tensorname.FFNGateSHEXP, moe.SharedGateMat, false)
+		addMatrix(p+tensorname.FFNUpSHEXP, moe.SharedUp, false)
+		addMatrix(p+tensorname.FFNDownSHEXP, moe.SharedDown, false)
+		addMatrix(p+tensorname.FFNGateExps, moe.GateExps, true)
+		addMatrix(p+tensorname.FFNUpExps, moe.UpExps, true)
+		addMatrix(p+tensorname.FFNDownExps, moe.DownExps, true)
+		addSpecial(p+tensorname.FFNGateInpSHEXP, []tensor.DType{tensor.BF16}, c.HiddenSize, 1)
+		addMatrix(p+tensorname.NextNEHProj, mtp.EHProj, false)
+		addFloats(p+tensorname.NextNENorm, mtp.ENorm)
+		addFloats(p+tensorname.NextNHNorm, mtp.HNorm)
+		addHC(p+tensorname.NextNHCHeadPrefix, mtp.HeadHC, false, false)
 		if weightErr != nil {
 			return nil, weightErr
 		}

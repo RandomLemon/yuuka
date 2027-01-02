@@ -3,6 +3,8 @@
 package qwen4exp
 
 import (
+	"github.com/yuuka-ai/yuuka/model/tensorname"
+
 	"errors"
 	"fmt"
 
@@ -35,11 +37,11 @@ func (m *Qwen4Model) buildMTPPrefillPlan(bc *qwen4PlanBuildContext, s *Qwen4Sess
 	}()
 	pf := &m.prefill
 	block := int(c.BlockCount)
-	prefix := fmt.Sprintf("blk.%d.", block)
+	prefix := tensorname.LayerPrefix(block)
 	hidden, hc := c.HiddenSize, c.HCCount
 	n := int64(rows)
 	eps, ropeBase := float32(c.RMSNormEps), float32(c.RoPEFreqBase)
-	emb := m.weights["token_embd.weight"]
+	emb := m.weights[tensorname.TokenEmbedding]
 	rowBytes, err := emb.dtype.RowBytes(hidden)
 	if err != nil {
 		return nil, err
@@ -49,33 +51,33 @@ func (m *Qwen4Model) buildMTPPrefillPlan(bc *qwen4PlanBuildContext, s *Qwen4Sess
 		int64(rowBytes), c.VocabSize, emb.dtype); err != nil {
 		return nil, fmt.Errorf("gpu: MTP prefill embedding: %w", err)
 	}
-	if err := p.AddRMSNormBatchAt(pf.sharedOut, 0, weight("nextn.enorm.weight"), pf.subIn, 0,
+	if err := p.AddRMSNormBatchAt(pf.sharedOut, 0, weight(tensorname.NextNENorm), pf.subIn, 0,
 		n, hidden, hidden, hidden, eps); err != nil {
 		return nil, fmt.Errorf("gpu: MTP prefill embedding norm: %w", err)
 	}
-	if err := p.AddHCNormAt(pf.mtpSource, weight("nextn.hnorm.weight"), pf.hcNorm, 0, 0, 0,
+	if err := p.AddHCNormAt(pf.mtpSource, weight(tensorname.NextNHNorm), pf.hcNorm, 0, 0, 0,
 		hidden, hc, n, eps); err != nil {
 		return nil, fmt.Errorf("gpu: MTP prefill hidden norm: %w", err)
 	}
 	if err := p.AddHCConcatAt(pf.subIn, pf.hcNorm, pf.mtpConcat, 0, 0, 0, hidden, hc, n); err != nil {
 		return nil, fmt.Errorf("gpu: MTP prefill input concat: %w", err)
 	}
-	eh := m.weights[prefix+"nextn.eh_proj.weight"]
+	eh := m.weights[prefix+tensorname.NextNEHProj]
 	if err := m.addGemmResolvedAt(p, eh.buf, 0, pf.mtpConcat, 0, pf.residual, 0,
 		2*hidden, hidden, n*hc, eh.dtype, 0, 0); err != nil {
 		return nil, fmt.Errorf("gpu: MTP prefill eh_proj: %w", err)
 	}
-	if _, err := m.addPrefillHCMix(bc, p, prefix+"hc_attn_", n, false, nil, false); err != nil {
+	if _, err := m.addPrefillHCMix(bc, p, prefix+tensorname.HCAttnPrefix, n, false, nil, false); err != nil {
 		return nil, fmt.Errorf("gpu: MTP prefill attention HC mix: %w", err)
 	}
 	if err := m.addQwen4Projections(bc, p, pf.subIn, 0, hidden, n, false,
-		qwen4Projection{name: prefix + "attn_k.weight", out: pf.k, width: m.width.kv},
-		qwen4Projection{name: prefix + "attn_v.weight", out: pf.v, width: m.width.kv},
-		qwen4Projection{name: prefix + "indexer.k_proj.weight", out: pf.idxK, width: c.IndexerHeadDim},
+		qwen4Projection{name: prefix + tensorname.AttnK, out: pf.k, width: m.width.kv},
+		qwen4Projection{name: prefix + tensorname.AttnV, out: pf.v, width: m.width.kv},
+		qwen4Projection{name: prefix + tensorname.IndexerKProj, out: pf.idxK, width: c.IndexerHeadDim},
 	); err != nil {
 		return nil, fmt.Errorf("gpu: MTP prefill key projections: %w", err)
 	}
-	if err := p.AddRMSNormHeadsBatchAt(pf.k, 0, weight("attn_k_norm.weight"), pf.k, 0,
+	if err := p.AddRMSNormHeadsBatchAt(pf.k, 0, weight(tensorname.AttnKNorm), pf.k, 0,
 		n, int64(c.KVHeadCount), c.HeadDim, c.HeadDim, eps); err != nil {
 		return nil, fmt.Errorf("gpu: MTP prefill key norm: %w", err)
 	}
@@ -93,7 +95,7 @@ func (m *Qwen4Model) buildMTPPrefillPlan(bc *qwen4PlanBuildContext, s *Qwen4Sess
 		return nil, fmt.Errorf("gpu: MTP prefill KV write: %w", err)
 	}
 	if err := p.AddQSAIndexerWrite(hip.QSAIndexerWriteArgs{
-		RawK: pf.idxK, Norm: weight("indexer.k_norm.weight"), Tail: s.idxTail[block],
+		RawK: pf.idxK, Norm: weight(tensorname.IndexerKNorm), Tail: s.idxTail[block],
 		Pool: m.poolIdx[block], Table: s.tableBuf, Dim: c.IndexerHeadDim, RotDim: c.RoPEDim,
 		Rows: n, Epsilon: eps, RoPEBase: ropeBase, Paging: index,
 	}); err != nil {

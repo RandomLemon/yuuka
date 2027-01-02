@@ -3,6 +3,8 @@
 package qwen35
 
 import (
+	"github.com/yuuka-ai/yuuka/model/tensorname"
+
 	"errors"
 	"fmt"
 	"sync"
@@ -246,9 +248,9 @@ func Open(model *modelqwen35.Model, opts core.Options, route Qwen35Options) (*Mo
 		return nil, err
 	}
 	useBlasAttention := kvType == tensor.F16 && route.LegacyBlasAttention
-	outputName := "output.weight"
+	outputName := tensorname.Output
 	if model.OutputTied() {
-		outputName = "token_embd.weight"
+		outputName = tensorname.TokenEmbedding
 	}
 	m := &Model{
 		attentionBlasCapable: useBlasAttention,
@@ -754,10 +756,10 @@ func (m *Model) lmHeadWeightName() string {
 	if m.outputName != "" {
 		return m.outputName
 	}
-	if _, ok := m.weights["output.weight"]; ok {
-		return "output.weight"
+	if _, ok := m.weights[tensorname.Output]; ok {
+		return tensorname.Output
 	}
-	return "token_embd.weight"
+	return tensorname.TokenEmbedding
 }
 
 func (m *Model) weight(name string) (weight, error) {

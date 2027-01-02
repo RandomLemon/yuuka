@@ -3,6 +3,8 @@
 package qwen4exp
 
 import (
+	"github.com/yuuka-ai/yuuka/model/tensorname"
+
 	"errors"
 	"fmt"
 	"math"
@@ -481,7 +483,7 @@ func (m *Qwen4Model) buildPrefillPlan(bc *qwen4PlanBuildContext, s *Qwen4Session
 		acts.pleStaged, tokens = pf.pleStagedAlt, pf.tokensAlt
 	}
 	a, n := &acts, int64(rows)
-	emb := m.weights["token_embd.weight"]
+	emb := m.weights[tensorname.TokenEmbedding]
 	stride, err := emb.dtype.RowBytes(c.HiddenSize)
 	if err != nil {
 		return nil, err
@@ -498,7 +500,7 @@ func (m *Qwen4Model) buildPrefillPlan(bc *qwen4PlanBuildContext, s *Qwen4Session
 	var pending *qwen4HCUpdate
 	lastRes := uint64(n-1) * uint64(m.width.hc) * 4
 	for i, ratio := range c.CompressRatios {
-		prefix := fmt.Sprintf("blk.%d.", i)
+		prefix := tensorname.LayerPrefix(i)
 		if pending != nil {
 			if s.pleConv[i] != nil {
 				return nil, fmt.Errorf("gpu: deferred %s residual update crosses a PLE stage", prefix)
@@ -511,7 +513,7 @@ func (m *Qwen4Model) buildPrefillPlan(bc *qwen4PlanBuildContext, s *Qwen4Session
 				// A deferred MoE residual update is consumed by this layer's
 				// attention mix in the same cache-resident block. Layers with a
 				// PLE stage never receive a pending update.
-				activeInject, err = m.addQwen4PrefillHCMixAfterUpdate(bc, p, prefix+"hc_attn_", n, *pending,
+				activeInject, err = m.addQwen4PrefillHCMixAfterUpdate(bc, p, prefix+tensorname.HCAttnPrefix, n, *pending,
 					normReady, nil, !normReady)
 			}
 			pending = nil
@@ -521,7 +523,7 @@ func (m *Qwen4Model) buildPrefillPlan(bc *qwen4PlanBuildContext, s *Qwen4Session
 					return nil, fmt.Errorf("gpu: %sPLE: %w", prefix, err)
 				}
 			}
-			activeInject, err = m.addPrefillHCMix(bc, p, prefix+"hc_attn_", n, normReady, activeInject, !normReady)
+			activeInject, err = m.addPrefillHCMix(bc, p, prefix+tensorname.HCAttnPrefix, n, normReady, activeInject, !normReady)
 		}
 		if err != nil {
 			return nil, err
@@ -586,7 +588,7 @@ func (m *Qwen4Model) buildPrefillPlan(bc *qwen4PlanBuildContext, s *Qwen4Session
 		}
 		var nextNorm, nextAttn string
 		if i+1 < len(c.CompressRatios) && s.pleConv[i+1] == nil {
-			nextAttn = fmt.Sprintf("blk.%d.hc_attn_", i+1)
+			nextAttn = tensorname.Layer(i+1, tensorname.HCAttnPrefix)
 			if m.usePrefillHCFusion(nextAttn, n) {
 				nextNorm = nextAttn
 			}
@@ -622,12 +624,12 @@ func (m *Qwen4Model) buildPrefillPlan(bc *qwen4PlanBuildContext, s *Qwen4Session
 		p.MarkTail()
 	}
 	if mode != prefillAllLogits {
-		if err := m.addQwen4HCMix(bc, p, a, "output_hc_", 1, lastRes, false, false); err != nil {
+		if err := m.addQwen4HCMix(bc, p, a, tensorname.OutputHCPrefix, 1, lastRes, false, false); err != nil {
 			return nil, err
 		}
 		return p, m.addDecodeMatvec(p, m.outputName, a.subIn, m.act.logits, c.HiddenSize, c.VocabSize)
 	}
-	if err := m.addQwen4HCMix(bc, p, a, "output_hc_", n, 0, false, false); err != nil {
+	if err := m.addQwen4HCMix(bc, p, a, tensorname.OutputHCPrefix, n, 0, false, false); err != nil {
 		return nil, err
 	}
 	w := m.weights[m.outputName]
@@ -714,7 +716,7 @@ func (m *Qwen4Model) usePrefillAttnQueryFusion(bc *qwen4PlanBuildContext, prefix
 		c.RoPEDim > c.HeadDim || c.RoPEDim > 64 {
 		return false
 	}
-	return m.qwen4PrefillAttnProjectionBase(bc, prefix+"attn_q.weight", rows, c.HiddenSize, 2*w.query)
+	return m.qwen4PrefillAttnProjectionBase(bc, prefix+tensorname.AttnQ, rows, c.HiddenSize, 2*w.query)
 }
 
 // usePrefillAttnIndexerQueryFusion reports whether the indexer query
@@ -726,7 +728,7 @@ func (m *Qwen4Model) usePrefillAttnIndexerQueryFusion(bc *qwen4PlanBuildContext,
 		c.RoPEDim <= 0 || c.RoPEDim%2 != 0 || c.RoPEDim > idxDim || c.RoPEDim > 64 {
 		return false
 	}
-	return m.qwen4PrefillAttnProjectionBase(bc, prefix+"indexer.q_proj.weight", rows, c.HiddenSize, w.indexer)
+	return m.qwen4PrefillAttnProjectionBase(bc, prefix+tensorname.IndexerQProj, rows, c.HiddenSize, w.indexer)
 }
 
 // usePrefillAttnKVFusion reports whether the key and value projections can
@@ -743,8 +745,8 @@ func (m *Qwen4Model) usePrefillAttnKVFusion(bc *qwen4PlanBuildContext, prefix st
 	if _, err := hip.KVRowBytes(m.kvType, w.kv); err != nil {
 		return false
 	}
-	return m.qwen4PrefillAttnProjectionBase(bc, prefix+"attn_k.weight", rows, c.HiddenSize, w.kv) &&
-		m.qwen4PrefillAttnProjectionBase(bc, prefix+"attn_v.weight", rows, c.HiddenSize, w.kv)
+	return m.qwen4PrefillAttnProjectionBase(bc, prefix+tensorname.AttnK, rows, c.HiddenSize, w.kv) &&
+		m.qwen4PrefillAttnProjectionBase(bc, prefix+tensorname.AttnV, rows, c.HiddenSize, w.kv)
 }
 
 // qwen4PrefillPairVariant selects the beta/alpha paired projection kernel. The
@@ -765,7 +767,7 @@ const qwen4PairWideMinRows = 1024
 func (m *Qwen4Model) addQwen4PrefillGDN(bc *qwen4PlanBuildContext, p *hip.Plan, s *Qwen4Session, layer int, prefix string, rows int64) error {
 	pf, c, w := &m.prefill, m.config, m.width
 	weight := func(name string) *hip.Buffer { return m.prefillWeight(prefix + name).buf }
-	betaW, alphaW := m.prefillWeight(prefix+"ssm_beta.weight"), m.prefillWeight(prefix+"ssm_alpha.weight")
+	betaW, alphaW := m.prefillWeight(prefix+tensorname.SSMBeta), m.prefillWeight(prefix+tensorname.SSMAlpha)
 	measured := core.IsMeasuredTarget(m.DeviceArchitecture())
 	// The paired narrow kernel runs both 32-output projections in one launch
 	// over the shared activation tile. It is measured faster than the two
@@ -783,24 +785,24 @@ func (m *Qwen4Model) addQwen4PrefillGDN(bc *qwen4PlanBuildContext, p *hip.Plan, 
 		betaW.dtype == alphaW.dtype &&
 		route.SelectVerifyStreamingPath(betaW.dtype, rows, c.HiddenSize, c.SSMTimeStepRank) &&
 		c.HiddenSize%16 == 0
-	qkvProj := qwen4Projection{name: prefix + "attn_qkv.weight", out: pf.qkv, width: w.conv}
+	qkvProj := qwen4Projection{name: prefix + tensorname.AttnQKV, out: pf.qkv, width: w.conv}
 	var fusedConv bool
-	if m.qwen4PrefillSSMConvEligible(bc, rows, m.prefillWeight(prefix+"attn_qkv.weight").dtype, c.HiddenSize, w.conv) {
+	if m.qwen4PrefillSSMConvEligible(bc, rows, m.prefillWeight(prefix+tensorname.AttnQKV).dtype, c.HiddenSize, w.conv) {
 		// The fused epilogue writes the convolved rows to pf.conv and leaves the
 		// raw rows of every 32-token tile boundary in pf.qkv for the boundary
 		// pass and the carry state.
 		fusedConv = true
 		qkvProj.out = pf.conv
-		qkvProj.ssmConv = &qwen4SSMConv{raw: pf.qkv, weights: weight("ssm_conv1d.weight")}
+		qkvProj.ssmConv = &qwen4SSMConv{raw: pf.qkv, weights: weight(tensorname.SSMConv1D)}
 	}
 	projections := []qwen4Projection{
 		qkvProj,
-		{name: prefix + "attn_gate.weight", out: pf.z, width: c.SSMInnerSize},
+		{name: prefix + tensorname.AttnGate, out: pf.z, width: c.SSMInnerSize},
 	}
 	if !pair && !verifyPair {
 		projections = append(projections,
-			qwen4Projection{name: prefix + "ssm_beta.weight", out: pf.beta, width: c.SSMTimeStepRank},
-			qwen4Projection{name: prefix + "ssm_alpha.weight", out: pf.alpha, width: c.SSMTimeStepRank})
+			qwen4Projection{name: prefix + tensorname.SSMBeta, out: pf.beta, width: c.SSMTimeStepRank},
+			qwen4Projection{name: prefix + tensorname.SSMAlpha, out: pf.alpha, width: c.SSMTimeStepRank})
 	}
 	// The wide paired arm runs before the other GDN projections so its short
 	// launch is scheduled ahead of the projection group; the route-0 A/B
@@ -843,8 +845,8 @@ func (m *Qwen4Model) addQwen4PrefillGDN(bc *qwen4PlanBuildContext, p *hip.Plan, 
 	if err := p.AddRecurrentChunkWithGate(hip.RecurrentChunkArgs{
 		DisableRowPairConv: m.opts.Tuning.Prefill.DisableGDNRowPair,
 		ConvState:          s.conv[layer], State: s.recState[layer], QKV: pf.qkv, Z: pf.z, Alpha: pf.alpha,
-		Beta: pf.beta, ConvWeights: weight("ssm_conv1d.weight"), DT: weight("ssm_dt.bias"),
-		A: weight("ssm_a"), Norm: weight("ssm_norm.weight"), Conv: pf.conv, Out: pf.gdnNorm,
+		Beta: pf.beta, ConvWeights: weight(tensorname.SSMConv1D), DT: weight(tensorname.SSMTimeStepBias),
+		A: weight(tensorname.SSMA), Norm: weight(tensorname.SSMNorm), Conv: pf.conv, Out: pf.gdnNorm,
 		Prepared: prepared, Variant: variant,
 		Rows: rows, Groups: c.SSMGroupCount, Heads: c.SSMTimeStepRank, StateSize: c.SSMStateSize,
 		ConvDim: w.conv, Inner: c.SSMInnerSize, Kernel: c.SSMConvKernel,
@@ -854,7 +856,7 @@ func (m *Qwen4Model) addQwen4PrefillGDN(bc *qwen4PlanBuildContext, p *hip.Plan, 
 		return err
 	}
 	return m.addQwen4Projections(bc, p, pf.gdnNorm, 0, c.SSMInnerSize, rows, false,
-		qwen4Projection{name: prefix + "ssm_out.weight", out: pf.subOut, width: c.HiddenSize})
+		qwen4Projection{name: prefix + tensorname.SSMOut, out: pf.subOut, width: c.HiddenSize})
 }
 
 func (m *Qwen4Model) addQwen4PrefillQSAKeys(bc *qwen4PlanBuildContext, p *hip.Plan, s *Qwen4Session, layer int, prefix string, ratio, rows int64) error {
@@ -874,7 +876,7 @@ func (m *Qwen4Model) addQwen4PrefillQSAKeys(bc *qwen4PlanBuildContext, p *hip.Pl
 	if fuseKV {
 		kOut, vOut = m.poolK[layer], m.poolV[layer]
 		kEpi = &qwen4AttnProj{
-			mode: hip.AttentionProjectionKey, normWeight: weight("attn_k_norm.weight"),
+			mode: hip.AttentionProjectionKey, normWeight: weight(tensorname.AttnKNorm),
 			table: s.tableBuf, headDim: dim, headStride: dim, rotDim: rot,
 			eps: eps, ropeBase: base, blockSize: m.blockSize, capacity: int64(capacity),
 			poolDType: m.kvType,
@@ -887,32 +889,32 @@ func (m *Qwen4Model) addQwen4PrefillQSAKeys(bc *qwen4PlanBuildContext, p *hip.Pl
 	var qEpi, idxQEpi *qwen4AttnProj
 	if fuseQ {
 		qEpi = &qwen4AttnProj{
-			mode: hip.AttentionProjectionNormRope, normWeight: weight("attn_q_norm.weight"),
+			mode: hip.AttentionProjectionNormRope, normWeight: weight(tensorname.AttnQNorm),
 			headDim: dim, headStride: 2 * dim, rotDim: rot, eps: eps, ropeBase: base,
 		}
 	}
 	if fuseIdxQ {
 		idxQEpi = &qwen4AttnProj{
-			mode: hip.AttentionProjectionNormRope, normWeight: weight("indexer.q_norm.weight"),
+			mode: hip.AttentionProjectionNormRope, normWeight: weight(tensorname.IndexerQNorm),
 			headDim: idxDim, headStride: idxDim, rotDim: rot, eps: eps, ropeBase: base,
 		}
 	}
 	keys := []qwen4Projection{
-		{name: prefix + "attn_k.weight", out: kOut, width: w.kv, attn: kEpi},
-		{name: prefix + "attn_v.weight", out: vOut, width: w.kv, attn: vEpi},
-		{name: prefix + "indexer.k_proj.weight", out: pf.idxK, width: idxDim},
-		{name: prefix + "attn_q.weight", out: pf.q, width: 2 * w.query, attn: qEpi},
-		{name: prefix + "indexer.q_proj.weight", out: pf.idxQ, width: w.indexer, attn: idxQEpi},
+		{name: prefix + tensorname.AttnK, out: kOut, width: w.kv, attn: kEpi},
+		{name: prefix + tensorname.AttnV, out: vOut, width: w.kv, attn: vEpi},
+		{name: prefix + tensorname.IndexerKProj, out: pf.idxK, width: idxDim},
+		{name: prefix + tensorname.AttnQ, out: pf.q, width: 2 * w.query, attn: qEpi},
+		{name: prefix + tensorname.IndexerQProj, out: pf.idxQ, width: w.indexer, attn: idxQEpi},
 	}
 	errs := []error{m.addQwen4Projections(bc, p, pf.subIn, 0, c.HiddenSize, rows, false, keys...)}
 	if !fuseKV {
 		errs = append(errs,
-			p.AddRMSNormHeadsBatchAt(pf.k, 0, weight("attn_k_norm.weight"), pf.k, 0, rows, c.KVHeadCount, dim, dim, eps),
+			p.AddRMSNormHeadsBatchAt(pf.k, 0, weight(tensorname.AttnKNorm), pf.k, 0, rows, c.KVHeadCount, dim, dim, eps),
 			p.AddRoPEBatchAt(pf.k, 0, int(rows), int(c.KVHeadCount), int(dim), int(dim), int(rot), base, w.kv),
 			p.AddKVWriteBatchPagedFormatAt(pf.k, 0, pf.v, 0, m.poolK[layer], m.poolV[layer], s.tableBuf, w.kv, rows, int64(capacity), m.blockSize, m.kvType))
 	}
 	errs = append(errs, p.AddQSAIndexerWrite(hip.QSAIndexerWriteArgs{
-		RawK: pf.idxK, Norm: weight("indexer.k_norm.weight"), Tail: s.idxTail[layer], Pool: m.poolIdx[layer],
+		RawK: pf.idxK, Norm: weight(tensorname.IndexerKNorm), Tail: s.idxTail[layer], Pool: m.poolIdx[layer],
 		Table: s.tableBuf, Dim: idxDim, RotDim: rot, Rows: rows, Epsilon: eps, RoPEBase: base, Paging: index,
 	}))
 	return errors.Join(errs...)
@@ -941,12 +943,12 @@ func (m *Qwen4Model) addQwen4PrefillQSAQueries(bc *qwen4PlanBuildContext, p *hip
 	var parts []error
 	if !m.usePrefillAttnQueryFusion(bc, prefix, rows) {
 		parts = append(parts,
-			p.AddRMSNormHeadsBatchAt(pf.q, 0, weight("attn_q_norm.weight"), pf.q, 0, rows, c.HeadCount, dim, 2*dim, eps),
+			p.AddRMSNormHeadsBatchAt(pf.q, 0, weight(tensorname.AttnQNorm), pf.q, 0, rows, c.HeadCount, dim, 2*dim, eps),
 			p.AddRoPEBatchOffsetAt(pf.q, 0, int(rows), int(c.HeadCount), int(2*dim), int(dim), int(rot), base, 2*w.query, 0))
 	}
 	if !m.usePrefillAttnIndexerQueryFusion(bc, prefix, rows) {
 		parts = append(parts,
-			p.AddRMSNormHeadsBatchAt(pf.idxQ, 0, weight("indexer.q_norm.weight"), pf.idxQ, 0, rows, c.IndexerHeadCount, idxDim, idxDim, eps),
+			p.AddRMSNormHeadsBatchAt(pf.idxQ, 0, weight(tensorname.IndexerQNorm), pf.idxQ, 0, rows, c.IndexerHeadCount, idxDim, idxDim, eps),
 			p.AddRoPEBatchOffsetAt(pf.idxQ, 0, int(rows), int(c.IndexerHeadCount), int(idxDim), int(idxDim), int(rot), base, w.indexer, 0))
 	}
 	parts = append(parts,
@@ -976,7 +978,7 @@ func (m *Qwen4Model) addQwen4PrefillQSAQueries(bc *qwen4PlanBuildContext, p *hip
 			Variant: qwen4QSAVariant(m.opts.Tuning.Attention.DisablePipeline, m.opts.Tuning.Attention.DisableDenseSplit),
 		}),
 		m.addQwen4Projections(bc, p, pf.attn, 0, w.query, rows, false,
-			qwen4Projection{name: prefix + "attn_output.weight", out: pf.subOut, width: c.HiddenSize}),
+			qwen4Projection{name: prefix + tensorname.AttnOutput, out: pf.subOut, width: c.HiddenSize}),
 		copySelection(),
 	)
 	return errors.Join(parts...)

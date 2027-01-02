@@ -3,6 +3,8 @@
 package qwen4exp
 
 import (
+	"github.com/yuuka-ai/yuuka/model/tensorname"
+
 	"errors"
 	"fmt"
 
@@ -63,10 +65,10 @@ func (m *Qwen4Model) buildMTPPlanMode(bc *qwen4PlanBuildContext, s *Qwen4Session
 	}()
 	a, c := &m.act, m.config
 	block := int(c.BlockCount)
-	prefix := fmt.Sprintf("blk.%d.", block)
+	prefix := tensorname.LayerPrefix(block)
 	hidden, hc := c.HiddenSize, c.HCCount
 	eps := float32(c.RMSNormEps)
-	emb := m.weights["token_embd.weight"]
+	emb := m.weights[tensorname.TokenEmbedding]
 	rowBytes, err := emb.dtype.RowBytes(hidden)
 	if err != nil {
 		return nil, err
@@ -80,8 +82,8 @@ func (m *Qwen4Model) buildMTPPlanMode(bc *qwen4PlanBuildContext, s *Qwen4Session
 	}
 	if err := errors.Join(
 		embedErr,
-		p.AddRMSNorm(a.mtpEmb, m.weights[prefix+"nextn.enorm.weight"].buf, a.mtpENorm, hidden, eps),
-		p.AddHCNormAt(s.mtpSrc, m.weights[prefix+"nextn.hnorm.weight"].buf, a.mtpHNorm,
+		p.AddRMSNorm(a.mtpEmb, m.weights[prefix+tensorname.NextNENorm].buf, a.mtpENorm, hidden, eps),
+		p.AddHCNormAt(s.mtpSrc, m.weights[prefix+tensorname.NextNHNorm].buf, a.mtpHNorm,
 			0, 0, 0, hidden, hc, 1, eps),
 	); err != nil {
 		return nil, fmt.Errorf("gpu: qwen4exp MTP input norm: %w", err)
@@ -96,7 +98,7 @@ func (m *Qwen4Model) buildMTPPlanMode(bc *qwen4PlanBuildContext, s *Qwen4Session
 			return nil, fmt.Errorf("gpu: qwen4exp MTP concat: %w", err)
 		}
 	}
-	eh := m.weights[prefix+"nextn.eh_proj.weight"]
+	eh := m.weights[prefix+tensorname.NextNEHProj]
 	if route.SelectVerifyStreamingPath(eh.dtype, hc, 2*hidden, hidden) {
 		// The draft step's eh_proj is a four-row batch over one shared packed
 		// weight matrix; the packed-span streaming form reuses each decoded span
@@ -107,7 +109,7 @@ func (m *Qwen4Model) buildMTPPlanMode(bc *qwen4PlanBuildContext, s *Qwen4Session
 	} else if err := p.AddGemvBatchAt(eh.buf, 0, a.mtpConcat, 0, a.residual, 0, 2*hidden, hidden, hc, eh.dtype); err != nil {
 		return nil, fmt.Errorf("gpu: qwen4exp MTP eh_proj: %w", err)
 	}
-	if err := m.addQwen4HCMix(bc, p, a, prefix+"hc_attn_", 1, 0, true, false); err != nil {
+	if err := m.addQwen4HCMix(bc, p, a, prefix+tensorname.HCAttnPrefix, 1, 0, true, false); err != nil {
 		return nil, err
 	}
 	if err := m.addQwen4QSA(p, s, block, prefix, c.MTPCompressRatio); err != nil {
@@ -116,7 +118,7 @@ func (m *Qwen4Model) buildMTPPlanMode(bc *qwen4PlanBuildContext, s *Qwen4Session
 	if err := p.AddHCWriteCombineAt(a.residual, a.subOut, a.hcInject, 0, 0, 0, hidden, hc, 1); err != nil {
 		return nil, fmt.Errorf("gpu: %sattention HC write: %w", prefix, err)
 	}
-	if err := m.addQwen4HCMix(bc, p, a, prefix+"hc_ffn_", 1, 0, true, false); err != nil {
+	if err := m.addQwen4HCMix(bc, p, a, prefix+tensorname.HCFFNPrefix, 1, 0, true, false); err != nil {
 		return nil, err
 	}
 	if err := m.addQwen4MoE(p, a, prefix); err != nil {
@@ -129,7 +131,7 @@ func (m *Qwen4Model) buildMTPPlanMode(bc *qwen4PlanBuildContext, s *Qwen4Session
 		return nil, fmt.Errorf("gpu: %s h_nextn copy: %w", prefix, err)
 	}
 	p.MarkTail()
-	if err := m.addQwen4HCMix(bc, p, a, prefix+"nextn.hc_head_", 1, 0, false, false); err != nil {
+	if err := m.addQwen4HCMix(bc, p, a, prefix+tensorname.NextNHCHeadPrefix, 1, 0, false, false); err != nil {
 		return nil, err
 	}
 	if err := m.addDecodeMatvec(p, m.outputName, a.subIn, a.logits, hidden, c.VocabSize); err != nil {

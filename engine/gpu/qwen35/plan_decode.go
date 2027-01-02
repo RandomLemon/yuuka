@@ -3,6 +3,8 @@
 package qwen35
 
 import (
+	"github.com/yuuka-ai/yuuka/model/tensorname"
+
 	"fmt"
 	"math"
 
@@ -21,7 +23,7 @@ func (m *Model) buildDecodePlan(s *Session, trace bool) (*hip.Plan, error) {
 	// to this build only.
 	bc := &planBuildContext{}
 	cfg := m.config
-	embedding, err := m.weight("token_embd.weight")
+	embedding, err := m.weight(tensorname.TokenEmbedding)
 	if err != nil {
 		return nil, err
 	}
@@ -33,12 +35,12 @@ func (m *Model) buildDecodePlan(s *Session, trace bool) (*hip.Plan, error) {
 		return nil, err
 	}
 	for i := range cfg.BlockCount {
-		prefix := fmt.Sprintf("blk.%d.", i)
-		attnNorm, err := m.weight(prefix + "attn_norm.weight")
+		prefix := tensorname.LayerPrefix(i)
+		attnNorm, err := m.weight(prefix + tensorname.AttnNorm)
 		if err != nil {
 			return nil, err
 		}
-		postNorm, err := m.weight(prefix + "post_attention_norm.weight")
+		postNorm, err := m.weight(prefix + tensorname.PostAttentionNorm)
 		if err != nil {
 			return nil, err
 		}
@@ -61,7 +63,7 @@ func (m *Model) buildDecodePlan(s *Session, trace bool) (*hip.Plan, error) {
 		}
 	}
 	plan.MarkTail()
-	outputNorm, err := m.weight("output_norm.weight")
+	outputNorm, err := m.weight(tensorname.OutputNorm)
 	if err != nil {
 		return nil, err
 	}
@@ -85,28 +87,28 @@ func (m *Model) buildDecodePlan(s *Session, trace bool) (*hip.Plan, error) {
 
 func (m *Model) addFullAttention(bc *planBuildContext, plan *hip.Plan, s *Session, layerIndex int, attnNorm weight) error {
 	cfg := m.config
-	prefix := fmt.Sprintf("blk.%d.", layerIndex)
-	q, err := m.weight(prefix + "attn_q.weight")
+	prefix := tensorname.LayerPrefix(layerIndex)
+	q, err := m.weight(prefix + tensorname.AttnQ)
 	if err != nil {
 		return err
 	}
-	k, err := m.weight(prefix + "attn_k.weight")
+	k, err := m.weight(prefix + tensorname.AttnK)
 	if err != nil {
 		return err
 	}
-	v, err := m.weight(prefix + "attn_v.weight")
+	v, err := m.weight(prefix + tensorname.AttnV)
 	if err != nil {
 		return err
 	}
-	o, err := m.weight(prefix + "attn_output.weight")
+	o, err := m.weight(prefix + tensorname.AttnOutput)
 	if err != nil {
 		return err
 	}
-	qNorm, err := m.weight(prefix + "attn_q_norm.weight")
+	qNorm, err := m.weight(prefix + tensorname.AttnQNorm)
 	if err != nil {
 		return err
 	}
-	kNorm, err := m.weight(prefix + "attn_k_norm.weight")
+	kNorm, err := m.weight(prefix + tensorname.AttnKNorm)
 	if err != nil {
 		return err
 	}
@@ -193,40 +195,40 @@ func (m *Model) fusedDeltaNet(convDim, qkDim, keyDim, stateSize int64) bool {
 
 func (m *Model) addRecurrent(bc *planBuildContext, plan *hip.Plan, s *Session, layerIndex int, attnNorm weight) error {
 	cfg := m.config
-	prefix := fmt.Sprintf("blk.%d.", layerIndex)
-	qkv, err := m.weight(prefix + "attn_qkv.weight")
+	prefix := tensorname.LayerPrefix(layerIndex)
+	qkv, err := m.weight(prefix + tensorname.AttnQKV)
 	if err != nil {
 		return err
 	}
-	gate, err := m.weight(prefix + "attn_gate.weight")
+	gate, err := m.weight(prefix + tensorname.AttnGate)
 	if err != nil {
 		return err
 	}
-	out, err := m.weight(prefix + "ssm_out.weight")
+	out, err := m.weight(prefix + tensorname.SSMOut)
 	if err != nil {
 		return err
 	}
-	beta, err := m.weight(prefix + "ssm_beta.weight")
+	beta, err := m.weight(prefix + tensorname.SSMBeta)
 	if err != nil {
 		return err
 	}
-	alpha, err := m.weight(prefix + "ssm_alpha.weight")
+	alpha, err := m.weight(prefix + tensorname.SSMAlpha)
 	if err != nil {
 		return err
 	}
-	conv, err := m.weight(prefix + "ssm_conv1d.weight")
+	conv, err := m.weight(prefix + tensorname.SSMConv1D)
 	if err != nil {
 		return err
 	}
-	dt, err := m.weight(prefix + "ssm_dt.bias")
+	dt, err := m.weight(prefix + tensorname.SSMTimeStepBias)
 	if err != nil {
 		return err
 	}
-	a, err := m.weight(prefix + "ssm_a")
+	a, err := m.weight(prefix + tensorname.SSMA)
 	if err != nil {
 		return err
 	}
-	norm, err := m.weight(prefix + "ssm_norm.weight")
+	norm, err := m.weight(prefix + tensorname.SSMNorm)
 	if err != nil {
 		return err
 	}
@@ -317,15 +319,15 @@ func (m *Model) addFFN(bc *planBuildContext, plan *hip.Plan, prefix string, post
 	if cfg.IsMoE() {
 		return m.addMoEDecodeFFN(bc, plan, prefix, postNorm)
 	}
-	gate, err := m.weight(prefix + "ffn_gate.weight")
+	gate, err := m.weight(prefix + tensorname.FFNGate)
 	if err != nil {
 		return err
 	}
-	up, err := m.weight(prefix + "ffn_up.weight")
+	up, err := m.weight(prefix + tensorname.FFNUp)
 	if err != nil {
 		return err
 	}
-	down, err := m.weight(prefix + "ffn_down.weight")
+	down, err := m.weight(prefix + tensorname.FFNDown)
 	if err != nil {
 		return err
 	}
@@ -356,35 +358,35 @@ func (m *Model) addFFN(bc *planBuildContext, plan *hip.Plan, prefix string, post
 // unselected expert row for one token.
 func (m *Model) addMoEDecodeFFN(bc *planBuildContext, plan *hip.Plan, prefix string, postNorm weight) error {
 	cfg := m.config
-	router, err := m.weight(prefix + "ffn_gate_inp.weight")
+	router, err := m.weight(prefix + tensorname.FFNGateInp)
 	if err != nil {
 		return err
 	}
-	sharedGateVec, err := m.weight(prefix + "ffn_gate_inp_shexp.weight")
+	sharedGateVec, err := m.weight(prefix + tensorname.FFNGateInpSHEXP)
 	if err != nil {
 		return err
 	}
-	sharedGate, err := m.weight(prefix + "ffn_gate_shexp.weight")
+	sharedGate, err := m.weight(prefix + tensorname.FFNGateSHEXP)
 	if err != nil {
 		return err
 	}
-	sharedUp, err := m.weight(prefix + "ffn_up_shexp.weight")
+	sharedUp, err := m.weight(prefix + tensorname.FFNUpSHEXP)
 	if err != nil {
 		return err
 	}
-	sharedDown, err := m.weight(prefix + "ffn_down_shexp.weight")
+	sharedDown, err := m.weight(prefix + tensorname.FFNDownSHEXP)
 	if err != nil {
 		return err
 	}
-	gate, err := m.weight(prefix + "ffn_gate_exps.weight")
+	gate, err := m.weight(prefix + tensorname.FFNGateExps)
 	if err != nil {
 		return err
 	}
-	up, err := m.weight(prefix + "ffn_up_exps.weight")
+	up, err := m.weight(prefix + tensorname.FFNUpExps)
 	if err != nil {
 		return err
 	}
-	down, err := m.weight(prefix + "ffn_down_exps.weight")
+	down, err := m.weight(prefix + tensorname.FFNDownExps)
 	if err != nil {
 		return err
 	}

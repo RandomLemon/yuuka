@@ -3,6 +3,8 @@
 package qwen35
 
 import (
+	"github.com/yuuka-ai/yuuka/model/tensorname"
+
 	"fmt"
 
 	"github.com/yuuka-ai/yuuka/engine/gpu/core"
@@ -17,21 +19,21 @@ func validateModelSupport(model *modelqwen35.Model) error {
 		return fmt.Errorf("nil model")
 	}
 	cfg := model.Config
-	if err := core.ValidateMatrix("token_embd.weight", model.Embedding); err != nil {
+	if err := core.ValidateMatrix(tensorname.TokenEmbedding, model.Embedding); err != nil {
 		return err
 	}
-	if err := core.ValidateMatrix("output.weight", model.Output); err != nil {
+	if err := core.ValidateMatrix(tensorname.Output, model.Output); err != nil {
 		return err
 	}
 	for i := range model.Layers {
 		layer := &model.Layers[i]
-		prefix := fmt.Sprintf("blk.%d.", i)
+		prefix := tensorname.LayerPrefix(i)
 		if layer.Full != nil {
 			for name, matrix := range map[string]tensor.Matrix{
-				prefix + "attn_q.weight":      layer.Full.Q,
-				prefix + "attn_k.weight":      layer.Full.K,
-				prefix + "attn_v.weight":      layer.Full.V,
-				prefix + "attn_output.weight": layer.Full.O,
+				prefix + tensorname.AttnQ:      layer.Full.Q,
+				prefix + tensorname.AttnK:      layer.Full.K,
+				prefix + tensorname.AttnV:      layer.Full.V,
+				prefix + tensorname.AttnOutput: layer.Full.O,
 			} {
 				if err := core.ValidateMatrix(name, matrix); err != nil {
 					return err
@@ -39,11 +41,11 @@ func validateModelSupport(model *modelqwen35.Model) error {
 			}
 		} else if layer.Rec != nil {
 			for name, matrix := range map[string]tensor.Matrix{
-				prefix + "attn_qkv.weight":  layer.Rec.QKV,
-				prefix + "attn_gate.weight": layer.Rec.Gate,
-				prefix + "ssm_out.weight":   layer.Rec.Out,
-				prefix + "ssm_beta.weight":  layer.Rec.Beta,
-				prefix + "ssm_alpha.weight": layer.Rec.Alpha,
+				prefix + tensorname.AttnQKV:  layer.Rec.QKV,
+				prefix + tensorname.AttnGate: layer.Rec.Gate,
+				prefix + tensorname.SSMOut:   layer.Rec.Out,
+				prefix + tensorname.SSMBeta:  layer.Rec.Beta,
+				prefix + tensorname.SSMAlpha: layer.Rec.Alpha,
 			} {
 				if err := core.ValidateMatrix(name, matrix); err != nil {
 					return err
@@ -56,19 +58,19 @@ func validateModelSupport(model *modelqwen35.Model) error {
 				return fmt.Errorf("blk.%d: MoE model layer has no expert tensors", i)
 			}
 			for name, matrix := range map[string]tensor.Matrix{
-				prefix + "ffn_gate_shexp.weight": moe.SharedGateMat,
-				prefix + "ffn_up_shexp.weight":   moe.SharedUp,
-				prefix + "ffn_down_shexp.weight": moe.SharedDown,
-				prefix + "ffn_gate_inp.weight":   moe.Router,
+				prefix + tensorname.FFNGateSHEXP: moe.SharedGateMat,
+				prefix + tensorname.FFNUpSHEXP:   moe.SharedUp,
+				prefix + tensorname.FFNDownSHEXP: moe.SharedDown,
+				prefix + tensorname.FFNGateInp:   moe.Router,
 			} {
 				if err := core.ValidateMatrix(name, matrix); err != nil {
 					return err
 				}
 			}
 			for name, matrix := range map[string]tensor.Matrix{
-				prefix + "ffn_gate_exps.weight": moe.GateExps,
-				prefix + "ffn_up_exps.weight":   moe.UpExps,
-				prefix + "ffn_down_exps.weight": moe.DownExps,
+				prefix + tensorname.FFNGateExps: moe.GateExps,
+				prefix + tensorname.FFNUpExps:   moe.UpExps,
+				prefix + tensorname.FFNDownExps: moe.DownExps,
 			} {
 				if err := core.ValidateMoEMatrix(name, matrix); err != nil {
 					return err
@@ -77,9 +79,9 @@ func validateModelSupport(model *modelqwen35.Model) error {
 			continue
 		}
 		for name, matrix := range map[string]tensor.Matrix{
-			prefix + "ffn_gate.weight": layer.FFN.Gate,
-			prefix + "ffn_up.weight":   layer.FFN.Up,
-			prefix + "ffn_down.weight": layer.FFN.Down,
+			prefix + tensorname.FFNGate: layer.FFN.Gate,
+			prefix + tensorname.FFNUp:   layer.FFN.Up,
+			prefix + tensorname.FFNDown: layer.FFN.Down,
 		} {
 			if err := core.ValidateMatrix(name, matrix); err != nil {
 				return err
