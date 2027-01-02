@@ -1326,10 +1326,18 @@ func TestQwen4DenseF16ShapeEligible(t *testing.T) {
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
-			if got := qwen4DenseF16ShapeEligible(test.dtype, test.rows, test.in, test.out); got != test.want {
+			if got := qwen4DenseF16ShapeEligible("gfx1151", test.dtype, test.rows, test.in, test.out); got != test.want {
 				t.Fatalf("qwen4DenseF16ShapeEligible = %t, want %t", got, test.want)
 			}
+			// A device string with a feature suffix must agree with the bare
+			// measured architecture name.
+			if got := qwen4DenseF16ShapeEligible("gfx1151:xnack-", test.dtype, test.rows, test.in, test.out); got != test.want {
+				t.Fatalf("qwen4DenseF16ShapeEligible(gfx1151:xnack-) = %t, want %t", got, test.want)
+			}
 		})
+	}
+	if !qwen4QSAWideScoreShape(&modelqwen4exp.Config{IndexerHeadCount: 4, IndexerHeadDim: 128}, tensor.F16, "gfx1151:xnack-") {
+		t.Fatal("QSA wide-score predicate disagrees on gfx1151:xnack-")
 	}
 }
 

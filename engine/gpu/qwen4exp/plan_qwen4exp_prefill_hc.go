@@ -4,9 +4,9 @@ package qwen4exp
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -16,9 +16,8 @@ import (
 // arithmetic.
 func (m *Qwen4Model) usePrefillHCFusion(prefix string, rows int64) bool {
 	c := m.config
-	arch, _, _ := strings.Cut(m.DeviceArchitecture(), ":")
 	return m.fastPrefill(rows) && m.prefillBLAS &&
-		arch == "gfx1151" && c.HCCount == 4 && c.HiddenSize%64 == 0 && c.HCLowRank%64 == 0 &&
+		core.IsMeasuredTarget(m.DeviceArchitecture()) && c.HCCount == 4 && c.HiddenSize%64 == 0 && c.HCLowRank%64 == 0 &&
 		m.weights[prefix+"down.weight"].dtype == tensor.BF16 &&
 		m.weights[prefix+"up.weight"].dtype == tensor.BF16
 }
@@ -37,8 +36,7 @@ func (m *Qwen4Model) usePrefillHCFusionQ8(prefix string, rows int64) bool {
 		rows < qwen4FastPrefillMinRows {
 		return false
 	}
-	arch, _, _ := strings.Cut(m.DeviceArchitecture(), ":")
-	if arch != "gfx1151" || c.HCCount != 4 {
+	if !core.IsMeasuredTarget(m.DeviceArchitecture()) || c.HCCount != 4 {
 		return false
 	}
 	allowed := func(dtype tensor.DType) bool {
@@ -96,8 +94,7 @@ func (m *Qwen4Model) qwen4PrefillW8A8Available(bc *qwen4PlanBuildContext, rows i
 	if m.opts.Tuning.Prefill.DisableW8A8 || m.device == nil || !m.fastPrefillOrTail(bc, rows) {
 		return false
 	}
-	arch, _, _ := strings.Cut(m.DeviceArchitecture(), ":")
-	return arch == "gfx1151"
+	return core.IsMeasuredTarget(m.DeviceArchitecture())
 }
 
 // qwen4PrefillHCW8A8Eligible reports whether one HC mixer row block can use

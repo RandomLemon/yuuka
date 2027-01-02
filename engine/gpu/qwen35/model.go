@@ -5,7 +5,6 @@ package qwen35
 import (
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
@@ -717,13 +716,13 @@ func (m *Model) prefillSpecsInto(p *prefillActivations, rows int) ([]core.Buffer
 	}
 	p.attentionBlas = nil
 	p.attentionSplit = nil
-	arch, _, _ := strings.Cut(m.device.Info().GCNArch, ":")
+	measured := core.IsMeasuredTarget(m.device.Info().GCNArch)
 	measuredRows := rows == 512 || (m.kvType == tensor.F16 && (rows == 1024 || rows == 2048))
 	splitMinPosition := 6144
 	if m.kvType == tensor.Q8_0 {
 		splitMinPosition = 8192
 	}
-	if arch == "gfx1151" && measuredRows && m.capacity >= splitMinPosition+512 &&
+	if measured && measuredRows && m.capacity >= splitMinPosition+512 &&
 		cfg.HeadDim == 256 && cfg.HeadCount == 4*cfg.KVHeadCount &&
 		!m.forceTiledAttention {
 		values := 4*(cfg.HeadDim+2) + 1

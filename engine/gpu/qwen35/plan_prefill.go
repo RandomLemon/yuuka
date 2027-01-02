@@ -5,10 +5,10 @@ package qwen35
 import (
 	"fmt"
 	"math"
-	"strings"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
 	"github.com/yuuka-ai/yuuka/backend/hip/route"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -327,8 +327,8 @@ func (m *Model) addPrefillRecurrent(plan *hip.Plan, s *Session, layerIndex int, 
 		rows, hidden, hidden, hidden, cfg.RMSNormEps); err != nil {
 		return err
 	}
-	arch, _, _ := strings.Cut(m.device.Info().GCNArch, ":")
-	pair := arch == "gfx1151" && hidden == 2560 && rank == 32 &&
+	measured := core.IsMeasuredTarget(m.device.Info().GCNArch)
+	pair := measured && hidden == 2560 && rank == 32 &&
 		rows >= 128 && rows <= 2048 && beta.dtype == tensor.Q8_0 && alpha.dtype == tensor.Q8_0
 	projections := []prefillProjection{
 		{w: qkv, out: p.qkv, nOut: convDim},
@@ -350,7 +350,7 @@ func (m *Model) addPrefillRecurrent(plan *hip.Plan, s *Session, layerIndex int, 
 	qScale := float32(1.0 / math.Sqrt(float64(stateSize)))
 	var prepared *hip.Buffer
 	preparedWidth := uint64(convDim - inner + 2*rank)
-	if arch == "gfx1151" && stateSize == 128 && rows >= gdnPreparedMinRows {
+	if measured && stateSize == 128 && rows >= gdnPreparedMinRows {
 		// The preparation span fits the FFN gate buffer on the dense model.
 		// The MoE gate buffer is only one expert width, so the recurrent chunk
 		// falls back to the wider attention Q buffer, which the next

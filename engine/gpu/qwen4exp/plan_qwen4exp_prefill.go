@@ -6,10 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"strings"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
 	"github.com/yuuka-ai/yuuka/backend/hip/route"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -126,7 +126,7 @@ func (m *Qwen4Model) qwen4PrefillGDNRowSplitEligible(bc *qwen4PlanBuildContext, 
 	c := m.config
 	return qwen4GDNVariant(m.opts.Tuning.Prefill.DisableGDNRowSplit) == hip.GDNRowSplit &&
 		m.device != nil && m.fastPrefillOrTail(bc, rows) && !m.opts.LegacyDeltaNet &&
-		c.SSMStateSize == 128 && m.DeviceArchitecture() == "gfx1151"
+		c.SSMStateSize == 128 && core.IsMeasuredTarget(m.DeviceArchitecture())
 }
 
 // verifyStreamingRows reports whether the plan currently being built is an
@@ -214,10 +214,11 @@ func (m *Qwen4Model) selectQwen4PrefillPath(bc *qwen4PlanBuildContext, dtype ten
 }
 
 // qwen4DenseF16ShapeEligible delegates the measured wide F16 dense shape table
-// to the shared route policy. The table is keyed by device, dtype, shape, and
-// row bucket; an unmeasured cell falls back to the portable prefill selector.
-func qwen4DenseF16ShapeEligible(dtype tensor.DType, rows, nIn, nOut int64) bool {
-	return route.DenseF16ShapeEligible("gfx1151", dtype, rows, nIn, nOut)
+// to the shared route policy using the real device architecture. The table is
+// keyed by device, dtype, shape, and row bucket; an unmeasured cell falls back
+// to the portable prefill selector.
+func qwen4DenseF16ShapeEligible(device string, dtype tensor.DType, rows, nIn, nOut int64) bool {
+	return route.DenseF16ShapeEligible(core.BaseArch(device), dtype, rows, nIn, nOut)
 }
 
 // qwen4DenseF16Available reports whether this model may select the wide F16
@@ -226,8 +227,7 @@ func (m *Qwen4Model) qwen4DenseF16Available() bool {
 	if m.device == nil || m.opts.Tuning.Prefill.DisableDenseF16 || !m.opts.PrefillFastNumerics {
 		return false
 	}
-	arch, _, _ := strings.Cut(m.DeviceArchitecture(), ":")
-	return arch == "gfx1151"
+	return core.IsMeasuredTarget(m.DeviceArchitecture())
 }
 
 // qwen4DenseChannelTile returns the wide F16 dense channel tile override. The
@@ -259,7 +259,7 @@ func (m *Qwen4Model) qwen4DenseF16Eligible(dtype tensor.DType, rows, nIn, nOut i
 	if !m.qwen4DenseF16Available() || !m.fastPrefill(rows) {
 		return false
 	}
-	return qwen4DenseF16ShapeEligible(dtype, rows, nIn, nOut)
+	return qwen4DenseF16ShapeEligible(m.DeviceArchitecture(), dtype, rows, nIn, nOut)
 }
 
 // addQwen4Projections shares Q8_1 staging and BLAS casts for the same input.
@@ -761,20 +761,20 @@ func (m *Qwen4Model) addQwen4PrefillGDN(bc *qwen4PlanBuildContext, p *hip.Plan, 
 	pf, c, w := &m.prefill, m.config, m.width
 	weight := func(name string) *hip.Buffer { return m.prefillWeight(prefix + name).buf }
 	betaW, alphaW := m.prefillWeight(prefix+"ssm_beta.weight"), m.prefillWeight(prefix+"ssm_alpha.weight")
-	arch, _, _ := strings.Cut(m.DeviceArchitecture(), ":")
+	measured := core.IsMeasuredTarget(m.DeviceArchitecture())
 	// The paired narrow kernel runs both 32-output projections in one launch
 	// over the shared activation tile. It is measured faster than the two
 	// separate WMMA projections at the fast-route chunk sizes for the mixed
 	// checkpoint's BF16 and K-quant recurrent weights as well as Q8_0.
 	pairTrait := route.DTypeTraits(betaW.dtype)
-	pair := m.fastPrefill(rows) && !m.opts.NoPairFusion && rows >= 128 && arch == "gfx1151" &&
+	pair := m.fastPrefill(rows) && !m.opts.NoPairFusion && rows >= 128 && measured &&
 		betaW.dtype == alphaW.dtype &&
 		(betaW.dtype == tensor.Q8_0 || betaW.dtype == tensor.BF16 ||
 			betaW.dtype == tensor.Q4_K || betaW.dtype == tensor.Q5_K ||
 			betaW.dtype == tensor.Q6_K || betaW.dtype == tensor.IQ4XS) &&
 		c.HiddenSize%32 == 0 && c.HiddenSize%pairTrait.DenseKAlign == 0 &&
 		c.SSMTimeStepRank%16 == 0
-	verifyPair := m.verifyStreamingRows(bc, rows) && !m.opts.NoPairFusion && arch == "gfx1151" &&
+	verifyPair := m.verifyStreamingRows(bc, rows) && !m.opts.NoPairFusion && measured &&
 		betaW.dtype == alphaW.dtype &&
 		route.SelectVerifyStreamingPath(betaW.dtype, rows, c.HiddenSize, c.SSMTimeStepRank) &&
 		c.HiddenSize%16 == 0
@@ -825,7 +825,7 @@ func (m *Qwen4Model) addQwen4PrefillGDN(bc *qwen4PlanBuildContext, p *hip.Plan, 
 	}
 	rowSplit := m.qwen4PrefillGDNRowSplitEligible(bc, rows)
 	var prepared *hip.Buffer
-	if !rowSplit && m.DeviceArchitecture() == "gfx1151" && c.SSMStateSize == 128 && rows >= gdnPreparedMinRows && !m.opts.LegacyDeltaNet {
+	if !rowSplit && core.IsMeasuredTarget(m.DeviceArchitecture()) && c.SSMStateSize == 128 && rows >= gdnPreparedMinRows && !m.opts.LegacyDeltaNet {
 		prepared = pf.gdnPrepared
 		if prepared == nil {
 			prepared = pf.q

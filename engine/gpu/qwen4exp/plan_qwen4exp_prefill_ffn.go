@@ -5,10 +5,10 @@ package qwen4exp
 import (
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
 	hiproute "github.com/yuuka-ai/yuuka/backend/hip/route"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -238,8 +238,7 @@ func (m *Qwen4Model) qwen4PrefillSharedQ8PairEligible(bc *qwen4PlanBuildContext,
 	if gate != tensor.Q8_0 || up != tensor.Q8_0 || down != tensor.Q8_0 {
 		return false
 	}
-	arch, _, _ := strings.Cut(m.DeviceArchitecture(), ":")
-	if arch != "gfx1151" {
+	if !core.IsMeasuredTarget(m.DeviceArchitecture()) {
 		return false
 	}
 	pf := &m.prefill
@@ -296,8 +295,7 @@ func (m *Qwen4Model) qwen4PrefillSharedF16Eligible(bc *qwen4PlanBuildContext, ro
 // qwen4MoEF16Available reports whether this model may use the F16 routed-expert
 // prefill route at all: the route is gfx1151-only and has an explicit opt-out.
 func (m *Qwen4Model) qwen4MoEF16Available() bool {
-	arch, _, _ := strings.Cut(m.DeviceArchitecture(), ":")
-	return !m.opts.Tuning.MoE.DisablePrefillF16 && arch == "gfx1151"
+	return !m.opts.Tuning.MoE.DisablePrefillF16 && core.IsMeasuredTarget(m.DeviceArchitecture())
 }
 
 // qwen4MoEF16Eligible reports whether one layer's routed experts take the F16

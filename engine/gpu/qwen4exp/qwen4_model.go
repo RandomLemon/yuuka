@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"strings"
 	"sync"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
@@ -373,8 +372,7 @@ func OpenQwen4(model *modelqwen4exp.Model, opts core.Options, q4 Qwen4ExpOptions
 		return nil, err
 	}
 	if !q4.Tuning.MoE.DisableSharedExpertOverlap {
-		arch, _, _ := strings.Cut(m.DeviceArchitecture(), ":")
-		if arch == "gfx1151" {
+		if core.IsMeasuredTarget(m.DeviceArchitecture()) {
 			if m.sideStream, err = m.device.NewStream(); err != nil {
 				return nil, err
 			}

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"strings"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
 	"github.com/yuuka-ai/yuuka/engine/gpu/core"
@@ -44,8 +43,7 @@ const (
 )
 
 func qwen4QSAWideScoreShape(c *modelqwen4exp.Config, indexDType tensor.DType, gcnArch string) bool {
-	arch, _, _ := strings.Cut(gcnArch, ":")
-	return arch == "gfx1151" && indexDType == tensor.F16 &&
+	return core.IsMeasuredTarget(gcnArch) && indexDType == tensor.F16 &&
 		c.IndexerHeadCount == 4 && c.IndexerHeadDim == 128
 }
 
