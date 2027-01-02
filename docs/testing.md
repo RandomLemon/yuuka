@@ -1152,6 +1152,12 @@ checks in three tiers:
    (`TestRealQwen4ExpCPUAlignment`, `TestRealQwen4ExpGPUDecode`, and
    `TestRealQwen4ExpGPUPrefill`) are skipped; all unit, synthetic GPU, metadata,
    and concurrency tests still run under `-race`.
+   **Coverage limit:** at the architecture-audit baseline, 52,385 of 85,849 Go
+   lines are behind `//go:build hip && linux`, so the default `go test ./...`
+   commands do not compile or exercise that range at all, and the HIP Go tier
+   runs with `-short`. This is intentional; run the full `--hip` gate (CMake,
+   CTest, `go test -race -short -tags hip ./...`, and the real-model test) for
+   any change under the HIP build constraint.
 2. **Phase-end gate** (before closing an optimization slice or PR):
    - Full parallel CTest (`ctest --test-dir build -j4 --output-on-failure`),
    - `go test -race -short -tags hip ./...`,

@@ -1339,7 +1339,7 @@ bool launch_flat_mmq(void * out, const int8_t * xs, const float2 * xds, const ui
                         used, n_in, n_out, offsets, stream, up_w, act_qs, act_ds, TileBucket::Small,
                         tiles, 0, layout.off_small16, max_s16, compact_act);
                 }
-                if (max_large == 0 || hipPeekAtLastError() != hipSuccess) return true;
+                if (max_large == 0) return true;
                 if constexpr (!Fused) {
                     if (use_j64) {
                         launch_tile<DType, 64, assignment_tile_step<64>(), BySlot, false, false, false, true, OutBF16>(
@@ -1380,7 +1380,6 @@ bool launch_flat_mmq(void * out, const int8_t * xs, const float2 * xds, const ui
         return true;
     }
     launch(std::integral_constant<int, 16>{}, TileBucket::Small);
-    if (hipPeekAtLastError() != hipSuccess) return true;
     if constexpr (BySlot) {
         if (tile_j >= 64) {
             launch(std::integral_constant<int, 64>{}, TileBucket::Large);
@@ -1413,7 +1412,7 @@ int launch_moe_mmq(void * out, const int8_t * xs, const float2 * xds,
                 out, xs, xds, w, row_bytes, counts, assign_rows, assign_slots,
                 rows, experts, used, n_in, n_out, offsets, stream, nullptr, nullptr,
                 nullptr, TileBucket::All, nullptr, 0, 0, 0, compact_act);
-            return YUUKA_OK;
+            return hipGetLastError() == hipSuccess ? YUUKA_OK : YUUKA_ERR_DEVICE;
         }
     }
     // Compact IQ buckets use the flattened/descriptor schedule. Sparse buckets
@@ -1426,7 +1425,7 @@ int launch_moe_mmq(void * out, const int8_t * xs, const float2 * xds,
                 if (launch_flat_mmq<DT, kActivationBySlot, kFused, kOutBF16>(out, xs, xds, w, row_bytes, \
                     counts, assign_rows, assign_slots, rows, experts, used, n_in, n_out, tile_j, \
                     offsets, stream, up_w, act_qs, act_ds, tiles, compact_act)) { \
-                    return YUUKA_OK; \
+                    return hipGetLastError() == hipSuccess ? YUUKA_OK : YUUKA_ERR_DEVICE; \
                 } \
                 break
         switch (dtype) {
@@ -1448,7 +1447,7 @@ int launch_moe_mmq(void * out, const int8_t * xs, const float2 * xds,
                 out, xs, xds, w, row_bytes, counts, assign_rows, assign_slots, rows,  \
                 experts, used, n_in, n_out, offsets, stream, up_w, act_qs, act_ds,    \
                 TileBucket::All, nullptr, 0, 0, 0, compact_act);                      \
-            return YUUKA_OK;                                                         \
+            return hipGetLastError() == hipSuccess ? YUUKA_OK : YUUKA_ERR_DEVICE;     \
         }
     YUUKA_MOE_MMQ_CASE(YUUKA_DTYPE_Q4_K, 16)
     YUUKA_MOE_MMQ_CASE(YUUKA_DTYPE_Q4_K, 32)
@@ -1525,7 +1524,7 @@ int launch_moe_gate_up_mmq(const int8_t * norm_qs, const float2 * norm_ds,
     if (status != YUUKA_OK) {
         return status;
     }
-    if (hipPeekAtLastError() != hipSuccess) {
+    if (hipGetLastError() != hipSuccess) {
         return YUUKA_ERR_DEVICE;
     }
     return launch_moe_mmq<false>(

@@ -1845,7 +1845,7 @@ int launch_gate_up(void * out, const uint16_t * norm, const void * gate_exps,
                 static_cast<const uint8_t *>(up_exps), row_bytes, tiles, assign_rows,
                 offsets, hidden, ffn);
         }
-        return hipPeekAtLastError() == hipSuccess ? YUUKA_OK : YUUKA_ERR_DEVICE;
+        return hipGetLastError() == hipSuccess ? YUUKA_OK : YUUKA_ERR_DEVICE;
     }
     const dim3 grid(static_cast<unsigned>(ffn / kOutChannels),
                     static_cast<unsigned>(experts));
@@ -1860,7 +1860,7 @@ int launch_gate_up(void * out, const uint16_t * norm, const void * gate_exps,
             static_cast<const uint8_t *>(up_exps), row_bytes, counts, assign_rows,
             hidden, ffn, offsets);
     }
-    return hipPeekAtLastError() == hipSuccess ? YUUKA_OK : YUUKA_ERR_DEVICE;
+    return hipGetLastError() == hipSuccess ? YUUKA_OK : YUUKA_ERR_DEVICE;
 }
 
 template <uint32_t DType>
@@ -1904,7 +1904,7 @@ int launch_down(void * out, const uint16_t * act, const void * down_exps,
                     assign_rows, assign_slots, offsets, ffn, hidden, used);
             }
         }
-        return hipPeekAtLastError() == hipSuccess ? YUUKA_OK : YUUKA_ERR_DEVICE;
+        return hipGetLastError() == hipSuccess ? YUUKA_OK : YUUKA_ERR_DEVICE;
     }
     const dim3 grid(static_cast<unsigned>(hidden / kDownChannels),
                     static_cast<unsigned>(experts));
@@ -1929,7 +1929,7 @@ int launch_down(void * out, const uint16_t * act, const void * down_exps,
                 assign_rows, assign_slots, ffn, hidden, used, offsets);
         }
     }
-    return hipPeekAtLastError() == hipSuccess ? YUUKA_OK : YUUKA_ERR_DEVICE;
+    return hipGetLastError() == hipSuccess ? YUUKA_OK : YUUKA_ERR_DEVICE;
 }
 
 bool f16_expert_dtype(uint32_t dtype) {

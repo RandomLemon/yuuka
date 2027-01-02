@@ -18,12 +18,17 @@
 // the rocBLAS routes return the rocBLAS status) selects its tile or handle
 // inside the launcher, so the caller inspects the return code. Those codes are
 // reported in their own status domain and are not interchangeable with
-// hipError_t. A hipError_t launcher that launches a kernel must observe
-// hipGetLastError() before it returns success; scripts/check_launch_status.py
+// hipError_t. Any launcher that returns a status code and launches a kernel
+// must observe hipGetLastError() before returning success;
+// hipPeekAtLastError() does not clear the sticky HIP error, so a later
+// operation's check could misattribute a stale failure. scripts/check_launch_status.py
 // enforces that.
 //
-// bool launchers are queries: they report whether a device or shape path is
-// available and perform no device work.
+// bool launchers validate a route and may submit device work. false means the
+// route was not attempted (the caller may fall back); true means it was
+// attempted and the caller must observe hipGetLastError() after the dispatch.
+// A bool launcher must not return false after a launch and must leave the
+// sticky launch error for its caller to observe.
 
 namespace yuuka {
 

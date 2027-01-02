@@ -238,7 +238,16 @@ header:
 - `int` carries a `yuuka_status` value on the MoE routes and a rocBLAS status on
   the BLAS routes. The bridge reports those in their own status domain; they are
   not converted to `hipError_t` because the conversion would erase the reason.
-- `bool` launchers are availability queries and perform no device work.
+- `bool` launchers validate a route and may submit device work. `false` means the
+  route was not attempted and the caller may fall back; `true` means it was
+  attempted and the caller must observe `hipGetLastError()` after the dispatch.
+  A `bool` launcher must not return `false` after a launch and must leave the
+  sticky launch error for its caller.
+- `scripts/check_launch_status.py` enforces the launcher contract for every
+  non-void launcher that launches a kernel. A status-returning launcher must
+  call `hipGetLastError()` before returning success; `hipPeekAtLastError()` is
+  not sufficient because it does not clear the sticky error and a later
+  operation could misattribute a stale failure.
 
 Span, offset, and overlap rules at plan-add and direct-entry validation:
 validators check each required/optional slot's byte range and alignment at

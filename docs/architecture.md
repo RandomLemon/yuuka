@@ -1220,10 +1220,14 @@ measurements or a scope change recorded in the same change.
 
 Core `serving` holds only scheduling/serving protocol contracts and manager/task
 logic plus `BaseBackend`; concrete CPU adapters live in `serving/cpu` and HIP
-adapters in `serving/hipbackend` (`//go:build hip && linux`). Core `serving` has
-no `gguf`, `model/*`, `tensor`, or `engine/gpu` imports and no cgo transitive
-dependency under `-tags hip` (enforced by static gates and `go list`). Root
-`engine` similarly imports no backend or model packages. Both directions are
+adapters in `serving/hipbackend` (`//go:build hip && linux`). Core `serving`
+directly imports none of `gguf`, `model/*`, `tensor`, or `engine/gpu`, and its
+transitive dependency closure contains no `runtime/cgo` or project HIP/cgo
+package under both default and `-tags hip` builds (`gguf` and `tensor` can
+appear transitively through `tokenizer`, so the boundary is the direct-import
+rule plus the cgo-free closure, enforced by AST and `go list -deps` checks in
+`tests/kernelpolicy`). Root `engine` directly imports no backend or model
+packages and has the same cgo-free transitive closure. Both directions are
 pinned by `tests/kernelpolicy`.
 
 The HIP Go engine is split into `engine/gpu/core`, `engine/gpu/qwen35`, and

@@ -2035,10 +2035,10 @@ int launch_moe_route(const float * logits, int rows, int experts, int used,
         break;
     }
     #undef YUUKA_LAUNCH_MOE_ROUTE
+    if (hipGetLastError() != hipSuccess) {
+        return YUUKA_ERR_DEVICE;
+    }
     if (offsets != nullptr) {
-        if (hipGetLastError() != hipSuccess) {
-            return YUUKA_ERR_DEVICE;
-        }
         const int pad_align = padded ? 16 : 1;
         moe_route_prefix_sum_kernel<<<1, per_lane * 32, 0, stream>>>(
             counts, offsets, experts, pad_align);
@@ -2127,6 +2127,9 @@ int launch_moe_route_selected(const float * logits, int rows, int experts, int u
         break;
     }
     #undef YUUKA_LAUNCH_MOE_ROUTE_SELECTED
+    if (hipGetLastError() != hipSuccess) {
+        return YUUKA_ERR_DEVICE;
+    }
     return YUUKA_OK;
 }
 

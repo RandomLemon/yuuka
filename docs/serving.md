@@ -59,9 +59,12 @@ Concrete adapters live in subpackages: `serving/cpu` provides the CPU reference
 take the loaded model and options, not a GGUF reader). The root `serving` package
 holds only manager, task, stream, text, and contract types plus the
 `BaseBackend`/`NewBaseBackend` adapter base and `stateSequence` stays in
-`serving/cpu`; core `serving` production code imports none of `gguf`, `model/*`,
-`tensor`, or `engine/*` backends and links zero cgo packages even under `-tags
-hip` (pinned by `tests/kernelpolicy`). GPU sessions are returned directly as
+`serving/cpu`; core `serving` directly imports none of `gguf`, `model/*`,
+`tensor`, `engine/gpu`, or `engine/cpu`, and its transitive dependency closure
+contains no `runtime/cgo` or project HIP/cgo package under both default and
+`-tags hip` builds (`gguf` and `tensor` can appear transitively through
+`tokenizer`; the boundary is the direct-import rule plus the cgo-free closure,
+pinned by AST and `go list -deps` checks in `tests/kernelpolicy`). GPU sessions are returned directly as
 `serving.Sequence` / `serving.MTPSequence` (`*gpu.Session` and
 `*gpu.Qwen4Session` satisfy the method sets natively; the former pure-forwarding
 wrappers and `GPUModel()` test escape hatch are removed). `Manager` also exposes
