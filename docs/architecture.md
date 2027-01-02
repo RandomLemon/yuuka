@@ -1118,13 +1118,23 @@ and no device handles. `core` owns the scaffolding both architectures share:
   the injected failure synchronization; `RuntimeBase` owns the closed gate and
   delegates the single-request runtime surface while joining session, table,
   and model teardown once;
+- the shared decode and chunked-prefill drivers: `core.RunDecodeLocked` owns
+  the prepare, policy-gated capture, replay, direct-plan fallback, and
+  position/decode-step commit order so a submitted token is never executed
+  again through the direct plan; `core.RunPrefill` owns chunk sizing, two-slot
+  alternation, lock release around optional pre-upload CPU work, final-chunk
+  tail-mode selection, submission wait, and position commit. Architecture hooks
+  supply graph capture/replay, direct plan execution, staging, and per-chunk
+  state commit;
 - buffer/plan cleanup, stream synchronization, dense/MoE matrix capability
   checks, and the profile leaf name.
 
 Both architectures expose the same session surface: `Position`, `Capacity`,
 `GraphActive`, `GraphDiagnostics`, and an error - never a panic - from every
 public entry point on a nil receiver. Their wrapper methods delegate position,
-graph, gate, synchronization, and teardown state to the embedded shared bases. `qwen35` owns `Model`, `Session`,
+graph, gate, synchronization, and teardown state to the embedded shared bases,
+and their decode and prefill paths run through the shared drivers with
+architecture-specific hooks. `qwen35` owns `Model`, `Session`,
 `Runtime`, `Qwen35Options`, and the dense/hybrid plan builders. `qwen4exp` owns
 `Qwen4Model`, `Qwen4Session`, `Qwen4Runtime`, `Qwen4ExpOptions`, MTP/snapshot
 policy, and the qwen4exp plan builders. The dependency direction is architecture

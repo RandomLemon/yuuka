@@ -349,71 +349,79 @@ func (m *Qwen4Model) packPLERows(data []byte, token int32, prev []int32, rowIDs 
 	return nil
 }
 
-// runStep requires the model lock and a validated token. After submission an
-// error may leave device state partially advanced, so retries need recovery.
+// runStep requires the model lock and a validated token. It runs the shared
+// decode driver with the PLE staging hook, graph policy, direct-plan fallback,
+// and output commit. After submission an error may leave device state partially
+// advanced, so retries need recovery.
 func (s *Qwen4Session) runStep(token int32, plan *hip.Plan, tail, profile bool) ([]hip.OpTime, error) {
 	m := s.model
-	if err := s.stagePLE(token); err != nil {
-		return nil, err
-	}
 	decode := plan == s.plan && tail && !profile
-	if decode && s.Graph.ShouldCapture(s.Steps) {
-		// Capture does not execute the plan. Direct execution is safe if
-		// capture is unavailable, using the same already-staged PLE rows.
-		var g *hip.Graph
-		var captureErr error
-		if plan.HasParallel() && m.sideStream != nil {
-			g, captureErr = plan.CaptureGraphParallel(m.Stream, m.sideStream, s.Dyn, true)
-		} else {
-			g, captureErr = plan.CaptureGraph(m.Stream, s.Dyn, true)
-		}
-		s.Graph.NoteCapture(g, captureErr)
-	}
-	var times []hip.OpTime
-	var err error
-	replayed := false
-	if decode && s.Graph.Active() {
-		replayed, err = s.replayGraph(token)
-	}
-	if !replayed && err == nil {
-		parallel := plan.HasParallel() && m.sideStream != nil
-		if profile {
-			if parallel {
-				times, err = plan.ExecuteProfiledParallel(m.Stream, m.sideStream, token,
-					uint32(s.Pos), tail, m.Event)
-			} else {
-				times, err = plan.ExecuteProfiled(m.Stream, token, uint32(s.Pos), tail, m.Event)
-			}
-		} else {
-			if parallel {
-				err = plan.ExecuteParallel(m.Stream, m.sideStream, token,
-					uint32(s.Pos), tail, m.Event)
-			} else {
-				err = plan.Execute(m.Stream, token, uint32(s.Pos), tail, m.Event)
-			}
-		}
-		if err == nil {
-			err = m.Event.Wait()
-		}
-	}
-	if err != nil {
-		return nil, s.Gate.Fail(err, s.SyncFailure)
-	}
-	s.Pos++
-	if decode {
-		s.Steps++
-	}
-	if len(s.plePrev) != 0 {
-		copy(s.plePrev, s.plePrev[1:])
-		s.plePrev[len(s.plePrev)-1] = token
-	}
-	if tail && !profile {
-		if err := m.Device.DownloadFloats(s.Logits, m.act.logits); err != nil {
-			s.Gate.Fail(err, s.SyncFailure)
-			return nil, err
-		}
-	}
-	return times, nil
+	return core.RunDecodeLocked(&s.SessionBase,
+		core.DecodeRequest{Token: token, Tail: tail, Profile: profile, Decode: decode},
+		core.DecodeHooks{
+			Prepare: func(core.DecodeRequest) error { return s.stagePLE(token) },
+			CanCapture: func(req core.DecodeRequest) bool {
+				return req.Decode && s.Graph.ShouldCapture(s.Steps)
+			},
+			Capture: func(core.DecodeRequest) {
+				var g *hip.Graph
+				var captureErr error
+				if plan.HasParallel() && m.sideStream != nil {
+					g, captureErr = plan.CaptureGraphParallel(m.Stream, m.sideStream, s.Dyn, true)
+				} else {
+					g, captureErr = plan.CaptureGraph(m.Stream, s.Dyn, true)
+				}
+				s.Graph.NoteCapture(g, captureErr)
+			},
+			CanReplay: func(req core.DecodeRequest) bool {
+				return req.Decode && s.Graph.Active()
+			},
+			Replay: func(core.DecodeRequest) (bool, error) {
+				replayed, err := s.replayGraph(token)
+				if err != nil {
+					return false, s.Gate.Fail(err, s.SyncFailure)
+				}
+				return replayed, nil
+			},
+			Execute: func(req core.DecodeRequest) ([]hip.OpTime, error) {
+				parallel := plan.HasParallel() && m.sideStream != nil
+				var times []hip.OpTime
+				var err error
+				if req.Profile {
+					if parallel {
+						times, err = plan.ExecuteProfiledParallel(m.Stream, m.sideStream, req.Token,
+							uint32(req.Pos), req.Tail, m.Event)
+					} else {
+						times, err = plan.ExecuteProfiled(m.Stream, req.Token, uint32(req.Pos), req.Tail, m.Event)
+					}
+				} else if parallel {
+					err = plan.ExecuteParallel(m.Stream, m.sideStream, req.Token,
+						uint32(req.Pos), req.Tail, m.Event)
+				} else {
+					err = plan.Execute(m.Stream, req.Token, uint32(req.Pos), req.Tail, m.Event)
+				}
+				if err == nil {
+					err = m.Event.Wait()
+				}
+				if err != nil {
+					return nil, s.Gate.Fail(err, s.SyncFailure)
+				}
+				return times, nil
+			},
+			Commit: func(req core.DecodeRequest, replayed bool) error {
+				if len(s.plePrev) != 0 {
+					copy(s.plePrev, s.plePrev[1:])
+					s.plePrev[len(s.plePrev)-1] = req.Token
+				}
+				if req.Tail && !req.Profile {
+					if err := m.Device.DownloadFloats(s.Logits, m.act.logits); err != nil {
+						s.Gate.Fail(err, s.SyncFailure)
+						return err
+					}
+				}
+				return nil
+			},
+		})
 }
 
 // replayGraph submits without an event so a launch failure can be

@@ -196,64 +196,73 @@ func (s *Session) GraphDiagnostics() (active, tried bool, disabledReason string,
 	return s.SessionBase.GraphDiagnosticsLocked()
 }
 
-// Prefill processes prompt tokens. final selects whether the output logits are
-// required and whether the plan tail runs.
+// Prefill processes prompt tokens through the shared chunked prefill driver.
+// final selects whether the output logits are required and whether the plan
+// tail runs.
 func (s *Session) Prefill(tokens []int32, final bool) ([]float32, error) {
 	if s == nil || s.model == nil {
 		return nil, fmt.Errorf("gpu: session is closed")
 	}
-	if len(tokens) == 0 {
-		return nil, fmt.Errorf("gpu: empty token sequence")
+	hooks := core.PrefillHooks[*hip.Plan]{
+		Lock:     func() { s.model.StepMu.Lock() },
+		Unlock:   func() { s.model.StepMu.Unlock() },
+		HoldLock: true,
+		Base:     &s.SessionBase,
+		Validate: func() error {
+			if len(tokens) == 0 {
+				return fmt.Errorf("gpu: empty token sequence")
+			}
+			for _, token := range tokens {
+				if token < 0 || int(token) >= s.model.config.VocabSize {
+					return fmt.Errorf("gpu: token id %d is out of range", token)
+				}
+			}
+			return nil
+		},
+		Open: func() error {
+			if err := s.Gate.CheckReady(); err != nil {
+				return err
+			}
+			if s.Pos+len(tokens) > s.Cap {
+				return fmt.Errorf("gpu: token sequence exceeds remaining context")
+			}
+			return s.syncPrefillPlans()
+		},
+		ChunkRows: func() int { return s.model.prefillRows },
+		Prepare: func(chunk core.PrefillChunk[*hip.Plan]) (*hip.Plan, func() error, error) {
+			plan, err := s.prefillPlan(len(chunk.Tokens))
+			if err != nil {
+				return nil, nil, fmt.Errorf("build prefill plan for %d rows: %w", len(chunk.Tokens), err)
+			}
+			return plan, nil, nil
+		},
+		Submit: func(chunk core.PrefillChunk[*hip.Plan]) error {
+			if err := s.model.Device.UploadInt32(s.model.prefill.tokens, chunk.Tokens); err != nil {
+				s.Gate.Fail(err, s.SyncFailure)
+				return s.Gate.Err()
+			}
+			if err := chunk.State.Execute(s.model.Stream, 0, uint32(s.Pos), chunk.Last, s.model.Event); err != nil {
+				s.Gate.Fail(err, s.SyncFailure)
+				return s.Gate.Err()
+			}
+			return nil
+		},
+		Wait: func(chunk core.PrefillChunk[*hip.Plan]) error {
+			if err := s.model.Event.Wait(); err != nil {
+				s.Gate.Fail(err, s.SyncFailure)
+				return s.Gate.Err()
+			}
+			return nil
+		},
+		Finish: func() ([]float32, error) {
+			if err := s.model.Device.DownloadFloats(s.Logits, s.model.act.logits); err != nil {
+				s.Gate.Fail(err, s.SyncFailure)
+				return nil, s.Gate.Err()
+			}
+			return s.Logits, nil
+		},
 	}
-	for _, token := range tokens {
-		if token < 0 || int(token) >= s.model.config.VocabSize {
-			return nil, fmt.Errorf("gpu: token id %d is out of range", token)
-		}
-	}
-	s.model.StepMu.Lock()
-	defer s.model.StepMu.Unlock()
-	if err := s.Gate.CheckReady(); err != nil {
-		return nil, err
-	}
-	if s.Pos+len(tokens) > s.Cap {
-		return nil, fmt.Errorf("gpu: token sequence exceeds remaining context")
-	}
-	if err := s.syncPrefillPlans(); err != nil {
-		return nil, err
-	}
-	for start := 0; start < len(tokens); {
-		n := s.model.prefillRows
-		if remaining := len(tokens) - start; remaining < n {
-			n = remaining
-		}
-		plan, err := s.prefillPlan(n)
-		if err != nil {
-			return nil, fmt.Errorf("build prefill plan for %d rows: %w", n, err)
-		}
-		if err := s.model.Device.UploadInt32(s.model.prefill.tokens, tokens[start:start+n]); err != nil {
-			s.Gate.Fail(err, s.SyncFailure)
-			return nil, s.Gate.Err()
-		}
-		last := final && start+n == len(tokens)
-		if err := plan.Execute(s.model.Stream, 0, uint32(s.Pos), last, s.model.Event); err != nil {
-			s.Gate.Fail(err, s.SyncFailure)
-			return nil, s.Gate.Err()
-		}
-		if err := s.model.Event.Wait(); err != nil {
-			s.Gate.Fail(err, s.SyncFailure)
-			return nil, s.Gate.Err()
-		}
-		s.Pos += n
-		start += n
-	}
-	if !final {
-		return nil, nil
-	}
-	if err := s.model.Device.DownloadFloats(s.Logits, s.model.act.logits); err != nil {
-		s.Gate.Fail(err, s.SyncFailure)
-		return nil, s.Gate.Err()
-	}
-	return s.Logits, nil
+	return core.RunPrefill(tokens, final, hooks)
 }
 
 // PrefillLogits processes tokens and returns logits for every position. It is
@@ -350,9 +359,10 @@ func (s *Session) prefillPlan(rows int) (*hip.Plan, error) {
 		})
 }
 
-// Decode feeds one token and returns next-position logits. Graph replay is
-// attempted first and falls back to normal submission on launch failure when
-// dropGraph can safely synchronize; completion failures mark sticky failed.
+// Decode feeds one token and returns next-position logits through the shared
+// decode driver. Graph replay is attempted first and falls back to the direct
+// plan on launch failure when the graph can be dropped safely; completion
+// failures record a sticky session failure.
 func (s *Session) Decode(token int32) ([]float32, error) {
 	if s == nil || s.model == nil {
 		return nil, fmt.Errorf("gpu: session is closed")
@@ -368,44 +378,42 @@ func (s *Session) Decode(token int32) ([]float32, error) {
 	if s.Pos >= s.Cap {
 		return nil, fmt.Errorf("gpu: context capacity %d exhausted", s.Cap)
 	}
-
-	if s.Graph.Active() {
-		ok, err := s.replayGraph(token)
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			return s.Logits, nil
-		}
-	}
-	if s.Graph.ShouldCapture(s.Steps) {
-		graph, captureErr := s.plan.CaptureGraph(s.model.Stream, s.Dyn, true)
-		s.Graph.NoteCapture(graph, captureErr)
-		if captureErr == nil {
-			ok, replayErr := s.replayGraph(token)
-			if replayErr != nil {
-				return nil, replayErr
-			}
-			if ok {
-				return s.Logits, nil
-			}
-		}
-	}
-	if err := s.plan.Execute(s.model.Stream, token, uint32(s.Pos), true, s.model.Event); err != nil {
-		s.Gate.Fail(err, s.SyncFailure)
-		return nil, s.Gate.Err()
-	}
-	if err := s.model.Event.Wait(); err != nil {
-		s.Gate.Fail(err, s.SyncFailure)
-		return nil, s.Gate.Err()
-	}
-	s.Pos++
-	// A step counts once it advanced, which is what the graph capture gate
-	// reads; a failed step never reaches here.
-	s.Steps++
-	if err := s.model.Device.DownloadFloats(s.Logits, s.model.act.logits); err != nil {
-		s.Gate.Fail(err, s.SyncFailure)
-		return nil, s.Gate.Err()
+	_, err := core.RunDecodeLocked(&s.SessionBase,
+		core.DecodeRequest{Token: token, Tail: true, Decode: true},
+		core.DecodeHooks{
+			CanCapture: func(core.DecodeRequest) bool { return s.Graph.ShouldCapture(s.Steps) },
+			Capture: func(core.DecodeRequest) {
+				graph, captureErr := s.plan.CaptureGraph(s.model.Stream, s.Dyn, true)
+				s.Graph.NoteCapture(graph, captureErr)
+			},
+			CanReplay: func(core.DecodeRequest) bool { return s.Graph.Active() },
+			Replay: func(core.DecodeRequest) (bool, error) {
+				return s.replayGraph(token)
+			},
+			Execute: func(req core.DecodeRequest) ([]hip.OpTime, error) {
+				if err := s.plan.Execute(s.model.Stream, req.Token, uint32(req.Pos), req.Tail, s.model.Event); err != nil {
+					s.Gate.Fail(err, s.SyncFailure)
+					return nil, s.Gate.Err()
+				}
+				if err := s.model.Event.Wait(); err != nil {
+					s.Gate.Fail(err, s.SyncFailure)
+					return nil, s.Gate.Err()
+				}
+				return nil, nil
+			},
+			Commit: func(req core.DecodeRequest, replayed bool) error {
+				if replayed {
+					return nil
+				}
+				if err := s.model.Device.DownloadFloats(s.Logits, s.model.act.logits); err != nil {
+					s.Gate.Fail(err, s.SyncFailure)
+					return s.Gate.Err()
+				}
+				return nil
+			},
+		})
+	if err != nil {
+		return nil, err
 	}
 	return s.Logits, nil
 }
@@ -442,8 +450,6 @@ func (s *Session) replayGraph(token int32) (bool, error) {
 		return false, s.Gate.Record(fmt.Errorf("gpu: graph completion failed; reset is required: %w",
 			errors.Join(err, cleanup)))
 	}
-	s.Pos++
-	s.Steps++
 	return true, nil
 }
 
@@ -654,17 +660,22 @@ func (s *Session) ProfileStep(token int32) ([]hip.OpTime, error) {
 	if s.Pos >= s.Cap {
 		return nil, fmt.Errorf("gpu: context capacity %d exhausted", s.Cap)
 	}
-	times, err := s.plan.ExecuteProfiled(s.model.Stream, token, uint32(s.Pos), true, s.model.Event)
-	if err != nil {
-		s.Gate.Fail(err, s.SyncFailure)
-		return nil, s.Gate.Err()
-	}
-	if err := s.model.Event.Wait(); err != nil {
-		s.Gate.Fail(err, s.SyncFailure)
-		return nil, s.Gate.Err()
-	}
-	s.Pos++
-	return times, nil
+	return core.RunDecodeLocked(&s.SessionBase,
+		core.DecodeRequest{Token: token, Tail: true, Profile: true},
+		core.DecodeHooks{
+			Execute: func(req core.DecodeRequest) ([]hip.OpTime, error) {
+				times, err := s.plan.ExecuteProfiled(s.model.Stream, req.Token, uint32(req.Pos), req.Tail, s.model.Event)
+				if err != nil {
+					s.Gate.Fail(err, s.SyncFailure)
+					return nil, s.Gate.Err()
+				}
+				if err := s.model.Event.Wait(); err != nil {
+					s.Gate.Fail(err, s.SyncFailure)
+					return nil, s.Gate.Err()
+				}
+				return times, nil
+			},
+		})
 }
 
 // Close releases the session plans, recurrent state buffers, and device

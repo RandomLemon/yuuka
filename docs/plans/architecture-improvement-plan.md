@@ -7,14 +7,13 @@ Completed:
 - Phase 0 (0.1, 0.2) and Phase 1 (1.1, 1.2).
 - Phase 2: 2.1, 2.2, 2.3, 2.4, 2.5.
 - Phase 3: 3.0, 3.1, 3.2, 3.3, 3.4, 3.5, 3.6, 3.7.
-- Phase 4: 4.1 shared model/runtime/session base, 4.3 shared MTP token-delivery
-  wrapper, 4.4 GGUF tensor-name vocabulary, 4.5 shared CPU reference
-  scaffolding, 4.6 shared tolerance table, 4.7 unused ABI shim labels, 4.8
-  design-document trim.
+- Phase 4: 4.1 shared model/runtime/session base, 4.2 shared prefill/decode
+  drivers, 4.3 shared MTP token-delivery wrapper, 4.4 GGUF tensor-name
+  vocabulary, 4.5 shared CPU reference scaffolding, 4.6 shared tolerance table,
+  4.7 unused ABI shim labels, 4.8 design-document trim.
 
 Remaining:
 
-- Phase 4: 4.2 shared prefill/decode drivers.
 - Phase 3.1 follow-up: a formal benchmark record on gfx1151.
 
 Every step below cites the evidence that motivated it; the evidence was

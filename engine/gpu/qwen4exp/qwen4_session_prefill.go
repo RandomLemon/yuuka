@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 )
 
 const (
@@ -439,136 +440,139 @@ func (s *Qwen4Session) runChunk(tokens []int32, mode prefillOutput, final, profi
 	return times, nil
 }
 
-// Prefill processes prompt chunks. When final is false it advances state and
-// returns no logits. A final call returns the session-owned last-token logits.
-// PLE CPU hashing for multi-token chunks runs OUTSIDE m.StepMu on caller-local
-// staging and scratch so a slow CPU gather never holds up session Close or other
-// model users. Upload, chunk plan submission, event wait/commit, and position
-// updates run under m.StepMu in the same order as submission; device stream
-// ordering and double-buffer slots are preserved. Each chunk's event wait
-// completes before m.StepMu is released for the next CPU gather, so shared model
-// prefill buffers are never modified while an earlier chunk kernel is in flight.
+// Prefill processes prompt chunks through the shared chunked prefill driver.
+// When final is false it advances state and returns no logits. A final call
+// returns the session-owned last-token logits. PLE CPU hashing for multi-token
+// chunks runs OUTSIDE m.StepMu on caller-local staging and scratch so a slow CPU
+// gather never holds up session Close or other model users. Upload, chunk plan
+// submission, event wait/commit, and position updates run under m.StepMu in the
+// same order as submission; device stream ordering and double-buffer slots are
+// preserved. Each chunk's event wait completes before the slot is reused, so
+// shared model prefill buffers are never modified while an earlier chunk kernel
+// is in flight.
 func (s *Qwen4Session) Prefill(tokens []int32, final bool) ([]float32, error) {
 	if err := s.checkLive(); err != nil {
 		return nil, err
 	}
-	m := s.model
-	m.StepMu.Lock()
-	if err := s.checkTokens(tokens); err != nil {
-		m.StepMu.Unlock()
-		return nil, err
+	type prefillState struct {
+		posBefore int
+		seqBefore uint64
+		nextPrev  []int32
 	}
-	s.clearMTPPromptLocked()
-	if err := s.syncPrefillPlans(); err != nil {
-		m.StepMu.Unlock()
-		return nil, err
-	}
-	m.StepMu.Unlock()
-
-	slot := 0
 	var dstBuf []byte
 	workers := make([]qwen4PLEHostWorker, qwen4PLEWorkers)
-	for len(tokens) > 0 {
-		m.StepMu.Lock()
-		if s.Gate.Closed() {
-			m.StepMu.Unlock()
-			return nil, errors.New("gpu: qwen4exp session is closed")
-		}
-		if s.Gate.Failed() {
-			err := s.Gate.Raw()
-			m.StepMu.Unlock()
-			return nil, fmt.Errorf("gpu: qwen4exp session failed during prefill: %w", err)
-		}
-		n := min(m.prefillRows, len(tokens))
-		last := final && n == len(tokens)
-		if n == 1 {
-			_, err := s.runStep(tokens[0], s.plan, last, false)
-			m.StepMu.Unlock()
-			if err != nil {
-				return nil, err
+	hooks := core.PrefillHooks[*prefillState]{
+		Lock:     func() { s.model.StepMu.Lock() },
+		Unlock:   func() { s.model.StepMu.Unlock() },
+		HoldLock: false,
+		Base:     &s.SessionBase,
+		Validate: func() error { return s.checkLive() },
+		Open: func() error {
+			if err := s.checkTokens(tokens); err != nil {
+				return err
 			}
-			tokens = tokens[1:]
-			continue
-		}
-		chunk := tokens[:n]
-		rowIDsLen := len(s.pleRowIDs)
-		rowSize := rowIDsLen * int(m.pleRowBytes)
-		prevSnap := slices.Clone(s.plePrev)
-		posBefore, seqBefore := s.Pos, s.stateSeq
-		if n >= qwen4PLEParallelMinRows && m.pleReadAdvice != nil {
-			if err := m.pleReadAdvice(); err != nil {
-				m.StepMu.Unlock()
-				return nil, err
+			s.clearMTPPromptLocked()
+			return s.syncPrefillPlans()
+		},
+		Check: func() error {
+			if s.Gate.Closed() {
+				return errors.New("gpu: qwen4exp session is closed")
 			}
-			m.pleReadAdvice = nil
-		}
-		m.StepMu.Unlock()
-
-		// Pure CPU gather outside the model lock. dstBuf is reused only after
-		// the synchronous Upload below returns on the next iteration.
-		needBytes := n * rowSize
-		if cap(dstBuf) < needBytes {
-			dstBuf = make([]byte, needBytes)
-		} else {
-			dstBuf = dstBuf[:needBytes]
-		}
-		nextPrev, err := s.gatherPLEHostPure(dstBuf, chunk, rowSize, rowIDsLen, prevSnap, workers)
-		if err != nil {
-			return nil, err
-		}
-
-		m.StepMu.Lock()
-		if s.Gate.Closed() {
-			m.StepMu.Unlock()
-			return nil, errors.New("gpu: qwen4exp session closed during prefill PLE gather")
-		}
-		if s.Gate.Failed() {
-			err := s.Gate.Raw()
-			m.StepMu.Unlock()
-			return nil, fmt.Errorf("gpu: qwen4exp session failed during prefill: %w", err)
-		}
-		if s.Pos != posBefore || s.stateSeq != seqBefore {
-			m.StepMu.Unlock()
-			return nil, errors.New("gpu: qwen4exp session state changed concurrently during prefill PLE gather")
-		}
-		if err := m.Device.Upload(m.prefillPLE(slot), dstBuf); err != nil {
-			m.StepMu.Unlock()
-			return nil, err
-		}
-		if err := m.Device.UploadInt32(m.prefillTokens(slot), chunk); err != nil {
-			m.StepMu.Unlock()
-			return nil, err
-		}
-		s.plePrevStaged[slot] = append(s.plePrevStaged[slot][:0], nextPrev...)
-		mode := prefillLastLogit
-		if last && m.fastTailRows(int64(n), s.Pos) {
-			mode = prefillTailLogit
-		}
-		if _, err := s.submitChunk(n, mode, last, false, slot); err != nil {
-			s.Gate.Fail(err, s.SyncFailure)
-			m.StepMu.Unlock()
-			return nil, s.Gate.Raw()
-		}
-		if err := s.finishChunk(slot, n, nextPrev); err != nil {
-			m.StepMu.Unlock()
-			return nil, err
-		}
-		if last {
-			if err := m.Device.DownloadFloats(s.Logits, m.act.logits); err != nil {
+			if s.Gate.Failed() {
+				return fmt.Errorf("gpu: qwen4exp session failed during prefill: %w", s.Gate.Raw())
+			}
+			return nil
+		},
+		ChunkRows: func() int { return s.model.prefillRows },
+		SingleToken: func(token int32, last bool) (bool, error) {
+			_, err := s.runStep(token, s.plan, last, false)
+			return true, err
+		},
+		Tail: func(rows, pos int) bool {
+			return s.model.fastTailRows(int64(rows), pos)
+		},
+		Prepare: func(chunk core.PrefillChunk[*prefillState]) (*prefillState, func() error, error) {
+			m := s.model
+			rowIDsLen := len(s.pleRowIDs)
+			rowSize := rowIDsLen * int(m.pleRowBytes)
+			prevSnap := slices.Clone(s.plePrev)
+			state := &prefillState{posBefore: s.Pos, seqBefore: s.stateSeq}
+			if len(chunk.Tokens) >= qwen4PLEParallelMinRows && m.pleReadAdvice != nil {
+				if err := m.pleReadAdvice(); err != nil {
+					return nil, nil, err
+				}
+				m.pleReadAdvice = nil
+			}
+			needBytes := len(chunk.Tokens) * rowSize
+			if cap(dstBuf) < needBytes {
+				dstBuf = make([]byte, needBytes)
+			} else {
+				dstBuf = dstBuf[:needBytes]
+			}
+			chunkTokens := chunk.Tokens
+			outside := func() error {
+				nextPrev, err := s.gatherPLEHostPure(dstBuf, chunkTokens, rowSize, rowIDsLen, prevSnap, workers)
+				if err != nil {
+					return err
+				}
+				state.nextPrev = nextPrev
+				return nil
+			}
+			return state, outside, nil
+		},
+		Recheck: func(chunk core.PrefillChunk[*prefillState], outsideErr error) error {
+			if outsideErr != nil {
+				return outsideErr
+			}
+			if s.Gate.Closed() {
+				return errors.New("gpu: qwen4exp session closed during prefill PLE gather")
+			}
+			if s.Gate.Failed() {
+				return fmt.Errorf("gpu: qwen4exp session failed during prefill: %w", s.Gate.Raw())
+			}
+			if s.Pos != chunk.State.posBefore || s.stateSeq != chunk.State.seqBefore {
+				return errors.New("gpu: qwen4exp session state changed concurrently during prefill PLE gather")
+			}
+			return nil
+		},
+		Submit: func(chunk core.PrefillChunk[*prefillState]) error {
+			m := s.model
+			if err := m.Device.Upload(m.prefillPLE(chunk.Slot), dstBuf); err != nil {
+				return err
+			}
+			if err := m.Device.UploadInt32(m.prefillTokens(chunk.Slot), chunk.Tokens); err != nil {
+				return err
+			}
+			s.plePrevStaged[chunk.Slot] = append(s.plePrevStaged[chunk.Slot][:0], chunk.State.nextPrev...)
+			mode := prefillLastLogit
+			if chunk.Tail {
+				mode = prefillTailLogit
+			}
+			if _, err := s.submitChunk(len(chunk.Tokens), mode, chunk.Last, false, chunk.Slot); err != nil {
 				s.Gate.Fail(err, s.SyncFailure)
-				m.StepMu.Unlock()
-				return nil, err
+				return s.Gate.Raw()
 			}
-		}
-		m.StepMu.Unlock()
-
-		tokens = tokens[n:]
-		slot = 1 - slot
+			return nil
+		},
+		Wait: func(chunk core.PrefillChunk[*prefillState]) error {
+			if err := s.model.prefillEvents[chunk.Slot].Wait(); err != nil {
+				return s.Gate.Fail(err, s.SyncFailure)
+			}
+			return nil
+		},
+		Commit: func(chunk core.PrefillChunk[*prefillState]) error {
+			copy(s.plePrev, chunk.State.nextPrev)
+			if chunk.Last {
+				if err := s.model.Device.DownloadFloats(s.Logits, s.model.act.logits); err != nil {
+					s.Gate.Fail(err, s.SyncFailure)
+					return err
+				}
+			}
+			return nil
+		},
+		Finish: func() ([]float32, error) { return s.Logits, nil },
 	}
-	if !final {
-		return nil, nil
-	}
-	return s.Logits, nil
+	return core.RunPrefill(tokens, final, hooks)
 }
 
 // PrefillLogits processes the tokens in bounded batches and returns independent
