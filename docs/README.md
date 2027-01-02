@@ -105,6 +105,7 @@ and NPU Linux runtime support are not assumed from marketing specifications.
 | [npu.md](npu.md) | Deferred XDNA 2 NPU strategy, interface reservations, open questions | Architecture and research contributors |
 | [hardware.md](hardware.md) | Measured gfx1151 toolchain, memory, rocBLAS, and rocWMMA facts | All contributors |
 | [benchmarks.md](benchmarks.md) | Benchmark report conventions, required metadata and coverage, and the per-model report index | All contributors |
+| [plans/mtp-architecture.md](plans/mtp-architecture.md) | MTP architecture review findings and the stepwise execution plan (plan only, not implemented) | Runtime and service contributors |
 
 ### Module indexes
 
