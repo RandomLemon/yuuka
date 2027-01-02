@@ -729,11 +729,16 @@ hipError_t launch_hc_norm_packed_input(float * residual, const float * sub_out, 
     const float * weight, float * dst, uint16_t * bf16, const uint16_t * inject_w,
     float * inject_out, float * scales, uint64_t hidden, uint64_t streams, uint64_t rows,
     float eps, hipStream_t stream, bool inject_q8) {
-    // The packed input layout is the four-stream 2560-wide activation of 512
-    // rows the fused projection consumes. Reject every other shape here rather
-    // than relying on the plan's producer check alone.
-    if (hidden != 4 * kHCMixWidth || streams != kStreamsPerRow || rows != 512) {
-        return hipErrorNotSupported;
+    // The packed input layout is local to this four-stream activation layout;
+    // the hidden width and row count arrive from the launch parameters and the
+    // native capability table restricts the production cell.
+    if (streams != kStreamsPerRow || hidden == 0 || hidden % 4 != 0 ||
+        hidden / 4 > UINT32_MAX || rows == 0 || rows > UINT32_MAX ||
+        !aligned16(dst) || !aligned16(weight) ||
+        reinterpret_cast<uintptr_t>(bf16) % alignof(uint2) != 0 ||
+        reinterpret_cast<uintptr_t>(inject_w) % alignof(uint2) != 0 ||
+        reinterpret_cast<uintptr_t>(inject_out) % alignof(float) != 0) {
+        return hipErrorInvalidValue;
     }
     const unsigned width = static_cast<unsigned>(hidden / 4);
     const auto launch = [&](auto update, auto write_scales, auto q8_tag) {

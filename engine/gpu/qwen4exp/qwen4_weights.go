@@ -49,7 +49,7 @@ func (m *Qwen4Model) uploadWeights(weights []qwen4WeightSpec, largestUpload int)
 				continue
 			}
 			dst := host[:len(w.packed)]
-			packHCDownWeights(dst, w.packed)
+			packHCDownWeights(dst, w.packed, w.cols, w.rows)
 			buf, err := m.device.Alloc(w.bytes())
 			if err != nil {
 				return fmt.Errorf("gpu: allocate packed HC down %s: %w", w.name, err)
@@ -78,15 +78,16 @@ func (m *Qwen4Model) uploadWeights(weights []qwen4WeightSpec, largestUpload int)
 }
 
 // packHCDownWeights interleaves the two 16-byte K spans of each fragment
-// across 64 output channels. Both slices are disjoint and contain one BF16 tensor.
-func packHCDownWeights(dst, src []byte) {
-	const channels, spanBytes = 64, 16
-	offset := 0
-	for n0 := 0; n0 < packedHCDownOutput; n0 += channels {
-		for k := 0; k < 2*packedHCDownInput; k += 2 * spanBytes {
-			for half := 0; half < 2; half++ {
+// across 64 output channels. Both slices are disjoint and contain one BF16
+// tensor with nIn input columns and nOut output rows.
+func packHCDownWeights(dst, src []byte, nIn, nOut int64) {
+	const channels, spanBytes = int64(64), int64(16)
+	offset := int64(0)
+	for n0 := int64(0); n0 < nOut; n0 += channels {
+		for k := int64(0); k < 2*nIn; k += 2 * spanBytes {
+			for half := int64(0); half < 2; half++ {
 				for n := n0; n < n0+channels; n++ {
-					pos := n*2*packedHCDownInput + k + half*spanBytes
+					pos := n*2*nIn + k + half*spanBytes
 					copy(dst[offset:offset+spanBytes], src[pos:pos+spanBytes])
 					offset += spanBytes
 				}

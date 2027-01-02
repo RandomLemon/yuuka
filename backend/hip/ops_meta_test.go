@@ -44,7 +44,7 @@ func TestPlanHCPackedInputShadowFlags(t *testing.T) {
 	wDown := alloc(8 << 20)
 	scratch := alloc(8 << 20)
 	outDown := alloc(32 << 20)
-	if err := p.AddPackedHCDownBF16FromNorm(wDown, bf16, scratch, outDown); err != nil {
+	if err := p.AddPackedHCDownBF16FromNorm(wDown, bf16, scratch, outDown, 10240, 320, 512); err != nil {
 		t.Fatalf("AddPackedHCDownBF16FromNorm: %v", err)
 	}
 

@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"github.com/yuuka-ai/yuuka/internal/config"
 	"github.com/yuuka-ai/yuuka/memory"
@@ -59,11 +60,7 @@ type qwen4Activations struct {
 // Keep the host-to-device transfer bounded even for a full expert matrix.
 const qwen4UploadChunk = 16 << 20
 
-const (
-	packedHCDownInput    = 10240
-	packedHCDownOutput   = 320
-	qwen4HCFusionMinRows = 32
-)
+const qwen4HCFusionMinRows = 32
 
 // qwen4PrefillRowCap bounds one qwen4exp prefill submission. Above 16 rows the
 // planner keeps the 16-row arithmetic: the dense projections take the
@@ -246,9 +243,17 @@ func OpenQwen4(model *modelqwen4exp.Model, opts core.Options, q4 Qwen4ExpOptions
 		key: c.SSMGroupCount * c.SSMStateSize,
 	}
 	m.width.conv = 2*m.width.key + c.SSMInnerSize
-	packableShape := m.width.hc == packedHCDownInput && c.HCLowRank == packedHCDownOutput && c.HCCount == 4
-	if q4.PackedHCDown && !packableShape {
-		return nil, fmt.Errorf("gpu: packed HC down requires four streams and 10240 by 320 weights")
+	if _, packedSupported := route.PackedHCDownSupported(c.HiddenSize, c.HCCount, c.HCLowRank); q4.PackedHCDown && !packedSupported {
+		var supportedText string
+		for i, cap := range route.PackedHCDownCapabilities() {
+			if i > 0 {
+				supportedText += ", "
+			}
+			supportedText += fmt.Sprintf("%d streams x %d hidden -> %d by %d weights at %d rows",
+				cap.Streams, cap.Hidden, cap.Hidden*cap.Streams, cap.LowRank, cap.PackedInputRows)
+		}
+		return nil, fmt.Errorf("gpu: packed HC down capability unavailable for hidden=%d streams=%d low_rank=%d (supported: %s)",
+			c.HiddenSize, c.HCCount, c.HCLowRank, supportedText)
 	}
 	for _, width := range []int64{m.width.hc, 2 * m.width.query, m.width.kv, m.width.indexer, m.width.conv,
 		c.HCLowRank, c.VocabSize, c.ExpertFFNSize, c.SharedFFNSize, c.IndexerTopK} {
@@ -285,8 +290,9 @@ func OpenQwen4(model *modelqwen4exp.Model, opts core.Options, q4 Qwen4ExpOptions
 		if err := add(&u.BackboneDeviceBytes, w.bytes()); err != nil {
 			return nil, err
 		}
-		if packableShape && w.packHCDown {
-			// This is a subset of the checked backbone byte count.
+		if w.packHCDown {
+			// This is a subset of the checked backbone byte count; the weight
+			// list only marks packHCDown when the capability check matched.
 			packedHCDownBytes += w.bytes()
 		}
 	}

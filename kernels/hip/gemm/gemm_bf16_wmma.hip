@@ -318,14 +318,15 @@ bool has_packed_hc_down_bf16() {
 }
 
 bool launch_hc_down_bf16_packed(float * out, void * scratch, uint64_t scratch_bytes,
-                               const void * x, const void * packed, uint64_t rows,
+                               const void * x, const void * packed, uint64_t n_in,
+                               uint64_t n_out, uint64_t rows,
                                hipStream_t stream, bool packed_input) {
     if (packed_input) {
-        return rows == 512 && launch_bf16_direct_impl<kTileM, true, true>(
-            out, scratch, scratch_bytes, x, packed, 10240, 320, rows, 0, stream);
+        return launch_bf16_direct_impl<kTileM, true, true>(
+            out, scratch, scratch_bytes, x, packed, n_in, n_out, rows, 0, stream);
     }
     return launch_bf16_direct_impl<kTileM, true>(out, scratch, scratch_bytes, x, packed,
-                                                 10240, 320, rows, 0, stream);
+                                                 n_in, n_out, rows, 0, stream);
 }
 
 hipError_t launch_hc_up_read_mix(float * out, const uint16_t * x, const uint16_t * w,

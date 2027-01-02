@@ -204,13 +204,14 @@ func qwen4Weights(model *modelqwen4exp.Model, blockSize int) ([]qwen4WeightSpec,
 		}
 		weights = append(weights, qwen4WeightSpec{name: name, floats: values, dtype: tensor.F32})
 	}
+	packedCap, packedSupported := route.PackedHCDownSupported(model.Config.HiddenSize, model.Config.HCCount, model.Config.HCLowRank)
 	addHC := func(prefix string, h modelqwen4exp.HyperConnection, inject, packDown bool) {
 		addFloats(prefix+"norm.weight", h.Norm)
 		before := len(weights)
 		addView(prefix+"down.weight", h.Down, false)
 		if len(weights) > before {
-			weights[before].packHCDown = packDown && h.Down.DType == tensor.BF16 && h.Up.DType == tensor.BF16 &&
-				h.Down.Cols == packedHCDownInput && h.Down.Rows == packedHCDownOutput
+			weights[before].packHCDown = packDown && packedSupported && h.Down.DType == tensor.BF16 && h.Up.DType == tensor.BF16 &&
+				h.Down.Cols == packedCap.Hidden*packedCap.Streams && h.Down.Rows == packedCap.LowRank
 		}
 		addMatrix(prefix+"up.weight", h.Up, false)
 		if inject {

@@ -165,8 +165,9 @@ func TestQwen4ValidateAndMemoryGate(t *testing.T) {
 	}
 	if _, err := OpenQwen4(model, core.Options{BlockSize: 16, Blocks: 4},
 		Qwen4ExpOptions{PackedHCDown: true}); err == nil ||
+		!strings.Contains(err.Error(), "capability unavailable") ||
 		!strings.Contains(err.Error(), "10240 by 320") {
-		t.Fatalf("packed HC down did not reject the fixture shape: %v", err)
+		t.Fatalf("packed HC down did not reject the fixture geometry with a capability error: %v", err)
 	}
 	if _, err := OpenQwen4(model, core.Options{
 		BlockSize: 16, Blocks: 4, ForceMoEQ8: true,

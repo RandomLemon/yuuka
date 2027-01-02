@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
@@ -608,12 +609,19 @@ func (m *Qwen4Model) addPrefillHCMix(bc *qwen4PlanBuildContext, p *hip.Plan, pre
 	downName := prefix + "down.weight"
 	var downErr error
 	if packed := m.packedHCDown[downName]; m.opts.PackedHCDown && packed != nil {
+		cap, ok := route.PackedHCDownSupported(c.HiddenSize, c.HCCount, c.HCLowRank)
+		if !ok {
+			return nil, fmt.Errorf("gpu: packed HC down capability unavailable for hidden=%d streams=%d low_rank=%d",
+				c.HiddenSize, c.HCCount, c.HCLowRank)
+		}
 		// The packed input belongs only to this down projection. An unfused
 		// injection or the BF16 up/mix mode keeps the row-major norm.
-		if rows == 512 && injectReady && !m.opts.Tuning.HC.NormBF16 {
-			downErr = p.AddPackedHCDownBF16FromNorm(packed, pf.xF16, pf.yF16, pf.hcLowRank)
+		if rows == cap.PackedInputRows && injectReady && !m.opts.Tuning.HC.NormBF16 {
+			downErr = p.AddPackedHCDownBF16FromNorm(packed, pf.xF16, pf.yF16, pf.hcLowRank,
+				width, c.HCLowRank, rows)
 		} else {
-			downErr = p.AddPackedHCDownBF16(packed, pf.xF16, pf.yF16, pf.hcLowRank, rows)
+			downErr = p.AddPackedHCDownBF16(packed, pf.xF16, pf.yF16, pf.hcLowRank,
+				width, c.HCLowRank, rows)
 		}
 	} else {
 		downErr = p.AddGemmBF16At(m.weights[downName].buf, 0, pf.xF16, pf.yF16,

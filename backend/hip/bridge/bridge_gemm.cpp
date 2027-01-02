@@ -354,9 +354,11 @@ yuuka_status validate_gemm_plan_op(const yuuka_op & op) {
             }
         }
     }
-    if (packed_hc && (dtype != YUUKA_DTYPE_BF16 || n_in != 10240 || n_out != 320 ||
+    if (packed_hc && (dtype != YUUKA_DTYPE_BF16 ||
+                      !yuuka::hc_packed_down_shape_supported(n_in, n_out) ||
                       batch < 32 || batch > 16384)) {
-        return fail(YUUKA_ERR_UNSUPPORTED, "packed HC BF16 GEMM requires 10240 x 320 and 32..16384 rows");
+        return fail(YUUKA_ERR_UNSUPPORTED,
+                    "packed HC BF16 GEMM requires a supported packed HC geometry and 32..16384 rows");
     }
     if (packed_hc && ((op.flags & YUUKA_OP_FLAG_BF16_SCRATCH) == 0 ||
                       (op.flags & ~(YUUKA_OP_FLAG_BF16_SCRATCH | YUUKA_OP_FLAG_TAIL |
@@ -364,8 +366,10 @@ yuuka_status validate_gemm_plan_op(const yuuka_op & op) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT, "packed HC BF16 GEMM requires a declared scratch span");
     }
     if ((op.flags & YUUKA_OP_FLAG_HC_PACKED_INPUT) != 0) {
-        if (!packed_hc || batch != 512) {
-            return fail(YUUKA_ERR_UNSUPPORTED, "packed HC input requires packed weights and 512 rows");
+        if (!packed_hc ||
+            !yuuka::hc_packed_down_packed_input_supported(n_in, n_out, batch)) {
+            return fail(YUUKA_ERR_UNSUPPORTED,
+                        "packed HC input requires packed weights and a supported packed-input row cell");
         }
         if (op.n[3] < batch * n_out * 2 * sizeof(float)) {
             return fail(YUUKA_ERR_INVALID_ARGUMENT, "packed HC input requires two FP32 split-K slices");
@@ -617,7 +621,8 @@ yuuka_status launch_gemm_dispatch(yuuka_op const & op, yuuka_stream * owner,
     const uint32_t path = op.u[1];
     if (path == YUUKA_GEMM_PATH_BF16_HC_PACKED) {
         if (!yuuka::launch_hc_down_bf16_packed(out, op_ptr<void>(op, 3), op.n[3],
-                                               op_ptr<const void>(op, 1), w, batch, stream,
+                                               op_ptr<const void>(op, 1), w, n_in, n_out,
+                                               batch, stream,
                                                (op.flags & YUUKA_OP_FLAG_HC_PACKED_INPUT) != 0)) {
             return fail(YUUKA_ERR_UNSUPPORTED, "packed HC BF16 GEMM requires native gfx1151 WMMA");
         }

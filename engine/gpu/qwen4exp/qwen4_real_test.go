@@ -80,7 +80,7 @@ func TestRealQwen4ExpGPUPackedHCDown(t *testing.T) {
 	for _, packed := range m.packedHCDown {
 		packedIDs[packed.ID()] = true
 	}
-	wantBytes := uint64(len(packedIDs) * packedHCDownInput * packedHCDownOutput * 2)
+	wantBytes := uint64(len(packedIDs) * (2560 * 4) * 320 * 2)
 	if !m.opts.PackedHCDown || wantBytes == 0 || usage.PackedHCDownBytes != wantBytes {
 		t.Fatalf("packed HC down resident bytes %d, want %d", usage.PackedHCDownBytes, wantBytes)
 	}

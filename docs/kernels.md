@@ -756,21 +756,34 @@ tile. The qwen4exp row cap above keeps prefill below this row count, so the
 route stays unselected there and serves the other architectures.
 
 The native gfx1151 packed HC-down route uses the existing GEMM descriptor with
-the `BF16_HC_PACKED` path. The path accepts BF16 weights for the 10240-by-320
-projection, 32–16384 input rows, a declared scratch span, and aligned weights,
-activation and scratch buffers. Its channel tile and split-K selection,
-accumulation order and FP32 reduction match the original native BF16 path
-with the same scratch reservation.
+the `BF16_HC_PACKED` path. The path takes its `n_in`, `n_out`, and `batch`
+geometry from the plan fields (`op.n[0..2]`) and once more supplies decoded
+coordinates and hidden/stream/row launch parameters to the kernels instead of
+entering with hard-coded `10240` and `320` arguments. Supported geometry is an
+explicit capability declaration: `kHCPackedDownCapabilities` in
+`kernels/hip/yuuka_kernels.h` (native validator) and
+`route.PackedHCDownCapabilities` (Go planner) declare the single
+2560-hidden, 4-stream, 320-low-rank, 512-packed-input-row cell. A plan whose
+`op.n[]` geometry does not match a capability entry is rejected by
+`yuuka_plan_add` with an explicit unsupported capability error, and the
+qwen4exp engine fails model planning before allocation when its
+hidden/streams/low-rank is outside the table. The path accepts BF16 weights,
+32–16384 input rows, a declared scratch span, and aligned weights, activation
+and scratch buffers. Its channel tile and split-K selection, accumulation order
+and FP32 reduction match the original native BF16 path with the same scratch
+reservation.
 
-At 512 rows, Qwen4 prefill can also write the BF16 activation in
-`[row/16][K/8][16][8]` order. The packed-weight GEMM opts in and the plan
-marks the immediately preceding HC norm only after validating their matching
-activation span and tail flags. The norm still emits fused injection and
-either the FP32 norm or the reconstruction scales. The GEMM loads both BF16
-operands directly and retains the K16 accumulation and two-split FP32
-reduction. Only this GEMM consumes the packed activation before the span is reused.
-Explicit injection and BF16 up/mix keep the row-major BF16 activation.
-Both input layouts use the same device buffers and scratch reservation.
+At the capability's packed-input row cell (512 rows for the table cell),
+Qwen4 prefill can also write the BF16 activation in `[row/16][K/8][16][8]`
+order. The packed-weight GEMM opts in and the plan marks the immediately
+preceding HC norm (`norm.n[0..2]` hidden/streams/rows) only after validating
+their matching activation span, capability geometry, and tail flags. The norm
+still emits fused injection and either the FP32 norm or the reconstruction
+scales. The GEMM loads both BF16 operands directly and retains the K16
+accumulation and two-split FP32 reduction. Only this GEMM consumes the packed
+activation before the span is reused. Explicit injection and BF16 up/mix keep
+the row-major BF16 activation. Both input layouts use the same device buffers
+and scratch reservation.
 
 `qwen4exp` selects this route at model open when it can use BF16 HC fusion
 on a native gfx1151 build, its prefill capacity is at least 32 rows, and the

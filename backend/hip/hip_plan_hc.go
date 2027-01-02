@@ -49,18 +49,21 @@ func (p *Plan) AddHCConcatAt(en, hn, out *Buffer, enOff, hnOff, outOff uint64, h
 	})
 }
 
-// AddPackedHCDownBF16 appends the gfx1151 10240-by-320 projection using the
-// prepacked weight operand layout, BF16 activations, and FP32 output and scratch.
-func (p *Plan) AddPackedHCDownBF16(w, x16, scratch, out *Buffer, batch int64) error {
-	return p.addGemmBlasTypedAt(w, 0, x16, scratch, out, 0, 10240, 320, batch,
+// AddPackedHCDownBF16 appends the packed HC down projection using the
+// prepacked weight operand layout, BF16 activations, and FP32 output and
+// scratch. nIn, nOut, and batch are written explicitly into op.n[]; the
+// capability table is owned by the route package.
+func (p *Plan) AddPackedHCDownBF16(w, x16, scratch, out *Buffer, nIn, nOut, batch int64) error {
+	return p.addGemmBlasTypedAt(w, 0, x16, scratch, out, 0, nIn, nOut, batch,
 		tensor.BF16, C.YUUKA_GEMM_PATH_BF16_HC_PACKED, C.YUUKA_OP_FLAG_BF16_SCRATCH)
 }
 
-// AddPackedHCDownBF16FromNorm appends the 512-row packed HC down projection.
-// The plan marks the preceding HC norm to write a packed activation into x16.
-// Only this GEMM may consume that activation before x16 is overwritten.
-func (p *Plan) AddPackedHCDownBF16FromNorm(w, x16, scratch, out *Buffer) error {
-	return p.addGemmBlasTypedAt(w, 0, x16, scratch, out, 0, 10240, 320, 512,
+// AddPackedHCDownBF16FromNorm appends the packed HC down projection whose
+// input comes from a matching preceding HC norm. The plan marks the preceding
+// HC norm to write a packed activation into x16. Only this GEMM may consume
+// that activation before x16 is overwritten.
+func (p *Plan) AddPackedHCDownBF16FromNorm(w, x16, scratch, out *Buffer, nIn, nOut, batch int64) error {
+	return p.addGemmBlasTypedAt(w, 0, x16, scratch, out, 0, nIn, nOut, batch,
 		tensor.BF16, C.YUUKA_GEMM_PATH_BF16_HC_PACKED, C.YUUKA_OP_FLAG_BF16_SCRATCH|C.YUUKA_OP_FLAG_HC_PACKED_INPUT)
 }
 

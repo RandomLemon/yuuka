@@ -30,6 +30,58 @@
 // A bool launcher must not return false after a launch and must leave the
 // sticky launch error for its caller to observe.
 
+// Packed HC BF16 down capability table: each entry is one
+// (hidden, streams, low rank, packed-input rows) cell the kernels serve. The
+// bridge validates plan geometry against this table, and the Go route package
+// carries the same declaration for planning.
+namespace yuuka {
+
+struct HCPackedDownCapability {
+    uint64_t hidden;
+    uint64_t streams;
+    uint64_t low_rank;
+    uint64_t packed_input_rows;
+};
+
+constexpr HCPackedDownCapability kHCPackedDownCapabilities[] = {
+    {2560u, 4u, 320u, 512u},
+};
+
+inline bool hc_packed_down_shape_supported(uint64_t n_in, uint64_t n_out) {
+    for (const auto & cap : kHCPackedDownCapabilities) {
+        if (cap.hidden * cap.streams == n_in && cap.low_rank == n_out) {
+            return true;
+        }
+    }
+    return false;
+}
+
+inline bool hc_packed_down_packed_input_supported(uint64_t n_in, uint64_t n_out,
+                                                   uint64_t rows) {
+    for (const auto & cap : kHCPackedDownCapabilities) {
+        if (cap.hidden * cap.streams == n_in && cap.low_rank == n_out &&
+            cap.packed_input_rows == rows) {
+            return true;
+        }
+    }
+    return false;
+}
+
+inline bool hc_packed_down_producer_supported(uint64_t hidden, uint64_t streams,
+                                              uint64_t rows, uint64_t n_in,
+                                              uint64_t n_out, uint64_t batch) {
+    for (const auto & cap : kHCPackedDownCapabilities) {
+        if (cap.hidden == hidden && cap.streams == streams && cap.low_rank == n_out &&
+            cap.hidden * cap.streams == n_in && cap.packed_input_rows == rows &&
+            batch == rows) {
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace yuuka
+
 namespace yuuka {
 
 void launch_add_f32(float * dst, const float * a, const float * b, uint64_t n,
@@ -179,8 +231,9 @@ bool launch_gemm_bf16_wmma_direct_tilem(float * out, void * scratch, uint64_t sc
                                        uint64_t splits, hipStream_t stream);
 bool has_packed_hc_down_bf16();
 bool launch_hc_down_bf16_packed(float * out, void * scratch, uint64_t scratch_bytes,
-                               const void * x, const void * packed, uint64_t rows,
-                               hipStream_t stream, bool packed_input = false);
+                               const void * x, const void * packed, uint64_t n_in,
+                               uint64_t n_out, uint64_t rows, hipStream_t stream,
+                               bool packed_input = false);
 void launch_cast_f32_to_bf16(void * dst, const float * src, uint64_t n, hipStream_t stream);
 void launch_cast_bf16_to_f32(float * dst, const void * src, uint64_t n, hipStream_t stream);
 

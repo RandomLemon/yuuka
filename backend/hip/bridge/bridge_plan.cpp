@@ -11,9 +11,19 @@
 yuuka_status validate_hc_packed_input_producer(const yuuka_op & norm, const yuuka_op & gemm) {
     const bool write = norm.code == YUUKA_OP_HC_WRITE_NORM;
     if ((!write && norm.code != YUUKA_OP_HC_NORM) ||
-        norm.n[0] != 2560 || norm.n[1] != 4 || norm.n[2] != 512 ||
         ((norm.flags ^ gemm.flags) & YUUKA_OP_FLAG_TAIL) != 0) {
         return fail(YUUKA_ERR_INVALID_ARGUMENT, "packed HC input requires a matching preceding HC norm");
+    }
+    if (!yuuka::hc_packed_down_producer_supported(norm.n[0], norm.n[1], norm.n[2],
+                                                  gemm.n[0], gemm.n[1], gemm.n[2])) {
+        return fail(YUUKA_ERR_UNSUPPORTED,
+                    "packed HC input requires a supported HC geometry producer pair (hidden=%llu streams=%llu rows=%llu n_in=%llu n_out=%llu batch=%llu)",
+                    static_cast<unsigned long long>(norm.n[0]),
+                    static_cast<unsigned long long>(norm.n[1]),
+                    static_cast<unsigned long long>(norm.n[2]),
+                    static_cast<unsigned long long>(gemm.n[0]),
+                    static_cast<unsigned long long>(gemm.n[1]),
+                    static_cast<unsigned long long>(gemm.n[2]));
     }
     const int dst = write ? 4 : 2;
     const int bf16 = write ? 5 : 3;
