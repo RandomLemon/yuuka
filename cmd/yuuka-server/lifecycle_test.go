@@ -179,3 +179,38 @@ func TestShutdownServersBoundedSharedBudget(t *testing.T) {
 		t.Fatal("expected deadline errors from bounded shutdown")
 	}
 }
+
+func TestShutdownProcessBoundedSharedBudget(t *testing.T) {
+	manager := newShutdownTestManager(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/slow", func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(400 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+	})
+	httpSrv := newHTTPServer("127.0.0.1:0", mux, httpServerOptions{ReadHeaderTimeout: time.Second})
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpSrv.Addr = ln.Addr().String()
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- httpSrv.Serve(ln) }()
+
+	go func() {
+		resp, err := http.Get("http://" + ln.Addr().String() + "/slow")
+		if err == nil {
+			io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+		}
+	}()
+	time.Sleep(30 * time.Millisecond)
+
+	start := time.Now()
+	err = shutdownProcess(httpSrv, serveErr, manager, 60*time.Millisecond)
+	if err == nil {
+		t.Fatal("expected shutdownProcess error after budget expiry")
+	}
+	if elapsed := time.Since(start); elapsed > 300*time.Millisecond {
+		t.Fatalf("shutdownProcess took %v with 60ms budget", elapsed)
+	}
+}

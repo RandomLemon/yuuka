@@ -56,6 +56,8 @@ type Manager struct {
 	runCancel context.CancelFunc
 	done      chan struct{}
 	closeOnce sync.Once
+	closeDone chan struct{}
+	closeErr  error
 }
 
 const prefixTagMTP = "mtp"
@@ -151,32 +153,55 @@ func (m *Manager) Start(parent context.Context) error {
 }
 
 // Close stops admission, cancels or drains remaining work, and releases the
-// backend. It is idempotent.
+// backend. It is idempotent and waits without a bound for in-flight work to
+// drain; CloseContext bounds that wait.
 func (m *Manager) Close() error {
-	var closeErr error
+	return m.CloseContext(context.Background())
+}
+
+// CloseContext is Close bounded by ctx. Teardown runs once in a background
+// goroutine; CloseContext returns the joined teardown error when it completes
+// before ctx expires, or ctx.Err() when the budget expires first. After expiry
+// the drain keeps running and a later Close/CloseContext joins it.
+func (m *Manager) CloseContext(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	m.closeOnce.Do(func() {
-		m.mu.Lock()
-		m.closed = true
-		started := m.started
-		cancel := m.runCancel
-		done := m.done
-		m.mu.Unlock()
-		if cancel != nil {
-			cancel()
-		}
-		// sched.Close is safe and non-blocking whether or not Start was called.
-		closeErr = errors.Join(closeErr, m.sched.Close())
-		if started && done != nil {
-			<-done
-		}
-		if m.cache != nil {
-			m.cache.Purge()
-		}
-		if m.backend != nil {
-			closeErr = errors.Join(closeErr, m.backend.Close())
-		}
+		m.closeDone = make(chan struct{})
+		go m.closeLoop()
 	})
-	return closeErr
+	select {
+	case <-m.closeDone:
+		return m.closeErr
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (m *Manager) closeLoop() {
+	m.mu.Lock()
+	m.closed = true
+	started := m.started
+	cancel := m.runCancel
+	done := m.done
+	m.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	// sched.Close is safe and non-blocking whether or not Start was called.
+	closeErr := m.sched.Close()
+	if started && done != nil {
+		<-done
+	}
+	if m.cache != nil {
+		m.cache.Purge()
+	}
+	if m.backend != nil {
+		closeErr = errors.Join(closeErr, m.backend.Close())
+	}
+	m.closeErr = closeErr
+	close(m.closeDone)
 }
 
 // Shutdown stops admission and waits for active requests to finish, cancelling

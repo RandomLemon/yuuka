@@ -68,6 +68,54 @@ func TestSchedulerCloseBeforeRunAndIdempotent(t *testing.T) {
 	}
 }
 
+func TestSchedulerCloseContextBoundsSlowDrain(t *testing.T) {
+	s, err := New(Config{
+		MaxActive: 1, MaxQueue: 4, PrefillChunk: 8,
+		PrefillPerCycle: 1, DecodePerCycle: 1, RequestTimeout: time.Minute, QueueTimeout: time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := newFakeTask("slow", 2, 4)
+	task.stepDelay = 300 * time.Millisecond
+	entered := make(chan struct{})
+	var once atomic.Bool
+	s.cfg.OnStep = func(st Step) {
+		if len(st.Decode) > 0 && once.CompareAndSwap(false, true) {
+			close(entered)
+		}
+	}
+	go s.Run(context.Background())
+	if _, err := s.Submit(context.Background(), Submission{
+		ID: "slow-close", PromptTokens: 2, MaxOutput: 4,
+		Build: func(context.Context) (Task, error) { return task, nil },
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("task never entered slow decode")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if err := s.CloseContext(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("CloseContext timeout error = %v, want context.DeadlineExceeded", err)
+	}
+	if elapsed := time.Since(start); elapsed > 160*time.Millisecond {
+		t.Fatalf("CloseContext blocked %v past its 40ms budget", elapsed)
+	}
+	select {
+	case <-s.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("background scheduler drain never finished after CloseContext timeout")
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close after bounded CloseContext: %v", err)
+	}
+}
+
 func TestSchedulerShutdownTimeoutReturnsPromptlyAndDrainsAsync(t *testing.T) {
 	s, err := New(Config{
 		MaxActive: 1, MaxQueue: 4, PrefillChunk: 8,

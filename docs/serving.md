@@ -697,9 +697,13 @@ HTTP timeouts and profiling isolation:
   unauthenticated profiles.
 - On SIGINT/SIGTERM the server drains `http.Server` and `Manager.Shutdown`
   concurrently under one shared `--shutdown-timeout` budget (default 15s), then
-  calls `httpServer.Close()` as a backstop and joins `serveErr` with a bounded
-  wait. A budget timeout cancels in-flight requests via the scheduler and logs
-  the shutdown errors; unexpected listener errors exit non-zero.
+  calls `httpServer.Close()` as a backstop, joins `serveErr` with a bounded wait,
+  and runs `Manager.CloseContext` under the remaining budget. `Manager.Close`
+  and `Scheduler.Close` delegate to their context-bounded variants; a budget
+  expiry leaves teardown draining in the background and returns the deadline
+  error instead of blocking. Any shutdown or close error (including budget
+  expiry) is logged and the server exits non-zero; unexpected listener errors
+  also exit non-zero.
 
 ### 9.3 Error model
 

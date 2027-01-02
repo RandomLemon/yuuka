@@ -229,7 +229,6 @@ func main() {
 	if err := manager.Start(context.Background()); err != nil {
 		log.Fatal(err)
 	}
-	defer manager.Close()
 
 	srv, err := httpserver.New(httpserver.Config{
 		Manager:            manager,
@@ -241,6 +240,9 @@ func main() {
 		StreamWriteTimeout: *streamWriteTimeout,
 	})
 	if err != nil {
+		if closeErr := closeManagerWithBudget(manager, *shutdownTimeout); closeErr != nil {
+			log.Printf("manager close after startup error: %v", closeErr)
+		}
 		log.Fatal(err)
 	}
 	httpOpts := httpServerOptions{
@@ -268,19 +270,56 @@ func main() {
 		*concurrency, *prefixCache, *prefixStateMB, *graph, *mtpDraft, *mtpCheckpointMB)
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpServer.ListenAndServe() }()
+	var exitErr error
 	select {
 	case <-ctx.Done():
-		if err := shutdownServers(httpServer, serveErr, manager, *shutdownTimeout); err != nil {
-			log.Printf("server shutdown completed with errors: %v", err)
-		}
-		if pprofServer != nil {
-			_ = pprofServer.Close()
+		if err := shutdownProcess(httpServer, serveErr, manager, *shutdownTimeout); err != nil {
+			exitErr = err
 		}
 	case err := <-serveErr:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatal(err)
+			exitErr = fmt.Errorf("http serve: %w", err)
+		}
+		_ = httpServer.Close()
+		if closeErr := closeManagerWithBudget(manager, *shutdownTimeout); closeErr != nil {
+			exitErr = errors.Join(exitErr, fmt.Errorf("manager close: %w", closeErr))
 		}
 	}
+	if pprofServer != nil {
+		_ = pprofServer.Close()
+	}
+	if exitErr != nil {
+		log.Printf("server shutdown completed with errors: %v", exitErr)
+		os.Exit(1)
+	}
+}
+
+// shutdownProcess drains the HTTP server and manager, then closes the manager,
+// under one shared total budget. A budget expiry or teardown error is returned
+// so the caller exits non-zero instead of falling back silently.
+func shutdownProcess(httpServer *http.Server, serveErr <-chan error, manager *serving.Manager, budget time.Duration) error {
+	if budget <= 0 {
+		budget = 15 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	defer cancel()
+	var errs []error
+	if err := shutdownServersContext(ctx, httpServer, serveErr, manager); err != nil {
+		errs = append(errs, err)
+	}
+	if err := manager.CloseContext(ctx); err != nil {
+		errs = append(errs, fmt.Errorf("manager close: %w", err))
+	}
+	return errors.Join(errs...)
+}
+
+func closeManagerWithBudget(manager *serving.Manager, budget time.Duration) error {
+	if budget <= 0 {
+		budget = 15 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	defer cancel()
+	return manager.CloseContext(ctx)
 }
 
 // shutdownServers drains httpServer and manager concurrently under one shared
@@ -292,7 +331,10 @@ func shutdownServers(httpServer *http.Server, serveErr <-chan error, manager *se
 	}
 	totalCtx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
+	return shutdownServersContext(totalCtx, httpServer, serveErr, manager)
+}
 
+func shutdownServersContext(totalCtx context.Context, httpServer *http.Server, serveErr <-chan error, manager *serving.Manager) error {
 	var wg sync.WaitGroup
 	var httpErr, mgrErr error
 	wg.Add(2)
@@ -318,13 +360,17 @@ func shutdownServers(httpServer *http.Server, serveErr <-chan error, manager *se
 	// Shutdown returns (including timeout paths); safe and idempotent.
 	_ = httpServer.Close()
 
+	serveDeadline := time.NewTimer(2 * time.Second)
+	defer serveDeadline.Stop()
 	select {
 	case serr := <-serveErr:
 		if serr != nil && !errors.Is(serr, http.ErrServerClosed) {
 			errs = append(errs, fmt.Errorf("http serve: %w", serr))
 		}
-	case <-time.After(2 * time.Second):
+	case <-serveDeadline.C:
 		errs = append(errs, errors.New("http serve loop did not exit after Close"))
+	case <-totalCtx.Done():
+		errs = append(errs, fmt.Errorf("http serve loop did not exit before shutdown budget: %w", totalCtx.Err()))
 	}
 	return errors.Join(errs...)
 }

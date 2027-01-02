@@ -376,8 +376,20 @@ func (s *Scheduler) Done() <-chan struct{} { return s.done }
 // Close stops admission, cancels queued and active requests, and waits for the
 // controller to drain and release every task. It is idempotent and never
 // deadlocks when called before Run (in which case done is closed immediately and
-// any queued-but-unadmitted handles are finished with ErrClosed).
+// any queued-but-unadmitted handles are finished with ErrClosed). Close waits
+// without a bound; CloseContext bounds the wait.
 func (s *Scheduler) Close() error {
+	return s.CloseContext(context.Background())
+}
+
+// CloseContext is Close bounded by ctx. It returns nil once the Run loop has
+// released every task, or ctx.Err() if the deadline expires first. On expiry
+// the cancellation and drain continue in the background and Done() still closes
+// when the loop exits; a later Close joins that drain.
+func (s *Scheduler) CloseContext(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	s.stopAccepting()
 	s.mu.Lock()
 	started := s.runStarted
@@ -396,8 +408,12 @@ func (s *Scheduler) Close() error {
 	}
 	s.mu.Unlock()
 	s.signal()
-	<-s.done
-	return nil
+	select {
+	case <-s.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // Shutdown stops admission and waits up to ctx for active requests to finish
