@@ -22,6 +22,7 @@ type fakeTask struct {
 	block     <-chan struct{}
 	reason    string
 	stepDelay time.Duration
+	closeErr  error
 }
 
 func newFakeTask(id string, prompt, maxOutput int) *fakeTask {
@@ -97,8 +98,9 @@ func (t *fakeTask) Outcome() Outcome {
 func (t *fakeTask) Close() error {
 	t.mu.Lock()
 	t.closed++
+	err := t.closeErr
 	t.mu.Unlock()
-	return nil
+	return err
 }
 
 func (t *fakeTask) callsCopy() []string {
@@ -165,6 +167,29 @@ func waitHandle(t *testing.T, h *Handle, timeout time.Duration) {
 	case <-h.Done():
 	case <-time.After(timeout):
 		t.Fatalf("request %s did not finish", h.ID())
+	}
+}
+
+func TestSchedulerTeardownErrorIsObservableWithoutChangingOutcome(t *testing.T) {
+	sched := runScheduler(t, Config{MaxActive: 1, MaxQueue: 2, PrefillChunk: 8})
+	task := newFakeTask("teardown", 1, 1)
+	task.closeErr = errors.New("injected task close failure")
+	h, err := sched.Submit(context.Background(), Submission{
+		ID: "teardown", PromptTokens: 1, MaxOutput: 1,
+		Build: func(context.Context) (Task, error) { return task, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitHandle(t, h, 2*time.Second)
+	if err := h.Err(); err != nil {
+		t.Fatalf("task close failure changed request error: %v", err)
+	}
+	if reason := h.FinishReason(); reason != "length" {
+		t.Fatalf("finish reason = %q, want length (teardown error must not rewrite outcome)", reason)
+	}
+	if got := sched.Metrics().TeardownErrors; got != 1 {
+		t.Fatalf("teardown errors = %d, want 1", got)
 	}
 }
 

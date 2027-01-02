@@ -207,7 +207,7 @@ func run(cfg config) (runErr error) {
 		}
 	}
 	table := memory.NewTable(alloc)
-	defer table.Release()
+	defer func() { runErr = errors.Join(runErr, table.Release()) }()
 	if err := table.Cover(capacity); err != nil {
 		return err
 	}

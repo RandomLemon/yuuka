@@ -141,8 +141,14 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	metrics := s.manager.Metrics()
 	limits := s.manager.Limits()
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":           "ok",
+	status := "ok"
+	httpStatus := http.StatusOK
+	if metrics.TeardownErrors > 0 {
+		status = "degraded"
+		httpStatus = http.StatusServiceUnavailable
+	}
+	writeJSON(w, httpStatus, map[string]any{
+		"status":           status,
 		"model":            s.modelName,
 		"architecture":     s.modelArch,
 		"context":          s.contextSize(),
@@ -155,6 +161,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"active":           metrics.Scheduler.Active,
 		"kv_blocks":        metrics.KV.Total,
 		"kv_used":          metrics.KV.Used,
+		"teardown_errors":  metrics.TeardownErrors,
 		"limits":           limits,
 		"effective_config": s.effectiveConfigSummary(),
 	})
@@ -186,6 +193,8 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, "# TYPE yuuka_requests_timeout_total counter\nyuuka_requests_timeout_total %d\n", sched.Timeouts)
 	fmt.Fprintf(w, "# TYPE yuuka_queue_full_total counter\nyuuka_queue_full_total %d\n", sched.QueueFull)
 	fmt.Fprintf(w, "# TYPE yuuka_capacity_rejected_total counter\nyuuka_capacity_rejected_total %d\n", sched.CapacityRejected)
+	fmt.Fprintf(w, "# HELP yuuka_teardown_errors_total Task, block, or cache release failures observed during teardown.\n")
+	fmt.Fprintf(w, "# TYPE yuuka_teardown_errors_total counter\nyuuka_teardown_errors_total %d\n", metrics.TeardownErrors)
 	fmt.Fprintf(w, "# TYPE yuuka_prompt_tokens_total counter\nyuuka_prompt_tokens_total %d\n", sched.PromptTokens)
 	fmt.Fprintf(w, "# TYPE yuuka_tokens_generated_total counter\nyuuka_tokens_generated_total %d\n", sched.GeneratedTokens)
 	fmt.Fprintf(w, "# TYPE yuuka_queue_wait_seconds_total counter\nyuuka_queue_wait_seconds_total %f\n", sched.QueueWaitTotal.Seconds())

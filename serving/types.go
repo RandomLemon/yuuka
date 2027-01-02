@@ -218,12 +218,13 @@ type Options struct {
 
 // Metrics combines scheduler, KV allocator, and prefix-cache views.
 type Metrics struct {
-	Scheduler  scheduler.Metrics `json:"scheduler"`
-	KV         memory.Stats      `json:"kv"`
-	Prefix     memory.CacheStats `json:"prefix"`
-	Model      string            `json:"model"`
-	MaxContext int               `json:"max_context"`
-	MTP        MTPMetrics        `json:"mtp"`
+	Scheduler      scheduler.Metrics `json:"scheduler"`
+	KV             memory.Stats      `json:"kv"`
+	Prefix         memory.CacheStats `json:"prefix"`
+	Model          string            `json:"model"`
+	MaxContext     int               `json:"max_context"`
+	MTP            MTPMetrics        `json:"mtp"`
+	TeardownErrors uint64            `json:"teardown_errors"`
 }
 
 // Limits is the effective configuration reported by health and metrics

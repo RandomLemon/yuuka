@@ -314,10 +314,19 @@ request.
   replaced in place with `newID` (kept by the table for its own writes), and the
   original partial block's reference transfers to the cache. Subsequent decode
   writes into the table never touch the cached partial block. `table.Release()`
-  releases only the table's own references; every caller must release its
-  returned slice (or insert it into a cache). Serving's `finalize` inserts and
-  immediately releases the table, and on insert rejection releases every
-  returned block reference.
+  releases only the table's own references and aggregates any block release
+  failure instead of dropping it; every caller must release its returned slice
+  (or insert it into a cache). Serving's `finalize` inserts and releases the
+  table, and on insert rejection releases every returned block reference.
+- **Teardown observability:** a double release or allocator invariant violation
+  is returned by `Table.Release`, `Match.Release`, cache `Purge`, and rollback
+  paths. The scheduler counts task `Close` failures in `Metrics.TeardownErrors`
+  and logs them with the request ID; the serving manager aggregates its own
+  release failures, prefix-cache `release_errors`, and the scheduler counter
+  into `serving.Metrics.TeardownErrors`. Teardown is best-effort: request
+  results and `finish_reason` are unchanged, but `/healthz` reports
+  `status: "degraded"` with HTTP 503 and a `teardown_errors` count once a
+  teardown error has been observed.
 - **Eviction:** least-recently-used. When the allocator has no free block it
   invokes `EvictBlocks` under `evictMu` without holding `a.mu`. `EvictBlocks`
   skips entries with no immediately releasable block (no block at `Refs == 1`,
@@ -765,13 +774,18 @@ The scheduler records:
   included in prefill or decode time;
 - prompt and generated token totals;
 - submissions, admissions, completions, failures, cancellations, timeouts,
-  queue-full rejections, and capacity rejections.
+  queue-full rejections, capacity rejections, and teardown errors.
 
 The KV allocator reports total, used, free, shared, and block size. The prefix
-cache reports entries, blocks, hits, misses, insertions, and evictions. The
-serving manager aggregates MTP `draft_tokens` and `accepted_draft` counters
-over finished requests, recorded at task close (completed cycles of cancelled
-or failed requests are included).
+cache reports entries, blocks, hits, misses, insertions, evictions, and
+`release_errors`. The serving manager aggregates MTP `draft_tokens` and
+`accepted_draft` counters over finished requests, recorded at task close
+(completed cycles of cancelled or failed requests are included), and exposes a
+top-level `teardown_errors` aggregate combining scheduler task-close failures,
+manager release failures, and prefix-cache release errors. `/metrics` exposes
+the aggregate as `yuuka_teardown_errors_total`. `/healthz` returns HTTP 503 with
+`status: "degraded"` once any teardown error has been observed; responses and
+`finish_reason` semantics do not change.
 
 `/metrics` exposes these as `yuuka_*` Prometheus counters and gauges. Logging
 includes the request ID, finish reason, token counts, phase timings, and prefix

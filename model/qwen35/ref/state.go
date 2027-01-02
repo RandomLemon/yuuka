@@ -2,6 +2,7 @@ package ref
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	qwen35 "github.com/yuuka-ai/yuuka/model/qwen35"
 	"math"
@@ -75,8 +76,7 @@ func NewStateWithFormat(cfg *qwen35.Config, capacity int, format qwen35.KVFormat
 	}
 	state, err := NewPagedState(cfg, pool, table, capacity)
 	if err != nil {
-		table.Release()
-		return nil, err
+		return nil, errors.Join(err, table.Release())
 	}
 	state.owned = alloc
 	return state, nil

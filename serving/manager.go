@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -46,6 +47,7 @@ type Manager struct {
 	mtpDraftTokens   atomic.Uint64
 	mtpAcceptedDraft atomic.Uint64
 	cancelGrace      time.Duration
+	teardownErrors   atomic.Uint64
 
 	reserveMu      sync.Mutex
 	reservedBlocks int
@@ -195,13 +197,39 @@ func (m *Manager) closeLoop() {
 		<-done
 	}
 	if m.cache != nil {
-		m.cache.Purge()
+		closeErr = errors.Join(closeErr, m.cache.Purge())
 	}
 	if m.backend != nil {
 		closeErr = errors.Join(closeErr, m.backend.Close())
 	}
+	if closeErr != nil {
+		m.teardownErrors.Add(1)
+		log.Printf("serving: teardown error phase=close error=%v", closeErr)
+	}
 	m.closeErr = closeErr
 	close(m.closeDone)
+}
+
+// noteTeardownError records an observable teardown failure without changing
+// request response semantics.
+func (m *Manager) noteTeardownError(phase string, err error) {
+	if err == nil {
+		return
+	}
+	m.teardownErrors.Add(1)
+	log.Printf("serving: teardown error phase=%s error=%v", phase, err)
+}
+
+// releaseBlocksBestEffort releases allocator block references and aggregates
+// every release failure so block-table teardown is observable.
+func (m *Manager) releaseBlocksBestEffort(phase string, ids []int) error {
+	var errs []error
+	for _, id := range ids {
+		if err := m.alloc.Release(id); err != nil {
+			errs = append(errs, fmt.Errorf("serving: %s release block %d: %w", phase, id, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // Shutdown stops admission and waits for active requests to finish, cancelling
@@ -497,9 +525,10 @@ func (m *Manager) build(req Request, maxTokens int, started time.Time) (*managed
 	}
 	needed := len(req.Prompt) + maxTokens
 	if err := table.Cover(needed); err != nil {
-		table.Release()
-		return nil, fmt.Errorf("%w: allocate %d positions: %v",
-			scheduler.ErrCapacity, needed, err)
+		rerr := table.Release()
+		m.noteTeardownError("build table release", rerr)
+		return nil, errors.Join(fmt.Errorf("%w: allocate %d positions: %w",
+			scheduler.ErrCapacity, needed, err), rerr)
 	}
 	capacity := table.Bytes()
 	if capacity > m.opts.ContextSize {
@@ -507,7 +536,10 @@ func (m *Manager) build(req Request, maxTokens int, started time.Time) (*managed
 	}
 	seq, err := m.backend.NewSession(table, capacity, cached, state)
 	if err != nil {
-		table.Release()
+		if rerr := table.Release(); rerr != nil {
+			m.noteTeardownError("build table release", rerr)
+			err = errors.Join(err, rerr)
+		}
 		return nil, err
 	}
 	var mtp MTPSequence
@@ -515,9 +547,12 @@ func (m *Manager) build(req Request, maxTokens int, started time.Time) (*managed
 	if req.MTP != nil {
 		spec, ok := seq.(MTPSequence)
 		if !ok || !spec.MTPAvailable() {
-			_ = seq.Close()
-			table.Release()
-			return nil, fmt.Errorf("%w: backend sequence does not support MTP speculative decode", ErrMTPUnsupported)
+			closeErr := seq.Close()
+			rerr := table.Release()
+			if rerr != nil {
+				m.noteTeardownError("build table release", rerr)
+			}
+			return nil, errors.Join(fmt.Errorf("%w: backend sequence does not support MTP speculative decode", ErrMTPUnsupported), closeErr, rerr)
 		}
 		mtp = spec
 		mtpMaxDraft = engine.NormalizeMaxDraft(req.MTP.MaxDraft)
@@ -545,9 +580,7 @@ func (m *Manager) applyPrefix(table *memory.Table, match *memory.Match, copyLast
 		expected++
 	}
 	if !valid || len(match.Tokens) == 0 || len(blocks) != expected {
-		for _, id := range blocks {
-			_ = m.alloc.Release(id)
-		}
+		m.noteTeardownError("applyPrefix release", m.releaseBlocksBestEffort("applyPrefix", blocks))
 		return 0, nil, nil, false
 	}
 	copyIndex := -1
@@ -560,16 +593,11 @@ func (m *Manager) applyPrefix(table *memory.Table, match *memory.Match, copyLast
 	if copyIndex >= 0 {
 		id, err := m.alloc.Acquire()
 		if err != nil {
-			for _, block := range blocks {
-				_ = m.alloc.Release(block)
-			}
+			m.noteTeardownError("applyPrefix release", m.releaseBlocksBestEffort("applyPrefix", blocks))
 			return 0, nil, nil, false
 		}
 		if err := m.backend.CopyBlock(id, blocks[copyIndex]); err != nil {
-			_ = m.alloc.Release(id)
-			for _, block := range blocks {
-				_ = m.alloc.Release(block)
-			}
+			m.noteTeardownError("applyPrefix release", m.releaseBlocksBestEffort("applyPrefix", append([]int{id}, blocks...)))
 			return 0, nil, nil, false
 		}
 		copyID = id
@@ -582,19 +610,18 @@ func (m *Manager) applyPrefix(table *memory.Table, match *memory.Match, copyLast
 		shared = append(shared, blocks...)
 	}
 	if err := table.Share(shared); err != nil {
-		if copyID >= 0 {
-			_ = m.alloc.Release(copyID)
-		}
 		// Share validated the whole slice before appending, so no block was
 		// transferred.
-		for _, id := range blocks {
-			_ = m.alloc.Release(id)
+		toRelease := append([]int(nil), blocks...)
+		if copyID >= 0 {
+			toRelease = append(toRelease, copyID)
 		}
+		m.noteTeardownError("applyPrefix release", m.releaseBlocksBestEffort("applyPrefix", toRelease))
 		return 0, nil, nil, false
 	}
 	if copyID >= 0 {
-		for _, id := range blocks[copyIndex:] {
-			_ = m.alloc.Release(id)
+		if rerr := m.releaseBlocksBestEffort("applyPrefix", blocks[copyIndex:]); rerr != nil {
+			m.noteTeardownError("applyPrefix release", rerr)
 		}
 	}
 	return len(match.Tokens), match.State, logits, true
@@ -634,6 +661,7 @@ func (m *Manager) Metrics() Metrics {
 		DraftTokens:   m.mtpDraftTokens.Load(),
 		AcceptedDraft: m.mtpAcceptedDraft.Load(),
 	}
+	out.TeardownErrors = out.Scheduler.TeardownErrors + m.teardownErrors.Load() + out.Prefix.ReleaseErrors
 	return out
 }
 
@@ -684,8 +712,8 @@ func (t *managedTask) Close() error {
 		t.manager.mtpAcceptedDraft.Add(uint64(t.mtpAccepted))
 	})
 	err := t.generationTask.Close()
-	t.manager.finalize(t)
-	t.table.Release()
+	err = errors.Join(err, t.manager.finalize(t))
+	err = errors.Join(err, t.table.Release())
 	if t.mtpRelease != nil {
 		t.mtpRelease.release()
 	}
@@ -693,18 +721,19 @@ func (t *managedTask) Close() error {
 }
 
 // finalize splits the completed prompt prefix out of the block table and
-// inserts it into the cache. Cache failure never changes the request result.
-func (m *Manager) finalize(t *managedTask) {
+// inserts it into the cache. Cache failure never changes the request result,
+// but block release failures are returned so teardown is observable.
+func (m *Manager) finalize(t *managedTask) error {
 	if m.cache == nil {
-		return
+		return nil
 	}
 	tokens, state, logits, ok := t.PrefixReady()
 	if !ok {
-		return
+		return nil
 	}
 	blocks, err := t.table.SplitPrefix(len(tokens), m.backend.CopyBlock)
 	if err != nil {
-		return
+		return err
 	}
 	var insertErr error
 	if t.mtp != nil {
@@ -715,10 +744,9 @@ func (m *Manager) finalize(t *managedTask) {
 		insertErr = m.cache.Insert(tokens, blocks, state, logits)
 	}
 	if insertErr != nil {
-		for _, id := range blocks {
-			_ = m.alloc.Release(id)
-		}
+		return m.releaseBlocksBestEffort("finalize", blocks)
 	}
+	return nil
 }
 
 func (t *managedTask) result() *Result {
@@ -759,7 +787,9 @@ func backendDefaultStops(b Backend) []int32 {
 // is disabled or the manager is closed.
 func (m *Manager) PurgePrefixCache() {
 	if m != nil && m.cache != nil {
-		m.cache.Purge()
+		if err := m.cache.Purge(); err != nil {
+			m.noteTeardownError("purge prefix cache", err)
+		}
 	}
 }
 

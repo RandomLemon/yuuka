@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	qwen4ref "github.com/yuuka-ai/yuuka/model/qwen4exp/ref"
 	servicpu "github.com/yuuka-ai/yuuka/serving/cpu"
 	"io"
@@ -379,6 +380,73 @@ func TestSSEErrorPayloadMatchesHTTPError(t *testing.T) {
 	if ssePayload.Error["retryable"] != true {
 		t.Fatalf("retryable = %v, want true", ssePayload.Error["retryable"])
 	}
+}
+
+func TestHealthMetricsDegradeOnTeardownError(t *testing.T) {
+	_, tok, model := loadTiny(t)
+	base, err := servicpu.NewQwen35Backend(model.Qwen35, "tiny-server-teardown-test", 64, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newTestServerWith(t, closeErrorBackend{Backend: base, err: errors.New("injected close failure")}, tok, model)
+	httpServer := httptest.NewServer(testMux(s))
+	defer httpServer.Close()
+
+	body := `{"model":"yuuka","messages":[{"role":"user","content":"Hello"}],"max_tokens":2,"temperature":0,"enable_thinking":false,"logprobs":false}`
+	response, err := http.Post(httpServer.URL+"/v1/chat/completions", "application/json", bytes.NewBufferString(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.Copy(io.Discard, response.Body)
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("chat status = %d, want 200 despite task teardown error", response.StatusCode)
+	}
+
+	health, err := http.Get(httpServer.URL + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload map[string]any
+	_ = json.NewDecoder(health.Body).Decode(&payload)
+	health.Body.Close()
+	if health.StatusCode != http.StatusServiceUnavailable || payload["status"] != "degraded" {
+		t.Fatalf("degraded health = status %d payload %+v", health.StatusCode, payload)
+	}
+	if payload["teardown_errors"] != float64(1) {
+		t.Fatalf("health teardown_errors = %v, want 1", payload["teardown_errors"])
+	}
+	metrics, err := http.Get(httpServer.URL + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := io.ReadAll(metrics.Body)
+	metrics.Body.Close()
+	if !strings.Contains(string(data), "yuuka_teardown_errors_total 1") {
+		t.Fatalf("metrics missing teardown counter:\n%s", data)
+	}
+}
+
+type closeErrorBackend struct {
+	serving.Backend
+	err error
+}
+
+func (b closeErrorBackend) NewSession(table *memory.Table, capacity, position int, state []byte) (serving.Sequence, error) {
+	seq, err := b.Backend.NewSession(table, capacity, position, state)
+	if err != nil {
+		return nil, err
+	}
+	return closeErrorSequence{Sequence: seq, err: b.err}, nil
+}
+
+type closeErrorSequence struct {
+	serving.Sequence
+	err error
+}
+
+func (s closeErrorSequence) Close() error {
+	return errors.Join(s.Sequence.Close(), s.err)
 }
 
 func TestHealthMetricsAndPprof(t *testing.T) {

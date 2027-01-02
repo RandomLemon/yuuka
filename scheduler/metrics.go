@@ -27,6 +27,7 @@ type Metrics struct {
 	Timeouts         uint64 `json:"timeouts"`
 	QueueFull        uint64 `json:"queue_full"`
 	CapacityRejected uint64 `json:"capacity_rejected"`
+	TeardownErrors   uint64 `json:"teardown_errors"`
 
 	Active            int `json:"active"`
 	QueueDepth        int `json:"queue_depth"`
@@ -56,6 +57,7 @@ type metricsState struct {
 	timeouts         uint64
 	queueFull        uint64
 	capacityRejected uint64
+	teardownErrors   uint64
 
 	active            int
 	batchSize         int
@@ -134,6 +136,7 @@ func (s *Scheduler) Metrics() Metrics {
 		Timeouts:          s.metrics.timeouts,
 		QueueFull:         s.metrics.queueFull,
 		CapacityRejected:  s.metrics.capacityRejected,
+		TeardownErrors:    s.metrics.teardownErrors,
 		Active:            len(s.active),
 		QueueDepth:        len(s.queue),
 		BatchSize:         s.metrics.batchSize,

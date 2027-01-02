@@ -2,6 +2,7 @@ package memory
 
 import (
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -133,6 +134,31 @@ func TestTableCoverMapAndShare(t *testing.T) {
 	stats := a.Stats()
 	if stats.Used != 0 {
 		t.Fatalf("leaked blocks: %+v", stats)
+	}
+}
+
+func TestTableReleaseReportsAggregatedReleaseErrors(t *testing.T) {
+	a, err := NewAllocator(4, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	table := NewTable(a)
+	if err := table.Cover(4); err != nil {
+		t.Fatal(err)
+	}
+	id := table.Blocks()[0]
+	// Force the allocator invariant violation externally: the table still
+	// believes it owns the block, so its teardown must report the double
+	// release instead of silently dropping it.
+	if err := a.Release(id); err != nil {
+		t.Fatal(err)
+	}
+	err = table.Release()
+	if err == nil || !strings.Contains(err.Error(), "Release of free block") {
+		t.Fatalf("table release error = %v, want aggregated double-release failure", err)
+	}
+	if err := table.Release(); err != nil {
+		t.Fatalf("repeated table release must remain idempotent: %v", err)
 	}
 }
 

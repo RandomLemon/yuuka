@@ -80,9 +80,8 @@ func newRuntime(model *modelqwen35.Model, capacity int, opts core.Options, route
 	}
 	table := memory.NewTable(m.alloc)
 	if err := table.Cover(capacity); err != nil {
-		table.Release()
 		_ = m.Close()
-		return nil, err
+		return nil, errors.Join(err, table.Release())
 	}
 	session, err := m.NewSession(table, 0, nil, core.SessionOptions{
 		Capacity:      capacity,
@@ -91,9 +90,8 @@ func newRuntime(model *modelqwen35.Model, capacity int, opts core.Options, route
 		Trace:         true,
 	})
 	if err != nil {
-		table.Release()
 		_ = m.Close()
-		return nil, err
+		return nil, errors.Join(err, table.Release())
 	}
 	return &Runtime{
 		model:    m,
@@ -221,7 +219,7 @@ func (r *Runtime) Close() error {
 		err = errors.Join(err, r.session.Close())
 	}
 	if r.table != nil {
-		r.table.Release()
+		err = errors.Join(err, r.table.Release())
 	}
 	if r.model != nil {
 		err = errors.Join(err, r.model.Close())

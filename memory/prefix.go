@@ -39,6 +39,7 @@ type CacheStats struct {
 	Inserts       uint64 `json:"inserts"`
 	Evictions     uint64 `json:"evictions"`
 	Rejected      uint64 `json:"rejected"`
+	ReleaseErrors uint64 `json:"release_errors"`
 	BlockSize     int    `json:"block_size"`
 	MaxEntries    int    `json:"max_entries"`
 	MaxBlocks     int    `json:"max_blocks"`
@@ -71,16 +72,17 @@ type PrefixCache struct {
 	maxBlocks     int
 	maxStateBytes int64
 
-	mu         sync.Mutex
-	entries    map[entryKey]*prefixEntry
-	order      *list.List // most recently used at the front
-	blocks     int
-	stateBytes int64
-	hits       uint64
-	misses     uint64
-	inserts    uint64
-	evicted    uint64
-	rejected   uint64
+	mu            sync.Mutex
+	entries       map[entryKey]*prefixEntry
+	order         *list.List // most recently used at the front
+	blocks        int
+	stateBytes    int64
+	hits          uint64
+	misses        uint64
+	inserts       uint64
+	evicted       uint64
+	rejected      uint64
+	releaseErrors uint64
 }
 
 // NewPrefixCache installs a cache as the allocator's eviction source.
@@ -149,16 +151,20 @@ func (m *Match) TakeBlocks() []int {
 }
 
 // Release drops unused retained block references. It is a no-op after
-// TakeBlocks.
-func (m *Match) Release(a *Allocator) {
+// TakeBlocks. Release failures are aggregated.
+func (m *Match) Release(a *Allocator) error {
 	if m == nil || m.taken {
-		return
+		return nil
 	}
+	var errs []error
 	for _, id := range m.Blocks {
-		_ = a.Release(id)
+		if err := a.Release(id); err != nil {
+			errs = append(errs, fmt.Errorf("memory: match release block %d: %w", id, err))
+		}
 	}
 	m.Blocks = nil
 	m.taken = true
+	return errors.Join(errs...)
 }
 
 // Lookup returns the longest cached token prefix of prompt across all entry
@@ -202,7 +208,9 @@ func (c *PrefixCache) LookupFiltered(prompt []int32, accept func(state []byte) b
 	for i, id := range best.blocks {
 		if err := c.alloc.Retain(id); err != nil {
 			for _, retained := range blocks[:i] {
-				_ = c.alloc.Release(retained)
+				if rerr := c.alloc.Release(retained); rerr != nil {
+					c.releaseErrors++
+				}
 			}
 			c.misses++
 			return nil
@@ -352,19 +360,25 @@ func (c *PrefixCache) EvictBlocks(need int) int {
 		if !canFree {
 			continue
 		}
-		freedBlocks += c.removeLocked(entry, true)
+		freed, _ := c.removeLocked(entry, true)
+		freedBlocks += freed
 	}
 	return freedBlocks
 }
 
-// Purge releases every cached prefix entry.
-func (c *PrefixCache) Purge() {
+// Purge releases every cached prefix entry and aggregates any block release
+// failures. Entries are removed even when a release fails.
+func (c *PrefixCache) Purge() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	var errs []error
 	for c.order.Len() > 0 {
 		entry := c.order.Back().Value.(*prefixEntry)
-		c.removeLocked(entry, true)
+		if _, err := c.removeLocked(entry, true); err != nil {
+			errs = append(errs, err)
+		}
 	}
+	return errors.Join(errs...)
 }
 
 // Stats returns the current cache view.
@@ -379,6 +393,7 @@ func (c *PrefixCache) Stats() CacheStats {
 		Inserts:       c.inserts,
 		Evictions:     c.evicted,
 		Rejected:      c.rejected,
+		ReleaseErrors: c.releaseErrors,
 		BlockSize:     c.alloc.BlockSize(),
 		MaxEntries:    c.maxEntry,
 		MaxBlocks:     c.maxBlocks,
@@ -389,10 +404,11 @@ func (c *PrefixCache) Stats() CacheStats {
 
 // removeLocked removes entry from the cache maps/order and releases the
 // cache's reference on each block, returning the number of blocks that
-// actually reached refcount zero.
-func (c *PrefixCache) removeLocked(entry *prefixEntry, eviction bool) int {
+// actually reached refcount zero and any release failures. The entry is
+// removed even if a release fails; releaseErrors counts failed blocks.
+func (c *PrefixCache) removeLocked(entry *prefixEntry, eviction bool) (int, error) {
 	if c.entries[entry.key] != entry {
-		return 0
+		return 0, nil
 	}
 	if entry.elem != nil {
 		c.order.Remove(entry.elem)
@@ -400,8 +416,15 @@ func (c *PrefixCache) removeLocked(entry *prefixEntry, eviction bool) int {
 	}
 	delete(c.entries, entry.key)
 	freed := 0
+	var errs []error
 	for _, id := range entry.blocks {
-		if didFree, err := c.alloc.releaseBlock(id); err == nil && didFree {
+		didFree, err := c.alloc.releaseBlock(id)
+		if err != nil {
+			c.releaseErrors++
+			errs = append(errs, fmt.Errorf("memory: prefix release block %d: %w", id, err))
+			continue
+		}
+		if didFree {
 			freed++
 		}
 	}
@@ -410,5 +433,5 @@ func (c *PrefixCache) removeLocked(entry *prefixEntry, eviction bool) int {
 	if eviction {
 		c.evicted++
 	}
-	return freed
+	return freed, errors.Join(errs...)
 }

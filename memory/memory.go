@@ -249,8 +249,11 @@ func (t *Table) Grow(count int) error {
 	for range count {
 		id, err := t.alloc.Acquire()
 		if err != nil {
+			err = fmt.Errorf("memory: grow table: %w", err)
 			for _, id := range added {
-				_ = t.alloc.Release(id)
+				if rerr := t.alloc.Release(id); rerr != nil {
+					err = errors.Join(err, fmt.Errorf("memory: rollback block %d: %w", id, rerr))
+				}
 			}
 			return err
 		}
@@ -331,10 +334,13 @@ func (t *Table) SplitPrefix(positions int, copyBlock func(dst, src int) error) (
 		for i := 0; i < need; i++ {
 			id := t.blocks[i]
 			if err := t.alloc.Retain(id); err != nil {
+				retErr := fmt.Errorf("memory: retain prefix block %d: %w", id, err)
 				for _, r := range out[:i] {
-					_ = t.alloc.Release(r)
+					if rerr := t.alloc.Release(r); rerr != nil {
+						retErr = errors.Join(retErr, fmt.Errorf("memory: rollback prefix block %d: %w", r, rerr))
+					}
 				}
-				return nil, err
+				return nil, retErr
 			}
 			out[i] = id
 		}
@@ -349,7 +355,9 @@ func (t *Table) SplitPrefix(positions int, copyBlock func(dst, src int) error) (
 		return nil, err
 	}
 	if err := copyBlock(newID, origLast); err != nil {
-		_ = t.alloc.Release(newID)
+		if rerr := t.alloc.Release(newID); rerr != nil {
+			err = errors.Join(err, fmt.Errorf("memory: rollback copied block %d: %w", newID, rerr))
+		}
 		return nil, err
 	}
 	// Swap the partial block slot before retaining earlier full blocks so a
@@ -358,12 +366,17 @@ func (t *Table) SplitPrefix(positions int, copyBlock func(dst, src int) error) (
 	for i := 0; i < need-1; i++ {
 		id := t.blocks[i]
 		if err := t.alloc.Retain(id); err != nil {
+			retErr := fmt.Errorf("memory: retain prefix block %d: %w", id, err)
 			for _, r := range out[:i] {
-				_ = t.alloc.Release(r)
+				if rerr := t.alloc.Release(r); rerr != nil {
+					retErr = errors.Join(retErr, fmt.Errorf("memory: rollback prefix block %d: %w", r, rerr))
+				}
 			}
 			t.blocks[need-1] = origLast
-			_ = t.alloc.Release(newID)
-			return nil, err
+			if rerr := t.alloc.Release(newID); rerr != nil {
+				retErr = errors.Join(retErr, fmt.Errorf("memory: rollback copied block %d: %w", newID, rerr))
+			}
+			return nil, retErr
 		}
 		out[i] = id
 	}
@@ -372,14 +385,19 @@ func (t *Table) SplitPrefix(positions int, copyBlock func(dst, src int) error) (
 }
 
 // Release drops every block reference still held by the table. It is
-// idempotent.
-func (t *Table) Release() {
+// idempotent; release failures are aggregated so a double release or
+// allocator invariant violation is observable to the caller.
+func (t *Table) Release() error {
 	if t == nil || t.released {
-		return
+		return nil
 	}
+	var errs []error
 	for _, id := range t.blocks {
-		_ = t.alloc.Release(id)
+		if err := t.alloc.Release(id); err != nil {
+			errs = append(errs, fmt.Errorf("memory: table release block %d: %w", id, err))
+		}
 	}
 	t.blocks = nil
 	t.released = true
+	return errors.Join(errs...)
 }

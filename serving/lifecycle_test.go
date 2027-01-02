@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yuuka-ai/yuuka/memory"
 	"github.com/yuuka-ai/yuuka/scheduler"
 )
 
@@ -17,6 +18,48 @@ func mustBackend(t *testing.T, h *tinyHarness) Backend {
 		t.Fatal(err)
 	}
 	return b
+}
+
+type closeErrorBackend struct {
+	Backend
+	err error
+}
+
+func (b closeErrorBackend) NewSession(table *memory.Table, capacity, position int, state []byte) (Sequence, error) {
+	seq, err := b.Backend.NewSession(table, capacity, position, state)
+	if err != nil {
+		return nil, err
+	}
+	return closeErrorSequence{Sequence: seq, err: b.err}, nil
+}
+
+type closeErrorSequence struct {
+	Sequence
+	err error
+}
+
+func (s closeErrorSequence) Close() error {
+	return errors.Join(s.Sequence.Close(), s.err)
+}
+
+func TestManagerExposesTaskTeardownErrors(t *testing.T) {
+	h := newTinyHarness(t)
+	backend := closeErrorBackend{Backend: mustBackend(t, h), err: errors.New("injected sequence close failure")}
+	m := h.newStoppedManager(t, backend, 64, 64, false, scheduler.Config{MaxActive: 1, MaxQueue: 2})
+	if err := m.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if _, err := m.Generate(context.Background(), Request{
+		ID: "teardown-request", Prompt: h.prompt(t, "Hello"), MaxTokens: 2, IgnoreEOS: true,
+	}); err != nil {
+		t.Fatalf("generate with failing task close changed request semantics: %v", err)
+	}
+	metrics := m.Metrics()
+	if metrics.Scheduler.TeardownErrors != 1 || metrics.TeardownErrors != 1 {
+		t.Fatalf("teardown counters = scheduler %d serving %d, want 1",
+			metrics.Scheduler.TeardownErrors, metrics.TeardownErrors)
+	}
 }
 
 func TestManagerStartAfterCloseAndCloseBeforeStart(t *testing.T) {

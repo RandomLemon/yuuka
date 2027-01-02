@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -856,7 +857,12 @@ func (s *Scheduler) finishRun(run *running, reason string, err error, cancel boo
 		run.cancel()
 	}
 	if run.task != nil {
-		_ = run.task.Close()
+		if err := run.task.Close(); err != nil {
+			s.mu.Lock()
+			s.metrics.teardownErrors++
+			s.mu.Unlock()
+			log.Printf("scheduler: teardown error request=%s reason=%s error=%v", run.sub.ID, reason, err)
+		}
 	}
 	run.releaseBudgetReservation()
 	run.handle.finish(reason, err)

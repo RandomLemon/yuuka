@@ -34,7 +34,11 @@ func TestQwen35MoEBackendPrefill(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = backend.Close() })
 	table := memory.NewTable(backend.Allocator())
-	t.Cleanup(table.Release)
+	t.Cleanup(func() {
+		if err := table.Release(); err != nil {
+			t.Errorf("table release: %v", err)
+		}
+	})
 	if err := table.Cover(8); err != nil {
 		t.Fatal(err)
 	}

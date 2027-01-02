@@ -37,7 +37,7 @@ func TestQwen4SnapshotCodecRoundTrip(t *testing.T) {
 
 	newSession := func(position int, state []byte) *Qwen4Session {
 		table := memory.NewTable(m.Allocator())
-		t.Cleanup(table.Release)
+		t.Cleanup(func() { qwen4OK(t, table.Release()) })
 		qwen4OK(t, table.Cover(capacity))
 		s, err := m.NewSession(table, position, state, core.SessionOptions{})
 		qwen4OK(t, err)

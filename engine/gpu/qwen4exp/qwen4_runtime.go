@@ -102,14 +102,12 @@ func NewQwen4RuntimeWithOptions(model *modelqwen4exp.Model, capacity int, opts c
 	}
 	table := memory.NewTable(m.alloc)
 	if err := table.Cover(capacity); err != nil {
-		table.Release()
-		return nil, errors.Join(err, m.Close())
+		return nil, errors.Join(err, table.Release(), m.Close())
 	}
 	s, err := m.NewSession(table, 0, nil, core.SessionOptions{Capacity: capacity, Trace: true,
 		TraceQSASelection: q4.Tuning.Attention.TraceQSASelection})
 	if err != nil {
-		table.Release()
-		return nil, errors.Join(err, m.Close())
+		return nil, errors.Join(err, table.Release(), m.Close())
 	}
 	return &Qwen4Runtime{model: m, session: s, table: table}, nil
 }
@@ -232,6 +230,5 @@ func (r *Qwen4Runtime) Close() error {
 	r.closed = true
 	r.mu.Unlock()
 	err := r.session.Close()
-	r.table.Release()
-	return errors.Join(err, r.model.Close())
+	return errors.Join(err, r.table.Release(), r.model.Close())
 }

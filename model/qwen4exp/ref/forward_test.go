@@ -167,7 +167,11 @@ func TestChunkedForwardAndPagedRestore(t *testing.T) {
 			}
 			newState := func() *State {
 				table := memory.NewTable(a)
-				t.Cleanup(table.Release)
+				t.Cleanup(func() {
+					if err := table.Release(); err != nil {
+						t.Errorf("table release: %v", err)
+					}
+				})
 				if err := table.Cover(len(tokens)); err != nil {
 					t.Fatal(err)
 				}
