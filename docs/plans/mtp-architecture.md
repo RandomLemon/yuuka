@@ -1,11 +1,16 @@
 # MTP Architecture Review and Execution Plan
 
-Status: plan only. No step below is implemented yet. This document records an
-architecture-level review of the greedy MTP speculative-decoding path
-(`serving` → `scheduler` → `engine` → `engine/gpu/qwen4exp`) and a stepwise
-execution plan. Behavioral contracts remain owned by
-[serving.md](../serving.md) and [architecture.md](../architecture.md); each
-step must update the owning document in the same change (AGENTS.md §12).
+Status: executed. Steps 0–6 are implemented and verified (CPU tests with
+`-race`; HIP tiny-fixture tests on gfx1151; real-checkpoint gates skipped with
+`YUUKA_TEST_QWEN4_MODEL` unset). Steps 7–8 landed as documentation and
+measurement plans only. Open decisions applied: `--prefix-state-mb` defaults to
+0 (unlimited), and the deferred `CycleResult` struct refactor remains
+deferred. This document records an architecture-level review of the greedy
+MTP speculative-decoding path (`serving` → `scheduler` → `engine` →
+`engine/gpu/qwen4exp`) and the executed stepwise plan. Behavioral contracts
+remain owned by [serving.md](../serving.md) and
+[architecture.md](../architecture.md); each step updates the owning document in
+the same change (AGENTS.md §12).
 
 ## 1. Review findings
 
