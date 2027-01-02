@@ -56,6 +56,8 @@ type OpInfo struct {
 	// U is the selector block: dtype, GEMM path, capacity, or block size
 	// depending on the operation.
 	U [4]uint32
+	// F is the float parameter block (scales, epsilons, and split thresholds).
+	F [4]float32
 	// Bufs identifies buf[0..2] with Buffer.ID so a caller can map a slot back
 	// to the tensor it reads. Zero means the slot is unused. The values are
 	// diagnostics-only identities and must not be dereferenced.

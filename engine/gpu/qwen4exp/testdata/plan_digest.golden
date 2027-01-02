@@ -1,0 +1,13 @@
+qwen4exp/decode fb843bc9888f122b6bd92cad8fd85e3a05707d3ff4c63d8caa65711760b4d860
+qwen4exp/rows=128/prefill/{Mode:0 Slot:0 Rows:128 MTP:false} a2ce758990bf9cff177cdce5e15d35e2952e21f6c95354e2889b5fb312ed201d
+qwen4exp/rows=16/prefill/{Mode:0 Slot:0 Rows:16 MTP:false} da75219e69dfce97570acae3767ecd95dfee79285c2b645094e63174600ca212
+qwen4exp/rows=16/prefill/{Mode:1 Slot:0 Rows:16 MTP:false} ad162148c68c21e21617096edb145518ac3205e92d50864395c979384cec0e64
+qwen4exp/rows=2/prefill/{Mode:0 Slot:0 Rows:2 MTP:false} 6065a8536c27b7dfc06875100c625f2e2f25ab9e9210726e93a06f34917badf7
+qwen4exp/rows=2/prefill/{Mode:1 Slot:0 Rows:2 MTP:false} 39029e1f7de4d50829b44993d176376595af4e209e0445ffc1a7bbb1ffa2be39
+qwen4exp/rows=32/prefill/{Mode:0 Slot:0 Rows:32 MTP:false} 612217a394b2cbc16b2288dc5cb90a45eaf7aeaab849e5e2265916020ca3944a
+qwen4exp/rows=4/prefill/{Mode:0 Slot:0 Rows:4 MTP:false} 39af5ad5df613d214bbf5785b5462a87131921dc55539bcfafd0774d5d1c3044
+qwen4exp/rows=4/prefill/{Mode:1 Slot:0 Rows:4 MTP:false} 9fbafff20dd2447509c89d77df2fd69c88b61caa2a810ce70dd016aefc6f7472
+qwen4exp/rows=64/prefill/{Mode:0 Slot:0 Rows:64 MTP:false} 1431e884c874509325c32b24aa32c17896a8e6c8cf73a449d72f43d3370c569f
+qwen4exp/rows=8/prefill/{Mode:0 Slot:0 Rows:8 MTP:false} 2255484d6f7b0e62b37419d8212ca3751608057da9c0dfa212180bf573f0ae28
+qwen4exp/rows=8/prefill/{Mode:1 Slot:0 Rows:8 MTP:false} ae120947dfea0fbee21ad72dc5383e5fc0cae8319a8973fe684e2576f121c64f
+qwen4exp/trace e59c24fa0937d0b7037110c4fe6c425f526d21737449d9e0822ce94b9e298f11

@@ -119,6 +119,9 @@ func (p *Plan) add(op C.yuuka_op) error {
 	for i := range rec.u {
 		rec.u[i] = uint32(op.u[i])
 	}
+	for i := range rec.f {
+		rec.f[i] = float32(op.f[i])
+	}
 	// Record only the bound prefix: an unbound slot carries neither an identity
 	// nor an offset in the shadow, so a trailing unbound slot costs nothing and
 	// an unbound slot inside the prefix stores the zeros the shadow reports.
