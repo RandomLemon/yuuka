@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"time"
+
+	"github.com/yuuka-ai/yuuka/engine/specverify"
 )
 
 // SpeculativeOptions controls exact greedy speculative decoding. Runtimes with
@@ -150,6 +152,7 @@ func (e *Engine) generateSpeculative(ctx context.Context, prompt []int32, opts G
 	if err != nil {
 		return nil, err
 	}
+	anchor := Argmax(logits)
 
 specLoop:
 	for len(result.Tokens) < opts.MaxTokens {
@@ -164,7 +167,7 @@ specLoop:
 		}
 		draft := lookupDraft(history, limit, so.MinMatch)
 		if len(draft) == 0 {
-			token := Argmax(logits)
+			token := anchor
 			stop, err := emitter.Emit(ctx, token)
 			if err != nil {
 				if ctx.Err() != nil {
@@ -179,10 +182,11 @@ specLoop:
 			if len(result.Tokens) >= opts.MaxTokens {
 				break
 			}
-			logits, err = rt.Step(token)
+			logits, err := rt.Step(token)
 			if err != nil {
 				return nil, fmt.Errorf("decode: %w", err)
 			}
+			anchor = Argmax(logits)
 			continue
 		}
 		snapshot, position, err := rt.SnapshotState()
@@ -190,46 +194,29 @@ specLoop:
 			return nil, fmt.Errorf("speculative snapshot: %w", err)
 		}
 		// Verification may reuse the runtime's current logit buffer.
-		first := Argmax(logits)
-		candidates, err := rt.PrefillLogits(draft)
+		candidateLogits, err := rt.PrefillLogits(draft)
 		if err != nil {
 			return nil, fmt.Errorf("speculative verify: %w", err)
 		}
 		result.DraftTokens += len(draft)
-		accepted := 0
-		correction := int32(-1)
-		for i := range draft {
-			want := first
-			if i > 0 {
-				want = Argmax(candidates[i-1])
-			}
-			if want == draft[i] {
-				accepted++
-				continue
-			}
-			correction = want
-			break
+		candidates := make([]int32, len(candidateLogits))
+		for i := range candidateLogits {
+			candidates[i] = Argmax(candidateLogits[i])
 		}
-		result.AcceptedDraft += accepted
-		var emitted []int32
-		var nextLogits []float32
-		if accepted == len(draft) {
-			emitted = draft
-			nextLogits = candidates[len(candidates)-1]
-		} else {
-			if err := rt.RestoreState(snapshot, position); err != nil {
-				return nil, fmt.Errorf("speculative rollback: %w", err)
-			}
-			replay := make([]int32, 0, accepted+1)
-			replay = append(replay, draft[:accepted]...)
-			replay = append(replay, correction)
-			nextLogits, err = rt.Forward(replay)
-			if err != nil {
-				return nil, fmt.Errorf("speculative replay: %w", err)
-			}
-			emitted = replay
+		outcome, err := specverify.Verify(draft, candidates, anchor,
+			func() error { return rt.RestoreState(snapshot, position) },
+			func(replay []int32) (int32, error) {
+				nextLogits, err := rt.Forward(replay)
+				if err != nil {
+					return 0, err
+				}
+				return Argmax(nextLogits), nil
+			})
+		if err != nil {
+			return nil, fmt.Errorf("speculative: %w", err)
 		}
-		for _, token := range emitted {
+		result.AcceptedDraft += outcome.Accepted
+		for _, token := range outcome.Emitted {
 			stop, err := emitter.Emit(ctx, token)
 			if err != nil {
 				if ctx.Err() != nil {
@@ -248,7 +235,7 @@ specLoop:
 		if stopped || len(result.Tokens) >= opts.MaxTokens {
 			break
 		}
-		logits = nextLogits
+		anchor = outcome.Next
 	}
 	if stopped {
 		result.FinishReason = "stop"

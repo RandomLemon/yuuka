@@ -12,6 +12,7 @@ import (
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
 	"github.com/yuuka-ai/yuuka/engine"
+	"github.com/yuuka-ai/yuuka/engine/specverify"
 )
 
 // qwen4MTPPrefillBlockRows bounds one batched draft-KV prefill submission. The
@@ -1056,36 +1057,25 @@ func (s *Qwen4Session) mtpCycleLocked(ctx context.Context, anchor int32, limit i
 			s.plans.Production().Get(prefillPlanKey{Mode: prefillAllLogits, Slot: 0, Rows: len(drafts)}))
 	}
 	prof.tVerify += time.Since(ts)
-	a, correction := 0, int32(-1)
-	for i := range drafts {
-		want := anchor
-		if i > 0 {
-			want = candTokens[i-1]
-		}
-		if want == drafts[i] {
-			a++
-			continue
-		}
-		correction = want
-		break
+	outcome, err := specverify.Verify(drafts, candTokens, anchor,
+		func() error {
+			ts := time.Now()
+			defer func() { prof.tRestore += time.Since(ts) }()
+			return s.restoreMTPTargetCheckpointLocked()
+		},
+		func(replay []int32) (int32, error) {
+			replayTokens, _, err := s.prefillLogitsNextnLocked(replay, false)
+			if err != nil {
+				return 0, err
+			}
+			return replayTokens[len(replayTokens)-1], nil
+		})
+	if err != nil {
+		return nil, 0, 0, 0, err
 	}
-	if a == len(drafts) {
-		emit = drafts
-		nextAnchor = candTokens[len(candTokens)-1]
-	} else {
-		ts = time.Now()
-		if err := s.restoreMTPTargetCheckpointLocked(); err != nil {
-			return nil, 0, 0, 0, err
-		}
-		prof.tRestore += time.Since(ts)
-		replay := append(append([]int32(nil), drafts[:a]...), correction)
-		replayTokens, _, err := s.prefillLogitsNextnLocked(replay, false)
-		if err != nil {
-			return nil, 0, 0, 0, err
-		}
-		nextAnchor = replayTokens[len(replayTokens)-1]
-		emit = replay
-	}
+	a := outcome.Accepted
+	emit = outcome.Emitted
+	nextAnchor = outcome.Next
 	ts = time.Now()
 	if err := s.restoreMTPCheckpointLocked(base); err != nil {
 		return nil, 0, 0, 0, err
