@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strconv"
 	"testing"
+
+	"github.com/yuuka-ai/yuuka/tests/tolerances"
 )
 
 func buildLlamaReference(t *testing.T) string {
@@ -136,7 +138,7 @@ func TestRealQwen4ExpCPUAlignment(t *testing.T) {
 			}
 			// Native GGML rounds activations for packed-weight dot products.
 			// The FP32 control removes that difference before checking the graph.
-			if mode == "fp32" && (maxAbs > 1e-3 || rms > 1e-4 || slices.Max(layers) > 3e-4) {
+			if mode == "fp32" && (maxAbs > tolerances.Qwen4LogitMaxAbs || rms > tolerances.Qwen4LogitRMS || slices.Max(layers) > tolerances.Qwen4LayerMaxAbs) {
 				t.Error("FP32 control exceeded logit or layer residual tolerance")
 			}
 		})

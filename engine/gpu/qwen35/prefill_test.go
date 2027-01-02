@@ -13,6 +13,8 @@ import (
 	modelqwen35 "github.com/yuuka-ai/yuuka/model/qwen35"
 	"github.com/yuuka-ai/yuuka/tests/fixture"
 	"github.com/yuuka-ai/yuuka/tokenizer"
+
+	"github.com/yuuka-ai/yuuka/tests/tolerances"
 )
 
 func tinyPrefillFixture(t *testing.T, capacity int) (*gguf.Reader, *modelqwen35.Model, *tokenizer.Tokenizer, []int32) {
@@ -84,7 +86,7 @@ func TestTinyGPUChunkedPrefillMatchesCPU(t *testing.T) {
 			t.Fatalf("chunk %d: top-1 token differs: cpu %d gpu %d (max diff %.6g)",
 				chunk, gputest.Top1(cpuLogits), gputest.Top1(got), diff)
 		}
-		if diff > 2e-3 {
+		if diff > tolerances.Qwen35LogitMaxAbs {
 			t.Fatalf("chunk %d: max logit diff %.6g exceeds 2e-3", chunk, diff)
 		}
 	}
@@ -131,7 +133,7 @@ func TestTinyGPUChunkedDecodeMatchesCPU(t *testing.T) {
 		if gputest.Top1(cpuStep) != gputest.Top1(got) {
 			t.Fatalf("chunk %d: decode top-1 differs (max diff %.6g)", chunk, diff)
 		}
-		if diff > 2e-3 {
+		if diff > tolerances.Qwen35LogitMaxAbs {
 			t.Fatalf("chunk %d: decode max diff %.6g exceeds 2e-3", chunk, diff)
 		}
 	}

@@ -24,6 +24,8 @@ import (
 	qwen4ref "github.com/yuuka-ai/yuuka/model/qwen4exp/ref"
 	"github.com/yuuka-ai/yuuka/tensor"
 	"github.com/yuuka-ai/yuuka/tests/fixture"
+
+	"github.com/yuuka-ai/yuuka/tests/tolerances"
 )
 
 // qwen4OK is the shared fatal assertion under this package's name. The
@@ -287,7 +289,7 @@ func TestQwen4GPUMatchesCPU(t *testing.T) {
 		dtype tensor.DType
 		kv    memory.KVFormat
 		limit float64
-	}{{tensor.F32, memory.KVF32, 1e-3}, {tensor.F16, memory.KVF16, 5e-3}} {
+	}{{tensor.F32, memory.KVF32, tolerances.Qwen4LogitMaxAbs}, {tensor.F16, memory.KVF16, tolerances.Qwen4KVF16LogitMaxAbs}} {
 		t.Run(tc.dtype.String(), func(t *testing.T) {
 			cpu, err := qwen4ref.NewStateWithFormat(model.Config, 64, tc.kv)
 			qwen4OK(t, err)
@@ -368,7 +370,7 @@ func TestQwen4FusedMTPDecodeMatchesCPU(t *testing.T) {
 		dtype tensor.DType
 		kv    memory.KVFormat
 		limit float64
-	}{{tensor.F32, memory.KVF32, 1e-3}, {tensor.F16, memory.KVF16, 5e-3}} {
+	}{{tensor.F32, memory.KVF32, tolerances.Qwen4LogitMaxAbs}, {tensor.F16, memory.KVF16, tolerances.Qwen4KVF16LogitMaxAbs}} {
 		t.Run(tc.dtype.String(), func(t *testing.T) {
 			cpu, err := qwen4ref.NewStateWithFormat(model.Config, 64, tc.kv)
 			qwen4OK(t, err)
@@ -419,7 +421,7 @@ func TestQwen4FusedMTPPrefillMatchesCPU(t *testing.T) {
 	want, _ := qwen4CPUTrace(t, model, cpu, tokens)
 	got, err := gpu.Forward(tokens)
 	qwen4OK(t, err)
-	qwen4Compare(t, got, want, 5e-3)
+	qwen4Compare(t, got, want, tolerances.Qwen4KVF16LogitMaxAbs)
 	planned := 0
 	for key, plan := range planEntries(gpu.session.plans.Production()) {
 		if key.Rows > qwen4PrefillRowCap {
@@ -648,7 +650,7 @@ func TestQwen4GPUQSAEvictionBoundary(t *testing.T) {
 		qwen4OK(t, err)
 		got, err := gpu.Step(tokens[i])
 		qwen4OK(t, err)
-		t.Logf("visible %d max logit delta %.4g", i+1, qwen4Compare(t, got, want, 1e-3))
+		t.Logf("visible %d max logit delta %.4g", i+1, qwen4Compare(t, got, want, tolerances.Qwen4LogitMaxAbs))
 		if qwen4Argmax(got) != qwen4Argmax(want) {
 			t.Fatalf("top-1 differs at visible length %d", i+1)
 		}
@@ -666,7 +668,7 @@ func TestQwen4GPUChunkedPrefillMatrix(t *testing.T) {
 		dtype  tensor.DType
 		format memory.KVFormat
 		limit  float64
-	}{{tensor.F32, memory.KVF32, 1e-3}, {tensor.F16, memory.KVF16, 5e-3}} {
+	}{{tensor.F32, memory.KVF32, tolerances.Qwen4LogitMaxAbs}, {tensor.F16, memory.KVF16, tolerances.Qwen4KVF16LogitMaxAbs}} {
 		t.Run(tc.dtype.String(), func(t *testing.T) {
 			r, err := NewQwen4RuntimeWithOptions(model, capacity, core.Options{PrefillChunk: 1, KVType: tc.dtype, KVTypeSet: true}, Qwen4ExpOptions{})
 			qwen4OK(t, err)
@@ -723,7 +725,7 @@ func TestQwen4GPUChunkedPrefillMatrix(t *testing.T) {
 				got, err := r.PrefillLogits(prompt[:n])
 				qwen4OK(t, err)
 				for i := range got {
-					qwen4Compare(t, got[i], wantRows[i], 1e-4)
+					qwen4Compare(t, got[i], wantRows[i], tolerances.Qwen4LogitRMS)
 				}
 			}
 			qwen4OK(t, r.session.Reset())
@@ -735,7 +737,7 @@ func TestQwen4GPUChunkedPrefillMatrix(t *testing.T) {
 			qwen4OK(t, r.session.Reset())
 			full, err := r.Forward(prompt)
 			qwen4OK(t, err)
-			qwen4Compare(t, cropped, full, 1e-4)
+			qwen4Compare(t, cropped, full, tolerances.Qwen4LogitRMS)
 			if err := r.SetPrefillChunk(0); err == nil {
 				t.Fatal("accepted a zero-sized prefill chunk")
 			}
@@ -768,7 +770,7 @@ func TestQwen4GPUChunkedPrefillEvictionBoundary(t *testing.T) {
 	qwen4OK(t, err)
 	got, err := r.Forward(tokens)
 	qwen4OK(t, err)
-	t.Logf("visible %d max logit delta %.4g", len(tokens), qwen4Compare(t, got, want, 1e-3))
+	t.Logf("visible %d max logit delta %.4g", len(tokens), qwen4Compare(t, got, want, tolerances.Qwen4LogitMaxAbs))
 	if qwen4Argmax(got) != qwen4Argmax(want) {
 		t.Fatal("top-1 differs after the first sparse eviction")
 	}

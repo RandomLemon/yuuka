@@ -9,6 +9,8 @@ import (
 	"github.com/yuuka-ai/yuuka/gguf"
 	"github.com/yuuka-ai/yuuka/tests/fixture"
 	"github.com/yuuka-ai/yuuka/tokenizer"
+
+	"github.com/yuuka-ai/yuuka/tests/tolerances"
 )
 
 func TestKVFormatRoundTrip(t *testing.T) {
@@ -22,7 +24,7 @@ func TestKVFormatRoundTrip(t *testing.T) {
 		tol    float32
 	}{
 		{qwen35.KVF32, 0},
-		{qwen35.KVF16, 1e-3},
+		{qwen35.KVF16, tolerances.Qwen35KVFormatLogitMaxAbs},
 		{qwen35.KVQ8_0, 2e-2},
 	}
 	for _, tc := range cases {

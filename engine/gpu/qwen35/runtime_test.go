@@ -16,6 +16,8 @@ import (
 	modelqwen35 "github.com/yuuka-ai/yuuka/model/qwen35"
 	"github.com/yuuka-ai/yuuka/tensor"
 	"github.com/yuuka-ai/yuuka/tokenizer"
+
+	"github.com/yuuka-ai/yuuka/tests/tolerances"
 )
 
 func goldenPrompt(t *testing.T) (*gguf.Reader, *tokenizer.Tokenizer, *modelqwen35.Model, []int32) {
@@ -141,7 +143,7 @@ func TestGPUDecodePathMatchesCPU(t *testing.T) {
 	for i := range cpuLogits {
 		maxDiff = math.Max(maxDiff, math.Abs(float64(cpuLogits[i]-gpuLogits[i])))
 	}
-	if maxDiff > 1e-3 {
+	if maxDiff > tolerances.Qwen35TinyLogitMaxAbs {
 		t.Fatalf("decode-path logits differ by %.6g", maxDiff)
 	}
 	if gputest.Argmax(cpuLogits) != gputest.Argmax(gpuLogits) {

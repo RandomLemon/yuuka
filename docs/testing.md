@@ -62,10 +62,12 @@ Tolerance is defined per stage, not only for final logits:
 | Tokens | Greedy sequence | Exact token IDs on the golden set |
 
 The concrete numeric threshold for each stage is recorded with the test that
-enforces it. It must be tight enough to catch a wrong quantization scale or a
-missing mask, and loose enough to accommodate legitimate floating-point
-reassociation. Per-operator tolerances do not bound network-level drift; a
-route change must also clear the end-to-end chunk gate.
+enforces it in the single shared table `tests/tolerances/tolerances.go` (which
+documents the rationale for every constant) rather than as scattered literals.
+It must be tight enough to catch a wrong quantization scale or a missing mask,
+and loose enough to accommodate legitimate floating-point reassociation.
+Per-operator tolerances do not bound network-level drift; a route change must
+also clear the end-to-end chunk gate.
 
 ## 3. Test layers
 

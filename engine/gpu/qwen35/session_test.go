@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/memory"
+
+	"github.com/yuuka-ai/yuuka/tests/tolerances"
 )
 
 func TestGraphFallbackOnDynamicFailure(t *testing.T) {
@@ -75,7 +77,7 @@ func TestGraphFallbackOnDynamicFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if diff := gputest.MaxDiff(graphedLogits, refLogits); diff > 2e-3 {
+	if diff := gputest.MaxDiff(graphedLogits, refLogits); diff > tolerances.Qwen35LogitMaxAbs {
 		t.Fatalf("graph replay logits differ by %g", diff)
 	}
 	second := int32(gputest.Top1(graphedLogits))
@@ -96,7 +98,7 @@ func TestGraphFallbackOnDynamicFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if diff := gputest.MaxDiff(fallbackLogits, refStepLogits); diff > 2e-3 {
+	if diff := gputest.MaxDiff(fallbackLogits, refStepLogits); diff > tolerances.Qwen35LogitMaxAbs {
 		t.Fatalf("fallback logits differ by %g", diff)
 	}
 	if gputest.Top1(fallbackLogits) != gputest.Top1(refStepLogits) {

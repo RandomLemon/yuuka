@@ -14,6 +14,8 @@ import (
 	"github.com/yuuka-ai/yuuka/tensor"
 	"github.com/yuuka-ai/yuuka/tests/fixture"
 	"github.com/yuuka-ai/yuuka/tokenizer"
+
+	"github.com/yuuka-ai/yuuka/tests/tolerances"
 )
 
 func TestTinyGPUMatchesCPU(t *testing.T) {
@@ -63,7 +65,7 @@ func TestTinyGPUMatchesCPU(t *testing.T) {
 			maxDiff = diff
 		}
 	}
-	if maxDiff > 1e-3 {
+	if maxDiff > tolerances.Qwen35TinyLogitMaxAbs {
 		t.Fatalf("tiny fixture GPU/CPU max abs diff %.6g", maxDiff)
 	}
 	if gputest.Argmax(cpuLogits) != gputest.Argmax(gpuLogits) {
@@ -212,7 +214,7 @@ func TestTinyGPULayerTrace(t *testing.T) {
 				maxDiff = diff
 			}
 		}
-		if maxDiff > 1e-3 {
+		if maxDiff > tolerances.Qwen35TinyLogitMaxAbs {
 			t.Fatalf("layer %d hidden state differs by %.6g", layer, maxDiff)
 		}
 		t.Logf("layer %d max abs diff %.6g", layer, maxDiff)

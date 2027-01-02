@@ -8,6 +8,8 @@ import (
 	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
 	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"github.com/yuuka-ai/yuuka/engine/gpu/internal/gputest"
+
+	"github.com/yuuka-ai/yuuka/tests/tolerances"
 )
 
 // TestGPUDecodeFusionsMatchUnfused builds the decode plan twice: with the two
@@ -88,7 +90,7 @@ func TestGPUDecodeFusionsMatchUnfused(t *testing.T) {
 	// The fusions move work, not arithmetic, so the bound is the float
 	// reassociation of the SwiGLU product (out = silu(g)*u in one instruction
 	// stream against a separate pass over the same values).
-	const tolerance = 1e-3
+	const tolerance = tolerances.Qwen35TinyLogitMaxAbs
 	if worst > tolerance {
 		t.Fatalf("the fused and unfused plans differ by %.8g over eight greedy steps,"+
 			" tolerance %.0e", worst, tolerance)

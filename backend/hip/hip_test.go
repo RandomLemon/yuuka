@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/tensor"
+
+	"github.com/yuuka-ai/yuuka/tests/tolerances"
 )
 
 func openTestDevice(t *testing.T) *Device {
@@ -556,7 +558,7 @@ func TestPlanGemmF16(t *testing.T) {
 	}
 	got := bytesToFloats(out)
 	for i := range want {
-		if math.Abs(float64(got[i]-want[i])) > 2e-3*(1+math.Abs(float64(want[i]))) {
+		if math.Abs(float64(got[i]-want[i])) > tolerances.KernelRelativeMaxAbs*(1+math.Abs(float64(want[i]))) {
 			t.Fatalf("index %d: got %v want %v", i, got[i], want[i])
 		}
 	}

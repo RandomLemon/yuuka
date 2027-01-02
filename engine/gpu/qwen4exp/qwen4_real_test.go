@@ -29,6 +29,8 @@ import (
 	qwen4ref "github.com/yuuka-ai/yuuka/model/qwen4exp/ref"
 	"github.com/yuuka-ai/yuuka/tensor"
 	"github.com/yuuka-ai/yuuka/tokenizer"
+
+	"github.com/yuuka-ai/yuuka/tests/tolerances"
 )
 
 const (
@@ -353,7 +355,7 @@ func TestRealQwen4ExpGPUDecode(t *testing.T) {
 	}
 	logits, layers, err := r.ForwardTrace(prompt)
 	qwen4OK(t, err)
-	maxLogit := qwen4Compare(t, logits, cpuLogits, 1e-3)
+	maxLogit := qwen4Compare(t, logits, cpuLogits, tolerances.Qwen4LogitMaxAbs)
 	var maxLayer float64
 	for i := range layers {
 		maxLayer = max(maxLayer, qwen4RelativeRMS(t, layers[i], cpuLayers[i]))
@@ -361,7 +363,7 @@ func TestRealQwen4ExpGPUDecode(t *testing.T) {
 	logitRMS := qwen4RelativeRMS(t, logits, cpuLogits)
 	t.Logf("prompt %v: GPU/CPU top-1 %d/%d, max logit abs %.6g, logit rel RMS %.6g, max layer rel RMS %.6g",
 		prompt, qwen4Argmax(logits), qwen4Argmax(cpuLogits), maxLogit, logitRMS, maxLayer)
-	if qwen4Argmax(logits) != wantTokens[0] || qwen4Argmax(cpuLogits) != wantTokens[0] || maxLayer > 3e-4 || logitRMS > 1e-4 {
+	if qwen4Argmax(logits) != wantTokens[0] || qwen4Argmax(cpuLogits) != wantTokens[0] || maxLayer > tolerances.Qwen4LayerMaxAbs || logitRMS > tolerances.Qwen4LogitRMS {
 		t.Fatal("real-model first logits or residual streams exceed the CPU parity bounds")
 	}
 
@@ -490,7 +492,7 @@ func TestRealQwen4ExpGPUPrefill(t *testing.T) {
 	same("2048-row prefill", largest, small)
 	cropped, _ := run(short, 128, true)
 	uncropped, _ := run(short, 128, false)
-	t.Logf("final-layer crop logit max delta %.8g", qwen4Compare(t, cropped, uncropped, 1e-4))
+	t.Logf("final-layer crop logit max delta %.8g", qwen4Compare(t, cropped, uncropped, tolerances.Qwen4LogitRMS))
 	available, err := core.HostMemAvailable()
 	qwen4OK(t, err)
 	t.Logf("final MemAvailable %.2f GiB", float64(available)/(1<<30))
@@ -554,9 +556,9 @@ func TestRealQwen4ExpGPUPrefillMultiRowParity(t *testing.T) {
 	parity := func(name string, gotLogits []float32, gotLayers [][]float32, gotGreedy []int32,
 		wantLogits []float32, wantLayers [][]float32, wantGreedy []int32) {
 		t.Helper()
-		qwen4Compare(t, gotLogits, wantLogits, 1e-3)
+		qwen4Compare(t, gotLogits, wantLogits, tolerances.Qwen4LogitMaxAbs)
 		for i := range gotLayers {
-			if rms := qwen4RelativeRMS(t, gotLayers[i], wantLayers[i]); rms > 3e-4 {
+			if rms := qwen4RelativeRMS(t, gotLayers[i], wantLayers[i]); rms > tolerances.Qwen4LayerMaxAbs {
 				t.Fatalf("%s: layer %d residual differs by %.6g", name, i, rms)
 			}
 		}
@@ -588,7 +590,7 @@ func TestRealQwen4ExpGPUPrefillMultiRowParity(t *testing.T) {
 		return maxLogit, rms, maxLayer
 	}
 	refMax, refRMS, refLayer := cpuBounds("rows=16", refLogits, refLayers)
-	cpuAnchored := refMax <= 1e-3 && refRMS <= 1e-4 && refLayer <= 3e-4
+	cpuAnchored := refMax <= tolerances.Qwen4LogitMaxAbs && refRMS <= tolerances.Qwen4LogitRMS && refLayer <= tolerances.Qwen4LayerMaxAbs
 	if !cpuAnchored {
 		t.Logf("16-row reference is outside the CPU parity bounds on this checkpoint; the CPU anchor is recorded, not asserted")
 	}
@@ -596,7 +598,7 @@ func TestRealQwen4ExpGPUPrefillMultiRowParity(t *testing.T) {
 		gotLogits, gotLayers, gotGreedy := trace(anchor, rows)
 		if cpuAnchored {
 			maxLogit, rms, maxLayer := cpuBounds(fmt.Sprintf("rows=%d", rows), gotLogits, gotLayers)
-			if maxLogit > 1e-3 || rms > 1e-4 || maxLayer > 3e-4 {
+			if maxLogit > tolerances.Qwen4LogitMaxAbs || rms > tolerances.Qwen4LogitRMS || maxLayer > tolerances.Qwen4LayerMaxAbs {
 				t.Fatalf("rows=%d exceeds the CPU parity bounds at 17 tokens", rows)
 			}
 		}
@@ -705,7 +707,7 @@ func TestRealQwen4ExpGSQCPUPrefill(t *testing.T) {
 	}
 	t.Logf("GSQ small-prompt CPU parity maxima: max logit abs %.6g, rel RMS %.6g, layer RMS %.6g",
 		maxLogit, maxRMS, maxLayer)
-	if maxLayer > 3e-4 || maxRMS > 1e-4 {
+	if maxLayer > tolerances.Qwen4LayerMaxAbs || maxRMS > tolerances.Qwen4LogitRMS {
 		t.Fatalf("GSQ CPU parity exceeds the documented anchor: logitRMS %.6g, layerRMS %.6g",
 			maxRMS, maxLayer)
 	}

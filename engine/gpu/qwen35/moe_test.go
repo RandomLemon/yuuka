@@ -13,6 +13,8 @@ import (
 	modelqwen35 "github.com/yuuka-ai/yuuka/model/qwen35"
 	"github.com/yuuka-ai/yuuka/tests/fixture"
 	"github.com/yuuka-ai/yuuka/tokenizer"
+
+	"github.com/yuuka-ai/yuuka/tests/tolerances"
 )
 
 // tinyMoEFixture writes the F32 tiny qwen35moe model, which exercises the
@@ -80,7 +82,7 @@ func TestTinyGPUMoEMatchesCPU(t *testing.T) {
 			t.Fatalf("pass %d: top-1 token differs: cpu %d gpu %d (max diff %.6g)",
 				pass, gputest.Top1(cpuLogits), gputest.Top1(got), diff)
 		}
-		if diff > 2e-3 {
+		if diff > tolerances.Qwen35LogitMaxAbs {
 			t.Fatalf("pass %d: max logit diff %.6g exceeds 2e-3", pass, diff)
 		}
 	}
@@ -122,7 +124,7 @@ func TestTinyGPUMoEMatchesCPU(t *testing.T) {
 			t.Fatalf("step %d: top-1 token differs: cpu %d gpu %d (max diff %.6g)",
 				step, gputest.Top1(cpuLogits), gputest.Top1(got), diff)
 		}
-		if diff > 2e-3 {
+		if diff > tolerances.Qwen35LogitMaxAbs {
 			t.Fatalf("step %d: max logit diff %.6g exceeds 2e-3", step, diff)
 		}
 	}
@@ -171,7 +173,7 @@ func TestTinyGPUChunkedPrefillMoEMatchesCPU(t *testing.T) {
 			t.Fatalf("chunk %d: top-1 token differs: cpu %d gpu %d (max diff %.6g)",
 				chunk, gputest.Top1(cpuLogits), gputest.Top1(got), diff)
 		}
-		if diff > 2e-3 {
+		if diff > tolerances.Qwen35LogitMaxAbs {
 			t.Fatalf("chunk %d: max logit diff %.6g exceeds 2e-3", chunk, diff)
 		}
 	}

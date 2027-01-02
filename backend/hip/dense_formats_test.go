@@ -12,6 +12,8 @@ import (
 	"github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 	"github.com/yuuka-ai/yuuka/tensor/quant"
+
+	"github.com/yuuka-ai/yuuka/tests/tolerances"
 )
 
 func mustHIP(t *testing.T, err error) {
@@ -268,7 +270,7 @@ func TestDenseFormats(t *testing.T) {
 				}
 				// WMMA rounds operands to FP16. Bound the maximum error
 				// relative to the FP32 reference's peak, with an absolute floor.
-				tolerance := max(1e-5, 2e-3*float64(peak))
+				tolerance := max(1e-5, tolerances.KernelRelativeMaxAbs*float64(peak))
 				run(t, func(p *Plan) error {
 					return p.AddGemmPathAt(w, 0, x, 0, out, 0, k, n, rows, tc.dtype, route.GemmWMMA)
 				}, 0, ref, tolerance)

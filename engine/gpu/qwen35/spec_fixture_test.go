@@ -15,6 +15,8 @@ import (
 	modelqwen35 "github.com/yuuka-ai/yuuka/model/qwen35"
 	"github.com/yuuka-ai/yuuka/tests/fixture"
 	"github.com/yuuka-ai/yuuka/tokenizer"
+
+	"github.com/yuuka-ai/yuuka/tests/tolerances"
 )
 
 func TestTinyGPUPrefillLogits(t *testing.T) {
@@ -67,7 +69,7 @@ func TestTinyGPUPrefillLogits(t *testing.T) {
 		for i := range cpu[row+1] {
 			maxDiff = math.Max(maxDiff, math.Abs(float64(cpu[row+1][i]-all[row][i])))
 		}
-		if maxDiff > 5e-3 {
+		if maxDiff > tolerances.Qwen35LayerMaxAbs {
 			t.Fatalf("row %d logits differ from CPU by %.6g", row, maxDiff)
 		}
 	}

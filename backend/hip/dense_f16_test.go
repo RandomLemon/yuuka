@@ -9,6 +9,8 @@ import (
 	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
 	"github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/tensor"
+
+	"github.com/yuuka-ai/yuuka/tests/tolerances"
 )
 
 // TestGemmF16WideRoute exercises the public plan path of the wide F16 dense
@@ -55,7 +57,7 @@ func TestGemmF16WideRoute(t *testing.T) {
 
 	got := make([]float32, len(ref))
 	mustHIP(t, dev.DownloadFloats(got, out))
-	tolerance := math.Max(1e-5, 2e-3*peak)
+	tolerance := math.Max(1e-5, tolerances.KernelRelativeMaxAbs*peak)
 	for i := range got {
 		if delta := math.Abs(float64(got[i] - ref[i])); !(delta <= tolerance) {
 			t.Fatalf("element %d: got %g, want %g, delta %g exceeds %g", i, got[i], ref[i], delta, tolerance)
@@ -130,7 +132,7 @@ func TestGemmF16ActRoute(t *testing.T) {
 	mustHIP(t, dev.DownloadFloats(act, outAct))
 	legacy := make([]float32, len(ref))
 	mustHIP(t, dev.DownloadFloats(legacy, outLegacy))
-	tolerance := math.Max(1e-5, 2e-3*peak)
+	tolerance := math.Max(1e-5, tolerances.KernelRelativeMaxAbs*peak)
 	for i := range got {
 		if delta := math.Abs(float64(got[i] - ref[i])); !(delta <= tolerance) {
 			t.Fatalf("element %d: got %g, want %g, delta %g exceeds %g", i, got[i], ref[i], delta, tolerance)

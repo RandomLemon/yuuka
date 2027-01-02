@@ -22,6 +22,8 @@ import (
 	modelqwen35 "github.com/yuuka-ai/yuuka/model/qwen35"
 	"github.com/yuuka-ai/yuuka/tensor"
 	"github.com/yuuka-ai/yuuka/tokenizer"
+
+	"github.com/yuuka-ai/yuuka/tests/tolerances"
 )
 
 func TestGPUStreamingShortPrefillMatchesCPU(t *testing.T) {
@@ -63,7 +65,7 @@ func TestGPUStreamingShortPrefillMatchesCPU(t *testing.T) {
 							t.Fatal(err)
 						}
 						state.Reset()
-						checkPrefillCPU(t, rt, model, state, ids[:n], 2e-3)
+						checkPrefillCPU(t, rt, model, state, ids[:n], tolerances.Qwen35LogitMaxAbs)
 					})
 				}
 			}
@@ -150,7 +152,7 @@ func TestGPUStreamingTailsMatchControl(t *testing.T) {
 	if control == "" {
 		t.Skip("YUUKA_TEST_PREFILL_CONTROL is not set")
 	}
-	checkPrefillAgainstControl(t, control, []int{513, 2050}, 2e-3)
+	checkPrefillAgainstControl(t, control, []int{513, 2050}, tolerances.Qwen35LogitMaxAbs)
 }
 
 func TestGPUNarrowQ8PairMatchesControl(t *testing.T) {
