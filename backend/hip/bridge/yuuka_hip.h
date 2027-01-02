@@ -67,6 +67,8 @@ YUUKA_API yuuka_status yuuka_device_info_get(const yuuka_device * dev, yuuka_dev
  * fail with YUUKA_ERR_INVALID_ARGUMENT without touching freed memory. */
 YUUKA_API yuuka_status yuuka_buffer_alloc(yuuka_device * dev, uint64_t bytes, yuuka_buffer ** out);
 YUUKA_API yuuka_status yuuka_buffer_free(yuuka_buffer * buf);
+/* ABI compatibility/test introspection accessors; production Go has no call
+ * site and reads buffer lengths and device pointers through its own handles. */
 YUUKA_API uint64_t yuuka_buffer_size(const yuuka_buffer * buf);
 YUUKA_API void * yuuka_buffer_ptr(const yuuka_buffer * buf);
 
@@ -105,7 +107,7 @@ YUUKA_API yuuka_status yuuka_buffer_copy(yuuka_stream * stream,
 YUUKA_API yuuka_status yuuka_dynamic_set(yuuka_stream * stream, yuuka_buffer * dynamic,
                                 int32_t token, uint32_t position);
 
-/* Elementwise smoke operation used by the ABI test. */
+/* Elementwise smoke operation. Test-only ABI compatibility shim: no production Go call site. */
 YUUKA_API yuuka_status yuuka_add_f32(yuuka_stream * stream, yuuka_buffer * dst,
                            const yuuka_buffer * a, const yuuka_buffer * b,
                            uint64_t n, yuuka_event * completion);
@@ -642,6 +644,7 @@ typedef struct yuuka_op {
 typedef struct yuuka_plan yuuka_plan;
 typedef struct yuuka_graph yuuka_graph;
 
+/* ABI compatibility/test shim: production Go submits this operation through the plan (yuuka_plan_add and plan execution) and has no direct call site; retained for ABI compatibility and native tests. */
 YUUKA_API yuuka_status yuuka_gemv(yuuka_stream * stream, yuuka_buffer * out,
                         const yuuka_buffer * x, const yuuka_buffer * w,
                         uint64_t n_in, uint64_t n_out, uint32_t dtype,
@@ -654,6 +657,7 @@ YUUKA_API yuuka_status yuuka_gemv(yuuka_stream * stream, yuuka_buffer * out,
  * x and out are contiguous FP32 row-major [batch, n_in] and [batch, n_out].
  * Weights can be F32, F16, or BF16. BF16 uses ascending-K FP32 accumulation.
  */
+/* ABI compatibility/test shim: production Go submits this operation through the plan (yuuka_plan_add and plan execution) and has no direct call site; retained for ABI compatibility and native tests. */
 YUUKA_API yuuka_status yuuka_gemm(yuuka_stream * stream, yuuka_buffer * out,
                         const yuuka_buffer * x, const yuuka_buffer * w,
                         uint64_t n_in, uint64_t n_out, uint64_t batch,
@@ -669,6 +673,7 @@ YUUKA_API yuuka_status yuuka_gemm(yuuka_stream * stream, yuuka_buffer * out,
  * matrix; the BLAS route below does materialize one FP16 weight tile per call
  * in a caller-owned scratch.
  */
+/* ABI compatibility/test shim: production Go submits this operation through the plan (yuuka_plan_add and plan execution) and has no direct call site; retained for ABI compatibility and native tests. */
 YUUKA_API yuuka_status yuuka_gemm_wmma(yuuka_stream * stream, yuuka_buffer * out,
                         const yuuka_buffer * x, const yuuka_buffer * w,
                         uint64_t n_in, uint64_t n_out, uint64_t batch,
@@ -689,9 +694,11 @@ YUUKA_API yuuka_status yuuka_gemm_wmma(yuuka_stream * stream, yuuka_buffer * out
  * layout and other dtypes use the portable generic tile; measured direct
  * routes require a plan op with explicit n[3]/u[2]/u[3]. Both calls submit
  * asynchronously on stream and can record completion. */
+/* ABI compatibility/test shim: production Go submits this operation through the plan (yuuka_plan_add and plan execution) and has no direct call site; retained for ABI compatibility and native tests. */
 YUUKA_API yuuka_status yuuka_quantize_q8_1(yuuka_stream * stream, yuuka_buffer * qs,
                         yuuka_buffer * ds, const yuuka_buffer * x,
                         uint64_t n, uint64_t batch, yuuka_event * completion);
+/* ABI compatibility/test shim: production Go submits this operation through the plan (yuuka_plan_add and plan execution) and has no direct call site; retained for ABI compatibility and native tests. */
 YUUKA_API yuuka_status yuuka_gemm_mmq(yuuka_stream * stream, yuuka_buffer * out,
                         const yuuka_buffer * qs, const yuuka_buffer * ds,
                         const yuuka_buffer * w, uint64_t n_in, uint64_t n_out,
@@ -706,6 +713,7 @@ YUUKA_API yuuka_status yuuka_gemm_mmq(yuuka_stream * stream, yuuka_buffer * out,
  * FP32 and rounds each output once into that scratch, and this call casts it
  * into out, which stays FP32.
  */
+/* ABI compatibility/test shim: production Go submits this operation through the plan (yuuka_plan_add and plan execution) and has no direct call site; retained for ABI compatibility and native tests. */
 YUUKA_API yuuka_status yuuka_gemm_blas(yuuka_stream * stream, yuuka_buffer * out,
                         yuuka_buffer * out16, const yuuka_buffer * x16,
                         const yuuka_buffer * w, uint64_t n_in, uint64_t n_out,
@@ -722,6 +730,7 @@ YUUKA_API yuuka_status yuuka_gemm_blas(yuuka_stream * stream, yuuka_buffer * out
  * dtypes. The K alignment is 32 for BF16 and IQ4_NL, and 256 for other types.
  * The same operation also accepts a single row for decode.
  */
+/* ABI compatibility/test shim: production Go submits this operation through the plan (yuuka_plan_add and plan execution) and has no direct call site; retained for ABI compatibility and native tests. */
 YUUKA_API yuuka_status yuuka_lm_head(yuuka_stream * stream, yuuka_buffer * out,
                         const yuuka_buffer * x, const yuuka_buffer * w,
                         uint64_t n_in, uint64_t n_out, uint64_t rows,
@@ -735,6 +744,7 @@ YUUKA_API yuuka_status yuuka_lm_head(yuuka_stream * stream, yuuka_buffer * out,
  * in [1, 512]. Each 16-row group of the output is bitwise equal to one
  * yuuka_lm_head submission over that row slice.
  */
+/* ABI compatibility/test shim: production Go submits this operation through the plan (yuuka_plan_add and plan execution) and has no direct call site; retained for ABI compatibility and native tests. */
 YUUKA_API yuuka_status yuuka_lm_head_ws(yuuka_stream * stream, yuuka_buffer * out,
                         const yuuka_buffer * x, const yuuka_buffer * w,
                         uint64_t n_in, uint64_t n_out, uint64_t rows,
@@ -750,12 +760,14 @@ YUUKA_API yuuka_status yuuka_lm_head_ws(yuuka_stream * stream, yuuka_buffer * ou
  * destination holds n_in*n_out*2 bytes. This operation rounds decoded weights
  * to FP16.
  */
+/* ABI compatibility/test shim: production Go submits this operation through the plan (yuuka_plan_add and plan execution) and has no direct call site; retained for ABI compatibility and native tests. */
 YUUKA_API yuuka_status yuuka_dequant_f16(yuuka_stream * stream, yuuka_buffer * dst,
                         const yuuka_buffer * src, uint64_t n_in, uint64_t n_out,
                         uint32_t dtype, yuuka_event * completion);
 
 /* Converts n contiguous FP32 elements to FP16. The destination must hold
  * n*2 bytes. Used to prepare rocBLAS baseline inputs. */
+/* ABI compatibility/test shim: production Go submits this operation through the plan (yuuka_plan_add and plan execution) and has no direct call site; retained for ABI compatibility and native tests. */
 YUUKA_API yuuka_status yuuka_cast_f32_to_f16(yuuka_stream * stream, yuuka_buffer * dst,
                         const yuuka_buffer * src, uint64_t n, yuuka_event * completion);
 
@@ -766,6 +778,7 @@ YUUKA_API yuuka_status yuuka_cast_f32_to_f16(yuuka_stream * stream, yuuka_buffer
  * Unlike gemm, this path supports every decode dtype and reuses each packed
  * weight element across the batch. batch is limited to 16.
  */
+/* ABI compatibility/test shim: production Go submits this operation through the plan (yuuka_plan_add and plan execution) and has no direct call site; retained for ABI compatibility and native tests. */
 YUUKA_API yuuka_status yuuka_gemv_batch(yuuka_stream * stream, yuuka_buffer * out,
                         const yuuka_buffer * x, const yuuka_buffer * w,
                         uint64_t n_in, uint64_t n_out, uint64_t batch,
