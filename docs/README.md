@@ -106,6 +106,7 @@ and NPU Linux runtime support are not assumed from marketing specifications.
 | [hardware.md](hardware.md) | Measured gfx1151 toolchain, memory, rocBLAS, and rocWMMA facts | All contributors |
 | [benchmarks.md](benchmarks.md) | Benchmark report conventions, required metadata and coverage, and the per-model report index | All contributors |
 | [plans/mtp-architecture.md](plans/mtp-architecture.md) | MTP architecture review findings and the stepwise execution plan (plan only, not implemented) | Runtime and service contributors |
+| [plans/architecture-improvement-plan.md](plans/architecture-improvement-plan.md) | Stepwise plan for the architecture audit findings: defect fixes, gate repairs, boundary convergence, maintainability | All contributors |
 
 ### Module indexes
 
