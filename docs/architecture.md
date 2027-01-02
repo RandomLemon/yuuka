@@ -415,7 +415,7 @@ in `yuuka` and `yuuka-server` binaries):
 
 | Env variable | Target setting / meaning |
 | --- | --- |
-| `YUUKA_QWEN4_MTP_ADAPTIVE` | `Qwen4ExpOptions.MTPAdaptiveDepth` (exact `"1"`) |
+| `YUUKA_QWEN4_MTP_ADAPTIVE` | `Qwen4ExpOptions.MTPAdaptiveDepth` (exact `"1"`); effective on the CLI/engine loop and the server serving cycle path, where the request `MaxDraft` is a ceiling |
 
 The former measurement/A-B runtime variables (the previous 38-variable
 whitelist) are retired from production parsing. They are catalogued in

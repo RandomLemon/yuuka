@@ -429,6 +429,105 @@ func TestQwen4MTPCycleAnchorValidation(t *testing.T) {
 	}
 }
 
+// TestQwen4MTPIncrementalCycleAdaptiveDepth checks the session-owned adaptive
+// depth controller on the serving cycle path: the caller limit is a ceiling,
+// the controller chooses and observes the depth internally, reset and restore
+// clear it, and the emitted tokens match the plain MTP continuation.
+func TestQwen4MTPIncrementalCycleAdaptiveDepth(t *testing.T) {
+	qwen4RequireHIP(t)
+	_, model := qwen4FusedMTPFixture(t)
+	tokens := []int32{5, 9, 3, 7, 11, 13, 17}
+	const n = 7
+	direct, err := NewQwen4RuntimeWithKVType(model, 64, tensor.F32)
+	qwen4OK(t, err)
+	defer func() { qwen4OK(t, direct.Close()) }()
+	want, _, _, err := direct.session.MTPDecode(tokens, n, 4)
+	qwen4OK(t, err)
+
+	rt, err := NewQwen4RuntimeWithOptions(model, 64,
+		core.Options{PrefillChunk: 3, KVType: tensor.F32, KVTypeSet: true},
+		Qwen4ExpOptions{MTPAdaptiveDepth: true})
+	qwen4OK(t, err)
+	defer func() { qwen4OK(t, rt.Close()) }()
+	logits, err := rt.session.PrefillMTPStep(tokens[:6], false)
+	qwen4OK(t, err)
+	if logits != nil {
+		t.Fatal("non-final MTP prefill returned logits")
+	}
+	logits, err = rt.session.PrefillMTPStep(tokens[6:], true)
+	qwen4OK(t, err)
+	anchor := qwen4Argmax(logits)
+	got := make([]int32, 0, n)
+	firstDrafted := 0
+	for len(got) < n {
+		limit := min(4, n-len(got))
+		emit, drafted, _, nextAnchor, err := rt.session.MTPDecodeCycle(context.Background(), anchor, limit)
+		qwen4OK(t, err)
+		if len(emit) == 0 || drafted > limit {
+			t.Fatalf("adaptive cycle emit=%d drafted=%d limit=%d", len(emit), drafted, limit)
+		}
+		if firstDrafted == 0 {
+			firstDrafted = drafted
+			if !rt.session.mtpDepthReady || rt.session.mtpDepth.max != 4 ||
+				rt.session.mtpDepth.depth != 4 || rt.session.mtpDepth.rates[4].cycles != 1 {
+				t.Fatalf("controller after first cycle: ready=%v max=%d depth=%d cycles=%d",
+					rt.session.mtpDepthReady, rt.session.mtpDepth.max,
+					rt.session.mtpDepth.depth, rt.session.mtpDepth.rates[4].cycles)
+			}
+			if drafted != 4 {
+				t.Fatalf("first adaptive cycle drafted %d, want 4", drafted)
+			}
+		}
+		for _, tok := range emit {
+			if len(got) < n {
+				got = append(got, tok)
+			}
+		}
+		anchor = nextAnchor
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("adaptive cycle tokens %v, want %v", got, want)
+	}
+
+	// A smaller ceiling bounds the controller maximum and never exceeds it.
+	small, err := NewQwen4RuntimeWithOptions(model, 64,
+		core.Options{PrefillChunk: 3, KVType: tensor.F32, KVTypeSet: true},
+		Qwen4ExpOptions{MTPAdaptiveDepth: true})
+	qwen4OK(t, err)
+	defer func() { qwen4OK(t, small.Close()) }()
+	smallLogits, err := small.session.PrefillMTPStep(tokens, true)
+	qwen4OK(t, err)
+	smallAnchor := qwen4Argmax(smallLogits)
+	snapshot, err := small.session.SnapshotMTP()
+	qwen4OK(t, err)
+	for range 2 {
+		emit, drafted, _, next, err := small.session.MTPDecodeCycle(context.Background(), smallAnchor, 2)
+		qwen4OK(t, err)
+		if len(emit) == 0 || drafted > 2 {
+			t.Fatalf("ceiling cycle emit=%d drafted=%d, want <= 2", len(emit), drafted)
+		}
+		if small.session.mtpDepth.max != 2 || small.session.mtpDepth.depth != 2 {
+			t.Fatalf("ceiling controller max=%d depth=%d, want 2/2",
+				small.session.mtpDepth.max, small.session.mtpDepth.depth)
+		}
+		smallAnchor = next
+	}
+
+	// Reset and restore both clear the controller for the next prompt.
+	qwen4OK(t, rt.session.Reset())
+	if rt.session.mtpDepthReady {
+		t.Fatal("Reset kept the adaptive depth controller")
+	}
+	qwen4OK(t, small.session.Reset())
+	if small.session.mtpDepthReady {
+		t.Fatal("Reset kept the adaptive depth controller")
+	}
+	qwen4OK(t, small.session.RestoreAt(snapshot, len(tokens)))
+	if small.session.mtpDepthReady {
+		t.Fatal("Restore kept the adaptive depth controller")
+	}
+}
+
 // TestQwen4MTPDraftGraphMatchesDirect checks that the captured draft-step
 // graph advances through the device token and position slots and emits the
 // same greedy continuation as the plain draft plans on the tiny fixture.

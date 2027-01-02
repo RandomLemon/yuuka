@@ -71,6 +71,8 @@ type Qwen4Session struct {
 	mtpLastToken            int32
 	mtpExpectedAnchor       int32
 	mtpHasExpectedAnchor    bool
+	mtpDepth                qwen4MTPDepth
+	mtpDepthReady           bool
 	// plans caches production prefill plans by (mode, slot, rows, MTP) and keeps
 	// diagnostic plans in an isolated cache, both invalidated together when the
 	// model prefill generation advances.
@@ -329,6 +331,7 @@ func (s *Qwen4Session) clearMTPPromptLocked() {
 	s.mtpDecodePrepared = false
 	s.mtpPrefixResume = false
 	s.mtpHasExpectedAnchor = false
+	s.resetMTPDepthLocked()
 }
 
 func (s *Qwen4Session) stagePLE(token int32) error {
@@ -948,6 +951,7 @@ func (s *Qwen4Session) restore(data []byte, position int) error {
 	s.gate.Clear()
 	s.mtpPromptStarted, s.mtpReady, s.mtpDecodePrepared, s.mtpPrefixResume = false, false, false, false
 	s.mtpHasExpectedAnchor = false
+	s.resetMTPDepthLocked()
 	s.stateSeq++
 	if mtpState != nil {
 		s.mtpPos = mtpState.mtpPos
@@ -993,6 +997,7 @@ func (s *Qwen4Session) reset() error {
 	s.gate.Clear()
 	s.mtpPromptStarted, s.mtpReady, s.mtpDecodePrepared, s.mtpPrefixResume = false, false, false, false
 	s.mtpHasExpectedAnchor = false
+	s.resetMTPDepthLocked()
 	s.stateSeq++
 	// A session reset starts a fresh capture budget when no live graph exists.
 	s.graphPolicy.Reset()

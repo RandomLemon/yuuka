@@ -475,8 +475,13 @@ tokens with persistently low depth-3 acceptance it probes depth 2 for four
 cycles and keeps depth 2 only when its measured emitted-token rate beats depth
 3 by the recorded margin, so the choice follows the verify-row attention cost
 at the current context and the sequence's acceptance history. It needs a
-caller `maxDraft` of at least four to reach the deeper chain. The all-logits
-verify plan is cached per row count, so a depth change does not rebuild it.
+caller `maxDraft` of at least four to reach the deeper chain, and the caller's
+`maxDraft` (or `MTPDecodeCycle` `limit`) is always a ceiling rather than the
+chosen depth. The controller lives on the session and is shared by the
+built-in loop and the serving cycle API, so `YUUKA_QWEN4_MTP_ADAPTIVE=1` takes
+effect on the server MTP path as well as the CLI and engine loop; it is reset
+at prompt boundaries, reset, and restore. The all-logits verify plan is cached
+per row count, so a depth change does not rebuild it.
 
 MTP prefill builds prompt-side draft KV in batched submissions of at most 512
 rows. The target hidden rows are shifted on the device (row 0 uses the previous

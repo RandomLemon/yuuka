@@ -110,6 +110,8 @@ type Backend interface {
 type MTPOptions struct {
 	// MaxDraft is the maximum number of candidate tokens per verification
 	// cycle. Values at or below zero select four; values above 16 are capped.
+	// Under Qwen4ExpOptions.MTPAdaptiveDepth the limit is a ceiling and the
+	// session chooses the actual draft count from its acceptance history.
 	MaxDraft int
 }
 

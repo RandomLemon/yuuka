@@ -41,11 +41,14 @@ type Qwen4ExpOptions struct {
 	// routes unless Tuning.Prefill.DisableTailFast is set.
 	PrefillFastNumerics bool
 
-	// MTPAdaptiveDepth lets the qwen4exp MTP loop choose the draft length from
-	// observed acceptance instead of always using the full maxDraft. It grows
-	// only after fully accepted chains and backs off to the accepted count on a
-	// rejection, so predictable text uses a deeper chain while a context that
-	// rejects the extra draft falls back. maxDraft remains the upper bound.
+	// MTPAdaptiveDepth lets the qwen4exp MTP path choose the draft length from
+	// observed acceptance instead of always using the full caller ceiling. It
+	// applies to both the built-in loop and the serving cycle API: the
+	// caller's maxDraft/limit is an upper bound and the session-owned controller
+	// grows toward it after fully accepted chains and backs off to the accepted
+	// count on a rejection. Predictable text uses a deeper chain while a
+	// context that rejects the extra draft falls back. The controller is reset
+	// at prompt boundaries, reset, and restore.
 	MTPAdaptiveDepth bool
 
 	// Tuning groups measurement, A/B comparison, and diagnostic route overrides.

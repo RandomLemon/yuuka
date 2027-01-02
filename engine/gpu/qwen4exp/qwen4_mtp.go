@@ -149,6 +149,7 @@ func (s *Qwen4Session) prefillMTPStepLocked(tokens []int32, final bool) ([]float
 		s.mtpReady = false
 		s.mtpDecodePrepared = false
 		s.mtpHasExpectedAnchor = false
+		s.resetMTPDepthLocked()
 		s.mtpPos = 0
 	}
 	start := s.position
@@ -232,6 +233,7 @@ func (s *Qwen4Session) prefillMTPStepLocked(tokens []int32, final bool) ([]float
 		s.mtpPromptStarted = false
 		s.mtpReady = true
 		s.mtpDecodePrepared = false
+		s.resetMTPDepthLocked()
 		return s.logits, nil
 	}
 	if built != n {
@@ -307,15 +309,53 @@ func (s *Qwen4Session) MTPDecodeCycle(ctx context.Context, anchor int32, limit i
 		}
 		s.mtpDecodePrepared = true
 	}
+	start := time.Now()
+	limit, adaptive, depthChosen := s.chooseMTPCycleLimitLocked(limit)
 	emit, drafted, accepted, nextAnchor, err := s.mtpCycleLocked(ctx, anchor, limit, nil)
 	if err != nil {
 		return nil, drafted, accepted, 0, err
+	}
+	if adaptive {
+		s.observeMTPCycleLocked(drafted, accepted, len(emit), limit, depthChosen, start)
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		// Cycle completed to a consistent boundary, but honour cancellation.
 		return nil, drafted, accepted, 0, ctxErr
 	}
 	return append([]int32(nil), emit...), drafted, accepted, nextAnchor, nil
+}
+
+// resetMTPDepthLocked clears the session adaptive-depth controller so the next
+// MTP prompt starts from the measured initial depth.
+func (s *Qwen4Session) resetMTPDepthLocked() {
+	s.mtpDepth = qwen4MTPDepth{}
+	s.mtpDepthReady = false
+}
+
+// chooseMTPCycleLimitLocked selects the draft count for one MTP cycle from a
+// caller-supplied ceiling. With MTPAdaptiveDepth disabled or a one-token
+// ceiling, the ceiling is used directly. Otherwise the session-owned controller
+// picks the depth and the cycle reports whether adaptive observation applies.
+func (s *Qwen4Session) chooseMTPCycleLimitLocked(ceiling int) (limit int, adaptive bool, depth int) {
+	if !s.model.opts.MTPAdaptiveDepth || ceiling <= 1 {
+		return ceiling, false, 0
+	}
+	if !s.mtpDepthReady || ceiling > s.mtpDepth.max {
+		s.mtpDepth = newQwen4MTPDepth(ceiling, s.position)
+		s.mtpDepthReady = true
+	}
+	return s.mtpDepth.choose(ceiling), true, s.mtpDepth.depth
+}
+
+// observeMTPCycleLocked feeds one completed verification cycle to the adaptive
+// depth controller. A chain clipped by the ceiling or remaining budget does not
+// say whether the chosen depth pays, so it does not move the policy.
+func (s *Qwen4Session) observeMTPCycleLocked(drafted, accepted, emitted, chosen, depth int, start time.Time) {
+	if drafted <= 0 {
+		return
+	}
+	truncated := drafted == chosen && chosen < depth
+	s.mtpDepth.observeCycle(drafted, accepted, emitted, int64(time.Since(start)), truncated)
 }
 
 func b2i(value bool) int {
@@ -1135,19 +1175,14 @@ func (s *Qwen4Session) mtpDecodeRunLocked(ctx context.Context, logits []float32,
 	}
 	prof := &qwen4MTPProfile{enabled: m.opts.Tuning.MTP.Profile}
 	anchor := engine.Argmax(logits)
-	adaptive := m.opts.MTPAdaptiveDepth && maxDraft > 1
-	depthCtl := newQwen4MTPDepth(maxDraft, s.position)
 	for len(out) < n {
 		cycleStart := time.Now()
 		if err := ctx.Err(); err != nil {
 			return out, drafted, accepted, err
 		}
 		remaining := n - len(out)
-		limit := min(maxDraft, remaining)
-		if adaptive {
-			limit = depthCtl.choose(remaining)
-		}
-		depthChosen := depthCtl.depth
+		ceiling := min(maxDraft, remaining)
+		limit, adaptive, depthChosen := s.chooseMTPCycleLimitLocked(ceiling)
 		emit, cycleDrafted, cycleAccepted, nextAnchor, err := s.mtpCycleLocked(ctx, anchor, limit, prof)
 		if err != nil {
 			return out, drafted, accepted, err
@@ -1161,8 +1196,7 @@ func (s *Qwen4Session) mtpDecodeRunLocked(ctx context.Context, logits []float32,
 			// next depth pays; only a full, depth-limited chain supplies a
 			// sample. The cycle wall time includes the verify-row attention
 			// cost at the current context.
-			truncated := cycleDrafted == limit && limit < depthChosen
-			depthCtl.observeCycle(cycleDrafted, cycleAccepted, len(emit), int64(time.Since(cycleStart)), truncated)
+			s.observeMTPCycleLocked(cycleDrafted, cycleAccepted, len(emit), limit, depthChosen, cycleStart)
 		}
 		// Safe cancellation point after a fully committed/rebuilt cycle: all
 		// tokens in out are consistent with device state, and no further cycle
