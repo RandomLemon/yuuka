@@ -38,46 +38,103 @@ type qwen4PLEWorkItem struct {
 }
 
 type qwen4PLEPool struct {
-	tasks chan qwen4PLEWorkItem
+	tasks     chan qwen4PLEWorkItem
+	workers   sync.WaitGroup
+	closeOnce sync.Once
 }
 
-var (
-	qwen4PLEPoolOnce    sync.Once
-	qwen4PLEPoolShared  *qwen4PLEPool
-	qwen4PLEPoolStartsN atomic.Int64
-)
+var qwen4PLEPoolStartsN atomic.Int64
 
 // qwen4PLEPoolWorkerStarts returns how many persistent pool worker goroutines
 // have been started (diagnostic counter for tests).
 func qwen4PLEPoolWorkerStarts() int64 { return qwen4PLEPoolStartsN.Load() }
 
-// getQwen4PLEPool lazily starts the single process-wide pool of qwen4PLEWorkers
-// persistent goroutines. Bounded worker pool lifetime: the pool goroutines live
-// until process exit (never per session or per chunk), so session Close never
-// blocks on worker teardown and chunk gathers never spawn new goroutines.
-func getQwen4PLEPool() *qwen4PLEPool {
-	qwen4PLEPoolOnce.Do(func() {
-		p := &qwen4PLEPool{tasks: make(chan qwen4PLEWorkItem, qwen4PLEWorkers)}
-		for range qwen4PLEWorkers {
-			qwen4PLEPoolStartsN.Add(1)
-			go func() {
-				for item := range p.tasks {
-					func() {
-						defer item.wg.Done()
-						defer func() {
-							if r := recover(); r != nil {
-								*item.errSlot = fmt.Errorf("gpu: qwen4exp PLE gather panic: %v", r)
-							}
-						}()
-						*item.errSlot = item.model.gatherPLERange(item.dst, item.tokens, item.rowSize,
-							item.prev, item.rowIDs)
+// newQwen4PLEPool starts qwen4PLEWorkers persistent goroutines owned by one
+// Qwen4Model. The model closes the pool after every in-flight gather releases
+// its reference, so a model close joins all workers deterministically.
+func newQwen4PLEPool() *qwen4PLEPool {
+	p := &qwen4PLEPool{tasks: make(chan qwen4PLEWorkItem, qwen4PLEWorkers)}
+	for range qwen4PLEWorkers {
+		qwen4PLEPoolStartsN.Add(1)
+		p.workers.Add(1)
+		go func() {
+			defer p.workers.Done()
+			for item := range p.tasks {
+				func() {
+					defer item.wg.Done()
+					defer func() {
+						if r := recover(); r != nil {
+							*item.errSlot = fmt.Errorf("gpu: qwen4exp PLE gather panic: %v", r)
+						}
 					}()
-				}
-			}()
-		}
-		qwen4PLEPoolShared = p
+					*item.errSlot = item.model.gatherPLERange(item.dst, item.tokens, item.rowSize,
+						item.prev, item.rowIDs)
+				}()
+			}
+		}()
+	}
+	return p
+}
+
+func (p *qwen4PLEPool) close() {
+	p.closeOnce.Do(func() {
+		close(p.tasks)
+		p.workers.Wait()
 	})
-	return qwen4PLEPoolShared
+}
+
+// acquirePLEPool returns the model-owned worker pool, creating it lazily, and
+// pins it against Close until releasePLEPool. A model close waits for all
+// in-flight gathers to release before closing the task channel and joining
+// workers, so a gather can never submit to a closed pool.
+func (m *Qwen4Model) acquirePLEPool() (*qwen4PLEPool, error) {
+	m.plePoolMu.Lock()
+	defer m.plePoolMu.Unlock()
+	if m.plePoolClosing {
+		return nil, fmt.Errorf("gpu: qwen4exp model is closed")
+	}
+	if m.plePool == nil {
+		m.plePool = newQwen4PLEPool()
+	}
+	if m.plePoolCond == nil {
+		m.plePoolCond = sync.NewCond(&m.plePoolMu)
+	}
+	m.plePoolUsers++
+	return m.plePool, nil
+}
+
+func (m *Qwen4Model) releasePLEPool() {
+	m.plePoolMu.Lock()
+	if m.plePoolUsers > 0 {
+		m.plePoolUsers--
+	}
+	if m.plePoolClosing && m.plePoolUsers == 0 && m.plePoolCond != nil {
+		m.plePoolCond.Broadcast()
+	}
+	m.plePoolMu.Unlock()
+}
+
+// closePLEPool marks the pool closing, waits for every in-flight gather to
+// release its reference, and joins the model's workers. It is idempotent.
+func (m *Qwen4Model) closePLEPool() {
+	m.plePoolMu.Lock()
+	if m.plePoolClosing && m.plePool == nil {
+		m.plePoolMu.Unlock()
+		return
+	}
+	m.plePoolClosing = true
+	if m.plePoolCond == nil {
+		m.plePoolCond = sync.NewCond(&m.plePoolMu)
+	}
+	for m.plePoolUsers > 0 {
+		m.plePoolCond.Wait()
+	}
+	pool := m.plePool
+	m.plePool = nil
+	m.plePoolMu.Unlock()
+	if pool != nil {
+		pool.close()
+	}
 }
 
 // run submits items to the pool and blocks until every item has finished
@@ -211,7 +268,12 @@ func (s *Qwen4Session) gatherPLEBatch(dst []byte, tokens []int32, rowSize int, p
 			rowSize: rowSize, prev: worker.prev, rowIDs: worker.rowIDs, errSlot: &worker.err,
 		}
 	}
-	getQwen4PLEPool().run(items[:])
+	pool, err := m.acquirePLEPool()
+	if err != nil {
+		return nil, err
+	}
+	pool.run(items[:])
+	m.releasePLEPool()
 	for i := range s.pleGatherScratch {
 		if err := s.pleGatherScratch[i].err; err != nil {
 			return nil, err
@@ -273,7 +335,12 @@ func (s *Qwen4Session) gatherPLEHostPure(dst []byte, tokens []int32, rowSize, ro
 			rowSize: rowSize, prev: w.prev, rowIDs: w.rowIDs, errSlot: &errs[i],
 		}
 	}
-	getQwen4PLEPool().run(items[:])
+	pool, err := m.acquirePLEPool()
+	if err != nil {
+		return nil, err
+	}
+	pool.run(items[:])
+	m.releasePLEPool()
 	for i := range errs {
 		if errs[i] != nil {
 			return nil, errs[i]

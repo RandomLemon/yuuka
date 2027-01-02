@@ -316,10 +316,16 @@ These contracts must be explicit in every implementation:
     succeed. The completeness check requires all three non-nil; any failure
     closes and untracks partial plans/buffer with `errors.Join` cleanup errors,
     leaving session fields nil so a subsequent call retries cleanly.
-  - PLE hashing uses one lazily created process-wide bounded worker pool of
-    `qwen4PLEWorkers` (8) persistent goroutines (process-lifetime pool, zero
-    per-chunk goroutine spawns, `WaitGroup` barrier before returning results so
-    error returns still observe all segment writes). `Qwen4Session.Prefill`
+  - PLE hashing uses one lazily created bounded worker pool of
+    `qwen4PLEWorkers` (8) persistent goroutines owned by each `Qwen4Model`
+    (per-model pool, zero per-chunk goroutine spawns, `WaitGroup` barrier before
+    returning results so error returns still observe all segment writes). Each
+    gather acquires the pool for the model and releases it when done;
+    `Qwen4Model.Close` marks the pool closing, waits for every in-flight gather
+    reference, closes the task channel, and joins all workers, so no goroutine
+    outlives the model and a gather racing close fails explicitly. A worker
+    panic is recovered into the batch error slot and the wait group is always
+    completed. `Qwen4Session.Prefill`
     runs multi-token PLE CPU gather (`gatherPLEHostPure`) OUTSIDE `stepMu` on
     local history snapshots and caller-local scratch (never mutating
     `s.plePrev`, `s.pleGatherScratch`, or `s.pleRowIDs`); `m.pleReadAdvice` is

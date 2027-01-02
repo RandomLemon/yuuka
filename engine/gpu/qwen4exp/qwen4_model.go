@@ -117,6 +117,12 @@ type Qwen4Model struct {
 	closed     bool
 	active     int
 
+	plePoolMu      sync.Mutex
+	plePoolCond    *sync.Cond
+	plePool        *qwen4PLEPool
+	plePoolUsers   int
+	plePoolClosing bool
+
 	alloc             *memory.Allocator
 	blocks, blockSize int
 	kvType, idxType   tensor.DType
@@ -434,6 +440,7 @@ func (m *Qwen4Model) Close() error {
 		return fmt.Errorf("gpu: qwen4exp model still has %d open sessions", m.active)
 	}
 	m.closed = true
+	m.closePLEPool()
 	var err error
 	if m.stream != nil || m.sideStream != nil {
 		err = m.synchronizeStreams()

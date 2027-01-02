@@ -239,6 +239,34 @@ func TestQwen4GraphCaptureStateMachine(t *testing.T) {
 	}
 }
 
+func TestQwen4PLEPoolOwnedAndClosedByModel(t *testing.T) {
+	qwen4RequireHIP(t)
+	_, model := qwen4Fixture(t)
+	rt, err := NewQwen4RuntimeWithKVType(model, 64, tensor.F32)
+	qwen4OK(t, err)
+	s := rt.session
+	if len(s.pleRowIDs) == 0 {
+		qwen4OK(t, rt.Close())
+		t.Skip("fixture has no PLE rows")
+	}
+	rowSize := len(s.pleRowIDs) * int(s.model.pleRowBytes)
+	tokens := make([]int32, 128)
+	dst := make([]byte, len(tokens)*rowSize)
+	startsBefore := qwen4PLEPoolWorkerStarts()
+	if _, err := s.gatherPLEBatch(dst, tokens, rowSize, nil); err != nil {
+		qwen4OK(t, rt.Close())
+		t.Fatal(err)
+	}
+	if delta := qwen4PLEPoolWorkerStarts() - startsBefore; delta != qwen4PLEWorkers {
+		qwen4OK(t, rt.Close())
+		t.Fatalf("first gather started %d workers, want %d per-model workers", delta, qwen4PLEWorkers)
+	}
+	qwen4OK(t, rt.Close())
+	if _, err := rt.model.acquirePLEPool(); err == nil {
+		t.Fatal("closed model still handed out its PLE pool")
+	}
+}
+
 func TestQwen4PLEPoolReusesWorkersAndPureGatherIsIsolated(t *testing.T) {
 	qwen4RequireHIP(t)
 	_, model := qwen4FusedMTPFixture(t)

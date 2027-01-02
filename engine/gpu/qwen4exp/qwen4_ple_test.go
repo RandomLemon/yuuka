@@ -51,6 +51,7 @@ func TestQwen4PLEGatherMatchesSingleRows(t *testing.T) {
 	for _, history := range []int{1, 2, 26} {
 		t.Run(fmt.Sprint(history), func(t *testing.T) {
 			session := newQwen4PLEGatherFixture(history)
+			t.Cleanup(session.model.closePLEPool)
 			rowSize := len(session.pleRowIDs) * int(session.model.pleRowBytes)
 			random := rand.New(rand.NewSource(int64(history * 11)))
 			var scratch *int32
@@ -113,6 +114,7 @@ func TestQwen4PLEGatherWaitsAfterError(t *testing.T) {
 		pleTable:    tensor.Matrix{Rows: 300, Data: bytes.Repeat([]byte{91}, 300*stride)},
 		pleRowBytes: stride,
 	}
+	t.Cleanup(model.closePLEPool)
 	session := &Qwen4Session{model: model, plePrev: []int32{-1}, pleRowIDs: []uint64{0}}
 	tokens := make([]int32, 128)
 	tokens[0] = 999
@@ -135,6 +137,7 @@ func TestQwen4PLEGatherWaitsAfterError(t *testing.T) {
 
 func TestQwen4PLEGatherRecoversWorkerPanic(t *testing.T) {
 	session := newQwen4PLEGatherFixture(2)
+	t.Cleanup(session.model.closePLEPool)
 	rowSize := len(session.pleRowIDs) * int(session.model.pleRowBytes)
 	tokens := make([]int32, 128)
 	staging := make([]byte, len(tokens)*rowSize)
@@ -152,6 +155,7 @@ func TestQwen4PLEGatherRecoversWorkerPanic(t *testing.T) {
 
 func TestQwen4PLEReadAdviceIsLazy(t *testing.T) {
 	session := newQwen4PLEGatherFixture(2)
+	t.Cleanup(session.model.closePLEPool)
 	// An unmapped tensor makes accidental early advice observable.
 	session.model.pleReadAdvice = func() error { return errors.New("unmapped test advice") }
 	rowSize := len(session.pleRowIDs) * int(session.model.pleRowBytes)
