@@ -811,6 +811,34 @@ hit; prompt contents are not logged.
 - A cancelled or failed request always releases its task, block table, and
   graph resources. The server never returns success for a failed generation.
 
+### 11.1 MTP cycle granularity and scheduler cost model (open measurement)
+
+One MTP cycle is one scheduler decode opportunity, but the cycle contains the
+draft chain, target checkpoint save, verification, optional restore/replay, and
+draft-KV rebuild, all under the model-wide `stepMu`. `DecodePerCycle` and
+`MaxBatch` count steps, not work or wall time. In mixed MTP/plain traffic a
+long-context MTP cycle can amplify inter-step latency jitter for plain
+requests, and cancellation is only observed at cycle boundaries, so a long
+cycle can exceed the 5 s `CancelGrace` and exercise the background-release
+path (the request is still cleaned up; only the caller unblocks earlier with a
+wrapped cancellation error). The scheduler has no written cost model or
+time-budgeted quota for this yet.
+
+No mixed MTP/plain gfx1151 measurement has been recorded for this cost model.
+The required measurement before any scheduler design change is:
+
+1. Run mixed MTP/plain concurrency with a real `qwen4exp` checkpoint and the
+   `bench/` harnesses or `yuuka-server`, recording model hash, quantization,
+   ROCm/driver version, device, power profile, sampling settings, warmup,
+   repetitions, and concurrency.
+2. Record inter-step latency jitter for plain requests alongside MTP
+   acceptance counters (`yuuka_mtp_draft_tokens_total`,
+   `yuuka_mtp_accepted_draft_tokens_total`) and `CancelGrace` expiry frequency
+   (cancellation error path versus background release).
+3. Only if the data supports it, open a separate scheduler design change for
+   time-budgeted (rather than step-counted) decode quotas. Do not mix that
+   change into the MTP architecture work.
+
 ## 12. Deferred: multiple models
 
 Model unload and multi-model management are deferred. The server loads exactly
