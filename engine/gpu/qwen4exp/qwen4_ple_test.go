@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/rand"
 	"slices"
+	"strings"
 	"testing"
 
 	modelqwen4exp "github.com/yuuka-ai/yuuka/model/qwen4exp"
@@ -129,6 +130,23 @@ func TestQwen4PLEGatherWaitsAfterError(t *testing.T) {
 	tokens[0] = 0
 	if _, err := session.gatherPLEBatch(staging, tokens, stride, nil); err != nil {
 		t.Fatalf("retry returned a previous worker's error: %v", err)
+	}
+}
+
+func TestQwen4PLEGatherRecoversWorkerPanic(t *testing.T) {
+	session := newQwen4PLEGatherFixture(2)
+	rowSize := len(session.pleRowIDs) * int(session.model.pleRowBytes)
+	tokens := make([]int32, 128)
+	staging := make([]byte, len(tokens)*rowSize)
+	config := session.model.config
+	session.model.config = nil // packPLERows panics on the nil PLE config
+	if _, err := session.gatherPLEBatch(staging, tokens, rowSize, nil); err == nil ||
+		!strings.Contains(err.Error(), "PLE gather panic") {
+		t.Fatalf("panic error = %v, want recovered PLE gather panic", err)
+	}
+	session.model.config = config
+	if _, err := session.gatherPLEBatch(staging, tokens, rowSize, nil); err != nil {
+		t.Fatalf("pool did not survive worker panic: %v", err)
 	}
 }
 

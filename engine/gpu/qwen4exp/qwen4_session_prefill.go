@@ -62,9 +62,16 @@ func getQwen4PLEPool() *qwen4PLEPool {
 			qwen4PLEPoolStartsN.Add(1)
 			go func() {
 				for item := range p.tasks {
-					*item.errSlot = item.model.gatherPLERange(item.dst, item.tokens, item.rowSize,
-						item.prev, item.rowIDs)
-					item.wg.Done()
+					func() {
+						defer item.wg.Done()
+						defer func() {
+							if r := recover(); r != nil {
+								*item.errSlot = fmt.Errorf("gpu: qwen4exp PLE gather panic: %v", r)
+							}
+						}()
+						*item.errSlot = item.model.gatherPLERange(item.dst, item.tokens, item.rowSize,
+							item.prev, item.rowIDs)
+					}()
 				}
 			}()
 		}
