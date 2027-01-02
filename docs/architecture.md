@@ -199,15 +199,17 @@ execution resources.
 prompt-boundary draft state (draft position, last prompt token, and pending
 target hidden rows) wrapped around the YQ4S session snapshot.
 `serving.MTPBackend` reports `MTPAvailable`, `MTPSessionBytes` (the per-session
-checkpoint/draft-state device bytes), and `MTPPrefixReady(state)` to mark
-MTP-carrying prefix entries; `serving.Request.MTP` opts a request in, and
+checkpoint/draft-state device bytes), `MTPPrefixReady(state)` to mark
+MTP-carrying prefix entries, and `MTPResumeMutatesLastBlock()` to declare
+whether resuming from a cached prefix may write into the last cached position;
+`serving.Request.MTP` opts a request in, and
 `serving.Options.MTPCheckpointBudgetBytes` bounds the aggregate reserved bytes
 before scheduler admission. Non-greedy requests, non-MTP backends, and zero
 budgets fail explicitly. MTP prefix lookup accepts only MTP-ready entries,
-copies the last cached block before writing draft KV at position-1, resumes
-exact and suffix prompts, and misses to a fresh prefill when the cached entry
-has no draft sidecar; plain requests restore the embedded YQ4S state from an
-MTP entry and ignore the draft fields.
+copies the last cached block when the backend reports that resume mutates it
+before writing at position-1, resumes exact and suffix prompts, and misses to
+a fresh prefill when the cached entry has no draft sidecar; plain requests
+restore the embedded YQ4S state from an MTP entry and ignore the draft fields.
 
 **HIP plan and operator contract.** The Go/HIP seam is the C ABI in
 `backend/hip/bridge/yuuka_hip.h`, wrapped by

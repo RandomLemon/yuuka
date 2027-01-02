@@ -415,9 +415,10 @@ func (m *Manager) build(req Request, maxTokens int, started time.Time) (*managed
 			// cached prefix never hides a shorter reusable MTP prefix.
 			if match := m.cache.LookupFiltered(req.Prompt, m.mtpBackend.MTPPrefixReady); match != nil {
 				var ok bool
-				// MTP resume writes the draft KV row at position-1, so the
-				// last cached block must be private even when it is full.
-				cached, state, logits, ok = m.applyPrefix(table, match, true)
+				// A backend resume that may write into the last cached position
+				// needs the last full cached block private even when it is full.
+				cached, state, logits, ok = m.applyPrefix(table, match,
+					m.mtpBackend.MTPResumeMutatesLastBlock())
 				if !ok {
 					cached = 0
 					state = nil
@@ -462,9 +463,9 @@ func (m *Manager) build(req Request, maxTokens int, started time.Time) (*managed
 // applyPrefix transfers a cache match into the table. Full blocks are shared;
 // a partial trailing block is copied so the request can write past the cached
 // prompt without corrupting the cache. When copyLast is set, the last full
-// block is also copied so an MTP resume can write the draft KV row at
-// position-1. On failure every match reference is released and the table is
-// unchanged.
+// block is also copied so a backend resume that may write into the last cached
+// position does not modify shared cached blocks. On failure every match
+// reference is released and the table is unchanged.
 func (m *Manager) applyPrefix(table *memory.Table, match *memory.Match, copyLast bool) (int, []byte, []float32, bool) {
 	blocks := match.TakeBlocks()
 	logits, valid := deserializeLogits(match.Logits, m.backend.VocabSize())

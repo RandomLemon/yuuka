@@ -130,9 +130,10 @@ func MTPPrefixSnapshotReady(state []byte) bool {
 // SnapshotMTP serializes the session state at an MTP prompt boundary: the
 // YQ4S snapshot plus the draft position, last prompt token, and pending target
 // hidden rows. It requires a completed MTP prompt and is the snapshot the
-// serving prefix cache stores for an MTP request. The snapshot resumes an MTP
-// request from the cached prefix, which writes the draft KV row at position-1;
-// callers sharing cached blocks must keep that page private.
+// serving MTP prompt snapshot. The snapshot resumes an MTP request from the
+// cached prefix, which writes the draft KV row at position-1; the backend
+// reports this through MTPResumeMutatesLastBlock so callers sharing cached
+// blocks keep that page private.
 func (s *Qwen4Session) SnapshotMTP() ([]byte, error) {
 	if err := s.checkLive(); err != nil {
 		return nil, err

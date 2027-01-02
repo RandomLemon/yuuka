@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,14 +19,24 @@ import (
 // so the serving task/manager MTP contract is covered without a HIP device.
 type fakeMTPBackend struct {
 	Backend
-	available bool
-	bytes     uint64
+	available     bool
+	bytes         uint64
+	resumeMutates bool
+	copies        atomic.Int64
 }
 
 const fakeMTPSnapshotMagic = "FMTP"
 
 func (b *fakeMTPBackend) MTPAvailable() bool      { return b.available }
 func (b *fakeMTPBackend) MTPSessionBytes() uint64 { return b.bytes }
+func (b *fakeMTPBackend) MTPResumeMutatesLastBlock() bool {
+	return b.resumeMutates
+}
+
+func (b *fakeMTPBackend) CopyBlock(dst, src int) error {
+	b.copies.Add(1)
+	return b.Backend.CopyBlock(dst, src)
+}
 
 func (b *fakeMTPBackend) MTPPrefixReady(state []byte) bool {
 	return b.available && strings.HasPrefix(string(state), fakeMTPSnapshotMagic)
@@ -83,12 +94,16 @@ func (s *fakeMTPSequence) MTPDecodeCycle(ctx context.Context, anchor int32, limi
 }
 
 func newFakeMTPBackend(t *testing.T, h *tinyHarness, available bool, bytes uint64) Backend {
+	return newFakeMTPBackendWithResume(t, h, available, bytes, true)
+}
+
+func newFakeMTPBackendWithResume(t *testing.T, h *tinyHarness, available bool, bytes uint64, resumeMutates bool) *fakeMTPBackend {
 	t.Helper()
 	base, err := newTestQwen35Backend(h.model, "tiny-qwen35-mtp-test", 48, 8)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &fakeMTPBackend{Backend: base, available: available, bytes: bytes}
+	return &fakeMTPBackend{Backend: base, available: available, bytes: bytes, resumeMutates: resumeMutates}
 }
 
 func newMTPTestManager(t *testing.T, h *tinyHarness, backend Backend, budget uint64, prefix bool, cfg scheduler.Config) *Manager {

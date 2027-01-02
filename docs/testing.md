@@ -650,8 +650,9 @@ Serving tests are split by layer:
   checkpoint budget admission (`serving.ErrMTPCapacity`) and reservation
   release, interleaved requests, MTP prefix snapshot reuse (exact prompt and
   suffix, with plain-only miss and full-block copy-on-hit), plain envelope
-  restore, cancellation cleanup, and a real-checkpoint parity gate on the HIP
-  backend. `TestPrefixStateBytesPassThrough` covers `Options.PrefixStateBytes`
+  restore, cancellation cleanup, the backend-declared prefix sharing policy
+  (`TestMTPPrefixSharingPolicyFollowsBackendCapability`), and a
+  real-checkpoint parity gate on the HIP backend. `TestPrefixStateBytesPassThrough` covers `Options.PrefixStateBytes`
   pass-through to the cache stats and rejection path.
 - **HTTP API:** streaming, errors, stop handling, cancellation, and request
   limits, using the deterministic tiny fixture so the tests do not depend on a

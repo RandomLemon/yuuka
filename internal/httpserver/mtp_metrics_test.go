@@ -24,8 +24,9 @@ type fakeMTPBackend struct {
 	serving.Backend
 }
 
-func (b *fakeMTPBackend) MTPAvailable() bool      { return true }
-func (b *fakeMTPBackend) MTPSessionBytes() uint64 { return 1024 }
+func (b *fakeMTPBackend) MTPAvailable() bool              { return true }
+func (b *fakeMTPBackend) MTPSessionBytes() uint64         { return 1024 }
+func (b *fakeMTPBackend) MTPResumeMutatesLastBlock() bool { return true }
 func (b *fakeMTPBackend) MTPPrefixReady(state []byte) bool {
 	return strings.HasPrefix(string(state), "FMTP")
 }

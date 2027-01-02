@@ -44,11 +44,11 @@ type Sequence interface {
 
 // MTPSequence is the optional greedy speculative surface a backend sequence
 // can implement. PrefillMTPStep consumes one prompt chunk and, on the final
-// chunk, returns the last-token logits with the draft KV and pending hidden
-// rows ready. MTPDecodeCycle runs one verification cycle from the target
-// anchor token and leaves the session at the next cycle boundary; all emitted
-// tokens of the cycle are returned in order. The scheduler clock and stop
-// handling remain in serving, so one cycle is one scheduler decode opportunity.
+// chunk, returns the last-token logits with the backend's draft state ready.
+// MTPDecodeCycle runs one verification cycle from the target anchor token and
+// leaves the session at the next cycle boundary; all emitted tokens of the
+// cycle are returned in order. The scheduler clock and stop handling remain in
+// serving, so one cycle is one scheduler decode opportunity.
 type MTPSequence interface {
 	Sequence
 	// MTPAvailable reports whether the underlying model loaded a draft block.
@@ -60,18 +60,18 @@ type MTPSequence interface {
 	PrefillMTPStep(tokens []int32, final bool) ([]float32, error)
 	// MTPDecodeCycle verifies up to limit draft tokens from anchor and returns
 	// the emitted band, its draft/accept counts, and the next target anchor.
+	// Under adaptive depth the limit is a ceiling chosen by the session.
 	MTPDecodeCycle(ctx context.Context, anchor int32, limit int) (emitted []int32, drafted, accepted int, nextAnchor int32, err error)
-	// SnapshotMTP serializes the prompt-boundary state including the draft
-	// position, last prompt token, and pending target hidden rows so a later
-	// MTP request can resume from the cached prefix. It fails when the session
-	// is not at a completed MTP prompt.
+	// SnapshotMTP serializes the prompt-boundary state needed by the backend to
+	// resume an MTP request from a cached prefix. It fails when the session is
+	// not at a completed MTP prompt.
 	SnapshotMTP() ([]byte, error)
 }
 
 // MTPBackend is the optional backend surface that reports draft-block
-// availability, MTP prefix-snapshot compatibility, and the per-session
-// checkpoint/draft-state bytes required for admission budgeting. Its entry
-// points must not allocate per request.
+// availability, MTP prefix-snapshot compatibility, the prefix sharing policy,
+// and the per-session checkpoint/draft-state bytes required for admission
+// budgeting. Its entry points must not allocate per request.
 type MTPBackend interface {
 	Backend
 	MTPAvailable() bool
@@ -80,6 +80,12 @@ type MTPBackend interface {
 	// MTPSequence.SnapshotMTP with the draft state needed to resume an MTP
 	// request. Plain snapshots return false and make the MTP lookup miss.
 	MTPPrefixReady(state []byte) bool
+	// MTPResumeMutatesLastBlock reports whether resuming an MTP request from a
+	// cached prefix may write into the last cached position. When true, the
+	// manager keeps the last full cached block private so the resume cannot
+	// modify shared cached data; backends whose resume never writes cached
+	// positions return false and share the last full block.
+	MTPResumeMutatesLastBlock() bool
 }
 
 // Backend creates sequences over a shared model and KV pool. Implementations

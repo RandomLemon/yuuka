@@ -572,8 +572,9 @@ The serving layer exposes an opt-in per-request speculative contract for
   lookup the manager uses `LookupFiltered` with `MTPBackend.MTPPrefixReady` so
   it selects the longest MTP-ready prefix even if a longer plain-only prefix is
   cached (no acceptable match causes a fresh prefill),
-  copies the last cached block even when it is full so the draft KV row written
-  at position-1 is private, and resumes the session: an exact full-prompt hit
+  copies the last cached block when the backend reports
+  `MTPResumeMutatesLastBlock` (the qwen4exp draft KV row written at position-1
+  must be private), and resumes the session: an exact full-prompt hit
   starts decode from the cached anchor, and a shorter prefix resumes the draft
   boundary and prefills only the suffix. The resulting MTP prompt snapshot is
   inserted under the `"mtp"` capability tag; a plain request may restore the

@@ -97,6 +97,11 @@ func (b *Qwen4ExpGPUBackend) MTPPrefixReady(state []byte) bool {
 	return gpuqwen4.MTPPrefixSnapshotReady(state)
 }
 
+// MTPResumeMutatesLastBlock reports that the qwen4exp draft resume writes the
+// draft KV row at the last cached position, so the last full cached block must
+// be private.
+func (b *Qwen4ExpGPUBackend) MTPResumeMutatesLastBlock() bool { return true }
+
 // EffectiveConfig implements EffectiveConfigReporter.
 func (b *Qwen4ExpGPUBackend) EffectiveConfig() map[string]any {
 	return b.model.EffectiveConfig()
