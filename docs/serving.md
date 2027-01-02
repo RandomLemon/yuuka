@@ -537,6 +537,14 @@ The serving layer exposes an opt-in per-request speculative contract for
   per token. Cancellation is checked before the cycle and per emitted token;
   stopping mid-band closes the session and releases its KV blocks and
   checkpoint budget.
+- `MTPDecodeCycle` cross-validates the supplied anchor against the session's
+  expected next anchor. A completed MTP prompt records `engine.Argmax` of its
+  last-token logits, each committed cycle records the returned `nextAnchor`,
+  and a mismatched anchor fails explicitly before any state changes. The
+  expected anchor is cleared by reset, restore, and the plain prefill/decode
+  surface; an MTP prefix snapshot (YQ4M v1) carries no anchor, so the first
+  cycle after restoring one skips validation and records `nextAnchor` after it
+  commits.
 - MTP prefix reuse is explicit and self-describing. `MTPSequence.SnapshotMTP`
   wraps the prompt-boundary YQ4S state with the draft position, last prompt
   token, and the two pending target hidden rows; `MTPBackend.MTPPrefixReady`

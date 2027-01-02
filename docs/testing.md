@@ -162,7 +162,9 @@ Real-model tests are opt-in and cover:
   device token/position chaining and its upload-failure fallback
   (`TestQwen4MTPDraftGraphMatchesDirect`, `TestQwen4MTPDraftGraphFallback`),
   the incremental serving prefill/cycle contract
-  (`TestQwen4MTPIncrementalCycleMatchesDecode`), the post-cycle draft state
+  (`TestQwen4MTPIncrementalCycleMatchesDecode`) and the expected-anchor
+  cross-validation and restore behavior
+  (`TestQwen4MTPCycleAnchorValidation`), the post-cycle draft state
   against a fresh CPU replay (`TestQwen4MTPCycleStateMatchesCPU`), and the
   prompt-boundary MTP prefix snapshot readiness/restore checks
   (`TestQwen4MTPPrefixSnapshotReadiness`), while the

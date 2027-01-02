@@ -8,6 +8,7 @@ import (
 	qwen4ref "github.com/yuuka-ai/yuuka/model/qwen4exp/ref"
 	"math"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/engine"
@@ -362,6 +363,69 @@ func TestQwen4MTPIncrementalCycleMatchesDecode(t *testing.T) {
 	if drafted != draftedWant || accepted != acceptedWant {
 		t.Fatalf("incremental cycle drafted/accepted %d/%d, want %d/%d",
 			drafted, accepted, draftedWant, acceptedWant)
+	}
+}
+
+// TestQwen4MTPCycleAnchorValidation pins the session expected-anchor contract:
+// a fresh MTP prompt records the greedy anchor, MTPDecodeCycle rejects a
+// mismatched anchor with an explicit error without changing state, each
+// committed cycle advances the expected anchor, reset clears it, and a
+// restored MTP prefix snapshot skips validation for its first cycle because the
+// snapshot format carries no anchor.
+func TestQwen4MTPCycleAnchorValidation(t *testing.T) {
+	qwen4RequireHIP(t)
+	_, model := qwen4FusedMTPFixture(t)
+	tokens := []int32{5, 9, 3, 7, 11, 13, 17}
+	vocab := int32(model.Config.VocabSize)
+	rt, err := NewQwen4RuntimeWithKVType(model, 64, tensor.F32)
+	qwen4OK(t, err)
+	defer func() { qwen4OK(t, rt.Close()) }()
+	logits, err := rt.session.PrefillMTPStep(tokens, true)
+	qwen4OK(t, err)
+	anchor := qwen4Argmax(logits)
+	if !rt.session.mtpHasExpectedAnchor || rt.session.mtpExpectedAnchor != anchor {
+		t.Fatalf("expected anchor = %d/%v, want %d/true",
+			rt.session.mtpExpectedAnchor, rt.session.mtpHasExpectedAnchor, anchor)
+	}
+	snapshot, err := rt.session.SnapshotMTP()
+	qwen4OK(t, err)
+	wrong := (anchor + 1) % vocab
+	_, _, _, _, err = rt.session.MTPDecodeCycle(context.Background(), wrong, 2)
+	if err == nil || !strings.Contains(err.Error(), "anchor") {
+		t.Fatalf("wrong anchor error = %v, want explicit anchor mismatch", err)
+	}
+	if rt.session.mtpExpectedAnchor != anchor || !rt.session.mtpHasExpectedAnchor {
+		t.Fatal("rejected anchor mutated the session expected anchor")
+	}
+	emit, _, _, nextAnchor, err := rt.session.MTPDecodeCycle(context.Background(), anchor, 2)
+	qwen4OK(t, err)
+	if len(emit) == 0 || rt.session.mtpExpectedAnchor != nextAnchor || !rt.session.mtpHasExpectedAnchor {
+		t.Fatalf("cycle emit=%v expected=%d/%v next=%d",
+			emit, rt.session.mtpExpectedAnchor, rt.session.mtpHasExpectedAnchor, nextAnchor)
+	}
+	if mismatch := (nextAnchor + 1) % vocab; mismatch != nextAnchor {
+		if _, _, _, _, err := rt.session.MTPDecodeCycle(context.Background(), mismatch, 2); err == nil ||
+			!strings.Contains(err.Error(), "anchor") {
+			t.Fatalf("stale anchor error = %v, want explicit anchor mismatch", err)
+		}
+	}
+
+	// A restored MTP prefix snapshot has no stored anchor, so the first cycle
+	// skips validation and records the next anchor from its own commit.
+	qwen4OK(t, rt.session.Reset())
+	if rt.session.mtpHasExpectedAnchor {
+		t.Fatal("Reset did not clear the expected anchor")
+	}
+	qwen4OK(t, rt.session.RestoreAt(snapshot, len(tokens)))
+	if rt.session.mtpHasExpectedAnchor || !rt.session.mtpReady {
+		t.Fatalf("restore expected anchor=%v ready=%v, want false/true",
+			rt.session.mtpHasExpectedAnchor, rt.session.mtpReady)
+	}
+	_, _, _, restoredNext, err := rt.session.MTPDecodeCycle(context.Background(), anchor, 1)
+	qwen4OK(t, err)
+	if !rt.session.mtpHasExpectedAnchor || rt.session.mtpExpectedAnchor != restoredNext {
+		t.Fatalf("restored cycle expected=%d/%v, want %d/true",
+			rt.session.mtpExpectedAnchor, rt.session.mtpHasExpectedAnchor, restoredNext)
 	}
 }
 

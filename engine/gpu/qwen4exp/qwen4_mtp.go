@@ -148,6 +148,7 @@ func (s *Qwen4Session) prefillMTPStepLocked(tokens []int32, final bool) ([]float
 		s.mtpPromptStarted = true
 		s.mtpReady = false
 		s.mtpDecodePrepared = false
+		s.mtpHasExpectedAnchor = false
 		s.mtpPos = 0
 	}
 	start := s.position
@@ -226,6 +227,8 @@ func (s *Qwen4Session) prefillMTPStepLocked(tokens []int32, final bool) ([]float
 		}
 		s.mtpPos = s.position - 1
 		s.mtpLastToken = tokens[len(tokens)-1]
+		s.mtpExpectedAnchor = engine.Argmax(s.logits)
+		s.mtpHasExpectedAnchor = true
 		s.mtpPromptStarted = false
 		s.mtpReady = true
 		s.mtpDecodePrepared = false
@@ -283,6 +286,10 @@ func (s *Qwen4Session) MTPDecodeCycle(ctx context.Context, anchor int32, limit i
 	}
 	if anchor < 0 || int64(anchor) >= m.config.VocabSize {
 		return nil, 0, 0, 0, fmt.Errorf("gpu: invalid MTP anchor token %d", anchor)
+	}
+	if s.mtpHasExpectedAnchor && anchor != s.mtpExpectedAnchor {
+		return nil, 0, 0, 0, fmt.Errorf("gpu: MTP cycle anchor %d does not match expected anchor %d",
+			anchor, s.mtpExpectedAnchor)
 	}
 	if err := s.ensureMTPBuffersLocked(); err != nil {
 		s.gate.Fail(err, s.syncFailure)
@@ -1098,6 +1105,8 @@ func (s *Qwen4Session) mtpCycleLocked(ctx context.Context, anchor int32, limit i
 	}
 	s.mtpPos = base.pos + len(emit) - 1
 	s.mtpLastToken = emit[len(emit)-1]
+	s.mtpExpectedAnchor = nextAnchor
+	s.mtpHasExpectedAnchor = true
 	prof.tRebuild += time.Since(ts)
 	return emit, len(drafts), a, nextAnchor, nil
 }
