@@ -128,7 +128,11 @@ per-position logits plus snapshot/restore for exact greedy speculative
 decoding. Single-request engine loops and `serving.generationTask` share
 `engine.TokenEmitter` (`engine.TokenFilter` for serving's stop-string filter)
 for stop-token checks, token decoding, `stream.Decoder` output, callback
-`ErrStop`/error/cancellation classification, and final flush. `engine.MTPRuntime` is the optional built-in draft surface:
+`ErrStop`/error/cancellation classification, and final flush. The accepted-token
+delivery loop is `engine.TokenDelivery`: it applies one checkpoint-before-emit,
+stop-token, callback-stop, budget, and cancellation order across the engine MTP
+path, the speculative-emission path, the serving MTP decode cycle, and the HIP
+`Qwen4Session` callback bridge. `engine.MTPRuntime` is the optional built-in draft surface:
 `HasMTP` reports whether the runtime loaded a draft block and `GenerateMTP`
 resets, prefills, and runs the greedy MTP loop while delivering accepted tokens
 to a callback with per-cycle stop and cancellation checks; `Qwen4Runtime`

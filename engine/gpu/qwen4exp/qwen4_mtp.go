@@ -1202,7 +1202,7 @@ func (s *Qwen4Session) mtpDecodeRunLocked(ctx context.Context, logits []float32,
 			return out, drafted, accepted, err
 		}
 		if onToken != nil {
-			for _, tok := range emit {
+			delivery := engine.NewTokenDelivery(ctx, func(tok int32) (bool, error) {
 				posBefore, seqBefore := s.position, s.stateSeq
 				// Release stepMu around the user callback so read-only reentrant
 				// calls (Position, SnapshotState) or even session Close do not
@@ -1214,24 +1214,28 @@ func (s *Qwen4Session) mtpDecodeRunLocked(ctx context.Context, logits []float32,
 					return onToken(tok)
 				}()
 				if s.gate.Closed() {
-					return out, drafted, accepted, errors.New("gpu: qwen4exp session closed during MTP token callback")
+					return false, errors.New("gpu: qwen4exp session closed during MTP token callback")
 				}
 				if err := s.gate.Err(); err != nil {
-					return out, drafted, accepted, err
+					return false, err
 				}
 				if s.stateSeq != seqBefore || s.position != posBefore {
 					// Callback reset/restored/moved the session; abort the loop
 					// with an explicit error and forbid reusing MTP draft state
 					// without a fresh prompt (never record a failure for a user reset).
 					s.mtpReady = false
-					return out, drafted, accepted, errors.New("gpu: qwen4exp session state reset or position changed during MTP token callback")
+					return false, errors.New("gpu: qwen4exp session state reset or position changed during MTP token callback")
 				}
 				if cbErr != nil {
-					return out, drafted, accepted, cbErr
+					return false, cbErr
 				}
-				if stop {
-					return out, drafted, accepted, nil
-				}
+				return stop, nil
+			})
+			if err := delivery.DeliverAll(emit); err != nil {
+				return out, drafted, accepted, err
+			}
+			if delivery.Stopped {
+				return out, drafted, accepted, nil
 			}
 		}
 	}

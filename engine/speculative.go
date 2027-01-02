@@ -153,6 +153,8 @@ func (e *Engine) generateSpeculative(ctx context.Context, prompt []int32, opts G
 		return nil, err
 	}
 	anchor := Argmax(logits)
+	delivery := NewTokenDelivery(ctx, func(token int32) (bool, error) { return emitter.Emit(ctx, token) })
+	delivery.Limit = func() bool { return len(result.Tokens) >= opts.MaxTokens }
 
 specLoop:
 	for len(result.Tokens) < opts.MaxTokens {
@@ -168,7 +170,7 @@ specLoop:
 		draft := lookupDraft(history, limit, so.MinMatch)
 		if len(draft) == 0 {
 			token := anchor
-			stop, err := emitter.Emit(ctx, token)
+			stop, err := delivery.Deliver(token)
 			if err != nil {
 				if ctx.Err() != nil {
 					break specLoop
@@ -176,10 +178,7 @@ specLoop:
 				return nil, err
 			}
 			if stop {
-				stopped = true
-				break
-			}
-			if len(result.Tokens) >= opts.MaxTokens {
+				stopped = delivery.Stopped
 				break
 			}
 			logits, err := rt.Step(token)
@@ -216,23 +215,17 @@ specLoop:
 			return nil, fmt.Errorf("speculative: %w", err)
 		}
 		result.AcceptedDraft += outcome.Accepted
-		for _, token := range outcome.Emitted {
-			stop, err := emitter.Emit(ctx, token)
-			if err != nil {
-				if ctx.Err() != nil {
-					break specLoop
-				}
-				return nil, err
+		if err := delivery.DeliverAll(outcome.Emitted); err != nil {
+			if ctx.Err() != nil {
+				break specLoop
 			}
-			if stop {
-				stopped = true
-				break
-			}
-			if len(result.Tokens) >= opts.MaxTokens {
-				break
-			}
+			return nil, err
 		}
-		if stopped || len(result.Tokens) >= opts.MaxTokens {
+		if delivery.Stopped {
+			stopped = true
+			break
+		}
+		if delivery.LimitHit {
 			break
 		}
 		anchor = outcome.Next
@@ -304,8 +297,10 @@ func (e *Engine) generateMTP(ctx context.Context, prompt []int32, opts GenerateO
 		return nil, err
 	}
 
+	delivery := NewTokenDelivery(ctx, func(token int32) (bool, error) { return emitter.Emit(ctx, token) })
+	delivery.Limit = func() bool { return len(result.Tokens) >= opts.MaxTokens }
 	emit := func(token int32) (bool, error) {
-		stop, err := emitter.Emit(ctx, token)
+		stop, err := delivery.Deliver(token)
 		if err != nil {
 			if ctx.Err() != nil {
 				result.FinishReason = "cancelled"
@@ -313,15 +308,12 @@ func (e *Engine) generateMTP(ctx context.Context, prompt []int32, opts GenerateO
 			}
 			return false, err
 		}
-		if stop {
+		if delivery.Stopped {
 			result.FinishReason = "stop"
 			stopped = true
 			return true, nil
 		}
-		if len(result.Tokens) >= opts.MaxTokens {
-			return true, nil
-		}
-		return false, nil
+		return stop, nil
 	}
 	drafted, accepted, prefill, err := rt.GenerateMTP(ctx, prompt, opts.MaxTokens, so.MaxDraft, emit)
 	result.DraftTokens = drafted

@@ -391,31 +391,28 @@ func (t *generationTask) decodeMTPOnce(ctx context.Context) (scheduler.StepStats
 	}
 	before := t.countGenerated
 	sampleStart := time.Now()
-	for _, token := range emitted {
-		if err := ctx.Err(); err != nil {
-			return stats, false, err
+	delivery := engine.NewTokenDelivery(ctx, func(token int32) (bool, error) { return t.emitter.Emit(ctx, token) })
+	lastCount := t.countGenerated
+	delivery.OnDelivered = func(token int32) {
+		if t.countGenerated == lastCount {
+			return
 		}
-		beforeToken := t.countGenerated
-		stop, err := t.emitter.Emit(ctx, token)
-		if err != nil {
-			t.failure = err
-			return stats, false, err
+		lastCount = t.countGenerated
+		if t.firstAt.IsZero() {
+			t.firstAt = time.Now()
 		}
-		if t.countGenerated != beforeToken {
-			if t.firstAt.IsZero() {
-				t.firstAt = time.Now()
-			}
-			t.lastAt = time.Now()
-		}
-		if stop {
-			t.finish(ctx, "stop")
-			break
-		}
-		if t.finished || t.countGenerated >= t.maxToken {
-			if !t.finished {
-				t.finish(ctx, "length")
-			}
-			break
+		t.lastAt = time.Now()
+	}
+	delivery.Limit = func() bool { return t.finished || t.countGenerated >= t.maxToken }
+	if err := delivery.DeliverAll(emitted); err != nil {
+		t.failure = err
+		return stats, false, err
+	}
+	if delivery.Stopped {
+		t.finish(ctx, "stop")
+	} else if delivery.LimitHit || t.finished {
+		if !t.finished {
+			t.finish(ctx, "length")
 		}
 	}
 	sampleElapsed := time.Since(sampleStart)
