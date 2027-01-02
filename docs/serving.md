@@ -537,7 +537,9 @@ The serving layer exposes an opt-in per-request speculative contract for
   one-cycle `MTPDecodeCycle` methods. `MTPBackend` reports draft-block
   availability and `MTPSessionBytes`, the per-session checkpoint and
   draft-state byte requirement. The qwen4exp HIP backend and sequence implement
-  both.
+  both. Model admission budgeting and session checkpoint allocation share one
+  `qwen4MTPStateBytes` computation, locked by
+  `TestQwen4MTPByteAccountingMatchesSession`.
 - `serving.Request.MTP` with `MTPOptions.MaxDraft` requests greedy MTP for one
   request. A non-greedy sampler, a backend without an MTP draft block, or a
   zero/unconfigured checkpoint budget fails explicitly. `MTPBackend` bytes are

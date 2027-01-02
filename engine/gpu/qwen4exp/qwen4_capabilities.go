@@ -35,11 +35,47 @@ func (m *Qwen4Model) HasMTP() bool {
 		m.config.NextNPredictLayers != 0
 }
 
+// qwen4MTPStateBytes returns the device bytes of the target non-paged state
+// the MTP target checkpoint copies (matching the session state parts) and the
+// draft indexer-tail checkpoint bytes. It is the single source shared by model
+// admission budgeting and session checkpoint allocation.
+func qwen4MTPStateBytes(parts []modelqwen4exp.SnapshotPart) (state, draftTail uint64) {
+	for _, part := range parts {
+		switch part.Kind {
+		case modelqwen4exp.SnapshotPLEHistory:
+			continue
+		case modelqwen4exp.SnapshotIndexerTail:
+			if part.Size <= 4 {
+				continue
+			}
+			n := uint64(part.Size - 4)
+			state += n
+			if part.MTP {
+				draftTail = n
+			}
+		default:
+			state += uint64(part.Size)
+		}
+	}
+	return state, draftTail
+}
+
+// qwen4MTPScratchBytes returns the per-session MTP scratch buffer bytes
+// allocated beyond the target checkpoint and draft indexer tail: the four
+// hidden-row buffers, the argmax/draft-token/verify arrays, and the device
+// draft token slot.
+func (m *Qwen4Model) qwen4MTPScratchBytes() uint64 {
+	bytes := 3 * uint64(maxSpecDraft) * 4 // argmax, draft tokens, verify argmax
+	bytes += 4                            // device draft token slot
+	bytes += 4 * uint64(m.width.hc) * 4   // src, previous, pending, target hidden rows
+	return bytes
+}
+
 // MTPSessionBytes returns the per-session device bytes that MTP decode adds
 // over a plain decode session: the target checkpoint copy of the non-paged
-// state, the draft indexer-tail checkpoint, and the draft argmax/token/hidden
-// scratch. The session's paged draft KV uses the same block table and pool
-// allocation already budgeted for the request.
+// state, the draft indexer-tail checkpoint, and the draft hidden/token scratch.
+// The session's paged draft KV uses the same block table and pool allocation
+// already budgeted for the request.
 func (m *Qwen4Model) MTPSessionBytes() uint64 {
 	if !m.HasMTP() {
 		return 0
@@ -48,26 +84,8 @@ func (m *Qwen4Model) MTPSessionBytes() uint64 {
 	if err != nil {
 		return 0
 	}
-	var state, tail uint64
-	for _, part := range codec.Parts() {
-		switch part.Kind {
-		case modelqwen4exp.SnapshotPLEHistory:
-			continue
-		case modelqwen4exp.SnapshotIndexerTail:
-			n := uint64(part.Size - 4)
-			state += n
-			if part.MTP {
-				tail = n
-			}
-		default:
-			state += uint64(part.Size)
-		}
-	}
-	bytes := state + tail
-	bytes += 3 * uint64(maxSpecDraft) * 4 // argmax, draft tokens, verify argmax
-	bytes += 4                            // device draft token slot
-	bytes += 4 * uint64(m.width.hc) * 4   // src, previous, pending, target hidden rows
-	return bytes
+	state, tail := qwen4MTPStateBytes(codec.Parts())
+	return state + tail + m.qwen4MTPScratchBytes()
 }
 
 // VocabSize returns the model vocabulary size.

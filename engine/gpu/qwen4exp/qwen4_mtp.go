@@ -771,6 +771,13 @@ func (s *Qwen4Session) ensureMTPTargetCheckpointLocked() error {
 	if bytes == 0 {
 		return nil
 	}
+	if s.codec != nil {
+		want, _ := qwen4MTPStateBytes(s.codec.Parts())
+		if bytes != want {
+			return fmt.Errorf("gpu: qwen4exp MTP checkpoint state bytes %d do not match snapshot codec %d",
+				bytes, want)
+		}
+	}
 	newPlan := m.device.NewPlan
 	if s.mtpCkptPlanHook != nil {
 		newPlan = s.mtpCkptPlanHook

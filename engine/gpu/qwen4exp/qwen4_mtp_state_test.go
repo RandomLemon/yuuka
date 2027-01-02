@@ -4,6 +4,7 @@ package qwen4exp
 
 import (
 	"context"
+	"github.com/yuuka-ai/yuuka/backend/hip"
 	qwen4ref "github.com/yuuka-ai/yuuka/model/qwen4exp/ref"
 	"testing"
 
@@ -75,6 +76,44 @@ func TestQwen4MTPCycleStateMatchesCPU(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("draft %d: gpu %d, cpu %d (emitted %v)", i, got[i], want[i], emitted)
 		}
+	}
+}
+
+// TestQwen4MTPByteAccountingMatchesSession pins the single-source MTP session
+// byte accounting: the model admission budget (MTPSessionBytes) must equal the
+// checkpoint, draft-tail, and scratch buffers a real session allocates.
+func TestQwen4MTPByteAccountingMatchesSession(t *testing.T) {
+	qwen4RequireHIP(t)
+	_, model := qwen4FusedMTPFixture(t)
+	rt, err := NewQwen4RuntimeWithKVType(model, 64, tensor.F32)
+	qwen4OK(t, err)
+	defer func() { qwen4OK(t, rt.Close()) }()
+	want := rt.model.MTPSessionBytes()
+	if want == 0 {
+		t.Fatal("fixture reports zero MTP session bytes")
+	}
+	tokens := []int32{5, 9, 3, 7, 11}
+	logits, err := rt.session.PrefillMTPStep(tokens, true)
+	qwen4OK(t, err)
+	anchor := qwen4Argmax(logits)
+	if _, _, _, _, err := rt.session.MTPDecodeCycle(context.Background(), anchor, 2); err != nil {
+		t.Fatal(err)
+	}
+	s := rt.session
+	bufs := []*hip.Buffer{
+		s.mtpCkpt, s.mtpDraftTail,
+		s.mtpSrc, s.mtpPrevDev, s.mtpPendingDev, s.mtpTargetDev,
+		s.mtpArgmax, s.mtpTokenIn, s.mtpDraftTokens, s.verifyArgmax,
+	}
+	var got uint64
+	for i, buf := range bufs {
+		if buf == nil {
+			t.Fatalf("MTP buffer %d was not allocated", i)
+		}
+		got += buf.Bytes()
+	}
+	if got != want {
+		t.Fatalf("session MTP buffers = %d bytes, MTPSessionBytes = %d bytes", got, want)
 	}
 }
 
