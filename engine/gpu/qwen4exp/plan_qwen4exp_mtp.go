@@ -54,7 +54,7 @@ func (m *Qwen4Model) buildMTPPlanMode(bc *qwen4PlanBuildContext, s *Qwen4Session
 	if m.config.MTPCompressRatio == 0 || m.config.NextNPredictLayers == 0 {
 		return nil, fmt.Errorf("gpu: qwen4exp model has no MTP draft block")
 	}
-	p, err := m.device.NewPlan()
+	p, err := m.Device.NewPlan()
 	if err != nil {
 		return nil, err
 	}
@@ -68,22 +68,22 @@ func (m *Qwen4Model) buildMTPPlanMode(bc *qwen4PlanBuildContext, s *Qwen4Session
 	prefix := tensorname.LayerPrefix(block)
 	hidden, hc := c.HiddenSize, c.HCCount
 	eps := float32(c.RMSNormEps)
-	emb := m.weights[tensorname.TokenEmbedding]
-	rowBytes, err := emb.dtype.RowBytes(hidden)
+	emb := m.Weights[tensorname.TokenEmbedding]
+	rowBytes, err := emb.DType.RowBytes(hidden)
 	if err != nil {
 		return nil, err
 	}
 	var embedErr error
 	if deviceToken {
-		embedErr = p.AddEmbeddingBatchAt(emb.buf, a.mtpEmb, s.mtpTokenIn, 0, 1,
-			hidden, int64(rowBytes), c.VocabSize, emb.dtype)
+		embedErr = p.AddEmbeddingBatchAt(emb.Buf, a.mtpEmb, s.mtpTokenIn, 0, 1,
+			hidden, int64(rowBytes), c.VocabSize, emb.DType)
 	} else {
-		embedErr = p.AddEmbedding(emb.buf, a.mtpEmb, hidden, int64(rowBytes), emb.dtype)
+		embedErr = p.AddEmbedding(emb.Buf, a.mtpEmb, hidden, int64(rowBytes), emb.DType)
 	}
 	if err := errors.Join(
 		embedErr,
-		p.AddRMSNorm(a.mtpEmb, m.weights[prefix+tensorname.NextNENorm].buf, a.mtpENorm, hidden, eps),
-		p.AddHCNormAt(s.mtpSrc, m.weights[prefix+tensorname.NextNHNorm].buf, a.mtpHNorm,
+		p.AddRMSNorm(a.mtpEmb, m.Weights[prefix+tensorname.NextNENorm].Buf, a.mtpENorm, hidden, eps),
+		p.AddHCNormAt(s.mtpSrc, m.Weights[prefix+tensorname.NextNHNorm].Buf, a.mtpHNorm,
 			0, 0, 0, hidden, hc, 1, eps),
 	); err != nil {
 		return nil, fmt.Errorf("gpu: qwen4exp MTP input norm: %w", err)
@@ -98,15 +98,15 @@ func (m *Qwen4Model) buildMTPPlanMode(bc *qwen4PlanBuildContext, s *Qwen4Session
 			return nil, fmt.Errorf("gpu: qwen4exp MTP concat: %w", err)
 		}
 	}
-	eh := m.weights[prefix+tensorname.NextNEHProj]
-	if route.SelectVerifyStreamingPath(eh.dtype, hc, 2*hidden, hidden) {
+	eh := m.Weights[prefix+tensorname.NextNEHProj]
+	if route.SelectVerifyStreamingPath(eh.DType, hc, 2*hidden, hidden) {
 		// The draft step's eh_proj is a four-row batch over one shared packed
 		// weight matrix; the packed-span streaming form reuses each decoded span
 		// across the hyper-connection streams instead of the scalar batched GEMV.
-		if err := p.AddLMHeadAt(eh.buf, 0, a.mtpConcat, 0, a.residual, 0, 2*hidden, hidden, hc, eh.dtype); err != nil {
+		if err := p.AddLMHeadAt(eh.Buf, 0, a.mtpConcat, 0, a.residual, 0, 2*hidden, hidden, hc, eh.DType); err != nil {
 			return nil, fmt.Errorf("gpu: qwen4exp MTP eh_proj: %w", err)
 		}
-	} else if err := p.AddGemvBatchAt(eh.buf, 0, a.mtpConcat, 0, a.residual, 0, 2*hidden, hidden, hc, eh.dtype); err != nil {
+	} else if err := p.AddGemvBatchAt(eh.Buf, 0, a.mtpConcat, 0, a.residual, 0, 2*hidden, hidden, hc, eh.DType); err != nil {
 		return nil, fmt.Errorf("gpu: qwen4exp MTP eh_proj: %w", err)
 	}
 	if err := m.addQwen4HCMix(bc, p, a, prefix+tensorname.HCAttnPrefix, 1, 0, true, false); err != nil {

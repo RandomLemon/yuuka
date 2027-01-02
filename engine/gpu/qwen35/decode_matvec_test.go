@@ -39,8 +39,8 @@ func TestGPUStreamingDecodeMatchesGemv(t *testing.T) {
 
 	// The two plans must actually differ, and every matvec in the default plan
 	// must follow the dispatch rule rather than a per-call choice.
-	defaultOps := streaming.session.plan.Ops()
-	perRowOps := perRow.session.plan.Ops()
+	defaultOps := streaming.Session.plan.Ops()
+	perRowOps := perRow.Session.plan.Ops()
 	checkDecodeRule(t, defaultOps, false)
 	defaultCounts := countMatvec(defaultOps)
 	perRowCounts := countMatvec(perRowOps)
@@ -202,7 +202,7 @@ func TestGPUInt8MatvecMatchesFp32(t *testing.T) {
 	fp32RT, err := New(model, 64)
 	qwen35OK(t, err)
 	defer fp32RT.Close()
-	if counts := countMatvec(fp32RT.session.plan.Ops()); counts.int8 != 0 {
+	if counts := countMatvec(fp32RT.Session.plan.Ops()); counts.int8 != 0 {
 		t.Fatalf("the fp32 reference plan runs %d int8 matvecs", counts.int8)
 	}
 	refLogits, err := fp32RT.Forward(prompt)
@@ -241,7 +241,7 @@ func TestGPUInt8MatvecMatchesFp32(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		int8Ops := int8RT.session.plan.Ops()
+		int8Ops := int8RT.Session.plan.Ops()
 		if counts := countMatvec(int8Ops); counts.int8 == 0 {
 			int8RT.Close()
 			t.Fatalf("%s: the plan runs no int8 matvec", tc.name)

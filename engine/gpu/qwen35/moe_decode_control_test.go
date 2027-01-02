@@ -198,7 +198,7 @@ func recordDecodeRows(t *testing.T, reader *gguf.Reader, model *modelqwen35.Mode
 		_ = file.Close()
 		t.Fatal(err)
 	}
-	s := rt.session
+	s := rt.Session
 	writeRow := func(row []float32) {
 		if len(row) != model.Config.VocabSize {
 			t.Fatalf("row has %d logits, want %d", len(row), model.Config.VocabSize)
@@ -280,7 +280,7 @@ func verifyDecodeRows(t *testing.T, reader *gguf.Reader, model *modelqwen35.Mode
 	if err := rt.SetPrefillChunk(512); err != nil {
 		t.Fatal(err)
 	}
-	s := rt.session
+	s := rt.Session
 	if err := s.Reset(); err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +371,7 @@ func TestGPUMoEGoldenDecodePrefixes(t *testing.T) {
 	if err := rt.SetPrefillChunk(512); err != nil {
 		t.Fatal(err)
 	}
-	s := rt.session
+	s := rt.Session
 	for _, prompt := range []int{512, 2048, 8192} {
 		if err := s.Reset(); err != nil {
 			t.Fatal(err)

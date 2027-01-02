@@ -115,8 +115,8 @@ func TestQwen4PrefillLargeChunkAdmissionAndPlanCache(t *testing.T) {
 		t.Fatalf("large prefill chunk clamp = %d, want %d", got, qwen4MaxPrefillChunk)
 	}
 	usage := r.MemoryUsage()
-	var wantPrefill = r.model.prefillLogitBytes(qwen4MaxPrefillChunk)
-	for _, spec := range r.model.prefillSpecs(qwen4MaxPrefillChunk) {
+	var wantPrefill = r.Model.prefillLogitBytes(qwen4MaxPrefillChunk)
+	for _, spec := range r.Model.prefillSpecs(qwen4MaxPrefillChunk) {
 		wantPrefill += spec.Bytes
 	}
 	if usage.PrefillBytes != wantPrefill {
@@ -125,12 +125,12 @@ func TestQwen4PrefillLargeChunkAdmissionAndPlanCache(t *testing.T) {
 	if usage.TotalDeviceBytes < usage.PrefillBytes {
 		t.Fatalf("total device budget %d is below prefill %d", usage.TotalDeviceBytes, usage.PrefillBytes)
 	}
-	allocs := r.model.Allocations()
+	allocs := r.Model.Allocations()
 	if err := r.SetPrefillChunk(1 << 20); err != nil || r.PrefillChunk() != qwen4MaxPrefillChunk {
 		t.Fatalf("repeated oversized resize: rows=%d err=%v", r.PrefillChunk(), err)
 	}
-	if r.model.Allocations() != allocs {
-		t.Fatalf("same-size resize changed allocation count %d -> %d", allocs, r.model.Allocations())
+	if r.Model.Allocations() != allocs {
+		t.Fatalf("same-size resize changed allocation count %d -> %d", allocs, r.Model.Allocations())
 	}
 
 	// Grow past the generic model cap, then settle on a chunk size that makes
@@ -146,28 +146,28 @@ func TestQwen4PrefillLargeChunkAdmissionAndPlanCache(t *testing.T) {
 	if got := r.PrefillChunk(); got != 1024 {
 		t.Fatalf("chunk after resize = %d, want 1024", got)
 	}
-	if r.model.Allocations() != allocs {
-		t.Fatalf("multi-row resize changed allocation count %d -> %d", allocs, r.model.Allocations())
+	if r.Model.Allocations() != allocs {
+		t.Fatalf("multi-row resize changed allocation count %d -> %d", allocs, r.Model.Allocations())
 	}
 
 	prompt := qwen4Tokens(2304)
-	qwen4OK(t, r.session.Reset())
+	qwen4OK(t, r.Session.Reset())
 	first, err := r.Forward(prompt)
 	qwen4OK(t, err)
 	firstLogits := slices.Clone(first)
 	k0Chunk := prefillPlanKey{Mode: prefillLastLogit, Slot: 0, Rows: 1024}
 	k0Tail := prefillPlanKey{Mode: prefillLastLogit, Slot: 0, Rows: 256}
 	k1Chunk := prefillPlanKey{Mode: prefillLastLogit, Slot: 1, Rows: 1024}
-	plans := r.session.plans.Production()
+	plans := r.Session.plans.Production()
 	if plans.Get(k0Chunk) == nil || plans.Get(k0Tail) == nil ||
-		plans.Get(k1Chunk) == nil || plans.Len() != 3 || r.session.plans.Diagnostic().Len() != 0 {
+		plans.Get(k1Chunk) == nil || plans.Len() != 3 || r.Session.plans.Diagnostic().Len() != 0 {
 		t.Fatalf("unexpected cached chunk plans: keys=%v diag=%d",
-			planKeys(plans), r.session.plans.Diagnostic().Len())
+			planKeys(plans), r.Session.plans.Diagnostic().Len())
 	}
 	slot0Chunk, tail := plans.Get(k0Chunk), plans.Get(k0Tail)
 	slot1Chunk := plans.Get(k1Chunk)
 
-	qwen4OK(t, r.session.Reset())
+	qwen4OK(t, r.Session.Reset())
 	again, err := r.Forward(prompt)
 	qwen4OK(t, err)
 	qwen4Bitwise(t, again, firstLogits)
@@ -178,12 +178,12 @@ func TestQwen4PrefillLargeChunkAdmissionAndPlanCache(t *testing.T) {
 
 	// Resizing invalidates all cached plans at the next submission; the 2048-row
 	// chunk and the 256-row tail rebuild under the new row counts.
-	gen := r.model.prefillGen
+	gen := r.Model.prefillGen
 	qwen4OK(t, r.SetPrefillChunk(2048))
-	if r.model.prefillGen == gen {
+	if r.Model.prefillGen == gen {
 		t.Fatal("resize did not advance the model prefill generation")
 	}
-	qwen4OK(t, r.session.Reset())
+	qwen4OK(t, r.Session.Reset())
 	resized, err := r.Forward(prompt)
 	qwen4OK(t, err)
 	qwen4Bitwise(t, resized, firstLogits)
@@ -200,15 +200,15 @@ func TestQwen4PrefillLargeChunkAdmissionAndPlanCache(t *testing.T) {
 	// A denied growth leaves the active workspace, logits buffer, and cached
 	// plans unchanged.
 	usage = r.MemoryUsage()
-	work := r.model.specLogits
+	work := r.Model.specLogits
 	oldPlan := plans.Get(k0NewChunk)
-	r.model.usage.TotalDeviceBytes = r.model.device.Info().TotalMemory
+	r.Model.usage.TotalDeviceBytes = r.Model.Device.Info().TotalMemory
 	resizeErr := r.SetPrefillChunk(8192)
-	r.model.usage = usage
+	r.Model.usage = usage
 	if resizeErr == nil || !strings.Contains(resizeErr.Error(), "UMA prefill resize denied") {
 		t.Fatalf("denied resize error = %v", resizeErr)
 	}
-	if r.PrefillChunk() != 2048 || r.model.specLogits != work ||
+	if r.PrefillChunk() != 2048 || r.Model.specLogits != work ||
 		plans.Get(k0NewChunk) != oldPlan || r.MemoryUsage() != usage {
 		t.Fatal("denied resize changed the active workspace or cached plans")
 	}
@@ -219,10 +219,10 @@ func TestQwen4PrefillLargeChunkAdmissionAndPlanCache(t *testing.T) {
 	if r.MemoryUsage().PrefillBytes != 0 {
 		t.Fatal("single-row resize did not release the multi-row workspace")
 	}
-	qwen4OK(t, r.session.Reset())
+	qwen4OK(t, r.Session.Reset())
 	_, err = r.Forward(prompt[:2])
 	qwen4OK(t, err)
-	if plans.Len() != 0 || r.session.plans.Diagnostic().Len() != 0 {
+	if plans.Len() != 0 || r.Session.plans.Diagnostic().Len() != 0 {
 		t.Fatal("single-row submission did not drop the cached multi-row plans")
 	}
 	if err := r.SetPrefillChunk(0); err == nil {

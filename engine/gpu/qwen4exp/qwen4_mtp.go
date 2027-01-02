@@ -30,8 +30,8 @@ func (s *Qwen4Session) PrefillMTP(tokens []int32, _ int) ([]float32, error) {
 	if err := s.checkLive(); err != nil {
 		return nil, err
 	}
-	s.model.stepMu.Lock()
-	defer s.model.stepMu.Unlock()
+	s.model.StepMu.Lock()
+	defer s.model.StepMu.Unlock()
 	return s.prefillMTPLocked(tokens)
 }
 
@@ -75,8 +75,8 @@ func (s *Qwen4Session) PrefillMTPStep(tokens []int32, final bool) ([]float32, er
 	if err := s.checkLive(); err != nil {
 		return nil, err
 	}
-	s.model.stepMu.Lock()
-	defer s.model.stepMu.Unlock()
+	s.model.StepMu.Lock()
+	defer s.model.StepMu.Unlock()
 	if len(tokens) == 0 {
 		return nil, fmt.Errorf("gpu: MTP prefill chunk is empty")
 	}
@@ -131,17 +131,17 @@ func (s *Qwen4Session) prefillMTPStepLocked(tokens []int32, final bool) ([]float
 		}
 	}
 	if !s.mtpPromptStarted {
-		if s.position != 0 {
-			return nil, fmt.Errorf("gpu: MTP prefill requires a fresh session at position 0, got %d", s.position)
+		if s.Pos != 0 {
+			return nil, fmt.Errorf("gpu: MTP prefill requires a fresh session at position 0, got %d", s.Pos)
 		}
 		if err := s.ensureMTPBuffersLocked(); err != nil {
 			return nil, err
 		}
-		if err := m.device.Memset(m.stream, s.mtpPrevDev, 0, rowBytes); err != nil {
-			return nil, s.gate.Fail(err, s.syncFailure)
+		if err := m.Device.Memset(m.Stream, s.mtpPrevDev, 0, rowBytes); err != nil {
+			return nil, s.Gate.Fail(err, s.SyncFailure)
 		}
-		if err := m.stream.Synchronize(); err != nil {
-			s.gate.Fail(err, s.syncFailure)
+		if err := m.Stream.Synchronize(); err != nil {
+			s.Gate.Fail(err, s.SyncFailure)
 			return nil, err
 		}
 		s.mtpPending = make([]float32, rowFloats)
@@ -153,7 +153,7 @@ func (s *Qwen4Session) prefillMTPStepLocked(tokens []int32, final bool) ([]float
 		s.resetMTPDepthLocked()
 		s.mtpPos = 0
 	}
-	start := s.position
+	start := s.Pos
 	n := len(tokens)
 	if _, err := s.runChunk(tokens, prefillLastLogitFullFFN, final, false, 0); err != nil {
 		return nil, err
@@ -163,40 +163,40 @@ func (s *Qwen4Session) prefillMTPStepLocked(tokens []int32, final bool) ([]float
 	if r := n - b2i(final); r > 0 {
 		for off := 0; off < r; {
 			block := min(qwen4MTPPrefillBlockRows, r-off)
-			if err := m.device.UploadInt32(pf.tokens, tokens[off:off+block]); err != nil {
-				s.gate.Fail(err, s.syncFailure)
+			if err := m.Device.UploadInt32(pf.tokens, tokens[off:off+block]); err != nil {
+				s.Gate.Fail(err, s.SyncFailure)
 				return nil, err
 			}
 			if n >= 2 {
 				if off == 0 {
-					if err := m.device.CopyBuffer(m.stream, pf.mtpSource, 0, s.mtpPrevDev,
+					if err := m.Device.CopyBuffer(m.Stream, pf.mtpSource, 0, s.mtpPrevDev,
 						0, rowBytes, nil); err != nil {
-						return nil, s.gate.Fail(err, s.syncFailure)
+						return nil, s.Gate.Fail(err, s.SyncFailure)
 					}
 					if block > 1 {
-						if err := m.device.CopyBuffer(m.stream, pf.mtpSource, rowBytes,
+						if err := m.Device.CopyBuffer(m.Stream, pf.mtpSource, rowBytes,
 							pf.hNextnBatch, 0, uint64(block-1)*rowBytes, nil); err != nil {
-							return nil, s.gate.Fail(err, s.syncFailure)
+							return nil, s.Gate.Fail(err, s.SyncFailure)
 						}
 					}
-				} else if err := m.device.CopyBuffer(m.stream, pf.mtpSource, 0,
+				} else if err := m.Device.CopyBuffer(m.Stream, pf.mtpSource, 0,
 					pf.hNextnBatch, uint64(off-1)*rowBytes, uint64(block)*rowBytes, nil); err != nil {
-					return nil, s.gate.Fail(err, s.syncFailure)
+					return nil, s.Gate.Fail(err, s.SyncFailure)
 				}
-			} else if err := m.device.CopyBuffer(m.stream, pf.mtpSource, 0, s.mtpPrevDev,
+			} else if err := m.Device.CopyBuffer(m.Stream, pf.mtpSource, 0, s.mtpPrevDev,
 				0, rowBytes, nil); err != nil {
-				return nil, s.gate.Fail(err, s.syncFailure)
+				return nil, s.Gate.Fail(err, s.SyncFailure)
 			}
 			plan, err := s.mtpPrefillPlan(block)
 			if err != nil {
-				s.gate.Fail(err, s.syncFailure)
+				s.Gate.Fail(err, s.SyncFailure)
 				return nil, err
 			}
-			if err := plan.Execute(m.stream, 0, uint32(start+off), false, m.event); err != nil {
-				return nil, s.gate.Fail(err, s.syncFailure)
+			if err := plan.Execute(m.Stream, 0, uint32(start+off), false, m.Event); err != nil {
+				return nil, s.Gate.Fail(err, s.SyncFailure)
 			}
-			if err := m.event.Wait(); err != nil {
-				s.gate.Fail(err, s.syncFailure)
+			if err := m.Event.Wait(); err != nil {
+				s.Gate.Fail(err, s.SyncFailure)
 				return nil, err
 			}
 			built += block
@@ -205,37 +205,37 @@ func (s *Qwen4Session) prefillMTPStepLocked(tokens []int32, final bool) ([]float
 	}
 	if final {
 		if n >= 2 {
-			if err := m.device.DownloadFloatsAt(s.mtpPending, pf.hNextnBatch, uint64(n-2)*rowBytes); err != nil {
-				s.gate.Fail(err, s.syncFailure)
+			if err := m.Device.DownloadFloatsAt(s.mtpPending, pf.hNextnBatch, uint64(n-2)*rowBytes); err != nil {
+				s.Gate.Fail(err, s.SyncFailure)
 				return nil, err
 			}
-			if err := m.device.DownloadFloatsAt(s.mtpTargetPending, pf.hNextnBatch, uint64(n-1)*rowBytes); err != nil {
-				s.gate.Fail(err, s.syncFailure)
+			if err := m.Device.DownloadFloatsAt(s.mtpTargetPending, pf.hNextnBatch, uint64(n-1)*rowBytes); err != nil {
+				s.Gate.Fail(err, s.SyncFailure)
 				return nil, err
 			}
 		} else {
-			if err := m.device.DownloadFloatsAt(s.mtpPending, s.mtpPrevDev, 0); err != nil {
-				s.gate.Fail(err, s.syncFailure)
+			if err := m.Device.DownloadFloatsAt(s.mtpPending, s.mtpPrevDev, 0); err != nil {
+				s.Gate.Fail(err, s.SyncFailure)
 				return nil, err
 			}
-			if err := m.device.DownloadFloatsAt(s.mtpTargetPending, m.act.hNextn, 0); err != nil {
-				s.gate.Fail(err, s.syncFailure)
+			if err := m.Device.DownloadFloatsAt(s.mtpTargetPending, m.act.hNextn, 0); err != nil {
+				s.Gate.Fail(err, s.SyncFailure)
 				return nil, err
 			}
 		}
-		if err := m.device.DownloadFloats(s.logits, m.act.logits); err != nil {
-			s.gate.Fail(err, s.syncFailure)
+		if err := m.Device.DownloadFloats(s.Logits, m.act.logits); err != nil {
+			s.Gate.Fail(err, s.SyncFailure)
 			return nil, err
 		}
-		s.mtpPos = s.position - 1
+		s.mtpPos = s.Pos - 1
 		s.mtpLastToken = tokens[len(tokens)-1]
-		s.mtpExpectedAnchor = engine.Argmax(s.logits)
+		s.mtpExpectedAnchor = engine.Argmax(s.Logits)
 		s.mtpHasExpectedAnchor = true
 		s.mtpPromptStarted = false
 		s.mtpReady = true
 		s.mtpDecodePrepared = false
 		s.resetMTPDepthLocked()
-		return s.logits, nil
+		return s.Logits, nil
 	}
 	if built != n {
 		return nil, fmt.Errorf("gpu: MTP prefill built %d of %d positions", built, n)
@@ -244,11 +244,11 @@ func (s *Qwen4Session) prefillMTPStepLocked(tokens []int32, final bool) ([]float
 	if n < 2 {
 		src, srcOff = m.act.hNextn, 0
 	}
-	if err := m.device.CopyBuffer(m.stream, s.mtpPrevDev, 0, src, srcOff, rowBytes, nil); err != nil {
-		return nil, s.gate.Fail(err, s.syncFailure)
+	if err := m.Device.CopyBuffer(m.Stream, s.mtpPrevDev, 0, src, srcOff, rowBytes, nil); err != nil {
+		return nil, s.Gate.Fail(err, s.SyncFailure)
 	}
-	if err := m.stream.Synchronize(); err != nil {
-		s.gate.Fail(err, s.syncFailure)
+	if err := m.Stream.Synchronize(); err != nil {
+		s.Gate.Fail(err, s.SyncFailure)
 		return nil, err
 	}
 	s.mtpPos = start + n
@@ -267,18 +267,18 @@ func (s *Qwen4Session) MTPDecodeCycle(ctx context.Context, anchor int32, limit i
 		return nil, 0, 0, 0, err
 	}
 	m := s.model
-	m.stepMu.Lock()
-	defer m.stepMu.Unlock()
+	m.StepMu.Lock()
+	defer m.StepMu.Unlock()
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, 0, 0, 0, err
 	}
-	if s.gate.Closed() {
+	if s.Gate.Closed() {
 		return nil, 0, 0, 0, fmt.Errorf("gpu: qwen4exp session is closed")
 	}
-	if err := s.gate.Err(); err != nil {
+	if err := s.Gate.Err(); err != nil {
 		return nil, 0, 0, 0, err
 	}
 	if !s.mtpReady {
@@ -295,17 +295,17 @@ func (s *Qwen4Session) MTPDecodeCycle(ctx context.Context, anchor int32, limit i
 			anchor, s.mtpExpectedAnchor)
 	}
 	if err := s.ensureMTPBuffersLocked(); err != nil {
-		s.gate.Fail(err, s.syncFailure)
+		s.Gate.Fail(err, s.SyncFailure)
 		return nil, 0, 0, 0, err
 	}
 	s.mtpPrefixResume = false
 	if !s.mtpDecodePrepared {
-		if err := m.device.UploadFloats(s.mtpPendingDev, s.mtpPending); err != nil {
-			s.gate.Fail(err, s.syncFailure)
+		if err := m.Device.UploadFloats(s.mtpPendingDev, s.mtpPending); err != nil {
+			s.Gate.Fail(err, s.SyncFailure)
 			return nil, 0, 0, 0, err
 		}
-		if err := m.device.UploadFloats(s.mtpTargetDev, s.mtpTargetPending); err != nil {
-			s.gate.Fail(err, s.syncFailure)
+		if err := m.Device.UploadFloats(s.mtpTargetDev, s.mtpTargetPending); err != nil {
+			s.Gate.Fail(err, s.SyncFailure)
 			return nil, 0, 0, 0, err
 		}
 		s.mtpDecodePrepared = true
@@ -342,7 +342,7 @@ func (s *Qwen4Session) chooseMTPCycleLimitLocked(ceiling int) (limit int, adapti
 		return ceiling, false, 0
 	}
 	if !s.mtpDepthReady || ceiling > s.mtpDepth.max {
-		s.mtpDepth = newQwen4MTPDepth(ceiling, s.position)
+		s.mtpDepth = newQwen4MTPDepth(ceiling, s.Pos)
 		s.mtpDepthReady = true
 	}
 	return s.mtpDepth.choose(ceiling), true, s.mtpDepth.depth
@@ -379,19 +379,19 @@ func (s *Qwen4Session) mtpDraftChainLocked(limit int) ([]int32, *qwen4MTPCheckpo
 	if limit <= 0 || limit > maxSpecDraft {
 		return nil, nil, fmt.Errorf("gpu: invalid MTP draft chain length %d", limit)
 	}
-	if s.gate.Closed() {
+	if s.Gate.Closed() {
 		return nil, nil, fmt.Errorf("gpu: qwen4exp session is closed")
 	}
-	if err := s.gate.Err(); err != nil {
+	if err := s.Gate.Err(); err != nil {
 		return nil, nil, err
 	}
 	pos := s.mtpPos
 	token := s.mtpLastToken
-	if token < 0 || int64(token) >= m.config.VocabSize || pos < 0 || pos >= s.capacity {
+	if token < 0 || int64(token) >= m.config.VocabSize || pos < 0 || pos >= s.Cap {
 		return nil, nil, fmt.Errorf("gpu: invalid MTP token %d or position %d", token, pos)
 	}
 	if err := s.ensureMTPBuffersLocked(); err != nil {
-		s.gate.Fail(err, s.syncFailure)
+		s.Gate.Fail(err, s.SyncFailure)
 		return nil, nil, err
 	}
 	if s.mtpPlan == nil {
@@ -402,7 +402,7 @@ func (s *Qwen4Session) mtpDraftChainLocked(limit int) ([]int32, *qwen4MTPCheckpo
 		s.mtpPlan = plan
 		s.mtpNextn = make([]float32, m.width.hc)
 	}
-	if s.graphPolicy.Enabled() {
+	if s.Graph.Enabled() {
 		if err := s.ensureMTPGraphLocked(); err != nil {
 			return nil, nil, err
 		}
@@ -430,18 +430,18 @@ func (s *Qwen4Session) mtpDraftChainLocked(limit int) ([]int32, *qwen4MTPCheckpo
 // MTP draft chain when graph replay is enabled. Capture failure falls back to
 // the plain draft plans without failing the request.
 func (s *Qwen4Session) ensureMTPGraphLocked() error {
-	if s.mtpGraphTried || !s.graphPolicy.Enabled() {
+	if s.mtpGraphTried || !s.Graph.Enabled() {
 		return nil
 	}
 	s.mtpGraphTried = true
-	if s.dyn == nil {
+	if s.Dyn == nil {
 		return nil
 	}
 	plan, err := s.model.buildMTPGraphPlan(&qwen4PlanBuildContext{}, s)
 	if err != nil {
 		return err
 	}
-	graph, captureErr := plan.CaptureGraph(s.model.stream, s.dyn, true)
+	graph, captureErr := plan.CaptureGraph(s.model.Stream, s.Dyn, true)
 	if captureErr != nil {
 		if closeErr := plan.Close(); closeErr != nil {
 			return errors.Join(captureErr, closeErr)
@@ -464,7 +464,7 @@ func (s *Qwen4Session) retireMTPGraphLocked() error {
 		err = errors.Join(err, s.mtpGraphPlan.Close())
 		s.mtpGraphPlan = nil
 	}
-	return errors.Join(err, s.model.stream.Synchronize())
+	return errors.Join(err, s.model.Stream.Synchronize())
 }
 
 // mtpDraftChainDirectLocked queues the draft chain through the plain per-step
@@ -472,24 +472,24 @@ func (s *Qwen4Session) retireMTPGraphLocked() error {
 func (s *Qwen4Session) mtpDraftChainDirectLocked(limit, pos int, token int32) ([]int32, *qwen4MTPCheckpoint, error) {
 	m := s.model
 	fail := func(err error) ([]int32, *qwen4MTPCheckpoint, error) {
-		return nil, nil, s.gate.Fail(err, s.syncFailure)
+		return nil, nil, s.Gate.Fail(err, s.SyncFailure)
 	}
 	rowBytes := uint64(m.width.hc) * 4
-	if err := m.device.CopyBuffer(m.stream, s.mtpSrc, 0, s.mtpPendingDev, 0, rowBytes, nil); err != nil {
+	if err := m.Device.CopyBuffer(m.Stream, s.mtpSrc, 0, s.mtpPendingDev, 0, rowBytes, nil); err != nil {
 		return fail(err)
 	}
-	if err := s.mtpPlan.Execute(m.stream, token, uint32(pos), true, nil); err != nil {
+	if err := s.mtpPlan.Execute(m.Stream, token, uint32(pos), true, nil); err != nil {
 		return fail(err)
 	}
 	var step0Event *hip.Event
 	if limit == 1 {
-		step0Event = m.event
+		step0Event = m.Event
 	}
-	if err := m.device.CopyBuffer(m.stream, s.mtpDraftTokens, 0, s.mtpArgmax, 0, 4, step0Event); err != nil {
+	if err := m.Device.CopyBuffer(m.Stream, s.mtpDraftTokens, 0, s.mtpArgmax, 0, 4, step0Event); err != nil {
 		return fail(err)
 	}
 	if limit > 1 {
-		if err := m.device.CopyBuffer(m.stream, s.mtpTokenIn, 0, s.mtpArgmax, 0, 4, nil); err != nil {
+		if err := m.Device.CopyBuffer(m.Stream, s.mtpTokenIn, 0, s.mtpArgmax, 0, 4, nil); err != nil {
 			return fail(err)
 		}
 	}
@@ -500,30 +500,30 @@ func (s *Qwen4Session) mtpDraftChainDirectLocked(limit, pos int, token int32) ([
 	}
 	draftPos := s.mtpPos
 	for k := 1; k < limit; k++ {
-		if err := m.device.CopyBuffer(m.stream, s.mtpSrc, 0, m.act.hNextnOut, 0, rowBytes, nil); err != nil {
+		if err := m.Device.CopyBuffer(m.Stream, s.mtpSrc, 0, m.act.hNextnOut, 0, rowBytes, nil); err != nil {
 			return fail(err)
 		}
-		if err := s.mtpChainPlan.Execute(m.stream, 0, uint32(draftPos), true, nil); err != nil {
+		if err := s.mtpChainPlan.Execute(m.Stream, 0, uint32(draftPos), true, nil); err != nil {
 			return fail(err)
 		}
 		next := k+1 < limit
 		if next {
-			if err := m.device.CopyBuffer(m.stream, s.mtpTokenIn, 0, s.mtpArgmax, 0, 4, nil); err != nil {
+			if err := m.Device.CopyBuffer(m.Stream, s.mtpTokenIn, 0, s.mtpArgmax, 0, 4, nil); err != nil {
 				return fail(err)
 			}
 		}
 		var copyEvent *hip.Event
 		if !next {
-			copyEvent = m.event
+			copyEvent = m.Event
 		}
-		if err := m.device.CopyBuffer(m.stream, s.mtpDraftTokens, uint64(k)*4,
+		if err := m.Device.CopyBuffer(m.Stream, s.mtpDraftTokens, uint64(k)*4,
 			s.mtpArgmax, 0, 4, copyEvent); err != nil {
 			return fail(err)
 		}
 		draftPos++
 	}
-	if err := m.event.Wait(); err != nil {
-		s.gate.Fail(err, s.syncFailure)
+	if err := m.Event.Wait(); err != nil {
+		s.Gate.Fail(err, s.SyncFailure)
 		return nil, nil, err
 	}
 	s.mtpPos = draftPos
@@ -531,7 +531,7 @@ func (s *Qwen4Session) mtpDraftChainDirectLocked(limit, pos int, token int32) ([
 }
 
 // mtpDraftChainGraphLocked replays the captured draft step for every token in
-// the chain. The graph reads the token and position from s.dyn, its trailing
+// the chain. The graph reads the token and position from s.Dyn, its trailing
 // advance op increments the position, and each step's argmax is copied into the
 // token slot and the per-step token array on the stream. used is false only
 // when the first launch failed before submission and the graph was retired for
@@ -539,44 +539,44 @@ func (s *Qwen4Session) mtpDraftChainDirectLocked(limit, pos int, token int32) ([
 func (s *Qwen4Session) mtpDraftChainGraphLocked(limit, pos int, token int32) ([]int32, *qwen4MTPCheckpoint, bool, error) {
 	m := s.model
 	rowBytes := uint64(m.width.hc) * 4
-	if err := m.device.CopyBuffer(m.stream, s.mtpSrc, 0, s.mtpPendingDev, 0, rowBytes, nil); err != nil {
-		return nil, nil, false, s.gate.Fail(err, s.syncFailure)
+	if err := m.Device.CopyBuffer(m.Stream, s.mtpSrc, 0, s.mtpPendingDev, 0, rowBytes, nil); err != nil {
+		return nil, nil, false, s.Gate.Fail(err, s.SyncFailure)
 	}
-	if err := m.device.SetDynamic(m.stream, s.dyn, token, uint32(pos)); err != nil {
+	if err := m.Device.SetDynamic(m.Stream, s.Dyn, token, uint32(pos)); err != nil {
 		if retireErr := s.retireMTPGraphLocked(); retireErr != nil {
-			return nil, nil, false, s.gate.Fail(errors.Join(err, retireErr), s.syncFailure)
+			return nil, nil, false, s.Gate.Fail(errors.Join(err, retireErr), s.SyncFailure)
 		}
 		return nil, nil, false, nil
 	}
 	var base *qwen4MTPCheckpoint
 	for k := 0; k < limit; k++ {
 		if k > 0 {
-			if err := m.device.CopyBuffer(m.stream, s.mtpSrc, 0, m.act.hNextnOut, 0, rowBytes, nil); err != nil {
-				return nil, nil, false, s.gate.Fail(err, s.syncFailure)
+			if err := m.Device.CopyBuffer(m.Stream, s.mtpSrc, 0, m.act.hNextnOut, 0, rowBytes, nil); err != nil {
+				return nil, nil, false, s.Gate.Fail(err, s.SyncFailure)
 			}
 		}
-		if err := s.mtpGraph.Replay(m.stream, nil); err != nil {
+		if err := s.mtpGraph.Replay(m.Stream, nil); err != nil {
 			if k == 0 {
 				if retireErr := s.retireMTPGraphLocked(); retireErr != nil {
-					return nil, nil, false, s.gate.Fail(errors.Join(err, retireErr), s.syncFailure)
+					return nil, nil, false, s.Gate.Fail(errors.Join(err, retireErr), s.SyncFailure)
 				}
 				return nil, nil, false, nil
 			}
-			return nil, nil, false, s.gate.Fail(err, s.syncFailure)
+			return nil, nil, false, s.Gate.Fail(err, s.SyncFailure)
 		}
 		next := k+1 < limit
 		if next {
-			if err := m.device.CopyBuffer(m.stream, s.dyn, 0, s.mtpArgmax, 0, 4, nil); err != nil {
-				return nil, nil, false, s.gate.Fail(err, s.syncFailure)
+			if err := m.Device.CopyBuffer(m.Stream, s.Dyn, 0, s.mtpArgmax, 0, 4, nil); err != nil {
+				return nil, nil, false, s.Gate.Fail(err, s.SyncFailure)
 			}
 		}
 		var copyEvent *hip.Event
 		if !next {
-			copyEvent = m.event
+			copyEvent = m.Event
 		}
-		if err := m.device.CopyBuffer(m.stream, s.mtpDraftTokens, uint64(k)*4,
+		if err := m.Device.CopyBuffer(m.Stream, s.mtpDraftTokens, uint64(k)*4,
 			s.mtpArgmax, 0, 4, copyEvent); err != nil {
-			return nil, nil, false, s.gate.Fail(err, s.syncFailure)
+			return nil, nil, false, s.Gate.Fail(err, s.SyncFailure)
 		}
 		if k == 0 {
 			s.mtpPos = pos + 1
@@ -587,8 +587,8 @@ func (s *Qwen4Session) mtpDraftChainGraphLocked(limit, pos int, token int32) ([]
 			}
 		}
 	}
-	if err := m.event.Wait(); err != nil {
-		s.gate.Fail(err, s.syncFailure)
+	if err := m.Event.Wait(); err != nil {
+		s.Gate.Fail(err, s.SyncFailure)
 		return nil, nil, false, err
 	}
 	s.mtpPos = pos + limit
@@ -602,13 +602,13 @@ func (s *Qwen4Session) mtpDraftChainGraphLocked(limit, pos int, token int32) ([]
 // finishMTPDraftChainLocked downloads and validates the chained draft tokens.
 func (s *Qwen4Session) finishMTPDraftChainLocked(limit int, base *qwen4MTPCheckpoint) ([]int32, *qwen4MTPCheckpoint, error) {
 	drafts := make([]int32, limit)
-	if err := s.model.device.DownloadInt32At(drafts, s.mtpDraftTokens, 0); err != nil {
-		s.gate.Fail(err, s.syncFailure)
+	if err := s.model.Device.DownloadInt32At(drafts, s.mtpDraftTokens, 0); err != nil {
+		s.Gate.Fail(err, s.SyncFailure)
 		return nil, nil, err
 	}
 	for _, tok := range drafts {
 		if tok < 0 || int64(tok) >= s.model.config.VocabSize {
-			return nil, nil, s.gate.Fail(fmt.Errorf("gpu: MTP draft argmax %d out of range", tok), s.syncFailure)
+			return nil, nil, s.Gate.Fail(fmt.Errorf("gpu: MTP draft argmax %d out of range", tok), s.SyncFailure)
 		}
 	}
 	return drafts, base, nil
@@ -645,8 +645,8 @@ func (s *Qwen4Session) MTPDraft(max int) ([]int32, error) {
 	if err := s.checkLive(); err != nil {
 		return nil, err
 	}
-	s.model.stepMu.Lock()
-	defer s.model.stepMu.Unlock()
+	s.model.StepMu.Lock()
+	defer s.model.StepMu.Unlock()
 	return s.mtpDraftLocked(max)
 }
 
@@ -669,16 +669,16 @@ func (s *Qwen4Session) prefillLogitsNextnLocked(tokens []int32, profile bool) ([
 			if _, err := s.runStep(tokens[i], s.plan, true, profile); err != nil {
 				return nil, nil, err
 			}
-			if err := m.device.DownloadFloats(s.logits, m.act.logits); err != nil {
-				s.gate.Fail(err, s.syncFailure)
+			if err := m.Device.DownloadFloats(s.Logits, m.act.logits); err != nil {
+				s.Gate.Fail(err, s.SyncFailure)
 				return nil, nil, err
 			}
-			out[i] = engine.Argmax(s.logits)
+			out[i] = engine.Argmax(s.Logits)
 			// The decode plan writes the trunk residual to act.hNextn, not the
 			// batch buffer; copy it so the rebuild can index hNextnBatch.
-			if err := m.device.CopyBuffer(m.stream, m.prefill.hNextnBatch, 0, m.act.hNextn, 0,
+			if err := m.Device.CopyBuffer(m.Stream, m.prefill.hNextnBatch, 0, m.act.hNextn, 0,
 				uint64(m.width.hc)*4, nil); err != nil {
-				return nil, nil, s.gate.Fail(err, s.syncFailure)
+				return nil, nil, s.Gate.Fail(err, s.SyncFailure)
 			}
 			i++
 			continue
@@ -691,8 +691,8 @@ func (s *Qwen4Session) prefillLogitsNextnLocked(tokens []int32, profile bool) ([
 			ops = append(ops, chunkOps...)
 		}
 		rowTokens := make([]int32, n)
-		if err := m.device.DownloadInt32At(rowTokens, s.verifyArgmax, 0); err != nil {
-			s.gate.Fail(err, s.syncFailure)
+		if err := m.Device.DownloadInt32At(rowTokens, s.verifyArgmax, 0); err != nil {
+			s.Gate.Fail(err, s.SyncFailure)
 			return nil, nil, err
 		}
 		copy(out[i:], rowTokens)
@@ -714,8 +714,8 @@ func (s *Qwen4Session) saveMTPCheckpointLocked() (*qwen4MTPCheckpoint, error) {
 	if buf == nil || s.mtpDraftTail == nil {
 		return nil, fmt.Errorf("gpu: qwen4exp has no MTP indexer state")
 	}
-	if err := s.model.device.CopyBuffer(s.model.stream, s.mtpDraftTail, 0, buf, 0, buf.Bytes(), nil); err != nil {
-		return nil, s.gate.Fail(err, s.syncFailure)
+	if err := s.model.Device.CopyBuffer(s.model.Stream, s.mtpDraftTail, 0, buf, 0, buf.Bytes(), nil); err != nil {
+		return nil, s.Gate.Fail(err, s.SyncFailure)
 	}
 	return &qwen4MTPCheckpoint{
 		pos:           s.mtpPos,
@@ -731,8 +731,8 @@ func (s *Qwen4Session) restoreMTPCheckpointLocked(cp *qwen4MTPCheckpoint) error 
 	if buf == nil || s.mtpDraftTail == nil {
 		return fmt.Errorf("gpu: qwen4exp has no MTP indexer state")
 	}
-	if err := s.model.device.CopyBuffer(s.model.stream, buf, 0, s.mtpDraftTail, 0, buf.Bytes(), nil); err != nil {
-		return s.gate.Fail(err, s.syncFailure)
+	if err := s.model.Device.CopyBuffer(s.model.Stream, buf, 0, s.mtpDraftTail, 0, buf.Bytes(), nil); err != nil {
+		return s.Gate.Fail(err, s.SyncFailure)
 	}
 	s.mtpPos = cp.pos
 	copy(s.mtpPending, cp.pending)
@@ -779,7 +779,7 @@ func (s *Qwen4Session) ensureMTPTargetCheckpointLocked() error {
 				bytes, want)
 		}
 	}
-	newPlan := m.device.NewPlan
+	newPlan := m.Device.NewPlan
 	if s.mtpCkptPlanHook != nil {
 		newPlan = s.mtpCkptPlanHook
 	}
@@ -844,16 +844,16 @@ func (s *Qwen4Session) cleanupLocalMTPCheckpoint(buf *hip.Buffer, plans ...*hip.
 // the verify, so no host synchronization is needed.
 func (s *Qwen4Session) saveMTPTargetCheckpointLocked() error {
 	if err := s.ensureMTPTargetCheckpointLocked(); err != nil {
-		s.gate.Fail(err, s.syncFailure)
+		s.Gate.Fail(err, s.SyncFailure)
 		return err
 	}
 	if s.mtpSavePlan != nil {
-		if err := s.mtpSavePlan.Execute(s.model.stream, 0, uint32(s.position), false, nil); err != nil {
-			return s.gate.Fail(err, s.syncFailure)
+		if err := s.mtpSavePlan.Execute(s.model.Stream, 0, uint32(s.Pos), false, nil); err != nil {
+			return s.Gate.Fail(err, s.SyncFailure)
 		}
 	}
 	s.mtpCkptPLE = append(s.mtpCkptPLE[:0], s.plePrev...)
-	s.mtpCkptPos, s.mtpCkptMTPPos = s.position, s.mtpPos
+	s.mtpCkptPos, s.mtpCkptMTPPos = s.Pos, s.mtpPos
 	return nil
 }
 
@@ -865,12 +865,12 @@ func (s *Qwen4Session) restoreMTPTargetCheckpointLocked() error {
 	if s.mtpRestorePlan == nil || s.mtpCkpt == nil {
 		return fmt.Errorf("gpu: qwen4exp has no MTP target checkpoint")
 	}
-	if err := s.mtpRestorePlan.Execute(s.model.stream, 0, uint32(s.mtpCkptPos), false, nil); err != nil {
-		return s.gate.Fail(err, s.syncFailure)
+	if err := s.mtpRestorePlan.Execute(s.model.Stream, 0, uint32(s.mtpCkptPos), false, nil); err != nil {
+		return s.Gate.Fail(err, s.SyncFailure)
 	}
 	copy(s.plePrev, s.mtpCkptPLE)
-	s.position, s.mtpPos = s.mtpCkptPos, s.mtpCkptMTPPos
-	s.gate.Clear()
+	s.Pos, s.mtpPos = s.mtpCkptPos, s.mtpCkptMTPPos
+	s.Gate.Clear()
 	return nil
 }
 
@@ -881,8 +881,8 @@ func (s *Qwen4Session) MTPDecode(prompt []int32, n, maxDraft int) ([]int32, int,
 		return nil, 0, 0, err
 	}
 	m := s.model
-	m.stepMu.Lock()
-	defer m.stepMu.Unlock()
+	m.StepMu.Lock()
+	defer m.StepMu.Unlock()
 	if maxDraft <= 0 {
 		maxDraft = 1
 	}
@@ -902,8 +902,8 @@ func (s *Qwen4Session) MTPDecodeTimed(prompt []int32, n, maxDraft int) ([]int32,
 		return nil, 0, 0, 0, 0, err
 	}
 	m := s.model
-	m.stepMu.Lock()
-	defer m.stepMu.Unlock()
+	m.StepMu.Lock()
+	defer m.StepMu.Unlock()
 	if maxDraft <= 0 {
 		maxDraft = 1
 	}
@@ -933,8 +933,8 @@ func (s *Qwen4Session) MTPDecodeEmit(ctx context.Context, prompt []int32, n, max
 		return 0, 0, 0, 0, err
 	}
 	m := s.model
-	m.stepMu.Lock()
-	defer m.stepMu.Unlock()
+	m.StepMu.Lock()
+	defer m.StepMu.Unlock()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1086,17 +1086,17 @@ func (s *Qwen4Session) mtpCycleLocked(ctx context.Context, anchor int32, limit i
 	// verify and later rows use row j-1. One batched submission replaces a
 	// full draft-block run and host wait per emitted token.
 	rowBytes := uint64(m.width.hc) * 4
-	if err := m.device.UploadInt32(m.prefill.tokens, emit); err != nil {
-		s.gate.Fail(err, s.syncFailure)
+	if err := m.Device.UploadInt32(m.prefill.tokens, emit); err != nil {
+		s.Gate.Fail(err, s.SyncFailure)
 		return nil, 0, 0, 0, err
 	}
-	if err := m.device.CopyBuffer(m.stream, m.prefill.mtpSource, 0, s.mtpTargetDev, 0, rowBytes, nil); err != nil {
-		return nil, 0, 0, 0, s.gate.Fail(err, s.syncFailure)
+	if err := m.Device.CopyBuffer(m.Stream, m.prefill.mtpSource, 0, s.mtpTargetDev, 0, rowBytes, nil); err != nil {
+		return nil, 0, 0, 0, s.Gate.Fail(err, s.SyncFailure)
 	}
 	for j := 1; j < len(emit); j++ {
-		if err := m.device.CopyBuffer(m.stream, m.prefill.mtpSource, uint64(j)*rowBytes,
+		if err := m.Device.CopyBuffer(m.Stream, m.prefill.mtpSource, uint64(j)*rowBytes,
 			m.prefill.hNextnBatch, uint64(j-1)*rowBytes, rowBytes, nil); err != nil {
-			return nil, 0, 0, 0, s.gate.Fail(err, s.syncFailure)
+			return nil, 0, 0, 0, s.Gate.Fail(err, s.SyncFailure)
 		}
 	}
 	lastOff := uint64(len(emit)-1) * rowBytes
@@ -1114,10 +1114,10 @@ func (s *Qwen4Session) mtpCycleLocked(ctx context.Context, anchor int32, limit i
 		pendingOff = uint64(len(emit)-2) * rowBytes
 	}
 	if err := errors.Join(
-		m.device.CopyBuffer(m.stream, s.mtpPendingDev, 0, pendingSrc, pendingOff, rowBytes, nil),
-		m.device.CopyBuffer(m.stream, s.mtpTargetDev, 0, m.prefill.hNextnBatch, lastOff, rowBytes, nil),
+		m.Device.CopyBuffer(m.Stream, s.mtpPendingDev, 0, pendingSrc, pendingOff, rowBytes, nil),
+		m.Device.CopyBuffer(m.Stream, s.mtpTargetDev, 0, m.prefill.hNextnBatch, lastOff, rowBytes, nil),
 	); err != nil {
-		return nil, 0, 0, 0, s.gate.Fail(err, s.syncFailure)
+		return nil, 0, 0, 0, s.Gate.Fail(err, s.SyncFailure)
 	}
 	rebuild, err := s.mtpPrefillPlan(len(emit))
 	if err != nil {
@@ -1125,19 +1125,19 @@ func (s *Qwen4Session) mtpCycleLocked(ctx context.Context, anchor int32, limit i
 	}
 	if profile && !prof.profiledRebuild {
 		prof.profiledRebuild = true
-		rebuildOps, err := rebuild.ExecuteProfiled(m.stream, 0, uint32(base.pos), false, m.event)
+		rebuildOps, err := rebuild.ExecuteProfiled(m.Stream, 0, uint32(base.pos), false, m.Event)
 		if err != nil {
-			return nil, 0, 0, 0, s.gate.Fail(err, s.syncFailure)
+			return nil, 0, 0, 0, s.Gate.Fail(err, s.SyncFailure)
 		}
-		if err := m.event.Wait(); err != nil {
-			s.gate.Fail(err, s.syncFailure)
+		if err := m.Event.Wait(); err != nil {
+			s.Gate.Fail(err, s.SyncFailure)
 			return nil, 0, 0, 0, err
 		}
 		printQwen4MTPProfile(os.Stderr, s, "rebuild", len(emit), rebuildOps, rebuild)
-	} else if err := rebuild.Execute(m.stream, 0, uint32(base.pos), false, m.event); err != nil {
-		return nil, 0, 0, 0, s.gate.Fail(err, s.syncFailure)
-	} else if err := m.event.Wait(); err != nil {
-		s.gate.Fail(err, s.syncFailure)
+	} else if err := rebuild.Execute(m.Stream, 0, uint32(base.pos), false, m.Event); err != nil {
+		return nil, 0, 0, 0, s.Gate.Fail(err, s.SyncFailure)
+	} else if err := m.Event.Wait(); err != nil {
+		s.Gate.Fail(err, s.SyncFailure)
 		return nil, 0, 0, 0, err
 	}
 	s.mtpPos = base.pos + len(emit) - 1
@@ -1160,12 +1160,12 @@ func (s *Qwen4Session) mtpDecodeRunLocked(ctx context.Context, logits []float32,
 	// them current on the device; only the public MTPDraft path needs the host
 	// copies, which the final download refreshes.
 	if !s.mtpDecodePrepared {
-		if err := m.device.UploadFloats(s.mtpPendingDev, s.mtpPending); err != nil {
-			s.gate.Fail(err, s.syncFailure)
+		if err := m.Device.UploadFloats(s.mtpPendingDev, s.mtpPending); err != nil {
+			s.Gate.Fail(err, s.SyncFailure)
 			return nil, 0, 0, err
 		}
-		if err := m.device.UploadFloats(s.mtpTargetDev, s.mtpTargetPending); err != nil {
-			s.gate.Fail(err, s.syncFailure)
+		if err := m.Device.UploadFloats(s.mtpTargetDev, s.mtpTargetPending); err != nil {
+			s.Gate.Fail(err, s.SyncFailure)
 			return nil, 0, 0, err
 		}
 		s.mtpDecodePrepared = true
@@ -1203,23 +1203,23 @@ func (s *Qwen4Session) mtpDecodeRunLocked(ctx context.Context, logits []float32,
 		}
 		if onToken != nil {
 			delivery := engine.NewTokenDelivery(ctx, func(tok int32) (bool, error) {
-				posBefore, seqBefore := s.position, s.stateSeq
+				posBefore, seqBefore := s.Pos, s.stateSeq
 				// Release stepMu around the user callback so read-only reentrant
 				// calls (Position, SnapshotState) or even session Close do not
 				// self-deadlock. The inner closure's defer re-locks stepMu even if
 				// onToken panics, keeping the outer defer unlock balanced.
 				stop, cbErr := func() (bool, error) {
-					m.stepMu.Unlock()
-					defer m.stepMu.Lock()
+					m.StepMu.Unlock()
+					defer m.StepMu.Lock()
 					return onToken(tok)
 				}()
-				if s.gate.Closed() {
+				if s.Gate.Closed() {
 					return false, errors.New("gpu: qwen4exp session closed during MTP token callback")
 				}
-				if err := s.gate.Err(); err != nil {
+				if err := s.Gate.Err(); err != nil {
 					return false, err
 				}
-				if s.stateSeq != seqBefore || s.position != posBefore {
+				if s.stateSeq != seqBefore || s.Pos != posBefore {
 					// Callback reset/restored/moved the session; abort the loop
 					// with an explicit error and forbid reusing MTP draft state
 					// without a fresh prompt (never record a failure for a user reset).
@@ -1240,10 +1240,10 @@ func (s *Qwen4Session) mtpDecodeRunLocked(ctx context.Context, logits []float32,
 		}
 	}
 	if err := errors.Join(
-		m.device.DownloadFloats(s.mtpPending, s.mtpPendingDev),
-		m.device.DownloadFloats(s.mtpTargetPending, s.mtpTargetDev),
+		m.Device.DownloadFloats(s.mtpPending, s.mtpPendingDev),
+		m.Device.DownloadFloats(s.mtpTargetPending, s.mtpTargetDev),
 	); err != nil {
-		s.gate.Fail(err, s.syncFailure)
+		s.Gate.Fail(err, s.SyncFailure)
 		return nil, drafted, accepted, err
 	}
 	if prof.enabled {

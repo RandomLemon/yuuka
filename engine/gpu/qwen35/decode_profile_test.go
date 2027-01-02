@@ -134,12 +134,12 @@ func TestGPUProfileDecode(t *testing.T) {
 	if len(times) == 0 {
 		t.Fatal("profile returned no operations")
 	}
-	shadow := rt.session.plan.Ops()
+	shadow := rt.Session.plan.Ops()
 	if len(shadow) != len(times) {
 		t.Fatalf("the decode plan holds %d operations and the profile returned %d;"+
 			" the shadow and the submission disagree", len(shadow), len(times))
 	}
-	names := decodeBufferNames(rt.model, rt.session)
+	names := decodeBufferNames(rt.Model, rt.Session)
 	samples := decodeSamples(shadow, times, names)
 	report := newDecodeReport(samples)
 	printDecodeReport(t, rt, report)
@@ -476,7 +476,7 @@ func newDecodeReport(samples []decodeSample) *decodeReport {
 // without a counter database.
 func printDecodeReport(t *testing.T, rt *Runtime, r *decodeReport) {
 	t.Helper()
-	info := rt.model.device.Info()
+	info := rt.Model.Device.Info()
 	// HIP reports half of rocminfo's compute-unit count on this APU, so the
 	// figure is labelled with its source instead of being compared.
 	t.Logf("device %s (%s), HIP reports %d compute units, HIP %s", info.Name,
@@ -587,7 +587,7 @@ func checkDecodeGates(t *testing.T, r *decodeReport) {
 // planned operation can be named. Weights keep their GGUF tensor names; the
 // activation, pool, and session buffers get a stable role name.
 func decodeBufferNames(m *Model, s *Session) map[uintptr]string {
-	names := make(map[uintptr]string, len(m.weights)+64)
+	names := make(map[uintptr]string, len(m.Weights)+64)
 	add := func(b *hip.Buffer, name string) {
 		if b == nil {
 			return
@@ -596,8 +596,8 @@ func decodeBufferNames(m *Model, s *Session) map[uintptr]string {
 			names[id] = name
 		}
 	}
-	for name, w := range m.weights {
-		add(w.buf, name)
+	for name, w := range m.Weights {
+		add(w.Buf, name)
 	}
 	act := m.act
 	for _, item := range []struct {
@@ -673,8 +673,8 @@ func decodeBufferNames(m *Model, s *Session) map[uintptr]string {
 	for i, buf := range m.poolV {
 		add(buf, fmt.Sprintf("kv.pool_v[%d]", i))
 	}
-	add(s.tableBuf, "session.block_table")
-	add(s.dyn, "session.dynamic")
+	add(s.TableBuf, "session.block_table")
+	add(s.Dyn, "session.dynamic")
 	for i, buf := range s.conv {
 		add(buf, fmt.Sprintf("session.conv[blk.%d]", i))
 	}

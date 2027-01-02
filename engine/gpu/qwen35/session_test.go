@@ -84,7 +84,7 @@ func TestGraphFallbackOnDynamicFailure(t *testing.T) {
 
 	// Invalidate the dynamic parameter buffer. Replay must be abandoned and the
 	// stream fallback must still match a plain session.
-	if err := graphed.dyn.Close(); err != nil {
+	if err := graphed.Dyn.Close(); err != nil {
 		t.Fatal(err)
 	}
 	fallbackLogits, err := graphed.Decode(second)

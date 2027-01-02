@@ -24,7 +24,7 @@ func (m *Qwen4Model) addDecodeMatvec(p *hip.Plan, name string, x, out *hip.Buffe
 const qwen4ExactDecodeFloor int64 = 512
 
 func (m *Qwen4Model) addDecodeMatvecAt(p *hip.Plan, name string, x *hip.Buffer, xOff uint64, out *hip.Buffer, outOff uint64, nIn, nOut int64) error {
-	w, ok := m.weights[name]
+	w, ok := m.Weights[name]
 	if !ok {
 		return fmt.Errorf("gpu: missing qwen4exp device weight %q", name)
 	}
@@ -36,10 +36,10 @@ func (m *Qwen4Model) addDecodeMatvecAt(p *hip.Plan, name string, x *hip.Buffer, 
 	if !m.opts.PrefillFastNumerics {
 		minOutputs = qwen4ExactDecodeFloor
 	}
-	if !m.opts.ForceDecodeGemv && route.SelectDecodeGemvPathWithFloor(w.dtype, nIn, nOut, false, minOutputs) == route.DecodeGemvStreaming {
-		err = p.AddLMHeadAt(w.buf, 0, x, xOff, out, outOff, nIn, nOut, 1, w.dtype)
+	if !m.opts.ForceDecodeGemv && route.SelectDecodeGemvPathWithFloor(w.DType, nIn, nOut, false, minOutputs) == route.DecodeGemvStreaming {
+		err = p.AddLMHeadAt(w.Buf, 0, x, xOff, out, outOff, nIn, nOut, 1, w.DType)
 	} else {
-		err = p.AddGemvAt(w.buf, 0, x, xOff, out, outOff, nIn, nOut, w.dtype)
+		err = p.AddGemvAt(w.Buf, 0, x, xOff, out, outOff, nIn, nOut, w.DType)
 	}
 	if err != nil {
 		return fmt.Errorf("gpu: qwen4exp matvec %q: %w", name, err)
@@ -48,7 +48,7 @@ func (m *Qwen4Model) addDecodeMatvecAt(p *hip.Plan, name string, x *hip.Buffer, 
 }
 
 func (m *Qwen4Model) buildDecodePlan(bc *qwen4PlanBuildContext, s *Qwen4Session, trace bool) (_ *hip.Plan, err error) {
-	p, err := m.device.NewPlan()
+	p, err := m.Device.NewPlan()
 	if err != nil {
 		return nil, err
 	}
@@ -58,13 +58,13 @@ func (m *Qwen4Model) buildDecodePlan(bc *qwen4PlanBuildContext, s *Qwen4Session,
 		}
 	}()
 	a, c, hidden := &m.act, m.config, m.config.HiddenSize
-	emb := m.weights[tensorname.TokenEmbedding]
-	rowBytes, err := emb.dtype.RowBytes(hidden)
+	emb := m.Weights[tensorname.TokenEmbedding]
+	rowBytes, err := emb.DType.RowBytes(hidden)
 	if err != nil {
 		return nil, err
 	}
 	if err := errors.Join(
-		p.AddEmbedding(emb.buf, a.subIn, hidden, int64(rowBytes), emb.dtype),
+		p.AddEmbedding(emb.Buf, a.subIn, hidden, int64(rowBytes), emb.DType),
 		p.AddHCReplicateAt(a.subIn, a.residual, 0, 0, hidden, c.HCCount, 1),
 	); err != nil {
 		return nil, fmt.Errorf("gpu: qwen4exp embedding: %w", err)
@@ -126,17 +126,17 @@ func (m *Qwen4Model) addQwen4HCMix(bc *qwen4PlanBuildContext, p *hip.Plan, a *qw
 	if m.usePrefillHCFusionQ8(prefix, rows) {
 		return m.addQwen4HCMixQ8(bc, p, a, prefix, rows, residualOff, inject)
 	}
-	injectWeight := m.weights[prefix+tensorname.InjectWeight]
+	injectWeight := m.Weights[prefix+tensorname.InjectWeight]
 	fuseInject = fuseInject && inject &&
-		(injectWeight.dtype == tensor.BF16 || injectWeight.dtype == tensor.Q8_0)
-	injectQ8 := fuseInject && injectWeight.dtype == tensor.Q8_0
+		(injectWeight.DType == tensor.BF16 || injectWeight.DType == tensor.Q8_0)
+	injectQ8 := fuseInject && injectWeight.DType == tensor.Q8_0
 	if fuseInject {
-		if err := p.AddHCNormBF16At(a.residual, m.weights[prefix+tensorname.NormWeight].buf, a.hcNorm, nil,
-			injectWeight.buf, a.hcInject, [6]uint64{residualOff}, c.HiddenSize, c.HCCount, rows,
+		if err := p.AddHCNormBF16At(a.residual, m.Weights[prefix+tensorname.NormWeight].Buf, a.hcNorm, nil,
+			injectWeight.Buf, a.hcInject, [6]uint64{residualOff}, c.HiddenSize, c.HCCount, rows,
 			float32(c.RMSNormEps), injectQ8); err != nil {
 			return fmt.Errorf("gpu: %snorm: %w", prefix, err)
 		}
-	} else if err := p.AddHCNormAt(a.residual, m.weights[prefix+tensorname.NormWeight].buf, a.hcNorm,
+	} else if err := p.AddHCNormAt(a.residual, m.Weights[prefix+tensorname.NormWeight].Buf, a.hcNorm,
 		residualOff, 0, 0, c.HiddenSize, c.HCCount, rows, float32(c.RMSNormEps)); err != nil {
 		return fmt.Errorf("gpu: %snorm: %w", prefix, err)
 	}
@@ -154,9 +154,9 @@ func (m *Qwen4Model) addQwen4HCMix(bc *qwen4PlanBuildContext, p *hip.Plan, a *qw
 
 func (m *Qwen4Model) addQwen4PLE(bc *qwen4PlanBuildContext, p *hip.Plan, history *hip.Buffer, a *qwen4Activations, prefix string, rows int64) error {
 	c := m.config
-	w := func(name string) *hip.Buffer { return m.weights[prefix+name].buf }
+	w := func(name string) *hip.Buffer { return m.Weights[prefix+name].Buf }
 	eps := float32(c.RMSNormEps)
-	conv := m.weights[prefix+tensorname.PLEConv1D]
+	conv := m.Weights[prefix+tensorname.PLEConv1D]
 	return errors.Join(
 		p.AddOp(hip.PLEDequantSpec{
 			Cols:  uint64(c.HiddenSize),
@@ -183,9 +183,9 @@ func (m *Qwen4Model) addQwen4PLE(bc *qwen4PlanBuildContext, p *hip.Plan, history
 			Rows:        uint64(rows),
 			Kernel:      uint64(c.PLE.ConvKernel),
 			Dilation:    uint64(c.PLE.NGramSize),
-			WeightDtype: conv.dtype,
+			WeightDtype: conv.DType,
 			Slots: [5]hip.BufferSlot{
-				{Buf: a.residual}, {Buf: a.pleGated}, {Buf: a.pleNormConv}, {Buf: history}, {Buf: conv.buf},
+				{Buf: a.residual}, {Buf: a.pleGated}, {Buf: a.pleNormConv}, {Buf: history}, {Buf: conv.Buf},
 			},
 		}),
 	)
@@ -198,20 +198,20 @@ func (m *Qwen4Model) addQwen4PLE(bc *qwen4PlanBuildContext, p *hip.Plan, history
 // and the shared K step is the 512-value stride of the paired streaming kernel.
 func (m *Qwen4Model) qwen4DecodePairEligible(a, b weight, nIn int64) bool {
 	return m.opts.PrefillFastNumerics && !m.opts.NoPairFusion &&
-		!m.opts.ForceDecodeGemv && a.dtype == b.dtype &&
+		!m.opts.ForceDecodeGemv && a.DType == b.DType &&
 		nIn > 0 && nIn%512 == 0 &&
-		route.DTypeTraits(a.dtype).HIPDense
+		route.DTypeTraits(a.DType).HIPDense
 }
 
 func (m *Qwen4Model) addQwen4GDN(p *hip.Plan, s *Qwen4Session, layer int, prefix string) error {
 	a, c := &m.act, m.config
-	w := func(name string) *hip.Buffer { return m.weights[prefix+name].buf }
-	betaW, alphaW := m.weights[prefix+tensorname.SSMBeta], m.weights[prefix+tensorname.SSMAlpha]
+	w := func(name string) *hip.Buffer { return m.Weights[prefix+name].Buf }
+	betaW, alphaW := m.Weights[prefix+tensorname.SSMBeta], m.Weights[prefix+tensorname.SSMAlpha]
 	decodePair := m.qwen4DecodePairEligible(betaW, alphaW, c.HiddenSize)
 	if decodePair {
-		if err := p.AddGemvPairAt(betaW.buf, 0, alphaW.buf, 0, a.subIn, 0,
+		if err := p.AddGemvPairAt(betaW.Buf, 0, alphaW.Buf, 0, a.subIn, 0,
 			a.beta, 0, a.alpha, 0, c.HiddenSize, c.SSMTimeStepRank,
-			c.SSMTimeStepRank, betaW.dtype, alphaW.dtype, hip.PairWriteBoth); err != nil {
+			c.SSMTimeStepRank, betaW.DType, alphaW.DType, hip.PairWriteBoth); err != nil {
 			return fmt.Errorf("gpu: %s beta/alpha decode pair: %w", prefix, err)
 		}
 	}
@@ -258,7 +258,7 @@ func (m *Qwen4Model) addQwen4GDN(p *hip.Plan, s *Qwen4Session, layer int, prefix
 
 func (m *Qwen4Model) addQwen4QSA(p *hip.Plan, s *Qwen4Session, layer int, prefix string, ratio int64) error {
 	a, c, width := &m.act, m.config, m.width
-	w := func(name string) *hip.Buffer { return m.weights[prefix+name].buf }
+	w := func(name string) *hip.Buffer { return m.Weights[prefix+name].Buf }
 	heads, kvHeads, rot := int(c.HeadCount), int(c.KVHeadCount), int(c.RoPEDim)
 	dim, idxDim, idxHeads := c.HeadDim, c.IndexerHeadDim, c.IndexerHeadCount
 	eps, ropeBase := float32(c.RMSNormEps), float32(c.RoPEFreqBase)
@@ -275,21 +275,21 @@ func (m *Qwen4Model) addQwen4QSA(p *hip.Plan, s *Qwen4Session, layer int, prefix
 		p.AddRMSNormHeadsAt(a.k, 0, w(tensorname.AttnKNorm), a.k, 0, kvHeads, dim, dim, eps),
 		p.AddRoPE(a.q, heads, int(2*dim), int(dim), rot, ropeBase),
 		p.AddRoPE(a.k, kvHeads, int(dim), int(dim), rot, ropeBase),
-		p.AddKVWritePagedFormatAt(a.k, a.v, m.poolK[layer], m.poolV[layer], s.tableBuf, width.kv, int64(capacity), m.blockSize, m.kvType),
+		p.AddKVWritePagedFormatAt(a.k, a.v, m.poolK[layer], m.poolV[layer], s.TableBuf, width.kv, int64(capacity), m.blockSize, m.kvType),
 		m.addDecodeMatvec(p, prefix+tensorname.IndexerQProj, a.subIn, a.idxQ, c.HiddenSize, width.indexer),
 		m.addDecodeMatvec(p, prefix+tensorname.IndexerKProj, a.subIn, a.idxK, c.HiddenSize, idxDim),
 		p.AddRMSNormHeadsAt(a.idxQ, 0, w(tensorname.IndexerQNorm), a.idxQ, 0, int(idxHeads), idxDim, idxDim, eps),
 		p.AddRoPE(a.idxQ, int(idxHeads), int(idxDim), int(idxDim), rot, ropeBase),
 		p.AddQSAIndexerWrite(hip.QSAIndexerWriteArgs{
 			RawK: a.idxK, Norm: w(tensorname.IndexerKNorm), Tail: s.idxTail[layer], Pool: m.poolIdx[layer],
-			Table: s.tableBuf, Dim: idxDim, RotDim: int64(rot), Rows: 1, Epsilon: eps, RoPEBase: ropeBase, Paging: index,
+			Table: s.TableBuf, Dim: idxDim, RotDim: int64(rot), Rows: 1, Epsilon: eps, RoPEBase: ropeBase, Paging: index,
 		}),
 		p.AddQSASelect(hip.QSASelectArgs{
-			Query: a.idxQ, Pool: m.poolIdx[layer], Table: s.tableBuf, Selected: a.idxSel, Scratch: a.idxScores,
+			Query: a.idxQ, Pool: m.poolIdx[layer], Table: s.TableBuf, Selected: a.idxSel, Scratch: a.idxScores,
 			Heads: idxHeads, Dim: idxDim, Budget: budget, Rows: 1, StripRows: 1, Paging: index,
 		}),
 		p.AddQSAAttention(hip.QSAAttentionArgs{
-			Query: a.q, KeyPool: m.poolK[layer], ValuePool: m.poolV[layer], Output: a.attn, Table: s.tableBuf,
+			Query: a.q, KeyPool: m.poolK[layer], ValuePool: m.poolV[layer], Output: a.attn, Table: s.TableBuf,
 			Selected: a.idxSel, Scratch: a.qsaSplit, KVHeads: c.KVHeadCount, Heads: c.HeadCount, Dim: dim,
 			Budget: budget, Rows: 1, Scale: float32(1 / math.Sqrt(float64(dim))), Paging: main,
 		}),
@@ -300,25 +300,25 @@ func (m *Qwen4Model) addQwen4QSA(p *hip.Plan, s *Qwen4Session, layer int, prefix
 func (m *Qwen4Model) addQwen4MoE(p *hip.Plan, a *qwen4Activations, prefix string) error {
 	c := m.config
 	hidden, ffn, used, experts := c.HiddenSize, c.ExpertFFNSize, c.ExpertUsedCount, c.ExpertCount
-	gate := m.weights[prefix+tensorname.FFNGateExps]
-	up := m.weights[prefix+tensorname.FFNUpExps]
-	down := m.weights[prefix+tensorname.FFNDownExps]
+	gate := m.Weights[prefix+tensorname.FFNGateExps]
+	up := m.Weights[prefix+tensorname.FFNUpExps]
+	down := m.Weights[prefix+tensorname.FFNDownExps]
 	if err := errors.Join(
 		m.addDecodeMatvec(p, prefix+tensorname.FFNGateInp, a.subIn, a.moeLogits, hidden, experts),
 		p.AddMoERouteSelected(a.moeLogits, a.moeIDs, a.moeWeights, experts, used),
-		p.AddMoEGateUpSelected(a.subIn, a.moeIDs, gate.buf, up.buf, a.moeAct, hidden, ffn, 1, used, experts, gate.dtype),
-		p.AddMoEDownSelected(a.moeAct, a.moeIDs, down.buf, a.moeOut, ffn, hidden, 1, used, experts, down.dtype),
+		p.AddMoEGateUpSelected(a.subIn, a.moeIDs, gate.Buf, up.Buf, a.moeAct, hidden, ffn, 1, used, experts, gate.DType),
+		p.AddMoEDownSelected(a.moeAct, a.moeIDs, down.Buf, a.moeOut, ffn, hidden, 1, used, experts, down.DType),
 		p.AddMoEReduceAddMode(a.subOut, a.moeOut, a.moeWeights, hidden, 1, used, true),
 	); err != nil {
 		return err
 	}
-	gate = m.weights[prefix+tensorname.FFNGateSHEXP]
-	up = m.weights[prefix+tensorname.FFNUpSHEXP]
+	gate = m.Weights[prefix+tensorname.FFNGateSHEXP]
+	up = m.Weights[prefix+tensorname.FFNUpSHEXP]
 	shared := c.SharedFFNSize
-	if !m.opts.NoPairFusion && !m.opts.ForceDecodeGemv && gate.dtype == up.dtype &&
-		route.SelectDecodeGemvPath(gate.dtype, hidden, shared, false) == route.DecodeGemvStreaming {
-		if err := p.AddGemvPairAt(gate.buf, 0, up.buf, 0, a.subIn, 0, a.sharedGate, 0, nil, 0,
-			hidden, shared, shared, gate.dtype, up.dtype, hip.PairSwiglu); err != nil {
+	if !m.opts.NoPairFusion && !m.opts.ForceDecodeGemv && gate.DType == up.DType &&
+		route.SelectDecodeGemvPath(gate.DType, hidden, shared, false) == route.DecodeGemvStreaming {
+		if err := p.AddGemvPairAt(gate.Buf, 0, up.Buf, 0, a.subIn, 0, a.sharedGate, 0, nil, 0,
+			hidden, shared, shared, gate.DType, up.DType, hip.PairSwiglu); err != nil {
 			return err
 		}
 	} else if err := errors.Join(
@@ -328,9 +328,9 @@ func (m *Qwen4Model) addQwen4MoE(p *hip.Plan, a *qwen4Activations, prefix string
 	); err != nil {
 		return err
 	}
-	w := m.weights[prefix+tensorname.FFNGateInpSHEXP]
+	w := m.Weights[prefix+tensorname.FFNGateInpSHEXP]
 	return errors.Join(
 		m.addDecodeMatvec(p, prefix+tensorname.FFNDownSHEXP, a.sharedGate, a.sharedOut, shared, hidden),
-		p.AddMoESharedAddTyped(a.subOut, a.sharedOut, w.buf, a.subIn, hidden, 1, w.dtype),
+		p.AddMoESharedAddTyped(a.subOut, a.sharedOut, w.Buf, a.subIn, hidden, 1, w.DType),
 	)
 }

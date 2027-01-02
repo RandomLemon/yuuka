@@ -158,15 +158,15 @@ func TestRealQwen4ExpPrefillFastTailNumerics(t *testing.T) {
 	}
 	run := func(disable bool, tailRows int) armResult {
 		t.Helper()
-		r.model.opts.Tuning.Prefill.DisableTailFast = disable
-		qwen4OK(t, r.session.closePrefillPlans())
+		r.Model.opts.Tuning.Prefill.DisableTailFast = disable
+		qwen4OK(t, r.Session.closePrefillPlans())
 		replay := func() ([]float32, time.Duration, error) {
-			qwen4OK(t, r.session.Reset())
-			if _, err := r.session.Prefill(stream[:prefix], false); err != nil {
+			qwen4OK(t, r.Session.Reset())
+			if _, err := r.Session.Prefill(stream[:prefix], false); err != nil {
 				return nil, 0, err
 			}
 			start := time.Now()
-			logits, err := r.session.Prefill(stream[prefix:prefix+tailRows], true)
+			logits, err := r.Session.Prefill(stream[prefix:prefix+tailRows], true)
 			return slices.Clone(logits), time.Since(start), err
 		}
 		if _, _, err := replay(); err != nil {
@@ -179,15 +179,15 @@ func TestRealQwen4ExpPrefillFastTailNumerics(t *testing.T) {
 			logits, elapsed, err = replay()
 			qwen4OK(t, err)
 		}
-		qwen4OK(t, r.session.Reset())
-		_, err := r.session.Prefill(stream[:prefix], false)
+		qwen4OK(t, r.Session.Reset())
+		_, err := r.Session.Prefill(stream[:prefix], false)
 		qwen4OK(t, err)
-		next, err := r.session.Prefill(stream[prefix:prefix+tailRows], true)
+		next, err := r.Session.Prefill(stream[prefix:prefix+tailRows], true)
 		qwen4OK(t, err)
 		greedy := make([]int32, 16)
 		for i := range greedy {
 			greedy[i] = qwen4Argmax(next)
-			next, err = r.session.Decode(greedy[i])
+			next, err = r.Session.Decode(greedy[i])
 			qwen4OK(t, err)
 		}
 		return armResult{logits: logits, greedy: greedy, ms: elapsed}
@@ -237,8 +237,8 @@ func TestRealQwen4ExpPrefillFastTailNumerics(t *testing.T) {
 				tailRows, cos, overlap, equal)
 		}
 		// A repeated fast prefill must be bitwise deterministic.
-		r.model.opts.Tuning.Prefill.DisableTailFast = false
-		qwen4OK(t, r.session.closePrefillPlans())
+		r.Model.opts.Tuning.Prefill.DisableTailFast = false
+		qwen4OK(t, r.Session.closePrefillPlans())
 		first := run(false, tailRows)
 		second := run(false, tailRows)
 		if !slices.Equal(first.logits, second.logits) {
@@ -247,22 +247,22 @@ func TestRealQwen4ExpPrefillFastTailNumerics(t *testing.T) {
 	}
 	// A standalone prompt below the fast floor stays on tier 1 even when the
 	// fast tail option is enabled.
-	r.model.opts.Tuning.Prefill.DisableTailFast = false
-	qwen4OK(t, r.session.closePrefillPlans())
-	qwen4OK(t, r.session.Reset())
-	standalone, err := r.session.Prefill(stream[:65], true)
+	r.Model.opts.Tuning.Prefill.DisableTailFast = false
+	qwen4OK(t, r.Session.closePrefillPlans())
+	qwen4OK(t, r.Session.Reset())
+	standalone, err := r.Session.Prefill(stream[:65], true)
 	qwen4OK(t, err)
 	standalone = slices.Clone(standalone)
-	if countPlanKeys(r.session.plans.Production(), prefillTailLogit, -1) != 0 {
+	if countPlanKeys(r.Session.plans.Production(), prefillTailLogit, -1) != 0 {
 		t.Fatal("standalone 65-row prompt built a fast tail plan")
 	}
-	r.model.opts.Tuning.Prefill.DisableTailFast = true
-	qwen4OK(t, r.session.closePrefillPlans())
-	qwen4OK(t, r.session.Reset())
-	tier1, err := r.session.Prefill(stream[:65], true)
+	r.Model.opts.Tuning.Prefill.DisableTailFast = true
+	qwen4OK(t, r.Session.closePrefillPlans())
+	qwen4OK(t, r.Session.Reset())
+	tier1, err := r.Session.Prefill(stream[:65], true)
 	qwen4OK(t, err)
 	if !slices.Equal(standalone, tier1) {
 		t.Fatal("standalone 65-row prompt changed under the fast tail option")
 	}
-	r.model.opts.Tuning.Prefill.DisableTailFast = false
+	r.Model.opts.Tuning.Prefill.DisableTailFast = false
 }

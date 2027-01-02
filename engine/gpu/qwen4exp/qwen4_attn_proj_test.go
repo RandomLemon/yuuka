@@ -32,17 +32,20 @@ func TestQwen4PrefillAttentionEpilogueEligible(t *testing.T) {
 	qwen4OK(t, err)
 	t.Cleanup(func() { qwen4OK(t, buf.Close()) })
 	weights := map[string]weight{
-		"blk.0.attn_q.weight":         {buf: buf, dtype: tensor.Q8_0},
-		"blk.0.attn_k.weight":         {buf: buf, dtype: tensor.BF16},
-		"blk.0.attn_v.weight":         {buf: buf, dtype: tensor.BF16},
-		"blk.0.indexer.q_proj.weight": {buf: buf, dtype: tensor.BF16},
+		"blk.0.attn_q.weight":         {Buf: buf, DType: tensor.Q8_0},
+		"blk.0.attn_k.weight":         {Buf: buf, DType: tensor.BF16},
+		"blk.0.attn_v.weight":         {Buf: buf, DType: tensor.BF16},
+		"blk.0.indexer.q_proj.weight": {Buf: buf, DType: tensor.BF16},
 	}
 	model := func(opts core.Options, q4 Qwen4ExpOptions) *Qwen4Model {
 		return &Qwen4Model{
-			device: device, config: cfg, blockSize: 16, kvType: tensor.F16,
-			width: qwen4Widths{query: 4096, kv: 512, indexer: 512},
-			opts:  qwen4ModelOpts(opts, q4), weights: weights,
-			prefill: qwen4PrefillBuffers{xF16: buf},
+			ModelBase: core.ModelBase{Device: device, Weights: weights},
+			config:    cfg,
+			blockSize: 16,
+			kvType:    tensor.F16,
+			width:     qwen4Widths{query: 4096, kv: 512, indexer: 512},
+			opts:      qwen4ModelOpts(opts, q4),
+			prefill:   qwen4PrefillBuffers{xF16: buf},
 		}
 	}
 	fast := model(core.Options{}, Qwen4ExpOptions{PrefillFastNumerics: true})
@@ -127,13 +130,12 @@ func TestQwen4PrefillAttentionEpiloguePlan(t *testing.T) {
 	rowBytes, err := tensor.Q8_0.RowBytes(nIn)
 	qwen4OK(t, err)
 	m := &Qwen4Model{
-		device: device,
+		ModelBase: core.ModelBase{Device: device, Weights: map[string]weight{
+			"w": {Buf: alloc(uint64(rowBytes) * nOut), DType: tensor.Q8_0},
+		}},
 		config: &modelqwen4exp.Config{HiddenSize: nIn, HeadDim: 256, RoPEDim: 64,
 			IndexerHeadCount: 4, IndexerHeadDim: 128},
 		opts: qwen4ModelOpts(core.Options{}, Qwen4ExpOptions{PrefillFastNumerics: true}),
-		weights: map[string]weight{
-			"w": {buf: alloc(uint64(rowBytes) * nOut), dtype: tensor.Q8_0},
-		},
 	}
 	x := alloc(uint64(rows*nIn) * 4)
 	x16 := alloc(uint64(rows*nIn) * 2)

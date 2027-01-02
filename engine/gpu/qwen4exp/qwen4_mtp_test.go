@@ -48,13 +48,13 @@ func TestQwen4FusedMTPHeadMatchesCPU(t *testing.T) {
 		if _, _, err := qwen4ref.MTPForward(model, cpuState, tokens[k], prev, false); err != nil {
 			t.Fatalf("cpu MTP replay %d: %v", k, err)
 		}
-		if _, _, err := rt.session.MTPStep(tokens[k], k, prev, false); err != nil {
+		if _, _, err := rt.Session.MTPStep(tokens[k], k, prev, false); err != nil {
 			t.Fatalf("gpu MTP replay %d: %v", k, err)
 		}
 	}
 	cpuLogits, cpuNextn, err := qwen4ref.MTPForward(model, cpuState, tokens[len(tokens)-1], hNextn[len(tokens)-2], true)
 	qwen4OK(t, err)
-	gpuLogits, gpuNextn, err := rt.session.MTPStep(tokens[len(tokens)-1], len(tokens)-1, hNextn[len(tokens)-2], true)
+	gpuLogits, gpuNextn, err := rt.Session.MTPStep(tokens[len(tokens)-1], len(tokens)-1, hNextn[len(tokens)-2], true)
 	qwen4OK(t, err)
 	var magnitude float32
 	for _, value := range cpuNextn {
@@ -76,9 +76,9 @@ func TestQwen4MTPTargetNextn(t *testing.T) {
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, rt.Close()) }()
 	tokens := []int32{5, 9, 3, 7}
-	_, layers, err := rt.session.ForwardTrace(tokens)
+	_, layers, err := rt.Session.ForwardTrace(tokens)
 	qwen4OK(t, err)
-	h, err := rt.session.HNextn()
+	h, err := rt.Session.HNextn()
 	qwen4OK(t, err)
 	qwen4Bitwise(t, h, layers[len(layers)-1])
 }
@@ -129,10 +129,10 @@ func TestQwen4MTPDraftMatchesCPU(t *testing.T) {
 	rt, err := NewQwen4RuntimeWithKVType(model, 64, tensor.F32)
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, rt.Close()) }()
-	if _, err := rt.session.PrefillMTP(tokens, maxDraft); err != nil {
+	if _, err := rt.Session.PrefillMTP(tokens, maxDraft); err != nil {
 		t.Fatal(err)
 	}
-	got, err := rt.session.MTPDraft(maxDraft)
+	got, err := rt.Session.MTPDraft(maxDraft)
 	qwen4OK(t, err)
 	if len(got) != len(want) {
 		t.Fatalf("draft lengths %d and %d", len(got), len(want))
@@ -197,10 +197,10 @@ func TestQwen4MTPPrefillChunksMatchCPU(t *testing.T) {
 				core.Options{PrefillChunk: tc.chunk, KVType: tensor.F32, KVTypeSet: true}, Qwen4ExpOptions{})
 			qwen4OK(t, err)
 			defer func() { qwen4OK(t, rt.Close()) }()
-			if _, err := rt.session.PrefillMTP(tc.tokens, maxDraft); err != nil {
+			if _, err := rt.Session.PrefillMTP(tc.tokens, maxDraft); err != nil {
 				t.Fatal(err)
 			}
-			got, err := rt.session.MTPDraft(maxDraft)
+			got, err := rt.Session.MTPDraft(maxDraft)
 			qwen4OK(t, err)
 			if len(got) != len(want) {
 				t.Fatalf("draft lengths %d and %d", len(got), len(want))
@@ -225,12 +225,12 @@ func TestQwen4MTPPrefillLogitsMatchPlain(t *testing.T) {
 		rt, err := NewQwen4RuntimeWithOptions(model, 64,
 			core.Options{PrefillChunk: chunk, KVType: tensor.F32, KVTypeSet: true}, Qwen4ExpOptions{})
 		qwen4OK(t, err)
-		qwen4OK(t, rt.session.Reset())
-		plain, err := rt.session.Prefill(tokens, true)
+		qwen4OK(t, rt.Session.Reset())
+		plain, err := rt.Session.Prefill(tokens, true)
 		qwen4OK(t, err)
 		want := append([]float32(nil), plain...)
-		qwen4OK(t, rt.session.Reset())
-		got, err := rt.session.PrefillMTP(tokens, 3)
+		qwen4OK(t, rt.Session.Reset())
+		got, err := rt.Session.PrefillMTP(tokens, 3)
 		qwen4OK(t, err)
 		qwen4Compare(t, got, want, 1e-5)
 		qwen4OK(t, rt.Close())
@@ -246,22 +246,22 @@ func TestQwen4MTPDraftChainMatchesSync(t *testing.T) {
 	for _, maxDraft := range []int{1, 2, 3} {
 		chain, err := NewQwen4RuntimeWithKVType(model, 64, tensor.F32)
 		qwen4OK(t, err)
-		if _, err := chain.session.PrefillMTP(tokens, maxDraft); err != nil {
+		if _, err := chain.Session.PrefillMTP(tokens, maxDraft); err != nil {
 			t.Fatal(err)
 		}
-		qwen4OK(t, chain.model.device.UploadFloats(chain.session.mtpPendingDev, chain.session.mtpPending))
-		chain.session.model.stepMu.Lock()
-		got, _, err := chain.session.mtpDraftChainLocked(maxDraft)
-		chain.session.model.stepMu.Unlock()
+		qwen4OK(t, chain.Model.Device.UploadFloats(chain.Session.mtpPendingDev, chain.Session.mtpPending))
+		chain.Session.model.StepMu.Lock()
+		got, _, err := chain.Session.mtpDraftChainLocked(maxDraft)
+		chain.Session.model.StepMu.Unlock()
 		qwen4OK(t, err)
 		qwen4OK(t, chain.Close())
 
 		sync, err := NewQwen4RuntimeWithKVType(model, 64, tensor.F32)
 		qwen4OK(t, err)
-		if _, err := sync.session.PrefillMTP(tokens, maxDraft); err != nil {
+		if _, err := sync.Session.PrefillMTP(tokens, maxDraft); err != nil {
 			t.Fatal(err)
 		}
-		want, err := sync.session.MTPDraft(maxDraft)
+		want, err := sync.Session.MTPDraft(maxDraft)
 		qwen4OK(t, err)
 		qwen4OK(t, sync.Close())
 		if len(got) != len(want) {
@@ -285,25 +285,25 @@ func TestQwen4MTPDraftGraphFallback(t *testing.T) {
 	direct, err := NewQwen4RuntimeWithKVType(model, 64, tensor.F32)
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, direct.Close()) }()
-	want, _, _, err := direct.session.MTPDecode(tokens, 8, 3)
+	want, _, _, err := direct.Session.MTPDecode(tokens, 8, 3)
 	qwen4OK(t, err)
 	graph, err := NewQwen4RuntimeWithOptions(model, 64,
 		core.Options{PrefillChunk: 3, KVType: tensor.F32, KVTypeSet: true, EnableGraph: true, GraphMinSteps: 1},
 		Qwen4ExpOptions{})
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, graph.Close()) }()
-	got, _, _, err := graph.session.MTPDecode(tokens, 8, 3)
+	got, _, _, err := graph.Session.MTPDecode(tokens, 8, 3)
 	qwen4OK(t, err)
-	if !reflect.DeepEqual(got, want) || graph.session.mtpGraph == nil {
-		t.Fatalf("first graph decode tokens %v (graph active %v), want %v", got, graph.session.mtpGraph != nil, want)
+	if !reflect.DeepEqual(got, want) || graph.Session.mtpGraph == nil {
+		t.Fatalf("first graph decode tokens %v (graph active %v), want %v", got, graph.Session.mtpGraph != nil, want)
 	}
-	qwen4OK(t, graph.session.dyn.Close())
-	got, _, _, err = graph.session.MTPDecode(tokens, 8, 3)
+	qwen4OK(t, graph.Session.Dyn.Close())
+	got, _, _, err = graph.Session.MTPDecode(tokens, 8, 3)
 	qwen4OK(t, err)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("fallback tokens %v, want %v", got, want)
 	}
-	if graph.session.mtpGraph != nil {
+	if graph.Session.mtpGraph != nil {
 		t.Fatal("draft graph was not retired after parameter upload failure")
 	}
 }
@@ -319,7 +319,7 @@ func TestQwen4MTPIncrementalCycleMatchesDecode(t *testing.T) {
 	direct, err := NewQwen4RuntimeWithKVType(model, 64, tensor.F32)
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, direct.Close()) }()
-	want, draftedWant, acceptedWant, err := direct.session.MTPDecode(tokens, n, maxDraft)
+	want, draftedWant, acceptedWant, err := direct.Session.MTPDecode(tokens, n, maxDraft)
 	qwen4OK(t, err)
 
 	cycle, err := NewQwen4RuntimeWithOptions(model, 64,
@@ -330,7 +330,7 @@ func TestQwen4MTPIncrementalCycleMatchesDecode(t *testing.T) {
 	for start := 0; start < len(tokens); {
 		size := min(2, len(tokens)-start)
 		final := start+size == len(tokens)
-		out, err := cycle.session.PrefillMTPStep(tokens[start:start+size], final)
+		out, err := cycle.Session.PrefillMTPStep(tokens[start:start+size], final)
 		qwen4OK(t, err)
 		if final {
 			logits = out
@@ -342,7 +342,7 @@ func TestQwen4MTPIncrementalCycleMatchesDecode(t *testing.T) {
 	drafted, accepted := 0, 0
 	for len(got) < n {
 		limit := min(maxDraft, n-len(got))
-		emit, d, a, nextAnchor, err := cycle.session.MTPDecodeCycle(context.Background(), anchor, limit)
+		emit, d, a, nextAnchor, err := cycle.Session.MTPDecodeCycle(context.Background(), anchor, limit)
 		qwen4OK(t, err)
 		if len(emit) == 0 {
 			t.Fatal("MTP cycle emitted no tokens")
@@ -380,31 +380,31 @@ func TestQwen4MTPCycleAnchorValidation(t *testing.T) {
 	rt, err := NewQwen4RuntimeWithKVType(model, 64, tensor.F32)
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, rt.Close()) }()
-	logits, err := rt.session.PrefillMTPStep(tokens, true)
+	logits, err := rt.Session.PrefillMTPStep(tokens, true)
 	qwen4OK(t, err)
 	anchor := qwen4Argmax(logits)
-	if !rt.session.mtpHasExpectedAnchor || rt.session.mtpExpectedAnchor != anchor {
+	if !rt.Session.mtpHasExpectedAnchor || rt.Session.mtpExpectedAnchor != anchor {
 		t.Fatalf("expected anchor = %d/%v, want %d/true",
-			rt.session.mtpExpectedAnchor, rt.session.mtpHasExpectedAnchor, anchor)
+			rt.Session.mtpExpectedAnchor, rt.Session.mtpHasExpectedAnchor, anchor)
 	}
-	snapshot, err := rt.session.SnapshotMTP()
+	snapshot, err := rt.Session.SnapshotMTP()
 	qwen4OK(t, err)
 	wrong := (anchor + 1) % vocab
-	_, _, _, _, err = rt.session.MTPDecodeCycle(context.Background(), wrong, 2)
+	_, _, _, _, err = rt.Session.MTPDecodeCycle(context.Background(), wrong, 2)
 	if err == nil || !strings.Contains(err.Error(), "anchor") {
 		t.Fatalf("wrong anchor error = %v, want explicit anchor mismatch", err)
 	}
-	if rt.session.mtpExpectedAnchor != anchor || !rt.session.mtpHasExpectedAnchor {
+	if rt.Session.mtpExpectedAnchor != anchor || !rt.Session.mtpHasExpectedAnchor {
 		t.Fatal("rejected anchor mutated the session expected anchor")
 	}
-	emit, _, _, nextAnchor, err := rt.session.MTPDecodeCycle(context.Background(), anchor, 2)
+	emit, _, _, nextAnchor, err := rt.Session.MTPDecodeCycle(context.Background(), anchor, 2)
 	qwen4OK(t, err)
-	if len(emit) == 0 || rt.session.mtpExpectedAnchor != nextAnchor || !rt.session.mtpHasExpectedAnchor {
+	if len(emit) == 0 || rt.Session.mtpExpectedAnchor != nextAnchor || !rt.Session.mtpHasExpectedAnchor {
 		t.Fatalf("cycle emit=%v expected=%d/%v next=%d",
-			emit, rt.session.mtpExpectedAnchor, rt.session.mtpHasExpectedAnchor, nextAnchor)
+			emit, rt.Session.mtpExpectedAnchor, rt.Session.mtpHasExpectedAnchor, nextAnchor)
 	}
 	if mismatch := (nextAnchor + 1) % vocab; mismatch != nextAnchor {
-		if _, _, _, _, err := rt.session.MTPDecodeCycle(context.Background(), mismatch, 2); err == nil ||
+		if _, _, _, _, err := rt.Session.MTPDecodeCycle(context.Background(), mismatch, 2); err == nil ||
 			!strings.Contains(err.Error(), "anchor") {
 			t.Fatalf("stale anchor error = %v, want explicit anchor mismatch", err)
 		}
@@ -412,20 +412,20 @@ func TestQwen4MTPCycleAnchorValidation(t *testing.T) {
 
 	// A restored MTP prefix snapshot has no stored anchor, so the first cycle
 	// skips validation and records the next anchor from its own commit.
-	qwen4OK(t, rt.session.Reset())
-	if rt.session.mtpHasExpectedAnchor {
+	qwen4OK(t, rt.Session.Reset())
+	if rt.Session.mtpHasExpectedAnchor {
 		t.Fatal("Reset did not clear the expected anchor")
 	}
-	qwen4OK(t, rt.session.RestoreAt(snapshot, len(tokens)))
-	if rt.session.mtpHasExpectedAnchor || !rt.session.mtpReady {
+	qwen4OK(t, rt.Session.RestoreAt(snapshot, len(tokens)))
+	if rt.Session.mtpHasExpectedAnchor || !rt.Session.mtpReady {
 		t.Fatalf("restore expected anchor=%v ready=%v, want false/true",
-			rt.session.mtpHasExpectedAnchor, rt.session.mtpReady)
+			rt.Session.mtpHasExpectedAnchor, rt.Session.mtpReady)
 	}
-	_, _, _, restoredNext, err := rt.session.MTPDecodeCycle(context.Background(), anchor, 1)
+	_, _, _, restoredNext, err := rt.Session.MTPDecodeCycle(context.Background(), anchor, 1)
 	qwen4OK(t, err)
-	if !rt.session.mtpHasExpectedAnchor || rt.session.mtpExpectedAnchor != restoredNext {
+	if !rt.Session.mtpHasExpectedAnchor || rt.Session.mtpExpectedAnchor != restoredNext {
 		t.Fatalf("restored cycle expected=%d/%v, want %d/true",
-			rt.session.mtpExpectedAnchor, rt.session.mtpHasExpectedAnchor, restoredNext)
+			rt.Session.mtpExpectedAnchor, rt.Session.mtpHasExpectedAnchor, restoredNext)
 	}
 }
 
@@ -441,7 +441,7 @@ func TestQwen4MTPIncrementalCycleAdaptiveDepth(t *testing.T) {
 	direct, err := NewQwen4RuntimeWithKVType(model, 64, tensor.F32)
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, direct.Close()) }()
-	want, _, _, err := direct.session.MTPDecode(tokens, n, 4)
+	want, _, _, err := direct.Session.MTPDecode(tokens, n, 4)
 	qwen4OK(t, err)
 
 	rt, err := NewQwen4RuntimeWithOptions(model, 64,
@@ -449,30 +449,30 @@ func TestQwen4MTPIncrementalCycleAdaptiveDepth(t *testing.T) {
 		Qwen4ExpOptions{MTPAdaptiveDepth: true})
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, rt.Close()) }()
-	logits, err := rt.session.PrefillMTPStep(tokens[:6], false)
+	logits, err := rt.Session.PrefillMTPStep(tokens[:6], false)
 	qwen4OK(t, err)
 	if logits != nil {
 		t.Fatal("non-final MTP prefill returned logits")
 	}
-	logits, err = rt.session.PrefillMTPStep(tokens[6:], true)
+	logits, err = rt.Session.PrefillMTPStep(tokens[6:], true)
 	qwen4OK(t, err)
 	anchor := qwen4Argmax(logits)
 	got := make([]int32, 0, n)
 	firstDrafted := 0
 	for len(got) < n {
 		limit := min(4, n-len(got))
-		emit, drafted, _, nextAnchor, err := rt.session.MTPDecodeCycle(context.Background(), anchor, limit)
+		emit, drafted, _, nextAnchor, err := rt.Session.MTPDecodeCycle(context.Background(), anchor, limit)
 		qwen4OK(t, err)
 		if len(emit) == 0 || drafted > limit {
 			t.Fatalf("adaptive cycle emit=%d drafted=%d limit=%d", len(emit), drafted, limit)
 		}
 		if firstDrafted == 0 {
 			firstDrafted = drafted
-			if !rt.session.mtpDepthReady || rt.session.mtpDepth.max != 4 ||
-				rt.session.mtpDepth.depth != 4 || rt.session.mtpDepth.rates[4].cycles != 1 {
+			if !rt.Session.mtpDepthReady || rt.Session.mtpDepth.max != 4 ||
+				rt.Session.mtpDepth.depth != 4 || rt.Session.mtpDepth.rates[4].cycles != 1 {
 				t.Fatalf("controller after first cycle: ready=%v max=%d depth=%d cycles=%d",
-					rt.session.mtpDepthReady, rt.session.mtpDepth.max,
-					rt.session.mtpDepth.depth, rt.session.mtpDepth.rates[4].cycles)
+					rt.Session.mtpDepthReady, rt.Session.mtpDepth.max,
+					rt.Session.mtpDepth.depth, rt.Session.mtpDepth.rates[4].cycles)
 			}
 			if drafted != 4 {
 				t.Fatalf("first adaptive cycle drafted %d, want 4", drafted)
@@ -495,35 +495,35 @@ func TestQwen4MTPIncrementalCycleAdaptiveDepth(t *testing.T) {
 		Qwen4ExpOptions{MTPAdaptiveDepth: true})
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, small.Close()) }()
-	smallLogits, err := small.session.PrefillMTPStep(tokens, true)
+	smallLogits, err := small.Session.PrefillMTPStep(tokens, true)
 	qwen4OK(t, err)
 	smallAnchor := qwen4Argmax(smallLogits)
-	snapshot, err := small.session.SnapshotMTP()
+	snapshot, err := small.Session.SnapshotMTP()
 	qwen4OK(t, err)
 	for range 2 {
-		emit, drafted, _, next, err := small.session.MTPDecodeCycle(context.Background(), smallAnchor, 2)
+		emit, drafted, _, next, err := small.Session.MTPDecodeCycle(context.Background(), smallAnchor, 2)
 		qwen4OK(t, err)
 		if len(emit) == 0 || drafted > 2 {
 			t.Fatalf("ceiling cycle emit=%d drafted=%d, want <= 2", len(emit), drafted)
 		}
-		if small.session.mtpDepth.max != 2 || small.session.mtpDepth.depth != 2 {
+		if small.Session.mtpDepth.max != 2 || small.Session.mtpDepth.depth != 2 {
 			t.Fatalf("ceiling controller max=%d depth=%d, want 2/2",
-				small.session.mtpDepth.max, small.session.mtpDepth.depth)
+				small.Session.mtpDepth.max, small.Session.mtpDepth.depth)
 		}
 		smallAnchor = next
 	}
 
 	// Reset and restore both clear the controller for the next prompt.
-	qwen4OK(t, rt.session.Reset())
-	if rt.session.mtpDepthReady {
+	qwen4OK(t, rt.Session.Reset())
+	if rt.Session.mtpDepthReady {
 		t.Fatal("Reset kept the adaptive depth controller")
 	}
-	qwen4OK(t, small.session.Reset())
-	if small.session.mtpDepthReady {
+	qwen4OK(t, small.Session.Reset())
+	if small.Session.mtpDepthReady {
 		t.Fatal("Reset kept the adaptive depth controller")
 	}
-	qwen4OK(t, small.session.RestoreAt(snapshot, len(tokens)))
-	if small.session.mtpDepthReady {
+	qwen4OK(t, small.Session.RestoreAt(snapshot, len(tokens)))
+	if small.Session.mtpDepthReady {
 		t.Fatal("Restore kept the adaptive depth controller")
 	}
 }
@@ -545,14 +545,14 @@ func TestQwen4MTPDraftGraphMatchesDirect(t *testing.T) {
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, graph.Close()) }()
 	for _, maxDraft := range []int{1, 2, 3, 4} {
-		want, _, _, err := direct.session.MTPDecode(tokens, 8, maxDraft)
+		want, _, _, err := direct.Session.MTPDecode(tokens, 8, maxDraft)
 		qwen4OK(t, err)
-		got, _, _, err := graph.session.MTPDecode(tokens, 8, maxDraft)
+		got, _, _, err := graph.Session.MTPDecode(tokens, 8, maxDraft)
 		qwen4OK(t, err)
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("maxDraft %d: graph tokens %v, want %v", maxDraft, got, want)
 		}
-		if graph.session.mtpGraph == nil {
+		if graph.Session.mtpGraph == nil {
 			t.Fatalf("maxDraft %d: draft graph did not capture", maxDraft)
 		}
 	}
@@ -652,13 +652,13 @@ func TestQwen4MTPDecodeMatchesGreedy(t *testing.T) {
 	ref, err := NewQwen4RuntimeWithKVType(model, 64, tensor.F32)
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, ref.Close()) }()
-	logits, err := ref.session.Prefill(tokens, true)
+	logits, err := ref.Session.Prefill(tokens, true)
 	qwen4OK(t, err)
 	want := make([]int32, 0, n)
 	for range n {
 		tok := int32(qwen4Argmax(logits))
 		want = append(want, tok)
-		logits, err = ref.session.Decode(tok)
+		logits, err = ref.Session.Decode(tok)
 		qwen4OK(t, err)
 	}
 
@@ -666,7 +666,7 @@ func TestQwen4MTPDecodeMatchesGreedy(t *testing.T) {
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, rt.Close()) }()
 	for _, maxDraft := range []int{1, 2, 3, 6} {
-		got, drafted, accepted, err := rt.session.MTPDecode(tokens, n, maxDraft)
+		got, drafted, accepted, err := rt.Session.MTPDecode(tokens, n, maxDraft)
 		qwen4OK(t, err)
 		if len(got) != n {
 			t.Fatalf("maxDraft %d: MTP emitted %d tokens, want %d", maxDraft, len(got), n)

@@ -38,7 +38,7 @@ func TestModelCloseRejectsOpenSessions(t *testing.T) {
 	if err := m.Close(); err == nil || !strings.Contains(err.Error(), "open sessions") {
 		t.Fatalf("Close with an open session = %v, want an open-session error", err)
 	}
-	if m.closed {
+	if m.Closed {
 		t.Fatal("a rejected close marked the model closed")
 	}
 	if err := s.Close(); err != nil {
@@ -59,7 +59,7 @@ func TestModelCloseJoinsCleanupErrors(t *testing.T) {
 	qwen35RequireHIP(t)
 	m, err := Open(model, core.Options{Blocks: 16, BlockSize: 8, PrefillChunk: 16}, Qwen35Options{})
 	qwen35OK(t, err)
-	if err := m.stream.Close(); err != nil {
+	if err := m.Stream.Close(); err != nil {
 		t.Fatal(err)
 	}
 	err = m.Close()

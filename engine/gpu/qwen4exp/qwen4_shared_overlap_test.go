@@ -47,9 +47,9 @@ func TestQwen4PrefillSharedOverlapEligibleAndPlan(t *testing.T) {
 	qwen4OK(t, err)
 	q8Weights := func() map[string]weight {
 		return map[string]weight{
-			"blk.0.ffn_gate_shexp.weight": {buf: alloc(uint64(gateRow) * uint64(shared)), dtype: tensor.Q8_0},
-			"blk.0.ffn_up_shexp.weight":   {buf: alloc(uint64(gateRow) * uint64(shared)), dtype: tensor.Q8_0},
-			"blk.0.ffn_down_shexp.weight": {buf: alloc(uint64(downRow) * uint64(hidden)), dtype: tensor.Q8_0},
+			"blk.0.ffn_gate_shexp.weight": {Buf: alloc(uint64(gateRow) * uint64(shared)), DType: tensor.Q8_0},
+			"blk.0.ffn_up_shexp.weight":   {Buf: alloc(uint64(gateRow) * uint64(shared)), DType: tensor.Q8_0},
+			"blk.0.ffn_down_shexp.weight": {Buf: alloc(uint64(downRow) * uint64(hidden)), DType: tensor.Q8_0},
 		}
 	}
 	model := func(q4 Qwen4ExpOptions, weights map[string]weight) *Qwen4Model {
@@ -57,9 +57,10 @@ func TestQwen4PrefillSharedOverlapEligibleAndPlan(t *testing.T) {
 			weights = q8Weights()
 		}
 		return &Qwen4Model{
-			device: device, sideStream: side,
-			config: &modelqwen4exp.Config{HiddenSize: hidden, SharedFFNSize: shared},
-			opts:   qwen4ModelOpts(core.Options{}, q4), weights: weights,
+			ModelBase:  core.ModelBase{Device: device, Weights: weights},
+			sideStream: side,
+			config:     &modelqwen4exp.Config{HiddenSize: hidden, SharedFFNSize: shared},
+			opts:       qwen4ModelOpts(core.Options{}, q4),
 			prefill: qwen4PrefillBuffers{
 				qwen4Activations: qwen4Activations{
 					subIn:      alloc(uint64(rows*hidden) * 4),
@@ -100,14 +101,14 @@ func TestQwen4PrefillSharedOverlapEligibleAndPlan(t *testing.T) {
 			PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{MoE: MoETuning{DisableSharedExpertFusion: true}},
 		}, nil), rows, tensor.Q8_0, tensor.Q8_0, tensor.Q8_0, false},
 		{"non-Q8 down", model(Qwen4ExpOptions{PrefillFastNumerics: true}, map[string]weight{
-			"blk.0.ffn_gate_shexp.weight": {buf: alloc(4), dtype: tensor.Q8_0},
-			"blk.0.ffn_up_shexp.weight":   {buf: alloc(4), dtype: tensor.Q8_0},
-			"blk.0.ffn_down_shexp.weight": {buf: alloc(4), dtype: tensor.Q4_K},
+			"blk.0.ffn_gate_shexp.weight": {Buf: alloc(4), DType: tensor.Q8_0},
+			"blk.0.ffn_up_shexp.weight":   {Buf: alloc(4), DType: tensor.Q8_0},
+			"blk.0.ffn_down_shexp.weight": {Buf: alloc(4), DType: tensor.Q4_K},
 		}), rows, tensor.Q8_0, tensor.Q8_0, tensor.Q4_K, false},
 		{"non-Q8 gate", model(Qwen4ExpOptions{PrefillFastNumerics: true}, map[string]weight{
-			"blk.0.ffn_gate_shexp.weight": {buf: alloc(4), dtype: tensor.F16},
-			"blk.0.ffn_up_shexp.weight":   {buf: alloc(4), dtype: tensor.F16},
-			"blk.0.ffn_down_shexp.weight": {buf: alloc(4), dtype: tensor.Q8_0},
+			"blk.0.ffn_gate_shexp.weight": {Buf: alloc(4), DType: tensor.F16},
+			"blk.0.ffn_up_shexp.weight":   {Buf: alloc(4), DType: tensor.F16},
+			"blk.0.ffn_down_shexp.weight": {Buf: alloc(4), DType: tensor.Q8_0},
 		}), rows, tensor.F16, tensor.F16, tensor.Q8_0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -158,9 +159,9 @@ func TestQwen4PrefillSharedOverlapEligibleAndPlan(t *testing.T) {
 	// overlap on a non-Q8_0 model fails explicitly rather than silently
 	// serializing.
 	bad := model(Qwen4ExpOptions{PrefillFastNumerics: true}, map[string]weight{
-		"blk.0.ffn_gate_shexp.weight": {buf: alloc(4), dtype: tensor.F16},
-		"blk.0.ffn_up_shexp.weight":   {buf: alloc(4), dtype: tensor.F16},
-		"blk.0.ffn_down_shexp.weight": {buf: alloc(4), dtype: tensor.Q4_K},
+		"blk.0.ffn_gate_shexp.weight": {Buf: alloc(4), DType: tensor.F16},
+		"blk.0.ffn_up_shexp.weight":   {Buf: alloc(4), DType: tensor.F16},
+		"blk.0.ffn_down_shexp.weight": {Buf: alloc(4), DType: tensor.Q4_K},
 	})
 	badPlan, err := device.NewPlan()
 	qwen4OK(t, err)

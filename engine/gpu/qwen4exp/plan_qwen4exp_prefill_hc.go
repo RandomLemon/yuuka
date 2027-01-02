@@ -21,8 +21,8 @@ func (m *Qwen4Model) usePrefillHCFusion(prefix string, rows int64) bool {
 	c := m.config
 	return m.fastPrefill(rows) && m.prefillBLAS &&
 		core.IsMeasuredTarget(m.DeviceArchitecture()) && c.HCCount == 4 && c.HiddenSize%64 == 0 && c.HCLowRank%64 == 0 &&
-		m.weights[prefix+tensorname.DownWeight].dtype == tensor.BF16 &&
-		m.weights[prefix+tensorname.UpWeight].dtype == tensor.BF16
+		m.Weights[prefix+tensorname.DownWeight].DType == tensor.BF16 &&
+		m.Weights[prefix+tensorname.UpWeight].DType == tensor.BF16
 }
 
 // usePrefillHCFusionQ8 reports whether the Qwen4 fast prefill may run the
@@ -35,7 +35,7 @@ func (m *Qwen4Model) usePrefillHCFusion(prefix string, rows int64) bool {
 // own block width and decode kind.
 func (m *Qwen4Model) usePrefillHCFusionQ8(prefix string, rows int64) bool {
 	c := m.config
-	if m.opts.Tuning.HC.DisableQ8 || m.device == nil || !m.fastPrefill(rows) ||
+	if m.opts.Tuning.HC.DisableQ8 || m.Device == nil || !m.fastPrefill(rows) ||
 		rows < qwen4FastPrefillMinRows {
 		return false
 	}
@@ -46,13 +46,13 @@ func (m *Qwen4Model) usePrefillHCFusionQ8(prefix string, rows int64) bool {
 		return dtype == tensor.Q8_0 || dtype == tensor.Q4_K ||
 			dtype == tensor.Q5_K || dtype == tensor.Q6_K
 	}
-	down, up := m.weights[prefix+tensorname.DownWeight], m.weights[prefix+tensorname.UpWeight]
-	inject := m.weights[prefix+tensorname.InjectWeight]
-	if !allowed(down.dtype) || !allowed(inject.dtype) || !allowed(up.dtype) {
+	down, up := m.Weights[prefix+tensorname.DownWeight], m.Weights[prefix+tensorname.UpWeight]
+	inject := m.Weights[prefix+tensorname.InjectWeight]
+	if !allowed(down.DType) || !allowed(inject.DType) || !allowed(up.DType) {
 		return false
 	}
 	width := int64(c.HiddenSize) * int64(c.HCCount)
-	if down.dtype == tensor.Q8_0 && inject.dtype == tensor.Q8_0 && up.dtype == tensor.Q8_0 {
+	if down.DType == tensor.Q8_0 && inject.DType == tensor.Q8_0 && up.DType == tensor.Q8_0 {
 		return c.HiddenSize%32 == 0 && c.HCLowRank%64 == 0 && width%128 == 0
 	}
 	// The K-quant outlier layer needs 256-value blocks on the normalized row,
@@ -94,7 +94,7 @@ func (m *Qwen4Model) usePrefillHCWriteNormQuant(prefix string, rows int64) bool 
 // use the P3 W8A8 tiled Q8 kernels. DisablePrefillW8A8 keeps the P2.4
 // row-major/direct route for A/B measurement.
 func (m *Qwen4Model) qwen4PrefillW8A8Available(bc *qwen4PlanBuildContext, rows int64) bool {
-	if m.opts.Tuning.Prefill.DisableW8A8 || m.device == nil || !m.fastPrefillOrTail(bc, rows) {
+	if m.opts.Tuning.Prefill.DisableW8A8 || m.Device == nil || !m.fastPrefillOrTail(bc, rows) {
 		return false
 	}
 	return core.IsMeasuredTarget(m.DeviceArchitecture())
@@ -110,10 +110,10 @@ func (m *Qwen4Model) qwen4PrefillHCW8A8Eligible(bc *qwen4PlanBuildContext, prefi
 		width <= 0 || rank <= 0 || width%128 != 0 || rank%128 != 0 {
 		return false
 	}
-	down := m.weights[prefix+tensorname.DownWeight]
-	up := m.weights[prefix+tensorname.UpWeight]
-	inject := m.weights[prefix+tensorname.InjectWeight]
-	if down.dtype != tensor.Q8_0 || up.dtype != tensor.Q8_0 || inject.dtype != tensor.Q8_0 {
+	down := m.Weights[prefix+tensorname.DownWeight]
+	up := m.Weights[prefix+tensorname.UpWeight]
+	inject := m.Weights[prefix+tensorname.InjectWeight]
+	if down.DType != tensor.Q8_0 || up.DType != tensor.Q8_0 || inject.DType != tensor.Q8_0 {
 		return false
 	}
 	if !m.usePrefillHCFusionQ8(prefix, rows) {
@@ -175,10 +175,10 @@ func (m *Qwen4Model) addQwen4HCMixQ8RowsUpdate(bc *qwen4PlanBuildContext, p *hip
 	row0, rows int64, normReady bool, update *qwen4HCUpdate) error {
 	pf, c := &m.prefill, m.config
 	width := m.width.hc
-	down := m.weights[prefix+tensorname.DownWeight]
-	injectW := m.weights[prefix+tensorname.InjectWeight]
-	normW := m.weights[prefix+tensorname.NormWeight].buf
-	up := m.weights[prefix+tensorname.UpWeight]
+	down := m.Weights[prefix+tensorname.DownWeight]
+	injectW := m.Weights[prefix+tensorname.InjectWeight]
+	normW := m.Weights[prefix+tensorname.NormWeight].Buf
+	up := m.Weights[prefix+tensorname.UpWeight]
 	residualBytes := uint64(row0) * uint64(width) * 4
 	streamBytes := uint64(row0) * uint64(c.HCCount) * 4
 	q8Bytes := uint64(row0) * uint64(width)
@@ -218,7 +218,7 @@ func (m *Qwen4Model) addQwen4HCMixQ8RowsUpdate(bc *qwen4PlanBuildContext, p *hip
 				SubOut:      hip.BufferSlot{Buf: pf.subOut, Off: updateSub},
 				Inject:      hip.BufferSlot{Buf: update.inject, Off: updateInject},
 				NormWeight:  hip.BufferSlot{Buf: normW},
-				InjectW:     hip.BufferSlot{Buf: injectW.buf},
+				InjectW:     hip.BufferSlot{Buf: injectW.Buf},
 				InjectOut:   hip.BufferSlot{Buf: a.hcInject, Off: streamBytes},
 				Scales:      hip.BufferSlot{Buf: pf.hcNormScales, Off: streamBytes},
 				QS:          hip.BufferSlot{Buf: pf.xQ8, Off: q8Bytes},
@@ -227,7 +227,7 @@ func (m *Qwen4Model) addQwen4HCMixQ8RowsUpdate(bc *qwen4PlanBuildContext, p *hip
 				Streams:     c.HCCount,
 				Rows:        rows,
 				Eps:         float32(c.RMSNormEps),
-				InjectDType: injectW.dtype,
+				InjectDType: injectW.DType,
 				Layout:      layout,
 				Stage:       stageMode,
 			})
@@ -245,13 +245,13 @@ func (m *Qwen4Model) addQwen4HCMixQ8RowsUpdate(bc *qwen4PlanBuildContext, p *hip
 			normOffsets := [7]uint64{residualBytes, 0, 0, streamBytes, streamBytes, q8Bytes, dsBytes}
 			var err error
 			if tiledHC {
-				err = p.AddHCNormQuantQ8TiledAt(a.residual, normW, injectW.buf, a.hcInject,
+				err = p.AddHCNormQuantQ8TiledAt(a.residual, normW, injectW.Buf, a.hcInject,
 					pf.hcNormScales, pf.xQ8, pf.xDS, normOffsets, c.HiddenSize,
-					c.HCCount, rows, float32(c.RMSNormEps), injectW.dtype)
+					c.HCCount, rows, float32(c.RMSNormEps), injectW.DType)
 			} else {
-				err = p.AddHCNormQuantQ8TypedAt(a.residual, normW, injectW.buf, a.hcInject,
+				err = p.AddHCNormQuantQ8TypedAt(a.residual, normW, injectW.Buf, a.hcInject,
 					pf.hcNormScales, pf.xQ8, pf.xDS, normOffsets, c.HiddenSize,
-					c.HCCount, rows, float32(c.RMSNormEps), injectW.dtype)
+					c.HCCount, rows, float32(c.RMSNormEps), injectW.DType)
 			}
 			if err != nil {
 				return fmt.Errorf("gpu: %sQ8 norm/quant: %w", prefix, err)
@@ -265,7 +265,7 @@ func (m *Qwen4Model) addQwen4HCMixQ8RowsUpdate(bc *qwen4PlanBuildContext, p *hip
 		if err != nil {
 			return fmt.Errorf("gpu: %sQ8 down: %w", prefix, err)
 		}
-		if err := p.AddGemmMmqHcSiluF16At(down.buf, 0, pf.xQ8, q8Bytes,
+		if err := p.AddGemmMmqHcSiluF16At(down.Buf, 0, pf.xQ8, q8Bytes,
 			a.hcLowRank, lowF16Bytes, width, c.HCLowRank, rows,
 			scaleSilu, decision); err != nil {
 			return fmt.Errorf("gpu: %sQ8 down: %w", prefix, err)
@@ -273,24 +273,24 @@ func (m *Qwen4Model) addQwen4HCMixQ8RowsUpdate(bc *qwen4PlanBuildContext, p *hip
 		if err := p.AddHCUpReadMixQ8(hip.HCUpReadMixArgs{
 			Out:        hip.BufferSlot{Buf: a.subIn, Off: subBytes},
 			X:          hip.BufferSlot{Buf: a.hcLowRank, Off: lowF16Bytes},
-			Weight:     hip.BufferSlot{Buf: up.buf},
+			Weight:     hip.BufferSlot{Buf: up.Buf},
 			Residual:   hip.BufferSlot{Buf: a.residual, Off: residualBytes},
 			Scales:     hip.BufferSlot{Buf: pf.hcNormScales, Off: streamBytes},
 			NormWeight: hip.BufferSlot{Buf: normW},
 			Rank:       c.HCLowRank, Hidden: c.HiddenSize, Streams: c.HCCount, Rows: rows,
-			DType: up.dtype, Variant: variant, Input: hip.HCUpMixInputF16,
+			DType: up.DType, Variant: variant, Input: hip.HCUpMixInputF16,
 		}); err != nil {
 			return fmt.Errorf("gpu: %sQ8 up/mix: %w", prefix, err)
 		}
 		return nil
 	}
-	decision, err := qwen4MMQDecision(down.dtype, width, c.HCLowRank, rows,
+	decision, err := qwen4MMQDecision(down.DType, width, c.HCLowRank, rows,
 		uint32(m.opts.Tuning.Prefill.MMQDirectTileJ), uint32(m.opts.Tuning.Prefill.MMQDirectSwizzle))
 	if err != nil {
 		return fmt.Errorf("gpu: %sQ8 down: %w", prefix, err)
 	}
-	if err := p.AddGemmMmqDecisionAt(down.buf, 0, pf.xQ8, q8Bytes, pf.xDS, dsBytes,
-		a.hcLowRank, lowBytes, width, c.HCLowRank, rows, down.dtype, decision); err != nil {
+	if err := p.AddGemmMmqDecisionAt(down.Buf, 0, pf.xQ8, q8Bytes, pf.xDS, dsBytes,
+		a.hcLowRank, lowBytes, width, c.HCLowRank, rows, down.DType, decision); err != nil {
 		return fmt.Errorf("gpu: %sQ8 down: %w", prefix, err)
 	}
 	if variant == hip.HCMixLegacy {
@@ -300,12 +300,12 @@ func (m *Qwen4Model) addQwen4HCMixQ8RowsUpdate(bc *qwen4PlanBuildContext, p *hip
 		if err := p.AddHCUpReadMixQ8(hip.HCUpReadMixArgs{
 			Out:        hip.BufferSlot{Buf: a.subIn, Off: subBytes},
 			X:          hip.BufferSlot{Buf: a.hcLowRank, Off: lowBytes},
-			Weight:     hip.BufferSlot{Buf: up.buf},
+			Weight:     hip.BufferSlot{Buf: up.Buf},
 			Residual:   hip.BufferSlot{Buf: a.residual, Off: residualBytes},
 			Scales:     hip.BufferSlot{Buf: pf.hcNormScales, Off: streamBytes},
 			NormWeight: hip.BufferSlot{Buf: normW},
 			Rank:       c.HCLowRank, Hidden: c.HiddenSize, Streams: c.HCCount, Rows: rows,
-			DType: up.dtype, Variant: variant, Input: hip.HCUpMixInputFP32,
+			DType: up.DType, Variant: variant, Input: hip.HCUpMixInputFP32,
 		}); err != nil {
 			return fmt.Errorf("gpu: %sQ8 up/mix: %w", prefix, err)
 		}
@@ -314,12 +314,12 @@ func (m *Qwen4Model) addQwen4HCMixQ8RowsUpdate(bc *qwen4PlanBuildContext, p *hip
 	if err := p.AddHCUpReadMixQ8(hip.HCUpReadMixArgs{
 		Out:        hip.BufferSlot{Buf: a.subIn, Off: subBytes},
 		X:          hip.BufferSlot{Buf: a.hcLowRank, Off: lowBytes},
-		Weight:     hip.BufferSlot{Buf: up.buf},
+		Weight:     hip.BufferSlot{Buf: up.Buf},
 		Residual:   hip.BufferSlot{Buf: a.residual, Off: residualBytes},
 		Scales:     hip.BufferSlot{Buf: pf.hcNormScales, Off: streamBytes},
 		NormWeight: hip.BufferSlot{Buf: normW},
 		Rank:       c.HCLowRank, Hidden: c.HiddenSize, Streams: c.HCCount, Rows: rows,
-		DType: up.dtype, Variant: variant,
+		DType: up.DType, Variant: variant,
 		Input: hip.HCUpMixInputFP32ScaledSilu, Scale: scaleSilu,
 	}); err != nil {
 		return fmt.Errorf("gpu: %sQ8 up/mix: %w", prefix, err)
@@ -386,7 +386,7 @@ func (m *Qwen4Model) usePrefillReduceCombine(ffnPrefix, nextPrefix string, rows 
 	if !m.usePrefillHCFusionQ8(ffnPrefix, rows) || !m.usePrefillHCFusionQ8(nextPrefix, rows) {
 		return false
 	}
-	switch m.weights[nextPrefix+tensorname.InjectWeight].dtype {
+	switch m.Weights[nextPrefix+tensorname.InjectWeight].DType {
 	case tensor.Q8_0, tensor.Q4_K, tensor.Q5_K, tensor.Q6_K:
 	default:
 		return false
@@ -422,8 +422,8 @@ func (m *Qwen4Model) addQwen4ReduceCombineRows(bc *qwen4PlanBuildContext, p *hip
 	row0, rows int64, inject, nextInject *hip.Buffer, expertF16 bool) error {
 	pf, c := &m.prefill, m.config
 	width, h, u := m.width.hc, c.HiddenSize, c.ExpertUsedCount
-	gateVec := m.weights[layerPrefix+tensorname.FFNGateInpSHEXP]
-	injectW := m.weights[nextPrefix+tensorname.InjectWeight]
+	gateVec := m.Weights[layerPrefix+tensorname.FFNGateInpSHEXP]
+	injectW := m.Weights[nextPrefix+tensorname.InjectWeight]
 	expertRowBytes := uint64(4)
 	if expertF16 {
 		expertRowBytes = 2
@@ -450,18 +450,18 @@ func (m *Qwen4Model) addQwen4ReduceCombineRows(bc *qwen4PlanBuildContext, p *hip
 		ExpertOut:  hip.BufferSlot{Buf: pf.moeOut, Off: uint64(row0) * uint64(u) * uint64(h) * expertRowBytes},
 		Weights:    hip.BufferSlot{Buf: pf.moeWeights, Off: uint64(row0) * uint64(u) * 4},
 		SharedOut:  hip.BufferSlot{Buf: pf.sharedOut, Off: uint64(row0) * uint64(h) * 4},
-		SharedGate: hip.BufferSlot{Buf: gateVec.buf},
+		SharedGate: hip.BufferSlot{Buf: gateVec.Buf},
 		SharedNorm: hip.BufferSlot{Buf: pf.subIn, Off: uint64(row0) * uint64(h) * 4},
 		Inject:     hip.BufferSlot{Buf: inject, Off: uint64(row0) * uint64(c.HCCount) * 4},
-		NormWeight: hip.BufferSlot{Buf: m.weights[nextPrefix+tensorname.NormWeight].buf},
-		InjectW:    hip.BufferSlot{Buf: injectW.buf},
+		NormWeight: hip.BufferSlot{Buf: m.Weights[nextPrefix+tensorname.NormWeight].Buf},
+		InjectW:    hip.BufferSlot{Buf: injectW.Buf},
 		InjectOut:  hip.BufferSlot{Buf: nextInject, Off: uint64(row0) * uint64(c.HCCount) * 4},
 		Scales:     hip.BufferSlot{Buf: pf.hcNormScales, Off: uint64(row0) * uint64(c.HCCount) * 4},
 		QS:         hip.BufferSlot{Buf: pf.xQ8, Off: uint64(row0) * uint64(width)},
 		DS:         hip.BufferSlot{Buf: pf.xDS, Off: uint64(row0) * uint64(width/32) * 8},
 		Hidden:     h, Streams: c.HCCount, Rows: rows, Used: u,
 		Eps:             float32(c.RMSNormEps),
-		SharedGateDType: gateVec.dtype, InjectDType: injectW.dtype,
+		SharedGateDType: gateVec.DType, InjectDType: injectW.DType,
 		ExpertFormat: expertFormat, Layout: layout, Stage: stageMode,
 	})
 	if err != nil {
@@ -545,7 +545,7 @@ func (m *Qwen4Model) addQwen4PrefillHCMixAfterUpdate(bc *qwen4PlanBuildContext, 
 func (m *Qwen4Model) reconPrefillHCNorm(prefix string, rows int64) bool {
 	return !m.opts.Tuning.HC.NormBF16 && !m.opts.Tuning.HC.DisableRecon &&
 		m.fusePrefillInject(prefix, rows) &&
-		m.weights[prefix+tensorname.InjectWeight].dtype == tensor.BF16
+		m.Weights[prefix+tensorname.InjectWeight].DType == tensor.BF16
 }
 
 // fusePrefillInject reports whether the sublayer injection can be accumulated
@@ -555,7 +555,7 @@ func (m *Qwen4Model) reconPrefillHCNorm(prefix string, rows int64) bool {
 // injection is fused for the one-row decode norm instead.
 func (m *Qwen4Model) fusePrefillInject(prefix string, rows int64) bool {
 	return m.usePrefillHCFusion(prefix, rows) &&
-		m.weights[prefix+tensorname.InjectWeight].dtype == tensor.BF16
+		m.Weights[prefix+tensorname.InjectWeight].DType == tensor.BF16
 }
 
 // otherInject returns the injection ping-pong buffer that is not active. The
@@ -596,9 +596,9 @@ func (m *Qwen4Model) addPrefillHCMix(bc *qwen4PlanBuildContext, p *hip.Plan, pre
 		}
 		var injectW, injectOut *hip.Buffer
 		if fused {
-			injectW, injectOut = m.weights[prefix+tensorname.InjectWeight].buf, pf.hcInject
+			injectW, injectOut = m.Weights[prefix+tensorname.InjectWeight].Buf, pf.hcInject
 		}
-		normW := m.weights[prefix+tensorname.NormWeight].buf
+		normW := m.Weights[prefix+tensorname.NormWeight].Buf
 		var err error
 		if recon {
 			err = p.AddHCNormScalesAt(pf.residual, normW, pf.xF16, pf.hcNormScales, injectW,
@@ -634,7 +634,7 @@ func (m *Qwen4Model) addPrefillHCMix(bc *qwen4PlanBuildContext, p *hip.Plan, pre
 				width, c.HCLowRank, rows)
 		}
 	} else {
-		downErr = p.AddGemmBF16At(m.weights[downName].buf, 0, pf.xF16, pf.yF16,
+		downErr = p.AddGemmBF16At(m.Weights[downName].Buf, 0, pf.xF16, pf.yF16,
 			pf.hcLowRank, 0, width, c.HCLowRank, rows)
 	}
 	if downErr != nil {
@@ -655,8 +655,8 @@ func (m *Qwen4Model) addPrefillHCMix(bc *qwen4PlanBuildContext, p *hip.Plan, pre
 		return nil, err
 	}
 	if recon {
-		return inject, p.AddHCUpReadMixReconAt(m.weights[prefix+tensorname.UpWeight].buf, pf.hcLowRankBF16,
-			pf.residual, pf.hcNormScales, m.weights[prefix+tensorname.NormWeight].buf, pf.subIn,
+		return inject, p.AddHCUpReadMixReconAt(m.Weights[prefix+tensorname.UpWeight].Buf, pf.hcLowRankBF16,
+			pf.residual, pf.hcNormScales, m.Weights[prefix+tensorname.NormWeight].Buf, pf.subIn,
 			pf.hcGate, [8]uint64{}, c.HCLowRank, c.HiddenSize, c.HCCount, rows)
 	}
 	normBF16 := fused && m.opts.Tuning.HC.NormBF16
@@ -664,7 +664,7 @@ func (m *Qwen4Model) addPrefillHCMix(bc *qwen4PlanBuildContext, p *hip.Plan, pre
 	if normBF16 {
 		norm = pf.xF16
 	}
-	return inject, p.AddHCUpReadMixAt(m.weights[prefix+tensorname.UpWeight].buf, pf.hcLowRankBF16, norm,
+	return inject, p.AddHCUpReadMixAt(m.Weights[prefix+tensorname.UpWeight].Buf, pf.hcLowRankBF16, norm,
 		pf.subIn, pf.hcGate, [5]uint64{}, c.HCLowRank, c.HiddenSize, c.HCCount, rows, normBF16)
 }
 
@@ -682,14 +682,14 @@ func (m *Qwen4Model) addPrefillHCWriteNorm(p *hip.Plan, prefix string, rows int6
 	var injectW, injectOut *hip.Buffer
 	next := activeInject
 	if fused {
-		injectW = m.weights[prefix+tensorname.InjectWeight].buf
+		injectW = m.Weights[prefix+tensorname.InjectWeight].Buf
 		injectOut = m.otherInject(activeInject)
 		next = injectOut
 		if m.opts.Tuning.HC.NormBF16 {
 			norm = nil
 		}
 	}
-	normW := m.weights[prefix+tensorname.NormWeight].buf
+	normW := m.Weights[prefix+tensorname.NormWeight].Buf
 	var err error
 	if recon {
 		err = p.AddHCWriteNormScalesAt(pf.residual, pf.subOut, activeInject, normW, pf.xF16,

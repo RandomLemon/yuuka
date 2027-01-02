@@ -157,7 +157,7 @@ func TestPrefillChunkValidation(t *testing.T) {
 	if err := rt.SetPrefillChunk(1 << 20); err != nil {
 		t.Fatalf("oversized chunk should clamp: %v", err)
 	}
-	if rows := rt.model.PrefillChunk(); rows != capacity {
+	if rows := rt.Model.PrefillChunk(); rows != capacity {
 		t.Fatalf("clamped chunk rows = %d, want %d", rows, capacity)
 	}
 }

@@ -264,19 +264,19 @@ func TestQwen4GPUStagedWeightUpload(t *testing.T) {
 	for i := range want {
 		want[i] = byte(i*37 + i/113)
 	}
-	m := r.model
-	uploader, err := core.NewUploader(m.device, m.stream, chunk, len(want))
+	m := r.Model
+	uploader, err := core.NewUploader(m.Device, m.Stream, chunk, len(want))
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, uploader.Close()) }()
 	if uploader.Stage() == nil {
 		t.Fatal("an upload larger than the chunk did not get a staging buffer")
 	}
-	dst, err := m.device.Alloc(uint64(len(want)))
+	dst, err := m.Device.Alloc(uint64(len(want)))
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, dst.Close()) }()
 	qwen4OK(t, uploader.Upload(dst, want))
 	got := make([]byte, len(want))
-	qwen4OK(t, m.device.Download(got, dst))
+	qwen4OK(t, m.Device.Download(got, dst))
 	if !bytes.Equal(got, want) {
 		t.Fatal("staged device upload changed packed bytes or the trailing chunk")
 	}
@@ -423,7 +423,7 @@ func TestQwen4FusedMTPPrefillMatchesCPU(t *testing.T) {
 	qwen4OK(t, err)
 	qwen4Compare(t, got, want, tolerances.Qwen4KVF16LogitMaxAbs)
 	planned := 0
-	for key, plan := range planEntries(gpu.session.plans.Production()) {
+	for key, plan := range planEntries(gpu.Session.plans.Production()) {
 		if key.Rows > qwen4PrefillRowCap {
 			t.Fatalf("%d-row plan exceeds the prefill cap", key.Rows)
 		}
@@ -453,7 +453,7 @@ func TestQwen4GPUGraphReplay(t *testing.T) {
 	qwen4OK(t, err)
 	got, err := graph.Forward(prompt)
 	qwen4OK(t, err)
-	if !graph.session.GraphActive() {
+	if !graph.Session.GraphActive() {
 		t.Fatal("decode graph capture did not activate after the first tail step")
 	}
 	for range 12 {
@@ -494,8 +494,8 @@ func TestQwen4GPUReplayFallback(t *testing.T) {
 		name string
 		fail func(*Qwen4Session) error
 	}{
-		{"parameters", func(s *Qwen4Session) error { return s.dyn.Close() }},
-		{"launch", func(s *Qwen4Session) error { return s.graphPolicy.Graph().Close() }},
+		{"parameters", func(s *Qwen4Session) error { return s.Dyn.Close() }},
+		{"launch", func(s *Qwen4Session) error { return s.Graph.Graph().Close() }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := NewQwen4RuntimeWithOptions(model, capacity, core.Options{EnableGraph: true, PrefillChunk: 1}, Qwen4ExpOptions{})
@@ -503,16 +503,16 @@ func TestQwen4GPUReplayFallback(t *testing.T) {
 			defer func() { qwen4OK(t, got.Close()) }()
 			_, err = got.Forward(tokens[:19])
 			qwen4OK(t, err)
-			if !got.session.GraphActive() {
+			if !got.Session.GraphActive() {
 				t.Fatal("expected graph before injected failure")
 			}
-			qwen4OK(t, tc.fail(got.session))
+			qwen4OK(t, tc.fail(got.Session))
 			for i := 19; i < len(tokens); i++ {
 				row, err := got.Step(tokens[i])
 				qwen4OK(t, err)
 				qwen4Bitwise(t, row, want[i])
 			}
-			if got.session.GraphActive() || got.session.Position() != len(tokens) {
+			if got.Session.GraphActive() || got.Session.Position() != len(tokens) {
 				t.Fatal("graph fallback did not retire the graph or advance exactly once per step")
 			}
 		})
@@ -598,7 +598,7 @@ func TestQwen4GPUCopyBlock(t *testing.T) {
 			continue
 		}
 		raw := make([]byte, pool.Bytes())
-		qwen4OK(t, gpu.device.Download(raw, pool))
+		qwen4OK(t, gpu.Device.Download(raw, pool))
 		size := int(gpu.idxRow) * (gpu.blockSize / int(model.Config.CompressRatios[i]))
 		src := source.Blocks()[0] * size
 		dst := fork.Blocks()[0] * size
@@ -689,7 +689,7 @@ func TestQwen4GPUChunkedPrefillMatrix(t *testing.T) {
 			for _, chunk := range []int{1, 7, 17, 64} {
 				t.Run(fmt.Sprint(chunk), func(t *testing.T) {
 					qwen4OK(t, r.SetPrefillChunk(chunk))
-					qwen4OK(t, r.session.Reset())
+					qwen4OK(t, r.Session.Reset())
 					got, err := r.Forward(prompt)
 					qwen4OK(t, err)
 					for i, want := range baseline {
@@ -705,36 +705,36 @@ func TestQwen4GPUChunkedPrefillMatrix(t *testing.T) {
 					}
 				})
 			}
-			oldPlan := r.session.plans.Production().Get(prefillPlanKey{Mode: prefillLastLogit, Slot: 0, Rows: r.PrefillChunk()})
+			oldPlan := r.Session.plans.Production().Get(prefillPlanKey{Mode: prefillLastLogit, Slot: 0, Rows: r.PrefillChunk()})
 			qwen4OK(t, r.SetPrefillChunk(1))
-			qwen4OK(t, r.session.Reset())
+			qwen4OK(t, r.Session.Reset())
 			wantRows, err := r.PrefillLogits(prompt[:17])
 			qwen4OK(t, err)
-			if oldPlan == nil || r.session.plans.Production().Len() != 0 || r.MemoryUsage().PrefillBytes != 0 {
+			if oldPlan == nil || r.Session.plans.Production().Len() != 0 || r.MemoryUsage().PrefillBytes != 0 {
 				t.Fatal("resize did not release the multi-row workspace and invalidate cached plans")
 			}
 			qwen4OK(t, r.SetPrefillChunk(16))
-			work := r.model.specLogits
+			work := r.Model.specLogits
 			qwen4OK(t, r.SetPrefillChunk(8))
 			qwen4OK(t, r.SetPrefillChunk(16))
-			if work == nil || r.model.specLogits != work {
+			if work == nil || r.Model.specLogits != work {
 				t.Fatal("multi-row resize replaced the reusable logits buffer")
 			}
 			for _, n := range []int{5, 17} {
-				qwen4OK(t, r.session.Reset())
+				qwen4OK(t, r.Session.Reset())
 				got, err := r.PrefillLogits(prompt[:n])
 				qwen4OK(t, err)
 				for i := range got {
 					qwen4Compare(t, got[i], wantRows[i], tolerances.Qwen4LogitRMS)
 				}
 			}
-			qwen4OK(t, r.session.Reset())
+			qwen4OK(t, r.Session.Reset())
 			cropped, err := r.Forward(prompt)
 			qwen4OK(t, err)
 			cropped = slices.Clone(cropped)
-			r.model.disableLastLayerCrop = true
-			qwen4OK(t, r.session.closePrefillPlans())
-			qwen4OK(t, r.session.Reset())
+			r.Model.disableLastLayerCrop = true
+			qwen4OK(t, r.Session.closePrefillPlans())
+			qwen4OK(t, r.Session.Reset())
 			full, err := r.Forward(prompt)
 			qwen4OK(t, err)
 			qwen4Compare(t, cropped, full, tolerances.Qwen4LogitRMS)
@@ -743,13 +743,13 @@ func TestQwen4GPUChunkedPrefillMatrix(t *testing.T) {
 			}
 			qwen4OK(t, r.SetPrefillChunk(1))
 			cur := r.MemoryUsage()
-			work = r.model.specLogits
+			work = r.Model.specLogits
 			// Exhaust the device budget without allocating device memory.
-			r.model.usage.TotalDeviceBytes = r.model.device.Info().TotalMemory
+			r.Model.usage.TotalDeviceBytes = r.Model.Device.Info().TotalMemory
 			resizeErr := r.SetPrefillChunk(16)
-			r.model.usage = cur
+			r.Model.usage = cur
 			if resizeErr == nil || !strings.Contains(resizeErr.Error(), "UMA prefill resize denied") ||
-				r.PrefillChunk() != 1 || r.model.specLogits != work {
+				r.PrefillChunk() != 1 || r.Model.specLogits != work {
 				t.Fatalf("prefill admission changed the active workspace: %v", resizeErr)
 			}
 		})
@@ -774,11 +774,11 @@ func TestQwen4GPUChunkedPrefillEvictionBoundary(t *testing.T) {
 	if qwen4Argmax(got) != qwen4Argmax(want) {
 		t.Fatal("top-1 differs after the first sparse eviction")
 	}
-	qwen4OK(t, r.session.Reset())
+	qwen4OK(t, r.Session.Reset())
 	ops, err := r.ProfileChunk(tokens[:16], false)
 	qwen4OK(t, err)
-	if len(ops) == 0 || r.session.Position() != 16 {
-		t.Fatalf("profile returned %d operations and advanced to %d", len(ops), r.session.Position())
+	if len(ops) == 0 || r.Session.Position() != 16 {
+		t.Fatalf("profile returned %d operations and advanced to %d", len(ops), r.Session.Position())
 	}
 }
 
@@ -880,28 +880,28 @@ func TestQwen4PrefillReencodeQ8(t *testing.T) {
 	qwen4OK(t, err)
 	t.Cleanup(func() { qwen4OK(t, reencoded.Close()) })
 
-	if u := base.model.usage; u.PrefillReencodeBytes != 0 || len(base.model.prefillWeights) != 0 {
+	if u := base.Model.usage; u.PrefillReencodeBytes != 0 || len(base.Model.prefillWeights) != 0 {
 		t.Fatalf("default open created a prefill re-encode copy: %+v", u)
 	}
-	if len(reencoded.model.prefillWeights) == 0 || reencoded.model.usage.PrefillReencodeBytes == 0 {
+	if len(reencoded.Model.prefillWeights) == 0 || reencoded.Model.usage.PrefillReencodeBytes == 0 {
 		t.Fatal("ReencodePrefillQ8 did not create a resident prefill copy")
 	}
-	if got, want := reencoded.model.usage.TotalDeviceBytes,
-		base.model.usage.TotalDeviceBytes+reencoded.model.usage.PrefillReencodeBytes; got != want {
+	if got, want := reencoded.Model.usage.TotalDeviceBytes,
+		base.Model.usage.TotalDeviceBytes+reencoded.Model.usage.PrefillReencodeBytes; got != want {
 		t.Fatalf("re-encode admission total %d, want base %d + copy %d",
-			got, base.model.usage.TotalDeviceBytes, reencoded.model.usage.PrefillReencodeBytes)
+			got, base.Model.usage.TotalDeviceBytes, reencoded.Model.usage.PrefillReencodeBytes)
 	}
 	for _, name := range []string{
 		"blk.0.attn_qkv.weight", "blk.0.attn_gate.weight",
 		"blk.0.ffn_gate_exps.weight", "blk.0.ffn_down_shexp.weight",
 	} {
-		original := reencoded.model.weights[name]
-		copyW, ok := reencoded.model.prefillWeights[name]
-		if !ok || original.dtype == tensor.Q8_0 || copyW.dtype != tensor.Q8_0 {
+		original := reencoded.Model.Weights[name]
+		copyW, ok := reencoded.Model.prefillWeights[name]
+		if !ok || original.DType == tensor.Q8_0 || copyW.DType != tensor.Q8_0 {
 			t.Fatalf("%s: prefill copy dtype %v, original %v, present %t",
-				name, copyW.dtype, original.dtype, ok)
+				name, copyW.DType, original.DType, ok)
 		}
-		if copyW.buf.ID() == original.buf.ID() {
+		if copyW.Buf.ID() == original.Buf.ID() {
 			t.Fatalf("%s: prefill and decode share one buffer", name)
 		}
 	}
@@ -910,7 +910,7 @@ func TestQwen4PrefillReencodeQ8(t *testing.T) {
 		"blk.0.hc_attn_down.weight", "blk.0.hc_attn_up.weight",
 		"blk.0.ffn_gate_inp.weight", "blk.0.ssm_out.weight",
 	} {
-		if _, ok := reencoded.model.prefillWeights[name]; ok {
+		if _, ok := reencoded.Model.prefillWeights[name]; ok {
 			t.Fatalf("%s acquired an unexpected prefill re-encode copy", name)
 		}
 	}
@@ -940,21 +940,21 @@ func TestQwen4PrefillReencodeQ8(t *testing.T) {
 
 	// The prefill plan must read the re-encoded buffers, and the decode plan
 	// must keep every original weight.
-	reencodedIDs := make(map[uintptr]bool, len(reencoded.model.prefillWeights))
-	for _, w := range reencoded.model.prefillWeights {
-		reencodedIDs[w.buf.ID()] = true
+	reencodedIDs := make(map[uintptr]bool, len(reencoded.Model.prefillWeights))
+	for _, w := range reencoded.Model.prefillWeights {
+		reencodedIDs[w.Buf.ID()] = true
 	}
-	prefillPlan := reencoded.session.plans.Production().Get(prefillPlanKey{Mode: prefillLastLogit, Slot: 0, Rows: qwen4FastPrefillMinRows})
+	prefillPlan := reencoded.Session.plans.Production().Get(prefillPlanKey{Mode: prefillLastLogit, Slot: 0, Rows: qwen4FastPrefillMinRows})
 	if prefillPlan == nil {
 		t.Fatal("missing cached prefill plan")
 	}
 	prefillUsesCopy, prefillUsesOriginal := false, false
 	originalIDs := make(map[uintptr]bool)
-	for _, w := range reencoded.model.weights {
-		originalIDs[w.buf.ID()] = true
+	for _, w := range reencoded.Model.Weights {
+		originalIDs[w.Buf.ID()] = true
 	}
-	qkvCopy := reencoded.model.prefillWeights["blk.0.attn_qkv.weight"].buf.ID()
-	qkvOriginal := reencoded.model.weights["blk.0.attn_qkv.weight"].buf.ID()
+	qkvCopy := reencoded.Model.prefillWeights["blk.0.attn_qkv.weight"].Buf.ID()
+	qkvOriginal := reencoded.Model.Weights["blk.0.attn_qkv.weight"].Buf.ID()
 	for _, op := range prefillPlan.Ops() {
 		for _, buf := range op.Bufs {
 			if buf == qkvCopy {
@@ -969,7 +969,7 @@ func TestQwen4PrefillReencodeQ8(t *testing.T) {
 		t.Fatalf("prefill plan qkv weight use: copy=%t original=%t",
 			prefillUsesCopy, prefillUsesOriginal)
 	}
-	for _, op := range reencoded.session.plan.Ops() {
+	for _, op := range reencoded.Session.plan.Ops() {
 		for _, buf := range op.Bufs {
 			if reencodedIDs[buf] {
 				t.Fatalf("decode plan reads a re-encoded prefill buffer on op %s", op.Name())
@@ -995,15 +995,15 @@ func TestQwen4HCFusionKQuantOutlier(t *testing.T) {
 	makeModel := func(down, inject, up tensor.DType, rank int64) *Qwen4Model {
 		cfg := *c
 		cfg.HCLowRank = rank
-		w := func(dtype tensor.DType) weight { return weight{dtype: dtype} }
+		w := func(dtype tensor.DType) weight { return weight{DType: dtype} }
 		return &Qwen4Model{
-			device: device, config: &cfg,
-			opts: qwen4ModelOpts(core.Options{}, Qwen4ExpOptions{PrefillFastNumerics: true}),
-			weights: map[string]weight{
+			ModelBase: core.ModelBase{Device: device, Weights: map[string]weight{
 				"hc.down.weight":   w(down),
 				"hc.inject.weight": w(inject),
 				"hc.up.weight":     w(up),
-			},
+			}},
+			config: &cfg,
+			opts:   qwen4ModelOpts(core.Options{}, Qwen4ExpOptions{PrefillFastNumerics: true}),
 		}
 	}
 	for _, tc := range []struct {
@@ -1026,19 +1026,19 @@ func TestQwen4HCFusionKQuantOutlier(t *testing.T) {
 		})
 	}
 	makePair := func(down, inject, up, nextInject tensor.DType, disabled bool) *Qwen4Model {
-		w := func(dtype tensor.DType) weight { return weight{dtype: dtype} }
+		w := func(dtype tensor.DType) weight { return weight{DType: dtype} }
 		opts := Qwen4ExpOptions{PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{HC: HCTuning{DisableReduceCombine: disabled}}}
 		return &Qwen4Model{
-			device: device, config: c,
-			opts: qwen4ModelOpts(core.Options{}, opts),
-			weights: map[string]weight{
+			ModelBase: core.ModelBase{Device: device, Weights: map[string]weight{
 				"a.down.weight":   w(down),
 				"a.inject.weight": w(inject),
 				"a.up.weight":     w(up),
 				"b.down.weight":   w(down),
 				"b.inject.weight": w(nextInject),
 				"b.up.weight":     w(up),
-			},
+			}},
+			config: c,
+			opts:   qwen4ModelOpts(core.Options{}, opts),
 		}
 	}
 	for _, tc := range []struct {
@@ -1077,21 +1077,21 @@ func TestQwen4DecodePairAndStreamingRoutes(t *testing.T) {
 		want bool
 	}{
 		{"fast bf16", pairModel(core.Options{}, Qwen4ExpOptions{PrefillFastNumerics: true}),
-			weight{dtype: tensor.BF16}, weight{dtype: tensor.BF16}, 2048, true},
+			weight{DType: tensor.BF16}, weight{DType: tensor.BF16}, 2048, true},
 		{"fast q4_k", pairModel(core.Options{}, Qwen4ExpOptions{PrefillFastNumerics: true}),
-			weight{dtype: tensor.Q4_K}, weight{dtype: tensor.Q4_K}, 2048, true},
+			weight{DType: tensor.Q4_K}, weight{DType: tensor.Q4_K}, 2048, true},
 		{"exact tier-1", pairModel(core.Options{}, Qwen4ExpOptions{}),
-			weight{dtype: tensor.BF16}, weight{dtype: tensor.BF16}, 2048, false},
+			weight{DType: tensor.BF16}, weight{DType: tensor.BF16}, 2048, false},
 		{"no pair fusion", pairModel(core.Options{NoPairFusion: true}, Qwen4ExpOptions{PrefillFastNumerics: true}),
-			weight{dtype: tensor.BF16}, weight{dtype: tensor.BF16}, 2048, false},
+			weight{DType: tensor.BF16}, weight{DType: tensor.BF16}, 2048, false},
 		{"force gemv", pairModel(core.Options{ForceDecodeGemv: true}, Qwen4ExpOptions{PrefillFastNumerics: true}),
-			weight{dtype: tensor.BF16}, weight{dtype: tensor.BF16}, 2048, false},
+			weight{DType: tensor.BF16}, weight{DType: tensor.BF16}, 2048, false},
 		{"mixed dtypes", pairModel(core.Options{}, Qwen4ExpOptions{PrefillFastNumerics: true}),
-			weight{dtype: tensor.BF16}, weight{dtype: tensor.Q8_0}, 2048, false},
+			weight{DType: tensor.BF16}, weight{DType: tensor.Q8_0}, 2048, false},
 		{"misaligned step", pairModel(core.Options{}, Qwen4ExpOptions{PrefillFastNumerics: true}),
-			weight{dtype: tensor.BF16}, weight{dtype: tensor.BF16}, 256, false},
+			weight{DType: tensor.BF16}, weight{DType: tensor.BF16}, 256, false},
 		{"unsupported dtype", pairModel(core.Options{}, Qwen4ExpOptions{PrefillFastNumerics: true}),
-			weight{dtype: tensor.IQ2XXS}, weight{dtype: tensor.IQ2XXS}, 2048, false},
+			weight{DType: tensor.IQ2XXS}, weight{DType: tensor.IQ2XXS}, 2048, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := tc.m.qwen4DecodePairEligible(tc.a, tc.b, tc.nIn); got != tc.want {
@@ -1122,11 +1122,11 @@ func TestQwen4DecodePairAndStreamingRoutes(t *testing.T) {
 		{"exact", exact, qwen4ExactDecodeFloor},
 		{"fast", fast, 0},
 	} {
-		weightByID := make(map[uintptr]weight, len(test.r.model.weights))
-		for _, w := range test.r.model.weights {
-			weightByID[w.buf.ID()] = w
+		weightByID := make(map[uintptr]weight, len(test.r.Model.Weights))
+		for _, w := range test.r.Model.Weights {
+			weightByID[w.Buf.ID()] = w
 		}
-		for _, op := range test.r.session.plan.Ops() {
+		for _, op := range test.r.Session.plan.Ops() {
 			var path hiproute.DecodeGemvPath
 			switch op.Code {
 			case opinfo.OpGemv:
@@ -1140,10 +1140,10 @@ func TestQwen4DecodePairAndStreamingRoutes(t *testing.T) {
 			if !ok {
 				t.Fatalf("%s plan matvec %s has an unknown weight buffer", test.name, op.Name())
 			}
-			want := hiproute.SelectDecodeGemvPathWithFloor(w.dtype, op.N[0], op.N[1], false, test.floor)
+			want := hiproute.SelectDecodeGemvPathWithFloor(w.DType, op.N[0], op.N[1], false, test.floor)
 			if path != want {
 				t.Fatalf("%s plan matvec %s %dx%d dtype %s runs %s, want %s",
-					test.name, op.Name(), op.N[0], op.N[1], w.dtype, path, want)
+					test.name, op.Name(), op.N[0], op.N[1], w.DType, path, want)
 			}
 		}
 	}
@@ -1175,7 +1175,7 @@ func TestQwen4PrefillHCMixedInject(t *testing.T) {
 		}
 		buf := alloc(uint64(len(data)))
 		qwen4OK(t, device.Upload(buf, data))
-		return weight{buf: buf, dtype: dtype}
+		return weight{Buf: buf, DType: dtype}
 	}
 	floats := func(n int, value func(int) float32) *hip.Buffer {
 		data := make([]byte, n*4)
@@ -1187,17 +1187,18 @@ func TestQwen4PrefillHCMixedInject(t *testing.T) {
 		return buf
 	}
 	m := &Qwen4Model{
-		device: device, prefillBLAS: true, opts: qwen4ModelOpts(core.Options{}, Qwen4ExpOptions{
+		ModelBase: core.ModelBase{Device: device, Weights: map[string]weight{
+			"norm.weight":   {Buf: floats(width, func(int) float32 { return 1 }), DType: tensor.F32},
+			"down.weight":   packed(width*rank, 0x3b80, tensor.BF16),
+			"up.weight":     packed(rank*width, 0x3c80, tensor.BF16),
+			"inject.weight": packed(width*streams, 0x2000, tensor.F16),
+		}},
+		prefillBLAS: true,
+		opts: qwen4ModelOpts(core.Options{}, Qwen4ExpOptions{
 			PrefillFastNumerics: true,
 		}),
 		config: &modelqwen4exp.Config{HiddenSize: hidden, HCCount: streams, HCLowRank: rank, RMSNormEps: 1e-6},
 		width:  qwen4Widths{hc: width},
-		weights: map[string]weight{
-			"norm.weight":   {buf: floats(width, func(int) float32 { return 1 }), dtype: tensor.F32},
-			"down.weight":   packed(width*rank, 0x3b80, tensor.BF16),
-			"up.weight":     packed(rank*width, 0x3c80, tensor.BF16),
-			"inject.weight": packed(width*streams, 0x2000, tensor.F16),
-		},
 	}
 	pf := &m.prefill
 	pf.residual = floats(rows*width, func(i int) float32 { return 0.5 + float32(i%17)*0.01 })
@@ -1360,7 +1361,11 @@ func TestQwen4PrefillSSMConvEligible(t *testing.T) {
 	}
 	c := &modelqwen4exp.Config{SSMStateSize: 128, SSMConvKernel: 4, HiddenSize: 2048}
 	model := func(opts core.Options, q4 Qwen4ExpOptions) *Qwen4Model {
-		return &Qwen4Model{device: device, config: c, opts: qwen4ModelOpts(opts, q4)}
+		return &Qwen4Model{
+			ModelBase: core.ModelBase{Device: device},
+			config:    c,
+			opts:      qwen4ModelOpts(opts, q4),
+		}
 	}
 	fast := model(core.Options{}, Qwen4ExpOptions{PrefillFastNumerics: true})
 	for _, test := range []struct {
@@ -1399,9 +1404,13 @@ func TestQwen4PrefillSSMConvEligible(t *testing.T) {
 	t.Run("non-four-tap kernel", func(t *testing.T) {
 		other := *c
 		other.SSMConvKernel = 3
-		m := &Qwen4Model{device: device, config: &other, opts: qwen4ModelOpts(core.Options{}, Qwen4ExpOptions{
-			PrefillFastNumerics: true,
-		})}
+		m := &Qwen4Model{
+			ModelBase: core.ModelBase{Device: device},
+			config:    &other,
+			opts: qwen4ModelOpts(core.Options{}, Qwen4ExpOptions{
+				PrefillFastNumerics: true,
+			}),
+		}
 		if m.qwen4PrefillSSMConvEligible(&qwen4PlanBuildContext{}, 512, tensor.Q8_0, 2048, 8192) {
 			t.Fatal("fused SSM convolution selected for a three-tap kernel")
 		}
@@ -1409,9 +1418,13 @@ func TestQwen4PrefillSSMConvEligible(t *testing.T) {
 	t.Run("other state size", func(t *testing.T) {
 		other := *c
 		other.SSMStateSize = 64
-		m := &Qwen4Model{device: device, config: &other, opts: qwen4ModelOpts(core.Options{}, Qwen4ExpOptions{
-			PrefillFastNumerics: true,
-		})}
+		m := &Qwen4Model{
+			ModelBase: core.ModelBase{Device: device},
+			config:    &other,
+			opts: qwen4ModelOpts(core.Options{}, Qwen4ExpOptions{
+				PrefillFastNumerics: true,
+			}),
+		}
 		if m.qwen4PrefillSSMConvEligible(&qwen4PlanBuildContext{}, 512, tensor.Q8_0, 2048, 8192) {
 			t.Fatal("fused SSM convolution selected for a 64-state recurrence")
 		}
@@ -1441,14 +1454,13 @@ func TestQwen4PrefillSSMConvPlan(t *testing.T) {
 	rowBytes, err := tensor.Q8_0.RowBytes(nIn)
 	qwen4OK(t, err)
 	m := &Qwen4Model{
-		device: device,
+		ModelBase: core.ModelBase{Device: device, Weights: map[string]weight{
+			"w": {Buf: alloc(uint64(rowBytes) * nOut), DType: tensor.Q8_0},
+		}},
 		config: &modelqwen4exp.Config{SSMStateSize: 128, SSMConvKernel: 4, HiddenSize: 2048},
 		opts: qwen4ModelOpts(core.Options{}, Qwen4ExpOptions{
 			PrefillFastNumerics: true,
 		}),
-		weights: map[string]weight{
-			"w": {buf: alloc(uint64(rowBytes) * nOut), dtype: tensor.Q8_0},
-		},
 	}
 	x, x16, raw, out := alloc(uint64(rows*nIn)*4), alloc(uint64(rows*nIn)*2),
 		alloc(uint64(rows*nOut)*4), alloc(uint64(rows*nOut)*4)
@@ -1483,14 +1495,13 @@ func TestQwen4PrefillSSMConvPlan(t *testing.T) {
 	}
 
 	legacyModel := &Qwen4Model{
-		device: device,
+		ModelBase: core.ModelBase{Device: device, Weights: map[string]weight{
+			"w": {Buf: alloc(uint64(rowBytes) * nOut), DType: tensor.Q8_0},
+		}},
 		config: &modelqwen4exp.Config{SSMStateSize: 128, SSMConvKernel: 4, HiddenSize: 2048},
 		opts: qwen4ModelOpts(core.Options{}, Qwen4ExpOptions{
 			PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{DisableDensePrefetch: true}},
 		}),
-		weights: map[string]weight{
-			"w": {buf: alloc(uint64(rowBytes) * nOut), dtype: tensor.Q8_0},
-		},
 	}
 	legacyModel.prefill.xF16 = x16
 	legacyPlan, err := device.NewPlan()
@@ -1559,13 +1570,12 @@ func TestQwen4ProjectionsQ8Reuse(t *testing.T) {
 	rowBytes, err := tensor.Q8_0.RowBytes(nIn)
 	qwen4OK(t, err)
 	m := &Qwen4Model{
-		device: device,
+		ModelBase: core.ModelBase{Device: device, Weights: map[string]weight{
+			"w": {Buf: alloc(uint64(rowBytes) * nOut), DType: tensor.Q8_0},
+		}},
 		opts: qwen4ModelOpts(core.Options{}, Qwen4ExpOptions{
 			PrefillFastNumerics: true,
 		}),
-		weights: map[string]weight{
-			"w": {buf: alloc(uint64(rowBytes) * nOut), dtype: tensor.Q8_0},
-		},
 	}
 	x, qs, ds, out := alloc(uint64(rows*nIn)*4), alloc(uint64(rows*nIn)),
 		alloc(uint64(rows*(nIn/32))*8), alloc(uint64(rows*nOut)*4)
@@ -1701,7 +1711,10 @@ func TestQwen4QSAPrefillScoreAllocation(t *testing.T) {
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, dev.Close()) }()
 	m := &Qwen4Model{
-		device: dev, idxType: tensor.F16, blocks: 4100, blockSize: 16,
+		ModelBase: core.ModelBase{Device: dev},
+		idxType:   tensor.F16,
+		blocks:    4100,
+		blockSize: 16,
 		config: &modelqwen4exp.Config{IndexerHeadCount: 4, IndexerHeadDim: 128,
 			IndexerTopK: 2048, CompressRatios: []int64{4}},
 	}

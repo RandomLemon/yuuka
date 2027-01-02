@@ -25,7 +25,7 @@ type qwen4VerifyProfileBucket struct {
 // the opcode buckets can be split by projection and shape.
 func (s *Qwen4Session) qwen4VerifyProfileNames() map[uintptr]string {
 	m := s.model
-	names := make(map[uintptr]string, len(m.weights)+len(m.prefillWeights)+len(m.packedHCDown))
+	names := make(map[uintptr]string, len(m.Weights)+len(m.prefillWeights)+len(m.packedHCDown))
 	add := func(b *hip.Buffer, name string) {
 		if b == nil {
 			return
@@ -34,11 +34,11 @@ func (s *Qwen4Session) qwen4VerifyProfileNames() map[uintptr]string {
 			names[id] = core.ProfileLeafName(name)
 		}
 	}
-	for name, w := range m.weights {
-		add(w.buf, name)
+	for name, w := range m.Weights {
+		add(w.Buf, name)
 	}
 	for name, w := range m.prefillWeights {
-		add(w.buf, name)
+		add(w.Buf, name)
 	}
 	for name, buf := range m.packedHCDown {
 		add(buf, name)

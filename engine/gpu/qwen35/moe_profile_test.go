@@ -47,7 +47,7 @@ func TestGPUProfileMoE(t *testing.T) {
 	qwen35OK(t, err)
 	defer rt.Close()
 	t.Logf("routed-expert route: %s", moERouteName(opts))
-	s := rt.session
+	s := rt.Session
 	var times []hip.OpTime
 	for _, rows := range chunks {
 		if err := rt.SetPrefillChunk(rows); err != nil {
@@ -64,14 +64,14 @@ func TestGPUProfileMoE(t *testing.T) {
 		if err := s.Reset(); err != nil {
 			t.Fatal(err)
 		}
-		if err := rt.model.device.UploadInt32(rt.model.prefill.tokens, chunkIDs); err != nil {
+		if err := rt.Model.Device.UploadInt32(rt.Model.prefill.tokens, chunkIDs); err != nil {
 			t.Fatal(err)
 		}
 		start := time.Now()
-		if err := plan.Execute(rt.model.stream, 0, 0, true, rt.model.event); err != nil {
+		if err := plan.Execute(rt.Model.Stream, 0, 0, true, rt.Model.Event); err != nil {
 			t.Fatal(err)
 		}
-		if err := rt.model.event.Wait(); err != nil {
+		if err := rt.Model.Event.Wait(); err != nil {
 			t.Fatal(err)
 		}
 		wall := time.Since(start)
@@ -79,10 +79,10 @@ func TestGPUProfileMoE(t *testing.T) {
 		if err := s.Reset(); err != nil {
 			t.Fatal(err)
 		}
-		if err := rt.model.device.UploadInt32(rt.model.prefill.tokens, chunkIDs); err != nil {
+		if err := rt.Model.Device.UploadInt32(rt.Model.prefill.tokens, chunkIDs); err != nil {
 			t.Fatal(err)
 		}
-		times, err = plan.ExecuteProfiled(rt.model.stream, 0, 0, true, rt.model.event)
+		times, err = plan.ExecuteProfiled(rt.Model.Stream, 0, 0, true, rt.Model.Event)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -140,19 +140,19 @@ func TestGPUProfileMoEPrefillLong(t *testing.T) {
 	if err := rt.SetPrefillChunk(chunk); err != nil {
 		t.Fatal(err)
 	}
-	s := rt.session
+	s := rt.Session
 	plan, err := s.prefillPlan(chunk)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := rt.model.config
+	cfg := rt.Model.config
 	preparedWidth := uint64(2*cfg.SSMGroupCount*cfg.SSMStateSize + 2*cfg.SSMTimeStepRank)
 	rows := uint64(chunk)
 	t.Logf("prepared span=%d floats/row ffn_gate=%.0f q=%.0f arch=%q state=%d rows=%d",
-		preparedWidth, float64(rt.model.prefill.ffnGate.Bytes())/4/float64(rows),
-		float64(rt.model.prefill.q.Bytes())/4/float64(rows),
-		rt.model.device.Info().GCNArch, cfg.SSMStateSize, chunk)
-	names := decodeBufferNames(rt.model, s)
+		preparedWidth, float64(rt.Model.prefill.ffnGate.Bytes())/4/float64(rows),
+		float64(rt.Model.prefill.q.Bytes())/4/float64(rows),
+		rt.Model.Device.Info().GCNArch, cfg.SSMStateSize, chunk)
+	names := decodeBufferNames(rt.Model, s)
 	shadow := plan.Ops()
 	for _, n := range []int{512, 2048, 8192} {
 		t.Run(fmt.Sprintf("N%d", n), func(t *testing.T) {
@@ -162,19 +162,19 @@ func TestGPUProfileMoEPrefillLong(t *testing.T) {
 			var wall time.Duration
 			samples := make([]decodeSample, 0, 4*len(shadow))
 			for start := 0; start < n; start += chunk {
-				if err := rt.model.device.UploadInt32(rt.model.prefill.tokens,
+				if err := rt.Model.Device.UploadInt32(rt.Model.prefill.tokens,
 					ids[start:start+chunk]); err != nil {
 					t.Fatal(err)
 				}
 				last := start+chunk == n
 				begin := time.Now()
-				times, err := plan.ExecuteProfiled(rt.model.stream, 0, uint32(start),
-					last, rt.model.event)
+				times, err := plan.ExecuteProfiled(rt.Model.Stream, 0, uint32(start),
+					last, rt.Model.Event)
 				if err != nil {
 					t.Fatal(err)
 				}
 				wall += time.Since(begin)
-				if err := rt.model.event.Wait(); err != nil {
+				if err := rt.Model.Event.Wait(); err != nil {
 					t.Fatal(err)
 				}
 				if len(times) > len(shadow) {
@@ -344,10 +344,10 @@ func logMoEPrefillLong(t *testing.T, n int, wall time.Duration,
 // an out-of-range id would measure a different expert set than the reference.
 func logMoESelectedIDs(t *testing.T, stage string, rt *Runtime) {
 	t.Helper()
-	experts := rt.model.config.ExpertCount
-	used := rt.model.config.ExpertUsedCount
+	experts := rt.Model.config.ExpertCount
+	used := rt.Model.config.ExpertUsedCount
 	raw := make([]byte, 4*used)
-	if err := rt.model.device.Download(raw, rt.model.act.moeIDs); err != nil {
+	if err := rt.Model.Device.Download(raw, rt.Model.act.moeIDs); err != nil {
 		t.Fatal(err)
 	}
 	seen := make(map[int]bool, used)
@@ -429,7 +429,7 @@ func TestGPUProfileMoEDecodeContexts(t *testing.T) {
 			if err := rt.SetPrefillChunk(512); err != nil {
 				t.Fatal(err)
 			}
-			s := rt.session
+			s := rt.Session
 			if err := s.Reset(); err != nil {
 				t.Fatal(err)
 			}
@@ -445,7 +445,7 @@ func TestGPUProfileMoEDecodeContexts(t *testing.T) {
 					model.Config.VocabSize)
 			}
 			shadow := s.plan.Ops()
-			names := decodeBufferNames(rt.model, s)
+			names := decodeBufferNames(rt.Model, s)
 			samples := make([]decodeSample, 0, 3*len(shadow))
 			for j := range decodeSteps {
 				if got := s.Position(); got != prompt+j {

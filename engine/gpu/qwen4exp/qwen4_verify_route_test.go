@@ -126,12 +126,12 @@ func TestQwen4MTPVerifyRouteTable(t *testing.T) {
 	}, Qwen4ExpOptions{PrefillFastNumerics: true})
 	qwen4OK(t, err)
 	t.Cleanup(func() { qwen4OK(t, r.Close()) })
-	plan, err := r.session.prefillPlan(4, prefillAllLogits, 0)
+	plan, err := r.Session.prefillPlan(4, prefillAllLogits, 0)
 	qwen4OK(t, err)
 
-	names := make(map[uintptr]string, len(r.model.weights))
-	for name, w := range r.model.weights {
-		names[w.buf.ID()] = name
+	names := make(map[uintptr]string, len(r.Model.Weights))
+	for name, w := range r.Model.Weights {
+		names[w.Buf.ID()] = name
 	}
 	leaf := func(name string) string {
 		if strings.HasPrefix(name, "blk.") {
@@ -242,7 +242,7 @@ func TestQwen4MTPVerifyRouteTable(t *testing.T) {
 	// A row block above five rows keeps the same pair fusion: the launcher
 	// switches to the multi-row streaming pair tile that matches the separate
 	// LM head arithmetic.
-	plan8, err := r.session.prefillPlan(8, prefillAllLogits, 0)
+	plan8, err := r.Session.prefillPlan(8, prefillAllLogits, 0)
 	qwen4OK(t, err)
 	got8 := make(map[string]map[string]bool)
 	for _, op := range plan8.Ops() {

@@ -15,7 +15,7 @@ import (
 // buildDecodePlan constructs the single-token graph over one session's block
 // table and recurrent state.
 func (m *Model) buildDecodePlan(s *Session, trace bool) (*hip.Plan, error) {
-	plan, err := m.device.NewPlan()
+	plan, err := m.Device.NewPlan()
 	if err != nil {
 		return nil, err
 	}
@@ -27,11 +27,11 @@ func (m *Model) buildDecodePlan(s *Session, trace bool) (*hip.Plan, error) {
 	if err != nil {
 		return nil, err
 	}
-	rowBytes, err := embedding.dtype.RowBytes(int64(cfg.HiddenSize))
+	rowBytes, err := embedding.DType.RowBytes(int64(cfg.HiddenSize))
 	if err != nil {
 		return nil, err
 	}
-	if err := plan.AddEmbedding(embedding.buf, m.act.x, int64(cfg.HiddenSize), int64(rowBytes), embedding.dtype); err != nil {
+	if err := plan.AddEmbedding(embedding.Buf, m.act.x, int64(cfg.HiddenSize), int64(rowBytes), embedding.DType); err != nil {
 		return nil, err
 	}
 	for i := range cfg.BlockCount {
@@ -67,7 +67,7 @@ func (m *Model) buildDecodePlan(s *Session, trace bool) (*hip.Plan, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := plan.AddRMSNorm(m.act.x, outputNorm.buf, m.act.norm, int64(cfg.HiddenSize), cfg.RMSNormEps); err != nil {
+	if err := plan.AddRMSNorm(m.act.x, outputNorm.Buf, m.act.norm, int64(cfg.HiddenSize), cfg.RMSNormEps); err != nil {
 		return nil, err
 	}
 	outputName := m.lmHeadWeightName()
@@ -75,7 +75,7 @@ func (m *Model) buildDecodePlan(s *Session, trace bool) (*hip.Plan, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := m.decodeActGroup(bc, plan, m.act.norm, int64(cfg.HiddenSize), output.dtype); err != nil {
+	if err := m.decodeActGroup(bc, plan, m.act.norm, int64(cfg.HiddenSize), output.DType); err != nil {
 		return nil, err
 	}
 	if err := m.decodeMatmul(bc, plan, output, m.act.norm, m.act.logits,
@@ -117,12 +117,12 @@ func (m *Model) addFullAttention(bc *planBuildContext, plan *hip.Plan, s *Sessio
 	qDim := int64(cfg.HeadCount * cfg.HeadDim * 2)
 	kvDim := int64(cfg.KVHeadCount * cfg.HeadDim)
 	oDim := int64(cfg.HeadCount * cfg.HeadDim)
-	if err := plan.AddRMSNorm(m.act.x, attnNorm.buf, m.act.norm, hidden, cfg.RMSNormEps); err != nil {
+	if err := plan.AddRMSNorm(m.act.x, attnNorm.Buf, m.act.norm, hidden, cfg.RMSNormEps); err != nil {
 		return err
 	}
 	// q, k, and v read the same normalized row, so its Q8_1 digits are produced
 	// once for the group.
-	if err := m.decodeActGroup(bc, plan, m.act.norm, hidden, q.dtype, k.dtype, v.dtype); err != nil {
+	if err := m.decodeActGroup(bc, plan, m.act.norm, hidden, q.DType, k.DType, v.DType); err != nil {
 		return err
 	}
 	// q, k, and v are independent and read the same row, but only a pair of
@@ -137,7 +137,7 @@ func (m *Model) addFullAttention(bc *planBuildContext, plan *hip.Plan, s *Sessio
 	// pair launch reads the activation row once for both. Q stays separate: its
 	// 8192-output matrix is four times wider and pairing it with K was measured
 	// slower. Other models keep the two launches.
-	if k.dtype == tensor.Q5_K && v.dtype == tensor.Q5_K && hidden == 2048 && kvDim == 512 {
+	if k.DType == tensor.Q5_K && v.DType == tensor.Q5_K && hidden == 2048 && kvDim == 512 {
 		if err := m.decodeMatmulPair(bc, plan, k, v, m.act.norm, m.act.k, m.act.v,
 			hidden, kvDim, kvDim, hip.PairWriteBoth); err != nil {
 			return err
@@ -150,11 +150,11 @@ func (m *Model) addFullAttention(bc *planBuildContext, plan *hip.Plan, s *Sessio
 			return err
 		}
 	}
-	if err := plan.AddRMSNormHeadsAt(m.act.q, 0, qNorm.buf, m.act.q, 0,
+	if err := plan.AddRMSNormHeadsAt(m.act.q, 0, qNorm.Buf, m.act.q, 0,
 		cfg.HeadCount, headDim, 2*headDim, cfg.RMSNormEps); err != nil {
 		return err
 	}
-	if err := plan.AddRMSNormHeadsAt(m.act.k, 0, kNorm.buf, m.act.k, 0,
+	if err := plan.AddRMSNormHeadsAt(m.act.k, 0, kNorm.Buf, m.act.k, 0,
 		cfg.KVHeadCount, headDim, headDim, cfg.RMSNormEps); err != nil {
 		return err
 	}
@@ -165,17 +165,17 @@ func (m *Model) addFullAttention(bc *planBuildContext, plan *hip.Plan, s *Sessio
 		return err
 	}
 	if err := plan.AddKVWritePagedFormatAt(m.act.k, m.act.v, m.poolK[layerIndex], m.poolV[layerIndex],
-		s.tableBuf, kvDim, int64(s.capacity), m.blockSize, m.kvType); err != nil {
+		s.TableBuf, kvDim, int64(s.Cap), m.blockSize, m.kvType); err != nil {
 		return err
 	}
 	scale := float32(1.0 / math.Sqrt(float64(headDim)))
 	if err := plan.AddAttentionPagedFormatAt(m.act.q, m.poolK[layerIndex], m.poolV[layerIndex],
-		m.act.attn, m.act.scores, s.tableBuf,
+		m.act.attn, m.act.scores, s.TableBuf,
 		cfg.KVHeadCount, cfg.HeadCount, int(headDim), int(kvDim),
-		m.capacity, s.capacity, m.blockSize, scale, m.kvType); err != nil {
+		m.capacity, s.Cap, m.blockSize, scale, m.kvType); err != nil {
 		return err
 	}
-	if err := m.decodeActGroup(bc, plan, m.act.attn, oDim, o.dtype); err != nil {
+	if err := m.decodeActGroup(bc, plan, m.act.attn, oDim, o.DType); err != nil {
 		return err
 	}
 	return m.decodeMatmulResidual(bc, plan, o, m.act.attn, m.act.x, m.act.x, oDim, hidden)
@@ -238,12 +238,12 @@ func (m *Model) addRecurrent(bc *planBuildContext, plan *hip.Plan, s *Session, l
 	stateSize := int64(cfg.SSMStateSize)
 	keyDim := int64(cfg.SSMGroupCount * cfg.SSMStateSize)
 	convDim := int64(2*cfg.SSMGroupCount*cfg.SSMStateSize + cfg.SSMInnerSize)
-	if err := plan.AddRMSNorm(m.act.x, attnNorm.buf, m.act.norm, hidden, cfg.RMSNormEps); err != nil {
+	if err := plan.AddRMSNorm(m.act.x, attnNorm.Buf, m.act.norm, hidden, cfg.RMSNormEps); err != nil {
 		return err
 	}
 	// The qkv, gate, alpha, and beta projections all read the normalized row.
-	if err := m.decodeActGroup(bc, plan, m.act.norm, hidden, qkv.dtype, gate.dtype,
-		alpha.dtype, beta.dtype); err != nil {
+	if err := m.decodeActGroup(bc, plan, m.act.norm, hidden, qkv.DType, gate.DType,
+		alpha.DType, beta.DType); err != nil {
 		return err
 	}
 	// The qkv projection and the delta-net gate read the same row, but their
@@ -269,7 +269,7 @@ func (m *Model) addRecurrent(bc *planBuildContext, plan *hip.Plan, s *Session, l
 		// channels; recurrent_token keeps the head's state in registers and
 		// writes the gated RMSNorm of the head directly, so the raw delta-net
 		// row (m.act.gdn) is not materialized.
-		if err := plan.AddConvL2Norm(s.conv[layerIndex], conv.buf, m.act.qkv, m.act.conv,
+		if err := plan.AddConvL2Norm(s.conv[layerIndex], conv.Buf, m.act.qkv, m.act.conv,
 			int(convDim), cfg.SSMConvKernel, int(2*keyDim), int(keyDim), int(stateSize),
 			cfg.RMSNormEps, qScale); err != nil {
 			return err
@@ -278,13 +278,13 @@ func (m *Model) addRecurrent(bc *planBuildContext, plan *hip.Plan, s *Session, l
 			m.act.conv, 0,
 			m.act.conv, uint64(keyDim)*4,
 			m.act.conv, uint64(2*keyDim)*4,
-			m.act.alpha, m.act.beta, dt.buf, a.buf, m.act.gdnNorm, norm.buf, m.act.z,
+			m.act.alpha, m.act.beta, dt.Buf, a.Buf, m.act.gdnNorm, norm.Buf, m.act.z,
 			cfg.SSMGroupCount, cfg.SSMTimeStepRank, int(stateSize),
 			cfg.RMSNormEps); err != nil {
 			return err
 		}
 	} else {
-		if err := plan.AddConv1D(s.conv[layerIndex], conv.buf, m.act.qkv, m.act.conv, int(convDim), cfg.SSMConvKernel); err != nil {
+		if err := plan.AddConv1D(s.conv[layerIndex], conv.Buf, m.act.qkv, m.act.conv, int(convDim), cfg.SSMConvKernel); err != nil {
 			return err
 		}
 		if err := plan.AddL2NormAt(m.act.conv, 0, m.act.conv, 0,
@@ -299,16 +299,16 @@ func (m *Model) addRecurrent(bc *planBuildContext, plan *hip.Plan, s *Session, l
 			m.act.conv, 0,
 			m.act.conv, uint64(keyDim)*4,
 			m.act.conv, uint64(2*keyDim)*4,
-			m.act.alpha, m.act.beta, dt.buf, a.buf, m.act.gdn,
+			m.act.alpha, m.act.beta, dt.Buf, a.Buf, m.act.gdn,
 			cfg.SSMGroupCount, cfg.SSMTimeStepRank, int(stateSize)); err != nil {
 			return err
 		}
-		if err := plan.AddGatedRMSNorm(m.act.gdn, norm.buf, m.act.z, m.act.gdnNorm,
+		if err := plan.AddGatedRMSNorm(m.act.gdn, norm.Buf, m.act.z, m.act.gdnNorm,
 			rank, stateSize, cfg.RMSNormEps); err != nil {
 			return err
 		}
 	}
-	if err := m.decodeActGroup(bc, plan, m.act.gdnNorm, inner, out.dtype); err != nil {
+	if err := m.decodeActGroup(bc, plan, m.act.gdnNorm, inner, out.DType); err != nil {
 		return err
 	}
 	return m.decodeMatmulResidual(bc, plan, out, m.act.gdnNorm, m.act.x, m.act.x, inner, hidden)
@@ -333,17 +333,17 @@ func (m *Model) addFFN(bc *planBuildContext, plan *hip.Plan, prefix string, post
 	}
 	hidden := int64(cfg.HiddenSize)
 	ffn := int64(cfg.FFNSize)
-	if err := plan.AddRMSNorm(m.act.x, postNorm.buf, m.act.norm, hidden, cfg.RMSNormEps); err != nil {
+	if err := plan.AddRMSNorm(m.act.x, postNorm.Buf, m.act.norm, hidden, cfg.RMSNormEps); err != nil {
 		return err
 	}
 	// Gate and up read the same normalized row.
-	if err := m.decodeActGroup(bc, plan, m.act.norm, hidden, gate.dtype, up.dtype); err != nil {
+	if err := m.decodeActGroup(bc, plan, m.act.norm, hidden, gate.DType, up.DType); err != nil {
 		return err
 	}
 	if err := m.decodeMatmulSwiglu(bc, plan, gate, up, m.act.norm, m.act.ffnGate, hidden, ffn); err != nil {
 		return err
 	}
-	if err := m.decodeActGroup(bc, plan, m.act.ffnGate, ffn, down.dtype); err != nil {
+	if err := m.decodeActGroup(bc, plan, m.act.ffnGate, ffn, down.DType); err != nil {
 		return err
 	}
 	// The projection that ends the sub-layer adds the residual itself.
@@ -397,15 +397,15 @@ func (m *Model) addMoEDecodeFFN(bc *planBuildContext, plan *hip.Plan, prefix str
 	sharedFFN := int64(cfg.SharedFFNSize)
 	// One selected-expert launch decodes the gate and the up matrix with the
 	// same dtype instantiation; a mixed pair would need two grids per row.
-	if gate.dtype != up.dtype {
+	if gate.DType != up.DType {
 		return fmt.Errorf("gpu: %s expert gate dtype %s differs from up dtype %s",
-			prefix, gate.dtype, up.dtype)
+			prefix, gate.DType, up.DType)
 	}
-	if err := plan.AddRMSNorm(m.act.x, postNorm.buf, m.act.norm, hidden, cfg.RMSNormEps); err != nil {
+	if err := plan.AddRMSNorm(m.act.x, postNorm.Buf, m.act.norm, hidden, cfg.RMSNormEps); err != nil {
 		return err
 	}
-	if err := m.decodeActGroup(bc, plan, m.act.norm, hidden, router.dtype,
-		sharedGate.dtype, sharedUp.dtype); err != nil {
+	if err := m.decodeActGroup(bc, plan, m.act.norm, hidden, router.DType,
+		sharedGate.DType, sharedUp.DType); err != nil {
 		return err
 	}
 	// The router is one dense row over the experts; every MoE model in the
@@ -425,12 +425,12 @@ func (m *Model) addMoEDecodeFFN(bc *planBuildContext, plan *hip.Plan, prefix str
 		m.act.moeAssignSlots, m.act.moeAssignWeights, 1, experts, used); err != nil {
 		return err
 	}
-	if err := plan.AddMoEGateUpSelected(m.act.norm, m.act.moeIDs, gate.buf, up.buf,
-		m.act.moeAct, hidden, ffn, 1, used, experts, gate.dtype); err != nil {
+	if err := plan.AddMoEGateUpSelected(m.act.norm, m.act.moeIDs, gate.Buf, up.Buf,
+		m.act.moeAct, hidden, ffn, 1, used, experts, gate.DType); err != nil {
 		return err
 	}
-	if err := plan.AddMoEDownSelected(m.act.moeAct, m.act.moeIDs, down.buf,
-		m.act.moeOut, ffn, hidden, 1, used, experts, down.dtype); err != nil {
+	if err := plan.AddMoEDownSelected(m.act.moeAct, m.act.moeIDs, down.Buf,
+		m.act.moeOut, ffn, hidden, 1, used, experts, down.DType); err != nil {
 		return err
 	}
 	if err := plan.AddMoEReduceAdd(m.act.x, m.act.moeOut, m.act.moeWeights,
@@ -446,6 +446,6 @@ func (m *Model) addMoEDecodeFFN(bc *planBuildContext, plan *hip.Plan, prefix str
 		sharedFFN, hidden); err != nil {
 		return err
 	}
-	return plan.AddMoESharedAdd(m.act.x, m.act.tmp, sharedGateVec.buf, m.act.norm,
+	return plan.AddMoESharedAdd(m.act.x, m.act.tmp, sharedGateVec.Buf, m.act.norm,
 		hidden, 1)
 }

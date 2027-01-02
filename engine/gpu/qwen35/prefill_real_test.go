@@ -61,7 +61,7 @@ func TestGPUStreamingShortPrefillMatchesCPU(t *testing.T) {
 						if len(ids) < n {
 							t.Fatalf("prompt has %d tokens, need %d", len(ids), n)
 						}
-						if err := rt.session.Reset(); err != nil {
+						if err := rt.Session.Reset(); err != nil {
 							t.Fatal(err)
 						}
 						state.Reset()
@@ -361,8 +361,8 @@ func TestGPUFinalPrefillMatchesFullRows(t *testing.T) {
 	if err := rt.SetPrefillChunk(chunk); err != nil {
 		t.Fatal(err)
 	}
-	s := rt.session
-	m := rt.model
+	s := rt.Session
+	m := rt.Model
 	kv := []*hip.Buffer{m.poolK[last], m.poolV[last]}
 
 	for _, tc := range []struct {
@@ -390,11 +390,11 @@ func TestGPUFinalPrefillMatchesFullRows(t *testing.T) {
 					t.Fatal(err)
 				}
 				for _, buf := range kv {
-					if err := m.device.Memset(m.stream, buf, 0, buf.Bytes()); err != nil {
+					if err := m.Device.Memset(m.Stream, buf, 0, buf.Bytes()); err != nil {
 						t.Fatal(err)
 					}
 				}
-				if err := m.stream.Synchronize(); err != nil {
+				if err := m.Stream.Synchronize(); err != nil {
 					t.Fatal(err)
 				}
 				if fullRows {
@@ -429,7 +429,7 @@ func TestGPUFinalPrefillMatchesFullRows(t *testing.T) {
 				pages := make([][]byte, len(kv))
 				for i, buf := range kv {
 					pages[i] = make([]byte, buf.Bytes())
-					if err := m.device.Download(pages[i], buf); err != nil {
+					if err := m.Device.Download(pages[i], buf); err != nil {
 						t.Fatal(err)
 					}
 				}

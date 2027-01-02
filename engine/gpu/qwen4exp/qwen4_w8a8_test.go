@@ -53,16 +53,15 @@ func TestQwen4PrefillHCW8A8(t *testing.T) {
 			q8Buf = alloc(tiled - 1)
 		}
 		return &Qwen4Model{
-			device: device,
+			ModelBase: core.ModelBase{Device: device, Weights: map[string]weight{
+				"norm.weight":   {Buf: alloc(uint64(width) * 4), DType: tensor.F32},
+				"down.weight":   {Buf: alloc(downBytes), DType: tensor.Q8_0},
+				"up.weight":     {Buf: alloc(upBytes), DType: tensor.Q8_0},
+				"inject.weight": {Buf: alloc(injectBytes), DType: tensor.Q8_0},
+			}},
 			config: &modelqwen4exp.Config{HiddenSize: hidden, HCCount: streams, HCLowRank: rank, RMSNormEps: 1e-6},
 			width:  qwen4Widths{hc: width},
 			opts:   qwen4ModelOpts(core.Options{}, q4),
-			weights: map[string]weight{
-				"norm.weight":   {buf: alloc(uint64(width) * 4), dtype: tensor.F32},
-				"down.weight":   {buf: alloc(downBytes), dtype: tensor.Q8_0},
-				"up.weight":     {buf: alloc(upBytes), dtype: tensor.Q8_0},
-				"inject.weight": {buf: alloc(injectBytes), dtype: tensor.Q8_0},
-			},
 			prefill: qwen4PrefillBuffers{
 				qwen4Activations: qwen4Activations{
 					residual:  alloc(uint64(total*width) * 4),
@@ -224,11 +223,10 @@ func TestQwen4PrefillGenericW8A8Plan(t *testing.T) {
 	out := alloc(uint64(rows*nOut) * 4)
 	model := func(disable bool) *Qwen4Model {
 		return &Qwen4Model{
-			device: device,
-			opts:   qwen4ModelOpts(core.Options{}, Qwen4ExpOptions{PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{DisableW8A8: disable}}}),
-			weights: map[string]weight{
-				"w": {buf: alloc(uint64(rowBytes) * uint64(nOut)), dtype: tensor.Q8_0},
-			},
+			ModelBase: core.ModelBase{Device: device, Weights: map[string]weight{
+				"w": {Buf: alloc(uint64(rowBytes) * uint64(nOut)), DType: tensor.Q8_0},
+			}},
+			opts: qwen4ModelOpts(core.Options{}, Qwen4ExpOptions{PrefillFastNumerics: true, Tuning: Qwen4TuningOptions{Prefill: PrefillTuning{DisableW8A8: disable}}}),
 		}
 	}
 	build := func(m *Qwen4Model, ready bool) []opinfo.OpInfo {

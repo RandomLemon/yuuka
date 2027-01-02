@@ -75,7 +75,7 @@ func TestRealQwen4ExpGPUPackedHCDown(t *testing.T) {
 		core.Options{PrefillChunk: 512}, Qwen4ExpOptions{PrefillFastNumerics: true})
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, r.Close()) }()
-	m := r.model
+	m := r.Model
 	usage := m.MemoryUsage()
 	allocs := m.Allocations()
 	packedIDs := make(map[uintptr]bool, len(m.packedHCDown))
@@ -90,11 +90,11 @@ func TestRealQwen4ExpGPUPackedHCDown(t *testing.T) {
 	forward := func(tokens []int32, enabled bool) []float32 {
 		t.Helper()
 		qwen4OK(t, m.SetPackedHCDown(enabled))
-		qwen4OK(t, r.session.Reset())
+		qwen4OK(t, r.Session.Reset())
 		logits, err := r.Forward(tokens)
 		qwen4OK(t, err)
 		selected := false
-		for key, plan := range planEntries(r.session.plans.Production()) {
+		for key, plan := range planEntries(r.Session.plans.Production()) {
 			for _, op := range plan.Ops() {
 				if op.Code == opinfo.OpGemm && packedIDs[op.Bufs[0]] {
 					if key.Rows < 32 {
@@ -207,22 +207,25 @@ func acquireSharedQwen4Runtime(
 ) (*gguf.Reader, *modelqwen4exp.Model, *Qwen4Runtime, bool, func()) {
 	t.Helper()
 	reader, spec, m, reused := sharedQwen4Real.acquire(t, path, capacity, initChunk, hcNormBF16, rowLimit)
-	table := memory.NewTable(m.alloc)
+	table := memory.NewTable(m.Alloc)
 	qwen4OK(t, table.Cover(capacity))
 	session, err := m.NewSession(table, 0, nil, core.SessionOptions{Capacity: capacity, Trace: true})
 	if err != nil {
 		table.Release()
 		t.Fatal(err)
 	}
-	rt := &Qwen4Runtime{model: m, session: session, table: table}
+	rt := &Qwen4Runtime{RuntimeBase: core.RuntimeBase[*Qwen4Model, *Qwen4Session]{
+		Model: m, Session: session, Table: table,
+		ClosedMessage: "gpu: qwen4 runtime is closed",
+	}}
 	release := func() {
-		if rt.session != nil {
-			qwen4OK(t, rt.session.Close())
-			rt.session = nil
+		if rt.Session != nil {
+			qwen4OK(t, rt.Session.Close())
+			rt.Session = nil
 		}
-		if rt.table != nil {
-			rt.table.Release()
-			rt.table = nil
+		if rt.Table != nil {
+			rt.Table.Release()
+			rt.Table = nil
 		}
 		m.disableLastLayerCrop = false
 		qwen4OK(t, m.SetPrefillChunk(1))
@@ -347,7 +350,7 @@ func TestRealQwen4ExpGPUDecode(t *testing.T) {
 	available, err := core.HostMemAvailable()
 	qwen4OK(t, err)
 	t.Logf("device %s HIP %s, F16 KV, capacity %d, residency %+v, MemAvailable %.2f GiB, VmHWM %.2f GiB",
-		r.model.device.Info().GCNArch, r.model.device.Info().HIPVersion, capacity, u,
+		r.Model.Device.Info().GCNArch, r.Model.Device.Info().HIPVersion, capacity, u,
 		float64(available)/(1<<30), float64(qwen4PeakRSS(t))/(1<<30))
 	pleBytes := uint64(len(model.PLETable.Data))
 	if u.PLEHostMmapBytes != pleBytes || u.BackboneDeviceBytes == 0 || u.TotalDeviceBytes > available || available <= 30<<30 {
@@ -382,15 +385,15 @@ func TestRealQwen4ExpGPUDecode(t *testing.T) {
 
 	// Reuse the backbone and page table. A fresh session rewrites the prompt's
 	// visible paged rows and owns new recurrent and PLE state.
-	qwen4OK(t, r.session.Close())
-	graph, err := r.model.NewSession(r.table, 0, nil, core.SessionOptions{
+	qwen4OK(t, r.Session.Close())
+	graph, err := r.Model.NewSession(r.Table, 0, nil, core.SessionOptions{
 		Capacity: capacity, EnableGraph: true, GraphMinSteps: 1,
 	})
 	qwen4OK(t, err)
-	r.session = graph
+	r.Session = graph
 	logits, err = r.Forward(prompt)
 	qwen4OK(t, err)
-	if !r.session.GraphActive() {
+	if !r.Session.GraphActive() {
 		t.Fatal("real-model graph did not capture")
 	}
 	qwen4Bitwise(t, logits, direct[0])
@@ -441,11 +444,11 @@ func TestRealQwen4ExpGPUPrefill(t *testing.T) {
 	run := func(input []int32, chunk int, crop bool) ([]float32, []int32) {
 		t.Helper()
 		qwen4OK(t, r.SetPrefillChunk(chunk))
-		if r.model.disableLastLayerCrop == crop {
-			r.model.disableLastLayerCrop = !crop
-			qwen4OK(t, r.session.closePrefillPlans())
+		if r.Model.disableLastLayerCrop == crop {
+			r.Model.disableLastLayerCrop = !crop
+			qwen4OK(t, r.Session.closePrefillPlans())
 		}
-		qwen4OK(t, r.session.Reset())
+		qwen4OK(t, r.Session.Reset())
 		start := time.Now()
 		logits, err := r.Forward(input)
 		qwen4OK(t, err)
@@ -535,7 +538,7 @@ func TestRealQwen4ExpGPUPrefillMultiRowParity(t *testing.T) {
 	trace := func(input []int32, chunk int) ([]float32, [][]float32, []int32) {
 		t.Helper()
 		qwen4OK(t, r.SetPrefillChunk(chunk))
-		qwen4OK(t, r.session.Reset())
+		qwen4OK(t, r.Session.Reset())
 		logits, layers, err := r.ForwardTrace(input)
 		qwen4OK(t, err)
 		first := slices.Clone(logits)
@@ -666,7 +669,7 @@ func TestRealQwen4ExpGSQCPUPrefill(t *testing.T) {
 		cpu, err := qwen4ref.NewStateWithFormat(model.Config, capacity, memory.KVF16)
 		qwen4OK(t, err)
 		cpuLogits, cpuLayers := qwen4CPUTrace(t, model, cpu, ids)
-		qwen4OK(t, r.session.Reset())
+		qwen4OK(t, r.Session.Reset())
 		gotLogits, gotLayers, err := r.ForwardTrace(ids)
 		qwen4OK(t, err)
 		if qwen4Argmax(gotLogits) != qwen4Argmax(cpuLogits) {
@@ -780,7 +783,7 @@ func TestRealQwen4ExpGPUPrefillFastNumerics(t *testing.T) {
 		defer func() { qwen4OK(t, r.Close()) }()
 		out := arm{logits: map[int][]float32{}, greedy: map[int][]int32{}}
 		for _, length := range lengths {
-			qwen4OK(t, r.session.Reset())
+			qwen4OK(t, r.Session.Reset())
 			logits, err := r.Forward(stream[:length])
 			qwen4OK(t, err)
 			out.logits[length] = slices.Clone(logits)
@@ -799,7 +802,7 @@ func TestRealQwen4ExpGPUPrefillFastNumerics(t *testing.T) {
 		// replay: every position scores the next token from its own prefill.
 		var total float64
 		for i := 1; i < 73; i++ {
-			qwen4OK(t, r.session.Reset())
+			qwen4OK(t, r.Session.Reset())
 			logits, err := r.Forward(stream[:i])
 			qwen4OK(t, err)
 			var sum float64
@@ -941,12 +944,12 @@ func TestRealQwen4MTPMatchesGreedy(t *testing.T) {
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, r.Close()) }()
 
-	logits, err := r.session.Prefill(tokens, true)
+	logits, err := r.Session.Prefill(tokens, true)
 	qwen4OK(t, err)
 	plain := make([]int32, gen)
 	for i := range plain {
 		plain[i] = int32(qwen4Argmax(logits))
-		logits, err = r.session.Decode(plain[i])
+		logits, err = r.Session.Decode(plain[i])
 		qwen4OK(t, err)
 	}
 	for _, selected := range []bool{false, true} {
@@ -954,7 +957,7 @@ func TestRealQwen4MTPMatchesGreedy(t *testing.T) {
 			t.Fatalf("select verify route: %v", err)
 		}
 		for _, depth := range []int{2, 3} {
-			out, drafted, accepted, prefill, decode, err := r.session.MTPDecodeTimed(tokens, gen, depth)
+			out, drafted, accepted, prefill, decode, err := r.Session.MTPDecodeTimed(tokens, gen, depth)
 			qwen4OK(t, err)
 			if len(out) != gen {
 				t.Fatalf("selected=%t depth %d emitted %d tokens, want %d", selected, depth, len(out), gen)
@@ -981,7 +984,7 @@ func TestRealQwen4MTPMatchesGreedy(t *testing.T) {
 	if err := r.SetMTPAdaptiveDepth(true); err != nil {
 		t.Fatalf("enable adaptive depth: %v", err)
 	}
-	out, drafted, accepted, prefill, decode, err := r.session.MTPDecodeTimed(tokens, gen, 4)
+	out, drafted, accepted, prefill, decode, err := r.Session.MTPDecodeTimed(tokens, gen, 4)
 	qwen4OK(t, err)
 	if len(out) != gen {
 		t.Fatalf("adaptive emitted %d tokens, want %d", len(out), gen)
@@ -1023,18 +1026,18 @@ func TestRealQwen4MTPMatchesGreedy(t *testing.T) {
 	if err := r.SetMTPAdaptiveDepth(false); err != nil {
 		t.Fatalf("disable adaptive depth: %v", err)
 	}
-	qwen4OK(t, r.session.Reset())
-	divLogits, err := r.session.Prefill(diverseTokens, true)
+	qwen4OK(t, r.Session.Reset())
+	divLogits, err := r.Session.Prefill(diverseTokens, true)
 	qwen4OK(t, err)
 	plainDiverse := make([]int32, gen)
 	for i := range plainDiverse {
 		plainDiverse[i] = int32(qwen4Argmax(divLogits))
-		divLogits, err = r.session.Decode(plainDiverse[i])
+		divLogits, err = r.Session.Decode(plainDiverse[i])
 		qwen4OK(t, err)
 	}
 	for _, depth := range []int{2, 3, 4} {
 		divOut, divDrafted, divAccepted, divPrefill, divDecode, err :=
-			r.session.MTPDecodeTimed(diverseTokens, gen, depth)
+			r.Session.MTPDecodeTimed(diverseTokens, gen, depth)
 		qwen4OK(t, err)
 		if len(divOut) != gen {
 			t.Fatalf("diverse prompt depth %d emitted %d tokens, want %d", depth, len(divOut), gen)
@@ -1057,7 +1060,7 @@ func TestRealQwen4MTPMatchesGreedy(t *testing.T) {
 		t.Fatalf("enable adaptive depth for diverse prompt: %v", err)
 	}
 	adaptOut, adaptDrafted, adaptAccepted, adaptPrefill, adaptDecode, err :=
-		r.session.MTPDecodeTimed(diverseTokens, gen, 4)
+		r.Session.MTPDecodeTimed(diverseTokens, gen, 4)
 	qwen4OK(t, err)
 	if len(adaptOut) != gen {
 		t.Fatalf("diverse adaptive emitted %d tokens, want %d", len(adaptOut), gen)
@@ -1108,7 +1111,7 @@ func runQwen4BitwiseAB(t *testing.T, label, failureFormat string, setDisable fun
 		defer func() { qwen4OK(t, r.Close()) }()
 		out := make(map[int][]float32, 3)
 		for _, n := range []int{128, 512, 2048} {
-			qwen4OK(t, r.session.Reset())
+			qwen4OK(t, r.Session.Reset())
 			logits, err := r.Forward(stream[:n])
 			qwen4OK(t, err)
 			out[n] = slices.Clone(logits)
@@ -1227,19 +1230,19 @@ func TestRealQwen4ExpPrefillGDNRowSplitBitwise(t *testing.T) {
 			routes: make(map[uint32]int),
 		}
 		for _, n := range []int{128, 512, 2048} {
-			qwen4OK(t, r.session.Reset())
+			qwen4OK(t, r.Session.Reset())
 			logits, err := r.Forward(stream[:n])
 			qwen4OK(t, err)
 			out.logits[fmt.Sprintf("prompt=%d", n)] = slices.Clone(logits)
 		}
-		qwen4OK(t, r.session.Reset())
-		_, err = r.session.Prefill(stream[:2048], false)
+		qwen4OK(t, r.Session.Reset())
+		_, err = r.Session.Prefill(stream[:2048], false)
 		qwen4OK(t, err)
 		logits, err := r.Forward(stream[2048:2560])
 		qwen4OK(t, err)
 		out.logits["depth=2048 chunk=512"] = slices.Clone(logits)
 		{
-			for _, plan := range planEntries(r.session.plans.Production()) {
+			for _, plan := range planEntries(r.Session.plans.Production()) {
 				for _, op := range plan.Ops() {
 					if op.Code == opinfo.OpRecurrentChunk {
 						out.routes[op.Route]++
@@ -1349,13 +1352,13 @@ func TestRealQwen4ExpPrefillQSAVariantNumerics(t *testing.T) {
 			out.greedy[name] = tokens
 		}
 		for _, n := range []int{128, 512, 2048} {
-			qwen4OK(t, r.session.Reset())
+			qwen4OK(t, r.Session.Reset())
 			logits, err := r.Forward(stream[:n])
 			qwen4OK(t, err)
 			record(fmt.Sprintf("prompt=%d", n), logits)
 		}
-		qwen4OK(t, r.session.Reset())
-		_, err = r.session.Prefill(stream[:2048], false)
+		qwen4OK(t, r.Session.Reset())
+		_, err = r.Session.Prefill(stream[:2048], false)
 		qwen4OK(t, err)
 		logits, err := r.Forward(stream[2048:2560])
 		qwen4OK(t, err)
@@ -1488,18 +1491,18 @@ func TestRealQwen4ExpPrefillLargeChunk(t *testing.T) {
 		t.Helper()
 		// Set explicit plan-build raster option and invalidate cached plans
 		// (no process environment mutation on a running model).
-		r.model.stepMu.Lock()
-		r.model.opts.Tuning.Prefill.DisableDenseLargeRaster = oldRaster
-		r.model.prefillGen++
-		r.model.stepMu.Unlock()
+		r.Model.StepMu.Lock()
+		r.Model.opts.Tuning.Prefill.DisableDenseLargeRaster = oldRaster
+		r.Model.prefillGen++
+		r.Model.StepMu.Unlock()
 		qwen4OK(t, r.SetPrefillChunk(chunk))
-		qwen4OK(t, r.session.Reset())
+		qwen4OK(t, r.Session.Reset())
 		logits, err := r.Forward(stream[:prompt])
 		qwen4OK(t, err)
 		var rows []int
 		var routes []uint32
 		{
-			for key, plan := range planEntries(r.session.plans.Production()) {
+			for key, plan := range planEntries(r.Session.plans.Production()) {
 				planRows := key.Rows
 				if planRows == 1 {
 					continue
@@ -1642,10 +1645,10 @@ func TestRealQwen4ExpPrefillSharedOverlapBitwise(t *testing.T) {
 			})
 		qwen4OK(t, err)
 		defer func() { qwen4OK(t, r.Close()) }()
-		if disable && r.model.sideStream != nil {
+		if disable && r.Model.sideStream != nil {
 			t.Fatal("serial arm opened a side stream")
 		}
-		if !disable && r.model.sideStream == nil {
+		if !disable && r.Model.sideStream == nil {
 			t.Fatal("overlap arm has no side stream")
 		}
 		out := overlapArm{
@@ -1654,11 +1657,11 @@ func TestRealQwen4ExpPrefillSharedOverlapBitwise(t *testing.T) {
 			ranges: make(map[int][]hip.ParallelRange, 3),
 		}
 		for _, n := range []int{128, 512, 2048} {
-			qwen4OK(t, r.session.Reset())
+			qwen4OK(t, r.Session.Reset())
 			logits, err := r.Forward(stream[:n])
 			qwen4OK(t, err)
 			out.logits[n] = slices.Clone(logits)
-			plan := r.session.plans.Production().Get(prefillPlanKey{Mode: prefillLastLogit, Slot: 0, Rows: n})
+			plan := r.Session.plans.Production().Get(prefillPlanKey{Mode: prefillLastLogit, Slot: 0, Rows: n})
 			if plan == nil {
 				t.Fatalf("missing prefill plan for %d rows", n)
 			}
@@ -1756,7 +1759,7 @@ func TestRealQwen4ExpPrefillMoEOutF16Numerics(t *testing.T) {
 			f16:    make(map[int]int, 3),
 		}
 		for _, n := range []int{128, 512, 2048} {
-			qwen4OK(t, r.session.Reset())
+			qwen4OK(t, r.Session.Reset())
 			logits, err := r.Forward(stream[:n])
 			qwen4OK(t, err)
 			out.logits[n] = slices.Clone(logits)
@@ -1771,7 +1774,7 @@ func TestRealQwen4ExpPrefillMoEOutF16Numerics(t *testing.T) {
 				qwen4OK(t, err)
 			}
 			out.greedy[n] = greedy
-			plan := r.session.plans.Production().Get(prefillPlanKey{Mode: prefillLastLogit, Slot: 0, Rows: n})
+			plan := r.Session.plans.Production().Get(prefillPlanKey{Mode: prefillLastLogit, Slot: 0, Rows: n})
 			if plan == nil {
 				t.Fatalf("missing prefill plan for %d rows", n)
 			}
@@ -1917,7 +1920,7 @@ func TestRealQwen4ExpPrefillPairWideBitwise(t *testing.T) {
 			routes:        make(map[int]map[uint32]int, 3),
 			expectedRoute: make(map[int]uint32, 3),
 		}
-		betaDType := r.model.prefillWeight("blk.0.ssm_beta.weight").dtype
+		betaDType := r.Model.prefillWeight("blk.0.ssm_beta.weight").DType
 		out.betaDType = betaDType
 		for _, n := range []int{128, 512, 2048} {
 			// Documented contract: Q8_0 beta/alpha arms below qwen4PairWideMinRows
@@ -1927,11 +1930,11 @@ func TestRealQwen4ExpPrefillPairWideBitwise(t *testing.T) {
 				wantRoute = 0
 			}
 			out.expectedRoute[n] = wantRoute
-			qwen4OK(t, r.session.Reset())
+			qwen4OK(t, r.Session.Reset())
 			logits, err := r.Forward(stream[:n])
 			qwen4OK(t, err)
 			out.logits[n] = slices.Clone(logits)
-			plan := r.session.plans.Production().Get(prefillPlanKey{Mode: prefillLastLogit, Slot: 0, Rows: n})
+			plan := r.Session.plans.Production().Get(prefillPlanKey{Mode: prefillLastLogit, Slot: 0, Rows: n})
 			if plan == nil {
 				t.Fatalf("missing prefill plan for %d rows", n)
 			}
@@ -2001,7 +2004,7 @@ func TestRealQwen4ExpPrefillW8A8Bitwise(t *testing.T) {
 		defer func() { qwen4OK(t, r.Close()) }()
 		out := make(map[int][]float32, 3)
 		for _, n := range []int{128, 512, 2048} {
-			qwen4OK(t, r.session.Reset())
+			qwen4OK(t, r.Session.Reset())
 			logits, err := r.Forward(stream[:n])
 			qwen4OK(t, err)
 			out[n] = slices.Clone(logits)

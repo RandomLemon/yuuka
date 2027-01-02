@@ -138,9 +138,9 @@ func (s *Qwen4Session) SnapshotMTP() ([]byte, error) {
 	if err := s.checkLive(); err != nil {
 		return nil, err
 	}
-	s.model.stepMu.Lock()
-	defer s.model.stepMu.Unlock()
-	if s.gate.Closed() || s.gate.Failed() {
+	s.model.StepMu.Lock()
+	defer s.model.StepMu.Unlock()
+	if s.Gate.Closed() || s.Gate.Failed() {
 		return nil, fmt.Errorf("gpu: qwen4exp session has no valid snapshot state")
 	}
 	if !s.mtpReady {
@@ -168,49 +168,49 @@ func (s *Qwen4Session) resumeMTPPrefixLocked() error {
 	if !s.mtpReady || s.mtpPromptStarted || !s.mtpPrefixResume {
 		return fmt.Errorf("gpu: MTP prefix resume needs a restored prompt snapshot")
 	}
-	if s.position <= 0 || s.mtpPos != s.position-1 {
+	if s.Pos <= 0 || s.mtpPos != s.Pos-1 {
 		return fmt.Errorf("gpu: MTP prefix resume position %d does not match draft position %d",
-			s.position, s.mtpPos)
+			s.Pos, s.mtpPos)
 	}
 	if m.prefill.tokens == nil || m.prefill.mtpSource == nil {
 		return fmt.Errorf("gpu: MTP prefix resume needs a multi-row prefill allocation")
 	}
 	if err := s.ensureMTPBuffersLocked(); err != nil {
-		s.gate.Fail(err, s.syncFailure)
+		s.Gate.Fail(err, s.SyncFailure)
 		return err
 	}
-	if err := m.device.UploadFloats(s.mtpPendingDev, s.mtpPending); err != nil {
-		s.gate.Fail(err, s.syncFailure)
+	if err := m.Device.UploadFloats(s.mtpPendingDev, s.mtpPending); err != nil {
+		s.Gate.Fail(err, s.SyncFailure)
 		return err
 	}
-	if err := m.device.UploadFloats(s.mtpTargetDev, s.mtpTargetPending); err != nil {
-		s.gate.Fail(err, s.syncFailure)
+	if err := m.Device.UploadFloats(s.mtpTargetDev, s.mtpTargetPending); err != nil {
+		s.Gate.Fail(err, s.SyncFailure)
 		return err
 	}
 	rowBytes := uint64(m.width.hc) * 4
-	if err := m.device.CopyBuffer(m.stream, m.prefill.mtpSource, 0, s.mtpPendingDev, 0, rowBytes, nil); err != nil {
-		return s.gate.Fail(err, s.syncFailure)
+	if err := m.Device.CopyBuffer(m.Stream, m.prefill.mtpSource, 0, s.mtpPendingDev, 0, rowBytes, nil); err != nil {
+		return s.Gate.Fail(err, s.SyncFailure)
 	}
-	if err := m.device.UploadInt32(m.prefill.tokens, []int32{s.mtpLastToken}); err != nil {
-		s.gate.Fail(err, s.syncFailure)
+	if err := m.Device.UploadInt32(m.prefill.tokens, []int32{s.mtpLastToken}); err != nil {
+		s.Gate.Fail(err, s.SyncFailure)
 		return err
 	}
 	plan, err := s.mtpPrefillPlan(1)
 	if err != nil {
-		s.gate.Fail(err, s.syncFailure)
+		s.Gate.Fail(err, s.SyncFailure)
 		return err
 	}
-	if err := plan.Execute(m.stream, 0, uint32(s.mtpPos), false, m.event); err != nil {
-		return s.gate.Fail(err, s.syncFailure)
+	if err := plan.Execute(m.Stream, 0, uint32(s.mtpPos), false, m.Event); err != nil {
+		return s.Gate.Fail(err, s.SyncFailure)
 	}
-	if err := m.event.Wait(); err != nil {
-		s.gate.Fail(err, s.syncFailure)
+	if err := m.Event.Wait(); err != nil {
+		s.Gate.Fail(err, s.SyncFailure)
 		return err
 	}
-	if err := m.device.CopyBuffer(m.stream, s.mtpPrevDev, 0, s.mtpTargetDev, 0, rowBytes, nil); err != nil {
-		return s.gate.Fail(err, s.syncFailure)
+	if err := m.Device.CopyBuffer(m.Stream, s.mtpPrevDev, 0, s.mtpTargetDev, 0, rowBytes, nil); err != nil {
+		return s.Gate.Fail(err, s.SyncFailure)
 	}
-	s.mtpPos = s.position
+	s.mtpPos = s.Pos
 	s.mtpPromptStarted = true
 	s.mtpReady = false
 	s.mtpDecodePrepared = false

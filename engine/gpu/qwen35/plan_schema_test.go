@@ -50,7 +50,7 @@ func TestPlanFieldsStayInsideGeneratedSchema(t *testing.T) {
 	_, err = rt.PrefillLogits([]int32{1, 2, 3, 4})
 	qwen35OK(t, err)
 
-	s := rt.session
+	s := rt.Session
 	plans := map[string]*hip.Plan{
 		"decode": s.plan,
 		"trace":  s.tracePlan,

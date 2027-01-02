@@ -43,17 +43,18 @@ func TestQwen4PrefillSharedExpertEligible(t *testing.T) {
 	tiled, err := hip.Q8TiledLayoutBytes(rows, shared)
 	qwen4OK(t, err)
 	q8Weights := map[string]weight{
-		"ffn_gate_shexp.weight": {buf: alloc(4), dtype: tensor.Q8_0},
-		"ffn_up_shexp.weight":   {buf: alloc(4), dtype: tensor.Q8_0},
-		"ffn_down_shexp.weight": {buf: alloc(4), dtype: tensor.Q8_0},
+		"ffn_gate_shexp.weight": {Buf: alloc(4), DType: tensor.Q8_0},
+		"ffn_up_shexp.weight":   {Buf: alloc(4), DType: tensor.Q8_0},
+		"ffn_down_shexp.weight": {Buf: alloc(4), DType: tensor.Q8_0},
 	}
 	model := func(opts core.Options, q4 Qwen4ExpOptions, weights map[string]weight) *Qwen4Model {
 		if weights == nil {
 			weights = q8Weights
 		}
 		return &Qwen4Model{
-			device: device, config: &modelqwen4exp.Config{HiddenSize: hidden, SharedFFNSize: shared},
-			opts: qwen4ModelOpts(opts, q4), weights: weights,
+			ModelBase: core.ModelBase{Device: device, Weights: weights},
+			config:    &modelqwen4exp.Config{HiddenSize: hidden, SharedFFNSize: shared},
+			opts:      qwen4ModelOpts(opts, q4),
 			prefill: qwen4PrefillBuffers{
 				xQ8: alloc(uint64(rows * hidden)), xDS: alloc(uint64(rows*(hidden/32)) * 8),
 				sharedQ8: alloc(tiled), sharedDS: alloc(uint64(rows*(shared/32)) * 8),
@@ -100,7 +101,7 @@ func TestQwen4PrefillSharedExpertEligible(t *testing.T) {
 	})
 
 	kQuant := map[string]weight{
-		"ffn_down_shexp.weight": {buf: alloc(4), dtype: tensor.Q4_K},
+		"ffn_down_shexp.weight": {Buf: alloc(4), DType: tensor.Q4_K},
 	}
 	f16Fast := model(core.Options{}, Qwen4ExpOptions{PrefillFastNumerics: true}, kQuant)
 	f16Cases := []struct {
@@ -166,9 +167,9 @@ func TestQwen4PrefillSharedExpertPlan(t *testing.T) {
 		downRow, err := down.RowBytes(shared)
 		qwen4OK(t, err)
 		weights := map[string]weight{
-			"blk.0.ffn_gate_shexp.weight": {buf: alloc(uint64(gateRow) * uint64(shared)), dtype: gate},
-			"blk.0.ffn_up_shexp.weight":   {buf: alloc(uint64(gateRow) * uint64(shared)), dtype: up},
-			"blk.0.ffn_down_shexp.weight": {buf: alloc(uint64(downRow) * uint64(hidden)), dtype: down},
+			"blk.0.ffn_gate_shexp.weight": {Buf: alloc(uint64(gateRow) * uint64(shared)), DType: gate},
+			"blk.0.ffn_up_shexp.weight":   {Buf: alloc(uint64(gateRow) * uint64(shared)), DType: up},
+			"blk.0.ffn_down_shexp.weight": {Buf: alloc(uint64(downRow) * uint64(hidden)), DType: down},
 		}
 		pf := qwen4PrefillBuffers{
 			qwen4Activations: qwen4Activations{
@@ -184,8 +185,10 @@ func TestQwen4PrefillSharedExpertPlan(t *testing.T) {
 			xF16:     alloc(uint64(rows*hidden) * 2),
 		}
 		return &Qwen4Model{
-			device: device, config: &modelqwen4exp.Config{HiddenSize: hidden, SharedFFNSize: shared},
-			opts: qwen4ModelOpts(opts, q4), weights: weights, prefill: pf,
+			ModelBase: core.ModelBase{Device: device, Weights: weights},
+			config:    &modelqwen4exp.Config{HiddenSize: hidden, SharedFFNSize: shared},
+			opts:      qwen4ModelOpts(opts, q4),
+			prefill:   pf,
 		}
 	}
 	build := func(m *Qwen4Model) ([]opinfo.OpInfo, bool) {

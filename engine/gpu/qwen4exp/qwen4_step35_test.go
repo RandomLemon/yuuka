@@ -21,9 +21,9 @@ func TestQwen4MTPTargetCheckpointAtomicRetry(t *testing.T) {
 	_, model := qwen4FusedMTPFixture(t)
 	rt, err := NewQwen4RuntimeWithKVType(model, 64, tensor.F32)
 	qwen4OK(t, err)
-	s := rt.session
+	s := rt.Session
 	m := s.model
-	m.stepMu.Lock()
+	m.StepMu.Lock()
 
 	// Fail the second NewPlan (save succeeds, restore fails) after ckpt buffer alloc.
 	var calls int
@@ -32,33 +32,33 @@ func TestQwen4MTPTargetCheckpointAtomicRetry(t *testing.T) {
 		if calls == 2 {
 			return nil, errors.New("injected restore plan creation failure")
 		}
-		return m.device.NewPlan()
+		return m.Device.NewPlan()
 	}
 	err = s.ensureMTPTargetCheckpointLocked()
 	if err == nil || !strings.Contains(err.Error(), "injected restore plan") {
-		m.stepMu.Unlock()
+		m.StepMu.Unlock()
 		t.Fatalf("expected injected restore plan error, got %v", err)
 	}
 	if s.mtpCkpt != nil || s.mtpSavePlan != nil || s.mtpRestorePlan != nil {
-		m.stepMu.Unlock()
+		m.StepMu.Unlock()
 		t.Fatalf("failed checkpoint init left partial fields: ckpt=%v save=%v restore=%v",
 			s.mtpCkpt != nil, s.mtpSavePlan != nil, s.mtpRestorePlan != nil)
 	}
 	// Retry with clean factory must build complete state and early-return cleanly.
 	s.mtpCkptPlanHook = nil
 	if err := s.ensureMTPTargetCheckpointLocked(); err != nil {
-		m.stepMu.Unlock()
+		m.StepMu.Unlock()
 		t.Fatalf("retry checkpoint init after failure: %v", err)
 	}
 	if s.mtpCkpt == nil || s.mtpSavePlan == nil || s.mtpRestorePlan == nil {
-		m.stepMu.Unlock()
+		m.StepMu.Unlock()
 		t.Fatal("retry did not install all three checkpoint fields")
 	}
 	if err := s.ensureMTPTargetCheckpointLocked(); err != nil {
-		m.stepMu.Unlock()
+		m.StepMu.Unlock()
 		t.Fatalf("second complete ensure returned error: %v", err)
 	}
-	m.stepMu.Unlock()
+	m.StepMu.Unlock()
 
 	// Full MTP decode after retry succeeds.
 	var emitted []int32
@@ -77,7 +77,7 @@ func TestQwen4MTPCallbackReentryDoesNotDeadlock(t *testing.T) {
 	_, model := qwen4FusedMTPFixture(t)
 	rt, err := NewQwen4RuntimeWithKVType(model, 64, tensor.F32)
 	qwen4OK(t, err)
-	s := rt.session
+	s := rt.Session
 	cleanUp := false
 	t.Cleanup(func() {
 		if cleanUp {
@@ -89,7 +89,7 @@ func TestQwen4MTPCallbackReentryDoesNotDeadlock(t *testing.T) {
 	go func() {
 		_, _, _, _, err := s.MTPDecodeEmit(context.Background(), []int32{5, 9, 3, 7}, 3, 2,
 			func(tok int32) (bool, error) {
-				// Reentrant read-only calls lock m.stepMu; old implementation deadlocked.
+				// Reentrant read-only calls lock m.StepMu; old implementation deadlocked.
 				pos := s.Position()
 				if pos < 0 {
 					return false, errors.New("negative position")
@@ -120,7 +120,7 @@ func TestQwen4MTPCallbackReentryDoesNotDeadlock(t *testing.T) {
 			_ = s2rt.Close()
 		}
 	})
-	s2 := s2rt.session
+	s2 := s2rt.Session
 	done2 := make(chan error, 1)
 	go func() {
 		_, _, _, _, err := s2.MTPDecodeEmit(context.Background(), []int32{5, 9, 3, 7}, 4, 2,
@@ -146,7 +146,7 @@ func TestQwen4MTPCancellationConsistentState(t *testing.T) {
 	rt, err := NewQwen4RuntimeWithKVType(model, 64, tensor.F32)
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, rt.Close()) }()
-	s := rt.session
+	s := rt.Session
 
 	// Already cancelled ctx returns ctx.Err() without starting prefill.
 	ctx, cancel := context.WithCancel(context.Background())
@@ -167,9 +167,9 @@ func TestQwen4MTPCancellationConsistentState(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("mid-cycle cancelled MTPDecodeEmit error = %v, want context.Canceled", err)
 	}
-	s.model.stepMu.Lock()
-	failed := s.gate.Raw()
-	s.model.stepMu.Unlock()
+	s.model.StepMu.Lock()
+	failed := s.Gate.Raw()
+	s.model.StepMu.Unlock()
 	if failed != nil {
 		t.Fatalf("ctx cancellation marked session failed: %v", failed)
 	}
@@ -244,7 +244,7 @@ func TestQwen4PLEPoolOwnedAndClosedByModel(t *testing.T) {
 	_, model := qwen4Fixture(t)
 	rt, err := NewQwen4RuntimeWithKVType(model, 64, tensor.F32)
 	qwen4OK(t, err)
-	s := rt.session
+	s := rt.Session
 	if len(s.pleRowIDs) == 0 {
 		qwen4OK(t, rt.Close())
 		t.Skip("fixture has no PLE rows")
@@ -262,7 +262,7 @@ func TestQwen4PLEPoolOwnedAndClosedByModel(t *testing.T) {
 		t.Fatalf("first gather started %d workers, want %d per-model workers", delta, qwen4PLEWorkers)
 	}
 	qwen4OK(t, rt.Close())
-	if _, err := rt.model.acquirePLEPool(); err == nil {
+	if _, err := rt.Model.acquirePLEPool(); err == nil {
 		t.Fatal("closed model still handed out its PLE pool")
 	}
 }
@@ -273,7 +273,7 @@ func TestQwen4PLEPoolReusesWorkersAndPureGatherIsIsolated(t *testing.T) {
 	rt, err := NewQwen4RuntimeWithKVType(model, 64, tensor.F32)
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, rt.Close()) }()
-	s := rt.session
+	s := rt.Session
 	m := s.model
 
 	rowSize := len(s.pleRowIDs) * int(m.pleRowBytes)
@@ -293,7 +293,7 @@ func TestQwen4PLEPoolReusesWorkersAndPureGatherIsIsolated(t *testing.T) {
 	qwen4OK(t, err)
 
 	// Pure gather must not touch committed history, shared session gather scratch,
-	// or s.pleRowIDs contents, and works without holding m.stepMu.
+	// or s.pleRowIDs contents, and works without holding m.StepMu.
 	scratchBeforeNil := s.pleGatherScratch == nil
 	idsBefore := slices.Clone(s.pleRowIDs)
 	prevBefore := slices.Clone(s.plePrev)
@@ -327,7 +327,7 @@ func TestQwen4MTPCallbackMutatingSessionAbortsCleanly(t *testing.T) {
 	rt, err := NewQwen4RuntimeWithKVType(model, 64, tensor.F32)
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, rt.Close()) }()
-	s := rt.session
+	s := rt.Session
 
 	// Callback calls session.Reset() which locks stepMu and changes stateSeq.
 	// MTPDecodeEmit must not deadlock and must abort the run with an explicit error.
@@ -368,7 +368,7 @@ func TestQwen4GraphDiagnosticsOnRuntime(t *testing.T) {
 		_, err = rt.Step(int32(5 + i))
 		qwen4OK(t, err)
 	}
-	active, tried, reason, lastErr := rt.session.GraphDiagnostics()
+	active, tried, reason, lastErr := rt.Session.GraphDiagnostics()
 	if !active || !tried || reason != "" || lastErr != nil {
 		t.Fatalf("GraphDiagnostics = active=%v tried=%v reason=%q err=%v, want active healthy graph", active, tried, reason, lastErr)
 	}
@@ -381,7 +381,7 @@ func TestQwen4PrefillConcurrentCloseNotBlocked(t *testing.T) {
 		core.Options{PrefillChunk: 32}, Qwen4ExpOptions{})
 	qwen4OK(t, err)
 	defer func() { _ = rt.Close() }()
-	s := rt.session
+	s := rt.Session
 	prompt := make([]int32, 384)
 	for i := range prompt {
 		prompt[i] = int32((i*11)%50 + 1)

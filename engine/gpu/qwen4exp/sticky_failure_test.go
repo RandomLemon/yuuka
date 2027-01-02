@@ -17,7 +17,7 @@ func TestQwen4FailLockedRecordsAndSynchronizesBothStreams(t *testing.T) {
 	rt, err := NewQwen4Runtime(model, 64)
 	qwen4OK(t, err)
 	t.Cleanup(func() { qwen4OK(t, rt.Close()) })
-	s := rt.session
+	s := rt.Session
 
 	calls := 0
 	original := syncBothStreams
@@ -28,9 +28,9 @@ func TestQwen4FailLockedRecordsAndSynchronizesBothStreams(t *testing.T) {
 	t.Cleanup(func() { syncBothStreams = original })
 
 	sentinel := errors.New("injected failure")
-	s.model.stepMu.Lock()
-	got := s.gate.Fail(sentinel, s.syncFailure)
-	s.model.stepMu.Unlock()
+	s.model.StepMu.Lock()
+	got := s.Gate.Fail(sentinel, s.SyncFailure)
+	s.model.StepMu.Unlock()
 
 	if calls != 1 {
 		t.Fatalf("recording a failure synchronized %d times, want exactly 1", calls)
@@ -38,27 +38,27 @@ func TestQwen4FailLockedRecordsAndSynchronizesBothStreams(t *testing.T) {
 	if !errors.Is(got, sentinel) {
 		t.Fatalf("recording a failure returned %v, want an error wrapping the sentinel", got)
 	}
-	if !errors.Is(s.gate.Raw(), sentinel) {
-		t.Fatalf("recorded failure %v does not wrap the sentinel", s.gate.Raw())
+	if !errors.Is(s.Gate.Raw(), sentinel) {
+		t.Fatalf("recorded failure %v does not wrap the sentinel", s.Gate.Raw())
 	}
-	if err := s.gate.Err(); err == nil || !errors.Is(err, sentinel) {
+	if err := s.Gate.Err(); err == nil || !errors.Is(err, sentinel) {
 		t.Fatalf("sticky error = %v, want an error wrapping the sentinel", err)
 	}
-	if err := s.gate.CheckReady(); err == nil || !errors.Is(err, sentinel) {
+	if err := s.Gate.CheckReady(); err == nil || !errors.Is(err, sentinel) {
 		t.Fatalf("CheckReady = %v, want an error wrapping the sentinel", err)
 	}
 
 	// A second failure keeps the contract: one more synchronization and the
 	// new error stays reachable.
 	second := errors.New("second failure")
-	s.model.stepMu.Lock()
-	_ = s.gate.Fail(second, s.syncFailure)
-	s.model.stepMu.Unlock()
+	s.model.StepMu.Lock()
+	_ = s.Gate.Fail(second, s.SyncFailure)
+	s.model.StepMu.Unlock()
 	if calls != 2 {
 		t.Fatalf("second failure synchronized %d times in total, want 2", calls)
 	}
-	if !errors.Is(s.gate.Raw(), second) {
-		t.Fatalf("recorded failure %v does not wrap the second sentinel", s.gate.Raw())
+	if !errors.Is(s.Gate.Raw(), second) {
+		t.Fatalf("recorded failure %v does not wrap the second sentinel", s.Gate.Raw())
 	}
 }
 
@@ -73,10 +73,10 @@ func TestQwen4DefaultSyncCoversBothStreams(t *testing.T) {
 	qwen4OK(t, err)
 	t.Cleanup(func() { qwen4OK(t, rt.Close()) })
 
-	if rt.model.sideStream == nil {
+	if rt.Model.sideStream == nil {
 		t.Fatal("model has no side stream, so the failure-path synchronization cannot be shown to cover it")
 	}
-	if err := syncBothStreams(rt.model); err != nil {
+	if err := syncBothStreams(rt.Model); err != nil {
 		t.Fatalf("default failure-path synchronization: %v", err)
 	}
 }

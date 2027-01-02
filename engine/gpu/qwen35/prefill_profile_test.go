@@ -87,49 +87,49 @@ func profilePrefillRows(t *testing.T, rt *Runtime, kvType tensor.DType, ids []in
 	if err := rt.SetPrefillChunk(rows); err != nil {
 		t.Fatal(err)
 	}
-	s := rt.session
+	s := rt.Session
 	s.syncPrefillPlans()
 	plan, err := s.prefillPlan(rows)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := rt.model.device.UploadInt32(rt.model.prefill.tokens, ids); err != nil {
+	if err := rt.Model.Device.UploadInt32(rt.Model.prefill.tokens, ids); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Reset(); err != nil {
 		t.Fatal(err)
 	}
-	if err := plan.Execute(rt.model.stream, 0, 0, true, rt.model.event); err != nil {
+	if err := plan.Execute(rt.Model.Stream, 0, 0, true, rt.Model.Event); err != nil {
 		t.Fatal(err)
 	}
-	if err := rt.model.event.Wait(); err != nil {
+	if err := rt.Model.Event.Wait(); err != nil {
 		t.Fatal(err)
 	}
 	for _, position := range []uint32{0, 2048, 7680} {
-		if int(position)+rows > s.capacity {
+		if int(position)+rows > s.Cap {
 			continue
 		}
 		if err := s.Reset(); err != nil {
 			t.Fatal(err)
 		}
-		if err := rt.model.device.UploadInt32(rt.model.prefill.tokens, ids); err != nil {
+		if err := rt.Model.Device.UploadInt32(rt.Model.prefill.tokens, ids); err != nil {
 			t.Fatal(err)
 		}
 		start := time.Now()
-		if err := plan.Execute(rt.model.stream, 0, position, true, rt.model.event); err != nil {
+		if err := plan.Execute(rt.Model.Stream, 0, position, true, rt.Model.Event); err != nil {
 			t.Fatal(err)
 		}
-		if err := rt.model.event.Wait(); err != nil {
+		if err := rt.Model.Event.Wait(); err != nil {
 			t.Fatal(err)
 		}
 		wall := time.Since(start)
 		if err := s.Reset(); err != nil {
 			t.Fatal(err)
 		}
-		if err := rt.model.device.UploadInt32(rt.model.prefill.tokens, ids); err != nil {
+		if err := rt.Model.Device.UploadInt32(rt.Model.prefill.tokens, ids); err != nil {
 			t.Fatal(err)
 		}
-		times, err := plan.ExecuteProfiled(rt.model.stream, 0, position, true, rt.model.event)
+		times, err := plan.ExecuteProfiled(rt.Model.Stream, 0, position, true, rt.Model.Event)
 		if err != nil {
 			t.Fatal(err)
 		}

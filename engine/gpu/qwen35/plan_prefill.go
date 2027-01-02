@@ -38,7 +38,7 @@ type prefillPlanKey struct {
 
 // buildPrefillPlan constructs the chunked prompt graph for one session.
 func (m *Model) buildPrefillPlan(s *Session, rows int, outputMode prefillOutput) (*hip.Plan, error) {
-	plan, err := m.device.NewPlan()
+	plan, err := m.Device.NewPlan()
 	if err != nil {
 		return nil, err
 	}
@@ -51,12 +51,12 @@ func (m *Model) buildPrefillPlan(s *Session, rows int, outputMode prefillOutput)
 	if err != nil {
 		return nil, err
 	}
-	rowBytes, err := embedding.dtype.RowBytes(int64(cfg.HiddenSize))
+	rowBytes, err := embedding.DType.RowBytes(int64(cfg.HiddenSize))
 	if err != nil {
 		return nil, err
 	}
-	if err := plan.AddEmbeddingBatchAt(embedding.buf, p.x, p.tokens, 0, rows64,
-		int64(cfg.HiddenSize), int64(rowBytes), int64(cfg.VocabSize), embedding.dtype); err != nil {
+	if err := plan.AddEmbeddingBatchAt(embedding.Buf, p.x, p.tokens, 0, rows64,
+		int64(cfg.HiddenSize), int64(rowBytes), int64(cfg.VocabSize), embedding.DType); err != nil {
 		return nil, err
 	}
 	for i := 0; i < cfg.BlockCount; i++ {
@@ -104,46 +104,46 @@ func (m *Model) buildPrefillPlan(s *Session, rows int, outputMode prefillOutput)
 		if rows > maxSpecDraft {
 			return nil, fmt.Errorf("gpu: speculative logits rows %d exceed %d", rows, maxSpecDraft)
 		}
-		if err := plan.AddRMSNormBatchAt(p.x, 0, outputNorm.buf, p.norm, 0,
+		if err := plan.AddRMSNormBatchAt(p.x, 0, outputNorm.Buf, p.norm, 0,
 			rows64, int64(cfg.HiddenSize), int64(cfg.HiddenSize), int64(cfg.HiddenSize),
 			cfg.RMSNormEps); err != nil {
 			return nil, err
 		}
-		if route.SelectLMHeadPath(output.dtype, rows64, int64(cfg.HiddenSize), int64(cfg.VocabSize)) {
+		if route.SelectLMHeadPath(output.DType, rows64, int64(cfg.HiddenSize), int64(cfg.VocabSize)) {
 			// One streaming pass over the output matrix for every candidate
 			// row instead of one GEMV per row.
-			if err := plan.AddLMHeadAt(output.buf, 0, p.norm, 0, m.specLogits, 0,
-				int64(cfg.HiddenSize), int64(cfg.VocabSize), rows64, output.dtype); err != nil {
+			if err := plan.AddLMHeadAt(output.Buf, 0, p.norm, 0, m.specLogits, 0,
+				int64(cfg.HiddenSize), int64(cfg.VocabSize), rows64, output.DType); err != nil {
 				return nil, err
 			}
 			return plan, nil
 		}
 		for row := range rows {
-			if err := plan.AddGemvAt(output.buf, 0, p.norm,
+			if err := plan.AddGemvAt(output.Buf, 0, p.norm,
 				uint64(row)*uint64(cfg.HiddenSize)*4, m.specLogits,
 				uint64(row)*uint64(cfg.VocabSize)*4, int64(cfg.HiddenSize),
-				int64(cfg.VocabSize), output.dtype); err != nil {
+				int64(cfg.VocabSize), output.DType); err != nil {
 				return nil, err
 			}
 		}
 		return plan, nil
 	}
-	if err := plan.AddRMSNormAt(p.x, lastOff, outputNorm.buf, p.norm, 0,
+	if err := plan.AddRMSNormAt(p.x, lastOff, outputNorm.Buf, p.norm, 0,
 		int64(cfg.HiddenSize), cfg.RMSNormEps); err != nil {
 		return nil, err
 	}
-	if route.SelectLMHeadPath(output.dtype, 1, int64(cfg.HiddenSize), int64(cfg.VocabSize)) {
+	if route.SelectLMHeadPath(output.DType, 1, int64(cfg.HiddenSize), int64(cfg.VocabSize)) {
 		// The chunk tail needs the last row only. The projection reads the
 		// output matrix once at streaming bandwidth instead of running the
 		// decode GEMV, which is latency bound at a single row.
-		if err := plan.AddLMHeadAt(output.buf, 0, p.norm, 0, m.act.logits, 0,
-			int64(cfg.HiddenSize), int64(cfg.VocabSize), 1, output.dtype); err != nil {
+		if err := plan.AddLMHeadAt(output.Buf, 0, p.norm, 0, m.act.logits, 0,
+			int64(cfg.HiddenSize), int64(cfg.VocabSize), 1, output.DType); err != nil {
 			return nil, err
 		}
 		return plan, nil
 	}
-	if err := plan.AddGemv(output.buf, p.norm, m.act.logits,
-		int64(cfg.HiddenSize), int64(cfg.VocabSize), output.dtype); err != nil {
+	if err := plan.AddGemv(output.Buf, p.norm, m.act.logits,
+		int64(cfg.HiddenSize), int64(cfg.VocabSize), output.DType); err != nil {
 		return nil, err
 	}
 	return plan, nil
@@ -182,7 +182,7 @@ func (m *Model) addPrefillFullAttention(plan *hip.Plan, s *Session, layerIndex i
 	qDim := int64(cfg.HeadCount * cfg.HeadDim * 2)
 	kvDim := int64(cfg.KVHeadCount * cfg.HeadDim)
 	oDim := int64(cfg.HeadCount * cfg.HeadDim)
-	if err := plan.AddRMSNormBatchAt(p.x, 0, attnNorm.buf, p.norm, 0,
+	if err := plan.AddRMSNormBatchAt(p.x, 0, attnNorm.Buf, p.norm, 0,
 		rows, hidden, hidden, hidden, cfg.RMSNormEps); err != nil {
 		return err
 	}
@@ -198,7 +198,7 @@ func (m *Model) addPrefillFullAttention(plan *hip.Plan, s *Session, layerIndex i
 	if err := m.prefillProjections(plan, p.norm, hidden, rows, projections[firstProjection:]); err != nil {
 		return err
 	}
-	if err := plan.AddRMSNormHeadsBatchAt(p.k, 0, kNorm.buf, p.k, 0,
+	if err := plan.AddRMSNormHeadsBatchAt(p.k, 0, kNorm.Buf, p.k, 0,
 		rows, int64(cfg.KVHeadCount), headDim, headDim, cfg.RMSNormEps); err != nil {
 		return err
 	}
@@ -207,7 +207,7 @@ func (m *Model) addPrefillFullAttention(plan *hip.Plan, s *Session, layerIndex i
 		return err
 	}
 	if err := plan.AddKVWriteBatchPagedFormatAt(p.k, 0, p.v, 0, m.poolK[layerIndex],
-		m.poolV[layerIndex], s.tableBuf, kvDim, rows, int64(s.capacity), m.blockSize, m.kvType); err != nil {
+		m.poolV[layerIndex], s.TableBuf, kvDim, rows, int64(s.Cap), m.blockSize, m.kvType); err != nil {
 		return err
 	}
 	queryRows := rows
@@ -224,12 +224,12 @@ func (m *Model) addPrefillFullAttention(plan *hip.Plan, s *Session, layerIndex i
 				return err
 			}
 		}
-		qPath := route.SelectPrefillPath(q.dtype, rows, hidden, qDim)
+		qPath := route.SelectPrefillPath(q.DType, rows, hidden, qDim)
 		if err := m.prefillMatmulPath(plan, q, p.norm, lastOff, p.q, 0, hidden, qDim, queryRows, qPath); err != nil {
 			return err
 		}
 	}
-	if err := plan.AddRMSNormHeadsBatchAt(p.q, 0, qNorm.buf, p.q, 0,
+	if err := plan.AddRMSNormHeadsBatchAt(p.q, 0, qNorm.Buf, p.q, 0,
 		queryRows, int64(cfg.HeadCount), headDim, 2*headDim, cfg.RMSNormEps); err != nil {
 		return err
 	}
@@ -245,13 +245,13 @@ func (m *Model) addPrefillFullAttention(plan *hip.Plan, s *Session, layerIndex i
 	wmmaEligible := route.AttentionPrefillWMMAEligible(int64(cfg.HeadCount), int64(cfg.KVHeadCount),
 		int64(headDim), int64(m.blockSize), m.kvType, false)
 	wmmaRoute := wmmaEligible &&
-		route.AttentionPrefillWMMAPreferred(m.kvType, int64(rows), int64(s.position))
+		route.AttentionPrefillWMMAPreferred(m.kvType, int64(rows), int64(s.Pos))
 	// The dispatch selects rocBLAS only when the chunk reaches the prefix
 	// threshold, so a planner that knows the position does not request a route
 	// the dispatch will not take.
 	useBlas := m.attentionBlasEnabled && !m.forceTiledAttention && !wmmaRoute &&
 		route.AttentionPrefillBLASPreferred(route.AttentionPrefillBLASMinPrefix,
-			int64(s.position), int64(queryRows), int64(displacement))
+			int64(s.Pos), int64(queryRows), int64(displacement))
 	minRows, minPrefix, q8MinPosition := route.AttentionPrefillWMMAThresholds(m.kvType,
 		int64(queryRows)+int64(displacement))
 	resolvedAttention := hip.AttentionPrefillPagedRoute{
@@ -262,34 +262,34 @@ func (m *Model) addPrefillFullAttention(plan *hip.Plan, s *Session, layerIndex i
 	}
 	if useBlas {
 		if err := plan.AddAttentionPrefillPagedBlasOffsetFormatAt(p.q, 0, m.poolK[layerIndex],
-			m.poolV[layerIndex], p.attn, 0, s.tableBuf, p.attentionBlas,
+			m.poolV[layerIndex], p.attn, 0, s.TableBuf, p.attentionBlas,
 			cfg.KVHeadCount, cfg.HeadCount, int(headDim), int(kvDim), int(queryRows),
-			s.capacity, m.blockSize, scale, displacement,
+			s.Cap, m.blockSize, scale, displacement,
 			float32(route.AttentionPrefillBLASMinPrefix)); err != nil {
 			return err
 		}
 	} else if p.attentionSplit != nil &&
-		route.ResolveAttentionPrefillSplit(int64(queryRows), m.kvType, int64(s.position), int64(s.capacity)).Select {
+		route.ResolveAttentionPrefillSplit(int64(queryRows), m.kvType, int64(s.Pos), int64(s.Cap)).Select {
 		if route.ResolveAttentionPrefillSplit(int64(queryRows), m.kvType,
-			int64(s.position)+int64(displacement), int64(s.capacity)).Select {
+			int64(s.Pos)+int64(displacement), int64(s.Cap)).Select {
 			resolvedAttention.SplitCount = 4
 		}
 		resolvedAttention.Tiled = !wmmaEligible
 		if err := plan.AddAttentionPrefillPagedResolvedAt(p.q, 0, m.poolK[layerIndex],
-			m.poolV[layerIndex], p.attn, 0, s.tableBuf, p.attentionSplit,
+			m.poolV[layerIndex], p.attn, 0, s.TableBuf, p.attentionSplit,
 			cfg.KVHeadCount, cfg.HeadCount, int(headDim), int(kvDim), int(queryRows),
-			s.capacity, m.blockSize, scale, m.kvType, displacement, false,
+			s.Cap, m.blockSize, scale, m.kvType, displacement, false,
 			resolvedAttention); err != nil {
 			return err
 		}
 	} else if err := plan.AddAttentionPrefillPagedResolvedAt(p.q, 0, m.poolK[layerIndex],
-		m.poolV[layerIndex], p.attn, 0, s.tableBuf, nil,
+		m.poolV[layerIndex], p.attn, 0, s.TableBuf, nil,
 		cfg.KVHeadCount, cfg.HeadCount, int(headDim), int(kvDim), int(queryRows),
-		s.capacity, m.blockSize, scale, m.kvType, displacement, false,
+		s.Cap, m.blockSize, scale, m.kvType, displacement, false,
 		resolvedAttention); err != nil {
 		return err
 	}
-	oPath := route.SelectPrefillPath(o.dtype, rows, oDim, hidden)
+	oPath := route.SelectPrefillPath(o.DType, rows, oDim, hidden)
 	if err := m.prefillMatmulPath(plan, o, p.attn, 0, p.tmp, 0, oDim, hidden, queryRows, oPath); err != nil {
 		return err
 	}
@@ -341,13 +341,13 @@ func (m *Model) addPrefillRecurrent(plan *hip.Plan, s *Session, layerIndex int, 
 	rank := int64(cfg.SSMTimeStepRank)
 	stateSize := int64(cfg.SSMStateSize)
 	convDim := int64(2*cfg.SSMGroupCount*cfg.SSMStateSize + cfg.SSMInnerSize)
-	if err := plan.AddRMSNormBatchAt(p.x, 0, attnNorm.buf, p.norm, 0,
+	if err := plan.AddRMSNormBatchAt(p.x, 0, attnNorm.Buf, p.norm, 0,
 		rows, hidden, hidden, hidden, cfg.RMSNormEps); err != nil {
 		return err
 	}
-	measured := core.IsMeasuredTarget(m.device.Info().GCNArch)
+	measured := core.IsMeasuredTarget(m.Device.Info().GCNArch)
 	pair := measured && hidden == 2560 && rank == 32 &&
-		rows >= 128 && rows <= 2048 && beta.dtype == tensor.Q8_0 && alpha.dtype == tensor.Q8_0
+		rows >= 128 && rows <= 2048 && beta.DType == tensor.Q8_0 && alpha.DType == tensor.Q8_0
 	projections := []prefillProjection{
 		{w: qkv, out: p.qkv, nOut: convDim},
 		{w: gate, out: p.z, nOut: inner},
@@ -361,7 +361,7 @@ func (m *Model) addPrefillRecurrent(plan *hip.Plan, s *Session, layerIndex int, 
 		return err
 	}
 	if pair {
-		if err := plan.AddPrefillQ8Pair(beta.buf, alpha.buf, p.norm, p.beta, p.alpha, hidden, rank, rows); err != nil {
+		if err := plan.AddPrefillQ8Pair(beta.Buf, alpha.Buf, p.norm, p.beta, p.alpha, hidden, rank, rows); err != nil {
 			return err
 		}
 	}
@@ -390,10 +390,10 @@ func (m *Model) addPrefillRecurrent(plan *hip.Plan, s *Session, layerIndex int, 
 		Z:           p.z,
 		Alpha:       p.alpha,
 		Beta:        p.beta,
-		ConvWeights: conv.buf,
-		DT:          dt.buf,
-		A:           a.buf,
-		Norm:        norm.buf,
+		ConvWeights: conv.Buf,
+		DT:          dt.Buf,
+		A:           a.Buf,
+		Norm:        norm.Buf,
 		Conv:        p.conv,
 		Out:         p.gdnNorm,
 		Prepared:    prepared,
@@ -435,7 +435,7 @@ func (m *Model) addPrefillFFN(plan *hip.Plan, prefix string, postNorm weight, ro
 	}
 	hidden := int64(cfg.HiddenSize)
 	ffn := int64(cfg.FFNSize)
-	if err := plan.AddRMSNormBatchAt(p.x, 0, postNorm.buf, p.norm, 0,
+	if err := plan.AddRMSNormBatchAt(p.x, 0, postNorm.Buf, p.norm, 0,
 		rows, hidden, hidden, hidden, cfg.RMSNormEps); err != nil {
 		return err
 	}
@@ -458,13 +458,13 @@ func (m *Model) addPrefillSwiGLU(plan *hip.Plan, gate, up, down weight, norm *hi
 	// Fuse the gate/up pair when both matmuls select the custom WMMA path.
 	// The fused kernel shares one activation tile and applies SwiGLU in the
 	// epilogue, so neither intermediate is written.
-	gatePath := route.SelectPrefillPath(gate.dtype, dispatchRows, hidden, ffn)
-	upPath := route.SelectPrefillPath(up.dtype, dispatchRows, hidden, ffn)
-	downPath := route.SelectPrefillPath(down.dtype, dispatchRows, ffn, hidden)
-	fused := gate.dtype == up.dtype && gatePath == route.PrefillWMMA
+	gatePath := route.SelectPrefillPath(gate.DType, dispatchRows, hidden, ffn)
+	upPath := route.SelectPrefillPath(up.DType, dispatchRows, hidden, ffn)
+	downPath := route.SelectPrefillPath(down.DType, dispatchRows, ffn, hidden)
+	fused := gate.DType == up.DType && gatePath == route.PrefillWMMA
 	if fused {
-		if err := plan.AddGemmSwigluAt(gate.buf, 0, up.buf, 0, norm, 0,
-			p.ffnGate, 0, hidden, ffn, rows, gate.dtype); err != nil {
+		if err := plan.AddGemmSwigluAt(gate.Buf, 0, up.Buf, 0, norm, 0,
+			p.ffnGate, 0, hidden, ffn, rows, gate.DType); err != nil {
 			return err
 		}
 	} else if gatePath == route.PrefillMMQ && upPath == route.PrefillMMQ {
@@ -551,16 +551,16 @@ func (m *Model) addMoEPrefillFFN(plan *hip.Plan, prefix string, postNorm weight,
 	used := int64(cfg.ExpertUsedCount)
 	ffn := int64(cfg.ExpertFFNSize)
 	sharedFFN := int64(cfg.SharedFFNSize)
-	if gate.dtype != up.dtype {
+	if gate.DType != up.DType {
 		return fmt.Errorf("gpu: %s expert gate dtype %s differs from up dtype %s",
-			prefix, gate.dtype, up.dtype)
+			prefix, gate.DType, up.DType)
 	}
-	if err := plan.AddRMSNormBatchAt(p.x, 0, postNorm.buf, p.norm, 0,
+	if err := plan.AddRMSNormBatchAt(p.x, 0, postNorm.Buf, p.norm, 0,
 		rows, hidden, hidden, hidden, cfg.RMSNormEps); err != nil {
 		return err
 	}
-	routerPath := route.SelectPrefillPath(router.dtype, dispatchRows, hidden, experts)
-	if router.dtype == tensor.F32 {
+	routerPath := route.SelectPrefillPath(router.DType, dispatchRows, hidden, experts)
+	if router.DType == tensor.F32 {
 		// The router decides which experts run, and this model is routing
 		// sensitive: perturbing its router weights by 1e-4 relative moves the
 		// first-token logits by 0.6, because a perturbation flips near-tie
@@ -569,7 +569,7 @@ func (m *Model) addMoEPrefillFFN(plan *hip.Plan, prefix string, postNorm weight,
 		// keeps the activations at full width. Other router dtypes keep the
 		// measured prefill dispatch.
 		schedule := route.SelectF32RouterSchedule(hidden, experts, rows, false, 0)
-		if err := plan.AddGemmPathFlagsScheduleAt(router.buf, 0, p.norm, 0, p.moeLogits, 0,
+		if err := plan.AddGemmPathFlagsScheduleAt(router.Buf, 0, p.norm, 0, p.moeLogits, 0,
 			hidden, experts, rows, tensor.F32, route.GemmF32Native, 0, schedule); err != nil {
 			return err
 		}
@@ -588,9 +588,9 @@ func (m *Model) addMoEPrefillFFN(plan *hip.Plan, prefix string, postNorm weight,
 	// plan keeps them on the same quantized form: a mixed pair (one end
 	// quantized, the other not) has no measured plan and keeps the FP32 grouped
 	// path.
-	gatePath, gateTile := route.SelectMoEPrefillPath(gate.dtype, rows, used, experts,
+	gatePath, gateTile := route.SelectMoEPrefillPath(gate.DType, rows, used, experts,
 		hidden, ffn, m.forceMoEQ8)
-	downPath, downTile := route.SelectMoEPrefillPath(down.dtype, rows, used, experts,
+	downPath, downTile := route.SelectMoEPrefillPath(down.DType, rows, used, experts,
 		ffn, hidden, m.forceMoEQ8)
 	quantized := gatePath == downPath &&
 		(gatePath == route.MoEPrefillMMQ || gatePath == route.MoEPrefillQ8)
@@ -599,15 +599,15 @@ func (m *Model) addMoEPrefillFFN(plan *hip.Plan, prefix string, postNorm weight,
 			return err
 		}
 		if gatePath == route.MoEPrefillMMQ {
-			directAll := route.SelectMoEMMQDirectAll(gate.dtype, gateTile, rows, hidden, ffn)
-			if err := plan.AddMoEGateUpMMQ(p.xQ8, p.xDS, gate.buf, up.buf, p.moeCounts,
+			directAll := route.SelectMoEMMQDirectAll(gate.DType, gateTile, rows, hidden, ffn)
+			if err := plan.AddMoEGateUpMMQ(p.xQ8, p.xDS, gate.Buf, up.Buf, p.moeCounts,
 				p.moeAssignRows, p.moeAssignSlots, p.moeGate, p.moeUp, hidden, ffn,
-				rows, experts, used, gateTile, gate.dtype, directAll); err != nil {
+				rows, experts, used, gateTile, gate.DType, directAll); err != nil {
 				return err
 			}
-		} else if err := plan.AddMoEGateUpQ8(p.xQ8, p.xDS, gate.buf, up.buf, p.moeCounts,
+		} else if err := plan.AddMoEGateUpQ8(p.xQ8, p.xDS, gate.Buf, up.Buf, p.moeCounts,
 			p.moeAssignRows, p.moeAssignSlots, p.moeGate, p.moeUp, hidden, ffn,
-			rows, experts, used, gate.dtype); err != nil {
+			rows, experts, used, gate.DType); err != nil {
 			return err
 		}
 		if err := plan.AddSiluMulQuantQ8_1At(p.moeGate, 0, p.moeUp, 0, p.moeQ8, 0,
@@ -615,28 +615,28 @@ func (m *Model) addMoEPrefillFFN(plan *hip.Plan, prefix string, postNorm weight,
 			return err
 		}
 		if downPath == route.MoEPrefillMMQ {
-			if err := plan.AddMoEDownMMQ(p.moeQ8, p.moeDS, down.buf, p.moeCounts,
+			if err := plan.AddMoEDownMMQ(p.moeQ8, p.moeDS, down.Buf, p.moeCounts,
 				p.moeAssignRows, p.moeAssignSlots, p.moeOut, ffn, hidden, rows,
-				experts, used, downTile, down.dtype); err != nil {
+				experts, used, downTile, down.DType); err != nil {
 				return err
 			}
-		} else if err := plan.AddMoEDownQ8(p.moeQ8, p.moeDS, down.buf, p.moeCounts,
+		} else if err := plan.AddMoEDownQ8(p.moeQ8, p.moeDS, down.Buf, p.moeCounts,
 			p.moeAssignRows, p.moeAssignSlots, p.moeOut, ffn, hidden, rows,
-			experts, used, down.dtype); err != nil {
+			experts, used, down.DType); err != nil {
 			return err
 		}
 	} else {
-		if err := plan.AddMoEGateUpGrouped(p.norm, gate.buf, up.buf, p.moeCounts,
+		if err := plan.AddMoEGateUpGrouped(p.norm, gate.Buf, up.Buf, p.moeCounts,
 			p.moeAssignRows, p.moeAssignSlots, p.moeGate, p.moeUp, hidden, ffn, rows,
-			experts, used, gate.dtype); err != nil {
+			experts, used, gate.DType); err != nil {
 			return err
 		}
 		if err := plan.AddSiluMul(p.moeGate, p.moeUp, p.moeGate, rows*used*ffn); err != nil {
 			return err
 		}
-		if err := plan.AddMoEDownGrouped(p.moeGate, down.buf, p.moeCounts,
+		if err := plan.AddMoEDownGrouped(p.moeGate, down.Buf, p.moeCounts,
 			p.moeAssignRows, p.moeAssignSlots, p.moeOut, ffn, hidden, rows, experts,
-			used, down.dtype); err != nil {
+			used, down.DType); err != nil {
 			return err
 		}
 	}
@@ -649,5 +649,5 @@ func (m *Model) addMoEPrefillFFN(plan *hip.Plan, prefix string, postNorm weight,
 		rows, dispatchRows, hidden, sharedFFN, quantized); err != nil {
 		return err
 	}
-	return plan.AddMoESharedAdd(p.x, p.tmp, sharedGateVec.buf, p.norm, hidden, rows)
+	return plan.AddMoESharedAdd(p.x, p.tmp, sharedGateVec.Buf, p.norm, hidden, rows)
 }

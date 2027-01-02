@@ -303,21 +303,22 @@ These contracts must be explicit in every implementation:
   allowed on a failed session, returns an error on a closed session, and
   returns its error through `engine.Runtime.Reset() error` to
   `engine.Generate`/`generateSpeculative`. `Session.Close` holds the model
-  lock (`stepMu`), synchronizes the model stream before closing graphs, plans,
+  lock (`StepMu`), synchronizes the model stream before closing graphs, plans,
   and state buffers, and returns joined close errors; it does not release KV
   block table references (those belong to the serving manager). Position,
   `GraphActive`, and `QSASelection` reads also run under the model lock.
 - **qwen4exp session concurrency, PLE gather, and graph state contracts.**
-  - `stepMu` remains the model execution/workspace lock (shared activations and
+  - `StepMu` remains the model execution/workspace lock (shared activations and
     model stream across sessions are intentionally not half-split). User
-    callbacks are never invoked while holding `stepMu`: `MTPDecodeEmit`'s
-    `mtpDecodeRunLocked` releases `stepMu` around each `onToken` call (re-locking
-    in a `defer` even if the callback panics). On re-lock it checks `s.closed`,
-    `s.failed`, and a monotonic `s.stateSeq` (incremented on reset, restore, and
-    close) plus `s.position`: read-only reentrant calls (`Position`,
-    `SnapshotState`) and even `Close` are safe and never deadlock; a callback
-    that resets, restores, or moves the session aborts the loop with an explicit
-    error and clears `mtpReady` without setting `s.failed` for a user reset.
+    callbacks are never invoked while holding `StepMu`: `MTPDecodeEmit`'s
+    `mtpDecodeRunLocked` releases `StepMu` around each `onToken` call (re-locking
+    in a `defer` even if the callback panics). On re-lock it checks the
+    `SessionGate` closed/failed state, and a monotonic `s.stateSeq` (incremented
+    on reset, restore, and close) plus `s.Pos`: read-only reentrant calls
+    (`Position`, `SnapshotState`) and even `Close` are safe and never deadlock; a
+    callback that resets, restores, or moves the session aborts the loop with an
+    explicit error and clears `mtpReady` without recording a sticky failure for a
+    user reset.
   - MTP target checkpoint initialization (`ensureMTPTargetCheckpointLocked`)
     builds the buffer, save plan, and restore plan into local variables and
     commits to `s.mtpCkpt`/`s.mtpSavePlan`/`s.mtpRestorePlan` only when all
@@ -334,17 +335,17 @@ These contracts must be explicit in every implementation:
     outlives the model and a gather racing close fails explicitly. A worker
     panic is recovered into the batch error slot and the wait group is always
     completed. `Qwen4Session.Prefill`
-    runs multi-token PLE CPU gather (`gatherPLEHostPure`) OUTSIDE `stepMu` on
+    runs multi-token PLE CPU gather (`gatherPLEHostPure`) OUTSIDE `StepMu` on
     local history snapshots and caller-local scratch (never mutating
     `s.plePrev`, `s.pleGatherScratch`, or `s.pleRowIDs`); `m.pleReadAdvice` is
-    applied under `stepMu`. Upload, submit, event wait/commit, and logit
-    download run under `stepMu` with `finishChunk` completing before the lock
+    applied under `StepMu`. Upload, submit, event wait/commit, and logit
+    download run under `StepMu` with `finishChunk` completing before the lock
     is released again, so model-shared prefill staging buffers are never
     modified by another session while a chunk kernel is still in flight. `Close`
-    can acquire `stepMu` during CPU gather and `Prefill` observes `s.closed` on
-    re-lock and exits cleanly.
+    can acquire `StepMu` during CPU gather and `Prefill` observes the gate's
+    closed state on re-lock and exits cleanly.
   - Decode graph capture follows `core.GraphPolicy` (`engine/gpu/core/graph.go`):
-    `ShouldCapture(decodeSteps)` admits a capture attempt after the minimum
+    `ShouldCapture(Steps)` admits a capture attempt after the minimum
     step count while capture is enabled, unretired, and no graph is installed;
     `NoteCapture(g, err)` installs a successful graph and retires further
     capture, retires immediately on `hip.ErrUnsupported`, or keeps capture
@@ -970,7 +971,7 @@ while F32-vector kernels use `Floats`. Production sources in `engine/gpu/core`
 and both architecture packages import neither `gguf` nor `reader`. Models
 without bindings or with tampered byte views fail explicitly. `qwen35` GPU `Model.outputName` is set at `Open` from
 `model.OutputTied()` and used by decode and prefill plan builders
-(`lmHeadWeightName`) rather than probing `m.weights["output.weight"]`; `qwen4exp`
+(`lmHeadWeightName`) rather than probing `m.Weights["output.weight"]`; `qwen4exp`
 likewise sets `outputName` from `model.OutputTied()`. For MoE prefill tile
 selection, `SelectMoEPrefillPathTile` / `SelectMoEPrefillPathForcedTile` accept an
 explicit planner `tileJ` (with `0` preserving the measured policy table for
@@ -1108,12 +1109,22 @@ and no device handles. `core` owns the scaffolding both architectures share:
   staging buffer);
 - the plan cache: a caller-keyed cache with generation-based invalidation,
   close-all, and an isolated diagnostic cache;
+- the shared model, session, and runtime bases both architectures embed:
+  `ModelBase` owns the device/stream/event handles, step lock, closed/active
+  lifecycle, allocator, model-lifetime allocation list, and packed weight table,
+  and provides tracked/transient allocation, weight lookup, joined buffer close,
+  and KV block copy helpers; `SessionBase` owns position, capacity, decode step
+  count, graph policy, session gate, page table, dynamic buffer, logits, and
+  the injected failure synchronization; `RuntimeBase` owns the closed gate and
+  delegates the single-request runtime surface while joining session, table,
+  and model teardown once;
 - buffer/plan cleanup, stream synchronization, dense/MoE matrix capability
   checks, and the profile leaf name.
 
 Both architectures expose the same session surface: `Position`, `Capacity`,
 `GraphActive`, `GraphDiagnostics`, and an error - never a panic - from every
-public entry point on a nil receiver. `qwen35` owns `Model`, `Session`,
+public entry point on a nil receiver. Their wrapper methods delegate position,
+graph, gate, synchronization, and teardown state to the embedded shared bases. `qwen35` owns `Model`, `Session`,
 `Runtime`, `Qwen35Options`, and the dense/hybrid plan builders. `qwen4exp` owns
 `Qwen4Model`, `Qwen4Session`, `Qwen4Runtime`, `Qwen4ExpOptions`, MTP/snapshot
 policy, and the qwen4exp plan builders. The dependency direction is architecture

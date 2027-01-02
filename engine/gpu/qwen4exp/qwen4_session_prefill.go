@@ -292,7 +292,7 @@ type qwen4PLEHostWorker struct {
 // gatherPLEHostPure gathers PLE rows for tokens starting from the explicit prev
 // history into dst using only caller-local scratch and the persistent worker
 // pool. It never reads or writes s.plePrev, s.pleGatherScratch, s.pleRowIDs, or
-// m.pleReadAdvice and does not require m.stepMu. This lets Prefill hash chunks
+// m.pleReadAdvice and does not require m.StepMu. This lets Prefill hash chunks
 // on CPU outside the model lock so session Close and other model work are never
 // blocked behind CPU hashing. Caller is responsible for m.pleReadAdvice (under
 // lock) before calling. Returns a freshly allocated next history on success.
@@ -355,7 +355,7 @@ func (s *Qwen4Session) gatherPLEHostPure(dst []byte, tokens []int32, rowSize, ro
 func (s *Qwen4Session) stageChunk(tokens []int32, slot int, prev []int32) ([]int32, error) {
 	m := s.model
 	if len(s.pleRowIDs) == 0 {
-		return nil, m.device.UploadInt32(m.prefillTokens(slot), tokens)
+		return nil, m.Device.UploadInt32(m.prefillTokens(slot), tokens)
 	}
 	rowSize := len(s.pleRowIDs) * int(m.pleRowBytes)
 	size := len(tokens) * rowSize
@@ -371,10 +371,10 @@ func (s *Qwen4Session) stageChunk(tokens []int32, slot int, prev []int32) ([]int
 	if err != nil {
 		return nil, err
 	}
-	if err := m.device.Upload(m.prefillPLE(slot), dst); err != nil {
+	if err := m.Device.Upload(m.prefillPLE(slot), dst); err != nil {
 		return nil, err
 	}
-	if err := m.device.UploadInt32(m.prefillTokens(slot), tokens); err != nil {
+	if err := m.Device.UploadInt32(m.prefillTokens(slot), tokens); err != nil {
 		return nil, err
 	}
 	// The parallel gather returns its scratch history, which the next gather
@@ -393,16 +393,16 @@ func (s *Qwen4Session) submitChunk(n int, mode prefillOutput, final, profile boo
 	}
 	if profile {
 		if p.HasParallel() && m.sideStream != nil {
-			return p.ExecuteProfiledParallel(m.stream, m.sideStream, 0,
-				uint32(s.position), final, m.prefillEvents[slot])
+			return p.ExecuteProfiledParallel(m.Stream, m.sideStream, 0,
+				uint32(s.Pos), final, m.prefillEvents[slot])
 		}
-		return p.ExecuteProfiled(m.stream, 0, uint32(s.position), final, m.prefillEvents[slot])
+		return p.ExecuteProfiled(m.Stream, 0, uint32(s.Pos), final, m.prefillEvents[slot])
 	}
 	if p.HasParallel() && m.sideStream != nil {
-		return nil, p.ExecuteParallel(m.stream, m.sideStream, 0,
-			uint32(s.position), final, m.prefillEvents[slot])
+		return nil, p.ExecuteParallel(m.Stream, m.sideStream, 0,
+			uint32(s.Pos), final, m.prefillEvents[slot])
 	}
-	return nil, p.Execute(m.stream, 0, uint32(s.position), final, m.prefillEvents[slot])
+	return nil, p.Execute(m.Stream, 0, uint32(s.Pos), final, m.prefillEvents[slot])
 }
 
 // finishChunk waits for a submitted chunk and commits its position and PLE
@@ -411,9 +411,9 @@ func (s *Qwen4Session) submitChunk(n int, mode prefillOutput, final, profile boo
 func (s *Qwen4Session) finishChunk(slot, n int, prev []int32) error {
 	m := s.model
 	if err := m.prefillEvents[slot].Wait(); err != nil {
-		return s.gate.Fail(err, s.syncFailure)
+		return s.Gate.Fail(err, s.SyncFailure)
 	}
-	s.position += n
+	s.Pos += n
 	copy(s.plePrev, prev)
 	return nil
 }
@@ -434,56 +434,56 @@ func (s *Qwen4Session) runChunk(tokens []int32, mode prefillOutput, final, profi
 		err = s.finishChunk(slot, len(tokens), prev)
 	}
 	if err != nil {
-		return nil, s.gate.Fail(err, s.syncFailure)
+		return nil, s.Gate.Fail(err, s.SyncFailure)
 	}
 	return times, nil
 }
 
 // Prefill processes prompt chunks. When final is false it advances state and
 // returns no logits. A final call returns the session-owned last-token logits.
-// PLE CPU hashing for multi-token chunks runs OUTSIDE m.stepMu on caller-local
+// PLE CPU hashing for multi-token chunks runs OUTSIDE m.StepMu on caller-local
 // staging and scratch so a slow CPU gather never holds up session Close or other
 // model users. Upload, chunk plan submission, event wait/commit, and position
-// updates run under m.stepMu in the same order as submission; device stream
+// updates run under m.StepMu in the same order as submission; device stream
 // ordering and double-buffer slots are preserved. Each chunk's event wait
-// completes before m.stepMu is released for the next CPU gather, so shared model
+// completes before m.StepMu is released for the next CPU gather, so shared model
 // prefill buffers are never modified while an earlier chunk kernel is in flight.
 func (s *Qwen4Session) Prefill(tokens []int32, final bool) ([]float32, error) {
 	if err := s.checkLive(); err != nil {
 		return nil, err
 	}
 	m := s.model
-	m.stepMu.Lock()
+	m.StepMu.Lock()
 	if err := s.checkTokens(tokens); err != nil {
-		m.stepMu.Unlock()
+		m.StepMu.Unlock()
 		return nil, err
 	}
 	s.clearMTPPromptLocked()
 	if err := s.syncPrefillPlans(); err != nil {
-		m.stepMu.Unlock()
+		m.StepMu.Unlock()
 		return nil, err
 	}
-	m.stepMu.Unlock()
+	m.StepMu.Unlock()
 
 	slot := 0
 	var dstBuf []byte
 	workers := make([]qwen4PLEHostWorker, qwen4PLEWorkers)
 	for len(tokens) > 0 {
-		m.stepMu.Lock()
-		if s.gate.Closed() {
-			m.stepMu.Unlock()
+		m.StepMu.Lock()
+		if s.Gate.Closed() {
+			m.StepMu.Unlock()
 			return nil, errors.New("gpu: qwen4exp session is closed")
 		}
-		if s.gate.Failed() {
-			err := s.gate.Raw()
-			m.stepMu.Unlock()
+		if s.Gate.Failed() {
+			err := s.Gate.Raw()
+			m.StepMu.Unlock()
 			return nil, fmt.Errorf("gpu: qwen4exp session failed during prefill: %w", err)
 		}
 		n := min(m.prefillRows, len(tokens))
 		last := final && n == len(tokens)
 		if n == 1 {
 			_, err := s.runStep(tokens[0], s.plan, last, false)
-			m.stepMu.Unlock()
+			m.StepMu.Unlock()
 			if err != nil {
 				return nil, err
 			}
@@ -494,15 +494,15 @@ func (s *Qwen4Session) Prefill(tokens []int32, final bool) ([]float32, error) {
 		rowIDsLen := len(s.pleRowIDs)
 		rowSize := rowIDsLen * int(m.pleRowBytes)
 		prevSnap := slices.Clone(s.plePrev)
-		posBefore, seqBefore := s.position, s.stateSeq
+		posBefore, seqBefore := s.Pos, s.stateSeq
 		if n >= qwen4PLEParallelMinRows && m.pleReadAdvice != nil {
 			if err := m.pleReadAdvice(); err != nil {
-				m.stepMu.Unlock()
+				m.StepMu.Unlock()
 				return nil, err
 			}
 			m.pleReadAdvice = nil
 		}
-		m.stepMu.Unlock()
+		m.StepMu.Unlock()
 
 		// Pure CPU gather outside the model lock. dstBuf is reused only after
 		// the synchronous Upload below returns on the next iteration.
@@ -517,50 +517,50 @@ func (s *Qwen4Session) Prefill(tokens []int32, final bool) ([]float32, error) {
 			return nil, err
 		}
 
-		m.stepMu.Lock()
-		if s.gate.Closed() {
-			m.stepMu.Unlock()
+		m.StepMu.Lock()
+		if s.Gate.Closed() {
+			m.StepMu.Unlock()
 			return nil, errors.New("gpu: qwen4exp session closed during prefill PLE gather")
 		}
-		if s.gate.Failed() {
-			err := s.gate.Raw()
-			m.stepMu.Unlock()
+		if s.Gate.Failed() {
+			err := s.Gate.Raw()
+			m.StepMu.Unlock()
 			return nil, fmt.Errorf("gpu: qwen4exp session failed during prefill: %w", err)
 		}
-		if s.position != posBefore || s.stateSeq != seqBefore {
-			m.stepMu.Unlock()
+		if s.Pos != posBefore || s.stateSeq != seqBefore {
+			m.StepMu.Unlock()
 			return nil, errors.New("gpu: qwen4exp session state changed concurrently during prefill PLE gather")
 		}
-		if err := m.device.Upload(m.prefillPLE(slot), dstBuf); err != nil {
-			m.stepMu.Unlock()
+		if err := m.Device.Upload(m.prefillPLE(slot), dstBuf); err != nil {
+			m.StepMu.Unlock()
 			return nil, err
 		}
-		if err := m.device.UploadInt32(m.prefillTokens(slot), chunk); err != nil {
-			m.stepMu.Unlock()
+		if err := m.Device.UploadInt32(m.prefillTokens(slot), chunk); err != nil {
+			m.StepMu.Unlock()
 			return nil, err
 		}
 		s.plePrevStaged[slot] = append(s.plePrevStaged[slot][:0], nextPrev...)
 		mode := prefillLastLogit
-		if last && m.fastTailRows(int64(n), s.position) {
+		if last && m.fastTailRows(int64(n), s.Pos) {
 			mode = prefillTailLogit
 		}
 		if _, err := s.submitChunk(n, mode, last, false, slot); err != nil {
-			s.gate.Fail(err, s.syncFailure)
-			m.stepMu.Unlock()
-			return nil, s.gate.Raw()
+			s.Gate.Fail(err, s.SyncFailure)
+			m.StepMu.Unlock()
+			return nil, s.Gate.Raw()
 		}
 		if err := s.finishChunk(slot, n, nextPrev); err != nil {
-			m.stepMu.Unlock()
+			m.StepMu.Unlock()
 			return nil, err
 		}
 		if last {
-			if err := m.device.DownloadFloats(s.logits, m.act.logits); err != nil {
-				s.gate.Fail(err, s.syncFailure)
-				m.stepMu.Unlock()
+			if err := m.Device.DownloadFloats(s.Logits, m.act.logits); err != nil {
+				s.Gate.Fail(err, s.SyncFailure)
+				m.StepMu.Unlock()
 				return nil, err
 			}
 		}
-		m.stepMu.Unlock()
+		m.StepMu.Unlock()
 
 		tokens = tokens[n:]
 		slot = 1 - slot
@@ -568,7 +568,7 @@ func (s *Qwen4Session) Prefill(tokens []int32, final bool) ([]float32, error) {
 	if !final {
 		return nil, nil
 	}
-	return s.logits, nil
+	return s.Logits, nil
 }
 
 // PrefillLogits processes the tokens in bounded batches and returns independent
@@ -578,8 +578,8 @@ func (s *Qwen4Session) PrefillLogits(tokens []int32) ([][]float32, error) {
 		return nil, err
 	}
 	m := s.model
-	m.stepMu.Lock()
-	defer m.stepMu.Unlock()
+	m.StepMu.Lock()
+	defer m.StepMu.Unlock()
 	if err := s.checkTokens(tokens); err != nil {
 		return nil, err
 	}
@@ -595,12 +595,12 @@ func (s *Qwen4Session) PrefillLogits(tokens []int32) ([][]float32, error) {
 			return nil, err
 		}
 		if n == 1 {
-			result[i] = slices.Clone(s.logits)
+			result[i] = slices.Clone(s.Logits)
 		} else {
 			for j := range n {
 				row := make([]float32, width)
-				if err := m.device.DownloadFloatsAt(row, m.specLogits, uint64(j*width)*4); err != nil {
-					s.gate.Fail(err, s.syncFailure)
+				if err := m.Device.DownloadFloatsAt(row, m.specLogits, uint64(j*width)*4); err != nil {
+					s.Gate.Fail(err, s.SyncFailure)
 					return nil, err
 				}
 				result[i+j] = row
@@ -617,8 +617,8 @@ func (s *Qwen4Session) ProfileChunk(tokens []int32, final bool) ([]hip.OpTime, e
 		return nil, err
 	}
 	m := s.model
-	m.stepMu.Lock()
-	defer m.stepMu.Unlock()
+	m.StepMu.Lock()
+	defer m.StepMu.Unlock()
 	if err := s.checkTokens(tokens); err != nil {
 		return nil, err
 	}

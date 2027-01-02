@@ -270,10 +270,10 @@ func TestGPUMoEPrefillGreedyContinuity(t *testing.T) {
 		}
 		out := make(map[int]routeResult, 3)
 		for _, n := range []int{512, 2048, 8192} {
-			if err := rt.session.Reset(); err != nil {
+			if err := rt.Session.Reset(); err != nil {
 				t.Fatal(err)
 			}
-			logits, err := rt.session.Prefill(ids[:n], true)
+			logits, err := rt.Session.Prefill(ids[:n], true)
 			if err != nil {
 				t.Fatalf("prefix %d: %v", n, err)
 			}
@@ -281,7 +281,7 @@ func TestGPUMoEPrefillGreedyContinuity(t *testing.T) {
 			result.rows = append(result.rows, append([]float32(nil), logits...))
 			token := result.tokens[0]
 			for range continuation {
-				logits, err = rt.session.Decode(token)
+				logits, err = rt.Session.Decode(token)
 				if err != nil {
 					t.Fatalf("prefix %d decode: %v", n, err)
 				}

@@ -27,7 +27,7 @@ func TestQwen4PlanDigestGolden(t *testing.T) {
 	rt, err := NewQwen4Runtime(model, 128)
 	qwen4OK(t, err)
 	t.Cleanup(func() { qwen4OK(t, rt.Close()) })
-	s := rt.session
+	s := rt.Session
 
 	digests := map[string]string{}
 	record := func(label string, plan *hip.Plan) {

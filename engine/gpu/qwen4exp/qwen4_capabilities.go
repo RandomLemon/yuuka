@@ -3,26 +3,25 @@
 package qwen4exp
 
 import (
-	"errors"
 	"fmt"
 
-	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"github.com/yuuka-ai/yuuka/memory"
 	modelqwen4exp "github.com/yuuka-ai/yuuka/model/qwen4exp"
 )
 
 // MemoryUsage returns the persistent residency budget for the current chunk.
 func (m *Qwen4Model) MemoryUsage() Qwen4MemoryUsage {
-	m.stepMu.Lock()
-	defer m.stepMu.Unlock()
+	m.StepMu.Lock()
+	defer m.StepMu.Unlock()
 	return m.usage
 }
 
 // Allocations returns the number of live model-owned device buffers.
 func (m *Qwen4Model) Allocations() int {
-	m.stepMu.Lock()
-	defer m.stepMu.Unlock()
-	count := len(m.all) + len(m.prefillBufs)
+	m.StepMu.Lock()
+	defer m.StepMu.Unlock()
+	count := len(m.All) + len(m.prefillBufs)
 	if m.specLogits != nil {
 		count++
 	}
@@ -101,19 +100,19 @@ func (m *Qwen4Model) DefaultStopTokens() []int32 {
 }
 
 // DeviceArchitecture returns the device's architecture name.
-func (m *Qwen4Model) DeviceArchitecture() string { return m.device.Info().GCNArch }
+func (m *Qwen4Model) DeviceArchitecture() string { return m.Device.Info().GCNArch }
 
 // SetPackedHCDown selects the packed or original prefill route for subsequent
 // submissions. Enabling it requires an open model with packed weights.
 // It keeps both weight layouts resident and invalidates cached prefill plans.
 func (m *Qwen4Model) SetPackedHCDown(enabled bool) error {
-	m.stepMu.Lock()
-	defer m.stepMu.Unlock()
-	if m.closed {
+	m.StepMu.Lock()
+	defer m.StepMu.Unlock()
+	if m.Closed {
 		return fmt.Errorf("gpu: packed HC down requires an open model with packed weights")
 	}
-	if m.active > 1 {
-		return fmt.Errorf("gpu: SetPackedHCDown is a benchmark-only route override and requires a single session (active sessions: %d); use Qwen4ExpOptions at Open for shared/serving models", m.active)
+	if m.Active > 1 {
+		return fmt.Errorf("gpu: SetPackedHCDown is a benchmark-only route override and requires a single session (active sessions: %d); use Qwen4ExpOptions at Open for shared/serving models", m.Active)
 	}
 	if enabled && len(m.packedHCDown) == 0 {
 		return fmt.Errorf("gpu: packed HC down requires an open model with packed weights")
@@ -130,13 +129,13 @@ func (m *Qwen4Model) SetPackedHCDown(enabled bool) error {
 // path too; disabling it lists the grouped work-tile route for A/B measurement
 // even on the production fast route. It invalidates cached prefill plans.
 func (m *Qwen4Model) SetMoEVerifySelected(enabled bool) error {
-	m.stepMu.Lock()
-	defer m.stepMu.Unlock()
-	if m.closed {
+	m.StepMu.Lock()
+	defer m.StepMu.Unlock()
+	if m.Closed {
 		return fmt.Errorf("gpu: qwen4exp model is closed")
 	}
-	if m.active > 1 {
-		return fmt.Errorf("gpu: SetMoEVerifySelected is a benchmark-only route override and requires a single session (active sessions: %d); use Qwen4ExpOptions at Open for shared/serving models", m.active)
+	if m.Active > 1 {
+		return fmt.Errorf("gpu: SetMoEVerifySelected is a benchmark-only route override and requires a single session (active sessions: %d); use Qwen4ExpOptions at Open for shared/serving models", m.Active)
 	}
 	moE, grouped := enabled, !enabled
 	if m.opts.Tuning.MoE.VerifySelected != moE || m.opts.Tuning.MoE.DisableVerifySelected != grouped {
@@ -150,20 +149,20 @@ func (m *Qwen4Model) SetMoEVerifySelected(enabled bool) error {
 // SetMTPAdaptiveDepth toggles the acceptance-adaptive draft length for
 // subsequent MTP decodes. It does not invalidate cached prefill plans.
 func (m *Qwen4Model) SetMTPAdaptiveDepth(enabled bool) error {
-	m.stepMu.Lock()
-	defer m.stepMu.Unlock()
-	if m.closed {
+	m.StepMu.Lock()
+	defer m.StepMu.Unlock()
+	if m.Closed {
 		return fmt.Errorf("gpu: qwen4exp model is closed")
 	}
-	if m.active > 1 {
-		return fmt.Errorf("gpu: SetMTPAdaptiveDepth is a benchmark-only route override and requires a single session (active sessions: %d); use Qwen4ExpOptions at Open for shared/serving models", m.active)
+	if m.Active > 1 {
+		return fmt.Errorf("gpu: SetMTPAdaptiveDepth is a benchmark-only route override and requires a single session (active sessions: %d); use Qwen4ExpOptions at Open for shared/serving models", m.Active)
 	}
 	m.opts.MTPAdaptiveDepth = enabled
 	return nil
 }
 
 // Allocator returns the allocator shared by the model's KV and indexer pools.
-func (m *Qwen4Model) Allocator() *memory.Allocator { return m.alloc }
+func (m *Qwen4Model) Allocator() *memory.Allocator { return m.Alloc }
 
 // BlockSize returns the number of token positions in each page.
 func (m *Qwen4Model) BlockSize() int { return m.blockSize }
@@ -171,28 +170,24 @@ func (m *Qwen4Model) BlockSize() int { return m.blockSize }
 // CopyBlock copies one physical page of main KV and compressed indexer keys.
 // It returns only after all submitted copies have finished.
 func (m *Qwen4Model) CopyBlock(dst, src int) error {
-	m.stepMu.Lock()
-	defer m.stepMu.Unlock()
-	if m.closed || dst < 0 || src < 0 || dst >= m.blocks || src >= m.blocks {
+	m.StepMu.Lock()
+	defer m.StepMu.Unlock()
+	if m.Closed || dst < 0 || src < 0 || dst >= m.blocks || src >= m.blocks {
 		return fmt.Errorf("gpu: invalid qwen4exp page copy %d <- %d", dst, src)
 	}
 	if dst == src {
 		return nil
 	}
+	kvBytes := uint64(m.blockSize) * m.kvRow
+	copies := make([]core.BlockCopy, 0, 3*len(m.config.AllRatios()))
 	for i, ratio := range m.config.AllRatios() {
 		if ratio == 0 {
 			continue
 		}
-		kvBytes := uint64(m.blockSize) * m.kvRow
-		for _, page := range []struct {
-			buf   *hip.Buffer
-			bytes uint64
-		}{{m.poolK[i], kvBytes}, {m.poolV[i], kvBytes}, {m.poolIdx[i], uint64(m.blockSize/int(ratio)) * m.idxRow}} {
-			if err := m.device.CopyBuffer(m.stream, page.buf, uint64(dst)*page.bytes,
-				page.buf, uint64(src)*page.bytes, page.bytes, nil); err != nil {
-				return errors.Join(err, m.stream.Synchronize())
-			}
-		}
+		copies = append(copies,
+			core.BlockCopy{Buf: m.poolK[i], BlockBytes: kvBytes},
+			core.BlockCopy{Buf: m.poolV[i], BlockBytes: kvBytes},
+			core.BlockCopy{Buf: m.poolIdx[i], BlockBytes: uint64(m.blockSize/int(ratio)) * m.idxRow})
 	}
-	return m.stream.Synchronize()
+	return m.CopyKVBlocks(dst, src, copies)
 }

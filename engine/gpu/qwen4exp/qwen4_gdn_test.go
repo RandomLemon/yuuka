@@ -68,7 +68,11 @@ func TestQwen4PrefillGDNRowSplit(t *testing.T) {
 	}
 	c := &modelqwen4exp.Config{SSMStateSize: 128, SSMConvKernel: 4}
 	m := func(opts core.Options, q4 Qwen4ExpOptions, cfg *modelqwen4exp.Config) *Qwen4Model {
-		return &Qwen4Model{device: device, config: cfg, opts: qwen4ModelOpts(opts, q4)}
+		return &Qwen4Model{
+			ModelBase: core.ModelBase{Device: device},
+			config:    cfg,
+			opts:      qwen4ModelOpts(opts, q4),
+		}
 	}
 	fast := m(core.Options{}, Qwen4ExpOptions{PrefillFastNumerics: true}, c)
 	for _, test := range []struct {

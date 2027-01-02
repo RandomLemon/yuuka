@@ -20,10 +20,7 @@ import (
 )
 
 // weight binds one packed device weight buffer to its tensor dtype.
-type weight struct {
-	buf   *hip.Buffer
-	dtype tensor.DType
-}
+type weight = core.Weight
 
 // qwen4ModelOptions is the merged shared and qwen4exp option pair stored on a
 // Qwen4Model.
@@ -107,17 +104,12 @@ type qwen4Widths struct {
 // the GGUF reader open until Close so sessions can stage rows from the host
 // PLE mapping. Close sessions before closing the model.
 type Qwen4Model struct {
+	core.ModelBase
 	config *modelqwen4exp.Config
 	width  qwen4Widths
 	usage  Qwen4MemoryUsage
 
-	device     *hip.Device
-	stream     *hip.Stream
 	sideStream *hip.Stream
-	event      *hip.Event
-	stepMu     sync.Mutex
-	closed     bool
-	active     int
 
 	plePoolMu      sync.Mutex
 	plePoolCond    *sync.Cond
@@ -125,18 +117,15 @@ type Qwen4Model struct {
 	plePoolUsers   int
 	plePoolClosing bool
 
-	alloc             *memory.Allocator
 	blocks, blockSize int
 	kvType, idxType   tensor.DType
 	kvRow, idxRow     uint64
 	poolK, poolV      []*hip.Buffer
 	poolIdx           []*hip.Buffer
 
-	weights        map[string]weight
 	prefillWeights map[string]weight
 	packedHCDown   map[string]*hip.Buffer
 	outputName     string
-	all            []*hip.Buffer
 	act            qwen4Activations
 	pleTable       tensor.Matrix
 	pleRowBytes    uint64
@@ -224,9 +213,10 @@ func OpenQwen4(model *modelqwen4exp.Model, opts core.Options, q4 Qwen4ExpOptions
 		}
 	}
 	m := &Qwen4Model{
-		config: model.Config, blocks: opts.Blocks, blockSize: opts.BlockSize, opts: qwen4ModelOptions{Options: opts, Qwen4ExpOptions: q4},
+		ModelBase: core.ModelBase{Weights: make(map[string]weight, len(weights))},
+		config:    model.Config, blocks: opts.Blocks, blockSize: opts.BlockSize, opts: qwen4ModelOptions{Options: opts, Qwen4ExpOptions: q4},
 		runtimeEnv: runtimeEnv,
-		pleTable:   model.PLETable, weights: make(map[string]weight, len(weights)), outputName: tensorname.TokenEmbedding,
+		pleTable:   model.PLETable, outputName: tensorname.TokenEmbedding,
 	}
 	if !model.OutputTied() {
 		m.outputName = tensorname.Output
@@ -335,7 +325,7 @@ func OpenQwen4(model *modelqwen4exp.Model, opts core.Options, q4 Qwen4ExpOptions
 	if chunk <= 0 {
 		return nil, fmt.Errorf("gpu: qwen4exp prefill chunk %d is not a row block", chunk)
 	}
-	m.device, err = hip.Open(0)
+	m.Device, err = hip.Open(0)
 	if err != nil {
 		return nil, err
 	}
@@ -353,7 +343,7 @@ func OpenQwen4(model *modelqwen4exp.Model, opts core.Options, q4 Qwen4ExpOptions
 			return nil, err
 		}
 	}
-	info := m.device.Info()
+	info := m.Device.Info()
 	packedHCDownBytes, err = selectQwen4PackedHCDown(q4, chunk, info.PackedHCDownBF16, packedHCDownBytes)
 	if err != nil {
 		return nil, err
@@ -377,27 +367,27 @@ func OpenQwen4(model *modelqwen4exp.Model, opts core.Options, q4 Qwen4ExpOptions
 		return nil, fmt.Errorf("gpu: qwen4exp prefill re-encode admission lost %d of %d bytes",
 			m.usage.PrefillReencodeBytes, reencodeBytes)
 	}
-	m.alloc, err = memory.NewAllocator(m.blocks, m.blockSize)
+	m.Alloc, err = memory.NewAllocator(m.blocks, m.blockSize)
 	if err != nil {
 		return nil, err
 	}
-	m.stream, err = m.device.NewStream()
+	m.Stream, err = m.Device.NewStream()
 	if err != nil {
 		return nil, err
 	}
 	if !q4.Tuning.MoE.DisableSharedExpertOverlap {
 		if core.IsMeasuredTarget(m.DeviceArchitecture()) {
-			if m.sideStream, err = m.device.NewStream(); err != nil {
+			if m.sideStream, err = m.Device.NewStream(); err != nil {
 				return nil, err
 			}
 		}
 	}
-	m.event, err = m.device.NewEvent()
+	m.Event, err = m.Device.NewEvent()
 	if err != nil {
 		return nil, err
 	}
 	for slot := range m.prefillEvents {
-		if m.prefillEvents[slot], err = m.device.NewEvent(); err != nil {
+		if m.prefillEvents[slot], err = m.Device.NewEvent(); err != nil {
 			return nil, err
 		}
 	}
@@ -417,7 +407,7 @@ func OpenQwen4(model *modelqwen4exp.Model, opts core.Options, q4 Qwen4ExpOptions
 	if err := m.allocatePrefill(chunk, prefill); err != nil {
 		return nil, err
 	}
-	if err := m.stream.Synchronize(); err != nil {
+	if err := m.Stream.Synchronize(); err != nil {
 		return nil, err
 	}
 	return m, nil
@@ -425,7 +415,7 @@ func OpenQwen4(model *modelqwen4exp.Model, opts core.Options, q4 Qwen4ExpOptions
 
 // synchronizeStreams waits for the main stream and the optional side stream.
 func (m *Qwen4Model) synchronizeStreams() error {
-	return core.SyncStreams(m.stream, m.sideStream)
+	return core.SyncStreams(m.Stream, m.sideStream)
 }
 
 // Close releases model resources after all sessions have closed.
@@ -433,28 +423,25 @@ func (m *Qwen4Model) Close() error {
 	if m == nil {
 		return nil
 	}
-	m.stepMu.Lock()
-	defer m.stepMu.Unlock()
-	if m.closed {
+	m.StepMu.Lock()
+	defer m.StepMu.Unlock()
+	if m.Closed {
 		return nil
 	}
-	if m.active != 0 {
-		return fmt.Errorf("gpu: qwen4exp model still has %d open sessions", m.active)
+	if m.Active != 0 {
+		return fmt.Errorf("gpu: qwen4exp model still has %d open sessions", m.Active)
 	}
-	m.closed = true
+	m.Closed = true
 	m.closePLEPool()
 	var err error
-	if m.stream != nil || m.sideStream != nil {
+	if m.Stream != nil || m.sideStream != nil {
 		err = m.synchronizeStreams()
 	}
 	err = errors.Join(err, m.releasePrefill(false))
-	for i := len(m.all) - 1; i >= 0; i-- {
-		err = errors.Join(err, m.all[i].Close())
-	}
-	m.all = nil
+	err = errors.Join(err, m.CloseBuffers())
 	m.packedHCDown = nil
-	if m.event != nil {
-		err = errors.Join(err, m.event.Close())
+	if m.Event != nil {
+		err = errors.Join(err, m.Event.Close())
 	}
 	for slot := range m.prefillEvents {
 		if m.prefillEvents[slot] != nil {
@@ -462,16 +449,16 @@ func (m *Qwen4Model) Close() error {
 			m.prefillEvents[slot] = nil
 		}
 	}
-	if m.stream != nil {
-		err = errors.Join(err, m.stream.Close())
-		m.stream = nil
+	if m.Stream != nil {
+		err = errors.Join(err, m.Stream.Close())
+		m.Stream = nil
 	}
 	if m.sideStream != nil {
 		err = errors.Join(err, m.sideStream.Close())
 		m.sideStream = nil
 	}
-	if m.device != nil {
-		err = errors.Join(err, m.device.Close())
+	if m.Device != nil {
+		err = errors.Join(err, m.Device.Close())
 	}
 	m.pleTable = tensor.Matrix{}
 	m.pleReadAdvice = nil

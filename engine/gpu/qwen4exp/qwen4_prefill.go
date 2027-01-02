@@ -48,7 +48,7 @@ func qwen4QSAWideScoreShape(c *modelqwen4exp.Config, indexDType tensor.DType, gc
 }
 
 func (m *Qwen4Model) qsaWideScoreShape() bool {
-	return m.device != nil && qwen4QSAWideScoreShape(m.config, m.idxType, m.DeviceArchitecture())
+	return m.Device != nil && qwen4QSAWideScoreShape(m.config, m.idxType, m.DeviceArchitecture())
 }
 
 // qwen4QSAScoreStripLimit applies equally to allocation and plan creation.
@@ -231,7 +231,7 @@ func (m *Qwen4Model) allocPrefillInto(rows int, allocLogits bool, specs []core.B
 	if len(specs) != len(internal) {
 		return bufs, nil, nil, fmt.Errorf("gpu: qwen4exp prefill spec count mismatch %d vs %d", len(specs), len(internal))
 	}
-	allocFn := m.device.Alloc
+	allocFn := m.Device.Alloc
 	if m.prefillAllocHook != nil {
 		allocFn = m.prefillAllocHook
 	}
@@ -286,8 +286,8 @@ func (m *Qwen4Model) releasePrefill(keepLogits bool) error {
 
 // PrefillChunk returns the model's current maximum prefill rows.
 func (m *Qwen4Model) PrefillChunk() int {
-	m.stepMu.Lock()
-	defer m.stepMu.Unlock()
+	m.StepMu.Lock()
+	defer m.StepMu.Unlock()
 	return m.prefillRows
 }
 
@@ -296,9 +296,9 @@ func (m *Qwen4Model) PrefillChunk() int {
 // swap and prefillGen increment. A failed resize leaves the old workspace, usage,
 // and cached plans live and unchanged. Sessions rebuild plans at next submission.
 func (m *Qwen4Model) SetPrefillChunk(rows int) error {
-	m.stepMu.Lock()
-	defer m.stepMu.Unlock()
-	if m.closed || rows <= 0 {
+	m.StepMu.Lock()
+	defer m.StepMu.Unlock()
+	if m.Closed || rows <= 0 {
 		return fmt.Errorf("gpu: qwen4exp prefill resize requires a live model and positive rows")
 	}
 	rows = min(rows, m.prefillRowLimit(), qwen4MaxPrefillChunk, m.blocks*m.blockSize)
@@ -324,7 +324,7 @@ func (m *Qwen4Model) SetPrefillChunk(rows int) error {
 	if err != nil {
 		return err
 	}
-	if err := checkQwen4PrefillResize(m.usage, next, available, m.device.Info().TotalMemory); err != nil {
+	if err := checkQwen4PrefillResize(m.usage, next, available, m.Device.Info().TotalMemory); err != nil {
 		return err
 	}
 	// Allocate the new workspace into local temporaries BEFORE touching old

@@ -95,22 +95,22 @@ func dumpQwen4MoELayerSnapshot(
 			b.Fatal(err)
 		}
 	}
-	c := r.model.config
+	c := r.Model.config
 	if layerIdx < 0 || layerIdx >= len(c.CompressRatios) {
 		b.Fatalf("invalid YUUKA_QWEN4_DUMP_MOE_LAYER index %d (layers=%d)", layerIdx, len(c.CompressRatios))
 	}
-	pf := &r.model.prefill
+	pf := &r.Model.prefill
 	h, f, e, u := c.HiddenSize, c.ExpertFFNSize, c.ExpertCount, c.ExpertUsedCount
 	r64 := int64(rows)
 	pfx := fmt.Sprintf("blk.%d.", layerIdx)
-	gateW := r.model.weights[pfx+"ffn_gate_exps.weight"]
-	upW := r.model.weights[pfx+"ffn_up_exps.weight"]
-	downW := r.model.weights[pfx+"ffn_down_exps.weight"]
-	gatePath, gateTile, downPath, downTile, err := r.model.selectQwen4MoEPaths(
-		gateW.dtype, downW.dtype, r64, u, e, h, f)
+	gateW := r.Model.Weights[pfx+"ffn_gate_exps.weight"]
+	upW := r.Model.Weights[pfx+"ffn_up_exps.weight"]
+	downW := r.Model.Weights[pfx+"ffn_down_exps.weight"]
+	gatePath, gateTile, downPath, downTile, err := r.Model.selectQwen4MoEPaths(
+		gateW.DType, downW.DType, r64, u, e, h, f)
 	require(err)
 	path := gatePath
-	if gatePath != downPath || r.model.opts.Tuning.MoE.ForceF32Grouped {
+	if gatePath != downPath || r.Model.opts.Tuning.MoE.ForceF32Grouped {
 		path = hiproute.MoEPrefillF32Grouped
 	}
 	if path == hiproute.MoEPrefillF32Grouped || pf.moeQ8 == nil || pf.moeDS == nil {
@@ -118,23 +118,23 @@ func dumpQwen4MoELayerSnapshot(
 			layerIdx, rows, maxSpecDraft, gatePath, downPath, f)
 	}
 
-	require(r.session.Reset())
+	require(r.Session.Reset())
 	if prefix > 0 {
-		_, err := r.session.Prefill(tokens[:prefix], false)
+		_, err := r.Session.Prefill(tokens[:prefix], false)
 		require(err)
 	}
-	prevDiag := r.model.moeDiag
-	r.model.moeDiag = &qwen4MoEDiag{dumpLayer: layerIdx, dumpActive: true}
-	plan, err := r.model.buildPrefillPlan(&qwen4PlanBuildContext{Mode: prefillLastLogit, Slot: 0, Rows: rows, Diag: r.model.moeDiag}, r.session)
-	r.model.moeDiag = prevDiag
+	prevDiag := r.Model.moeDiag
+	r.Model.moeDiag = &qwen4MoEDiag{dumpLayer: layerIdx, dumpActive: true}
+	plan, err := r.Model.buildPrefillPlan(&qwen4PlanBuildContext{Mode: prefillLastLogit, Slot: 0, Rows: rows, Diag: r.Model.moeDiag}, r.Session)
+	r.Model.moeDiag = prevDiag
 	require(err)
 	defer func() { require(plan.Close()) }()
 
 	chunkTokens := tokens[prefix : prefix+rows]
-	_, err = r.session.stageChunk(chunkTokens, 0, nil)
+	_, err = r.Session.stageChunk(chunkTokens, 0, nil)
 	require(err)
-	require(plan.Execute(r.model.stream, 0, uint32(r.session.position), true, r.model.event))
-	require(r.model.event.Wait())
+	require(plan.Execute(r.Model.Stream, 0, uint32(r.Session.Pos), true, r.Model.Event))
+	require(r.Model.Event.Wait())
 
 	tag := "default"
 	if tokensPath != "" {
@@ -146,7 +146,7 @@ func dumpQwen4MoELayerSnapshot(
 	writeDeviceBuf := func(name string, buf *hip.Buffer, nBytes uint64) {
 		b.Helper()
 		raw := make([]byte, nBytes)
-		require(r.model.device.Download(raw, buf))
+		require(r.Model.Device.Download(raw, buf))
 		require(os.WriteFile(filepath.Join(outDir, name), raw, 0o644))
 	}
 
@@ -188,12 +188,12 @@ func dumpQwen4MoELayerSnapshot(
 		ExpertFFNSize:    f,
 		ExpertCount:      e,
 		ExpertUsedCount:  u,
-		GateDType:        gateW.dtype.String(),
-		UpDType:          upW.dtype.String(),
-		DownDType:        downW.dtype.String(),
-		GateDTypeID:      uint32(gateW.dtype),
-		UpDTypeID:        uint32(upW.dtype),
-		DownDTypeID:      uint32(downW.dtype),
+		GateDType:        gateW.DType.String(),
+		UpDType:          upW.DType.String(),
+		DownDType:        downW.DType.String(),
+		GateDTypeID:      uint32(gateW.DType),
+		UpDTypeID:        uint32(upW.DType),
+		DownDTypeID:      uint32(downW.DType),
 		GateShard:        gateT.Shard,
 		GateAbsolute:     gateT.Absolute,
 		GateBytes:        gateT.Bytes,
@@ -275,34 +275,34 @@ func capturePerLayerMoECounts(b testing.TB, r *Qwen4Runtime, tokens []int32, pre
 			b.Fatal(err)
 		}
 	}
-	c := r.model.config
+	c := r.Model.config
 	numLayers := len(c.CompressRatios)
 	experts := int(c.ExpertCount)
-	countsBuf, err := r.model.device.Alloc(uint64(numLayers*experts) * 4)
+	countsBuf, err := r.Model.Device.Alloc(uint64(numLayers*experts) * 4)
 	require(err)
 	defer func() { require(countsBuf.Close()) }()
-	require(r.model.device.Upload(countsBuf, make([]byte, numLayers*experts*4)))
+	require(r.Model.Device.Upload(countsBuf, make([]byte, numLayers*experts*4)))
 
-	require(r.session.Reset())
+	require(r.Session.Reset())
 	if prefix > 0 {
-		_, err := r.session.Prefill(tokens[:prefix], false)
+		_, err := r.Session.Prefill(tokens[:prefix], false)
 		require(err)
 	}
-	prevDiag := r.model.moeDiag
-	r.model.moeDiag = &qwen4MoEDiag{countsDst: countsBuf}
-	plan, err := r.model.buildPrefillPlan(&qwen4PlanBuildContext{Mode: prefillLastLogit, Slot: 0, Rows: rows, Diag: r.model.moeDiag}, r.session)
-	r.model.moeDiag = prevDiag
+	prevDiag := r.Model.moeDiag
+	r.Model.moeDiag = &qwen4MoEDiag{countsDst: countsBuf}
+	plan, err := r.Model.buildPrefillPlan(&qwen4PlanBuildContext{Mode: prefillLastLogit, Slot: 0, Rows: rows, Diag: r.Model.moeDiag}, r.Session)
+	r.Model.moeDiag = prevDiag
 	require(err)
 	defer func() { require(plan.Close()) }()
 
 	chunkTokens := tokens[prefix : prefix+rows]
-	_, err = r.session.stageChunk(chunkTokens, 0, nil)
+	_, err = r.Session.stageChunk(chunkTokens, 0, nil)
 	require(err)
-	require(plan.Execute(r.model.stream, 0, uint32(r.session.position), true, r.model.event))
-	require(r.model.event.Wait())
+	require(plan.Execute(r.Model.Stream, 0, uint32(r.Session.Pos), true, r.Model.Event))
+	require(r.Model.Event.Wait())
 
 	raw := make([]byte, numLayers*experts*4)
-	require(r.model.device.Download(raw, countsBuf))
+	require(r.Model.Device.Download(raw, countsBuf))
 	flat := make([]int32, numLayers*experts)
 	require(binary.Read(bytes.NewReader(raw), binary.LittleEndian, flat))
 	perLayer := make([][]int32, numLayers)
@@ -654,11 +654,11 @@ func BenchmarkRealQwen4GPUAttribution(b *testing.B) {
 		dumpDenseTensorSnapshot(b, reader, path, dumpDir, name)
 	}
 
-	weightNames := make(map[uintptr]string, len(r.model.weights))
-	for name, w := range r.model.weights {
-		weightNames[w.buf.ID()] = name
+	weightNames := make(map[uintptr]string, len(r.Model.Weights))
+	for name, w := range r.Model.Weights {
+		weightNames[w.Buf.ID()] = name
 	}
-	for name, packed := range r.model.packedHCDown {
+	for name, packed := range r.Model.packedHCDown {
 		weightNames[packed.ID()] = name
 	}
 	hcNames := strings.NewReplacer("hc_attn_", "hc_", "hc_ffn_", "hc_")
@@ -724,7 +724,7 @@ func BenchmarkRealQwen4GPUAttribution(b *testing.B) {
 						if idx, err := strconv.Atoi(numStr); err == nil && idx >= 0 && idx < len(layers) {
 							pfx := fmt.Sprintf("blk.%d.", idx)
 							layers[idx].seen = true
-							layers[idx].gateDType = r.model.weights[pfx+"ffn_gate_exps.weight"].dtype.String()
+							layers[idx].gateDType = r.Model.Weights[pfx+"ffn_gate_exps.weight"].DType.String()
 							layers[idx].fused = info[i].U[1] != 0
 							layers[idx].gateTile = info[i].N[5]
 							if route == opinfo.RouteMoEF16 {
@@ -751,7 +751,7 @@ func BenchmarkRealQwen4GPUAttribution(b *testing.B) {
 						if idx, err := strconv.Atoi(numStr); err == nil && idx >= 0 && idx < len(layers) {
 							pfx := fmt.Sprintf("blk.%d.", idx)
 							layers[idx].seen = true
-							layers[idx].downDType = r.model.weights[pfx+"ffn_down_exps.weight"].dtype.String()
+							layers[idx].downDType = r.Model.Weights[pfx+"ffn_down_exps.weight"].DType.String()
 							layers[idx].downTile = info[i].N[5]
 							if route == opinfo.RouteMoEF16 {
 								layers[idx].downTile = hiproute.MoEF16Tile
@@ -857,9 +857,9 @@ func BenchmarkRealQwen4GPUAttribution(b *testing.B) {
 		}
 	}
 	resetPrefix := func(prefix int) {
-		require(r.session.Reset())
+		require(r.Session.Reset())
 		if prefix > 0 {
-			_, err := r.session.Prefill(tokens[:prefix], false)
+			_, err := r.Session.Prefill(tokens[:prefix], false)
 			require(err)
 		}
 	}
@@ -889,13 +889,13 @@ func BenchmarkRealQwen4GPUAttribution(b *testing.B) {
 					label = fmt.Sprintf("%s_at_%d", label, prefix)
 				}
 				logProfile(label, rows, ops,
-					r.session.plans.Production().Get(prefillPlanKey{Mode: prefillLastLogit, Slot: 0, Rows: rows}),
+					r.Session.plans.Production().Get(prefillPlanKey{Mode: prefillLastLogit, Slot: 0, Rows: rows}),
 					wall, perLayerCounts)
 				if rowIdx == len(rowsForPrefix(prefix))-1 {
 					start = time.Now()
 					ops, err = r.ProfileStep(next)
 					require(err)
-					logProfile(fmt.Sprintf("decode%d", prefix+rows), 1, ops, r.session.plan, time.Since(start), nil)
+					logProfile(fmt.Sprintf("decode%d", prefix+rows), 1, ops, r.Session.plan, time.Since(start), nil)
 				}
 				for _, layerIdx := range dumpLayers {
 					dumpQwen4MoELayerSnapshot(b, reader, path, tokensPath, dumpDir, r, tokens, prefix, rows, layerIdx)
@@ -906,11 +906,11 @@ func BenchmarkRealQwen4GPUAttribution(b *testing.B) {
 			continue
 		}
 		for _, disabled := range []bool{false, true} {
-			r.model.disableLastLayerCrop = disabled
-			require(r.session.closePrefillPlans())
+			r.Model.disableLastLayerCrop = disabled
+			require(r.Session.closePrefillPlans())
 			var samples [3]time.Duration
 			for i := -1; i < len(samples); i++ {
-				require(r.session.Reset())
+				require(r.Session.Reset())
 				start := time.Now()
 				_, err := r.Forward(tokens[:defaultChunk])
 				require(err)
@@ -1045,7 +1045,7 @@ func BenchmarkRealQwen4GPUMTP(b *testing.B) {
 	defer func() { require(r.Close()) }()
 
 	for rep := 0; rep < 3; rep++ {
-		out, drafted, accepted, prefill, decode, err := r.session.MTPDecodeTimed(tokens, gen, maxDraft)
+		out, drafted, accepted, prefill, decode, err := r.Session.MTPDecodeTimed(tokens, gen, maxDraft)
 		require(err)
 		if len(out) != gen {
 			b.Fatalf("MTP emitted %d tokens, want %d", len(out), gen)

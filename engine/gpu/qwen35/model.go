@@ -7,7 +7,6 @@ import (
 
 	"errors"
 	"fmt"
-	"sync"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
 	"github.com/yuuka-ai/yuuka/engine/gpu/core"
@@ -18,10 +17,7 @@ import (
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
-type weight struct {
-	buf   *hip.Buffer
-	dtype tensor.DType
-}
+type weight = core.Weight
 
 type activations struct {
 	x       *hip.Buffer
@@ -160,14 +156,10 @@ const (
 // pool. Model execution is serialized by stepMu, so sessions must be stepped
 // one at a time; the serving scheduler guarantees that ordering.
 type Model struct {
+	core.ModelBase
 	outputName string
-	device     *hip.Device
-	stream     *hip.Stream
-	event      *hip.Event
 	config     *modelqwen35.Config
-	alloc      *memory.Allocator
 
-	weights map[string]weight
 	act     activations
 	act8    int8Activations
 	prefill prefillActivations
@@ -198,11 +190,6 @@ type Model struct {
 	prefillAllocHook func(uint64) (*hip.Buffer, error)
 
 	specLogits *hip.Buffer
-
-	stepMu sync.Mutex
-	all    []*hip.Buffer
-	active int
-	closed bool
 }
 
 // Open uploads weights and allocates the device pool shared by all sessions.
@@ -253,6 +240,10 @@ func Open(model *modelqwen35.Model, opts core.Options, route Qwen35Options) (*Mo
 		outputName = tensorname.TokenEmbedding
 	}
 	m := &Model{
+		ModelBase: core.ModelBase{
+			Device: device, Stream: stream, Event: event, Alloc: alloc,
+			Weights: make(map[string]weight, len(bindings)),
+		},
 		attentionBlasCapable: useBlasAttention,
 		attentionBlasEnabled: useBlasAttention,
 		forceTiledAttention:  route.ForceTiledAttention,
@@ -263,12 +254,7 @@ func Open(model *modelqwen35.Model, opts core.Options, route Qwen35Options) (*Mo
 		legacyDeltaNet:       opts.LegacyDeltaNet,
 		noResidualFusion:     route.NoResidualFusion,
 		noPairFusion:         opts.NoPairFusion,
-		device:               device,
-		stream:               stream,
-		event:                event,
 		config:               model.Config,
-		alloc:                alloc,
-		weights:              make(map[string]weight, len(bindings)),
 		outputName:           outputName,
 		blockSize:            opts.BlockSize,
 		blocks:               opts.Blocks,
@@ -339,7 +325,7 @@ func (m *Model) admit(bindings []binding.Binding, rows int) error {
 	if err != nil {
 		return err
 	}
-	if f := core.CheckFootprint(footprint.total(), available, m.device.Info().TotalMemory); !f.Fits {
+	if f := core.CheckFootprint(footprint.total(), available, m.Device.Info().TotalMemory); !f.Fits {
 		return fmt.Errorf("gpu: qwen35 UMA admission denied: weights=%d activations=%d pools=%d logits=%d prefill=%d total=%d available=%d reserve=%d device_total=%d bytes",
 			footprint.weights, footprint.activations, footprint.pools, footprint.logits, footprint.prefill,
 			f.Total, f.Available, f.Reserve, f.DeviceTotal)
@@ -355,7 +341,7 @@ func (m *Model) setup(bindings []binding.Binding) (err error) {
 	// Packed weights are copied through a bounded reusable host chunk, so a
 	// large file-backed tensor is never one unbounded host copy or one
 	// unbounded pinned transfer.
-	uploader, err := core.NewUploader(m.device, m.stream, qwen35UploadChunk, largest)
+	uploader, err := core.NewUploader(m.Device, m.Stream, qwen35UploadChunk, largest)
 	if err != nil {
 		return err
 	}
@@ -364,17 +350,17 @@ func (m *Model) setup(bindings []binding.Binding) (err error) {
 		if b.Kind != binding.KindPacked || len(b.Packed) == 0 || b.Name == "" {
 			return fmt.Errorf("gpu: invalid model weight binding %q", b.Name)
 		}
-		if _, dup := m.weights[b.Name]; dup {
+		if _, dup := m.Weights[b.Name]; dup {
 			return fmt.Errorf("gpu: duplicate model weight binding %q", b.Name)
 		}
-		buf, err := m.allocDevice(uint64(len(b.Packed)))
+		buf, err := m.AllocDevice(uint64(len(b.Packed)))
 		if err != nil {
 			return fmt.Errorf("allocate %s: %w", b.Name, err)
 		}
 		if err := uploader.Upload(buf, b.Packed); err != nil {
 			return fmt.Errorf("upload %s: %w", b.Name, err)
 		}
-		m.weights[b.Name] = weight{buf: buf, dtype: b.DType}
+		m.Weights[b.Name] = weight{Buf: buf, DType: b.DType}
 	}
 	if err := m.allocActivations(); err != nil {
 		return err
@@ -382,38 +368,17 @@ func (m *Model) setup(bindings []binding.Binding) (err error) {
 	if err := m.allocPools(); err != nil {
 		return err
 	}
-	spec, err := m.allocDevice(uint64(maxSpecDraft) * uint64(m.config.VocabSize) * 4)
+	spec, err := m.AllocDevice(uint64(maxSpecDraft) * uint64(m.config.VocabSize) * 4)
 	if err != nil {
 		return fmt.Errorf("allocate speculative logits: %w", err)
 	}
 	m.specLogits = spec
-	return m.stream.Synchronize()
-}
-
-func (m *Model) allocDevice(bytes uint64) (*hip.Buffer, error) {
-	if bytes == 0 {
-		return nil, fmt.Errorf("zero-byte allocation")
-	}
-	buf, err := m.device.Alloc(bytes)
-	if err != nil {
-		return nil, err
-	}
-	m.all = append(m.all, buf)
-	return buf, nil
-}
-
-// allocTransient allocates a session-owned buffer that is not tracked in the
-// model lifetime list. The session is responsible for closing it.
-func (m *Model) allocTransient(bytes uint64) (*hip.Buffer, error) {
-	if bytes == 0 {
-		return nil, fmt.Errorf("zero-byte allocation")
-	}
-	return m.device.Alloc(bytes)
+	return m.Stream.Synchronize()
 }
 
 // Allocations returns the number of model-lifetime device allocations. Session
 // buffers are not included; this is used by tests to detect growth.
-func (m *Model) Allocations() int { return len(m.all) }
+func (m *Model) Allocations() int { return len(m.All) }
 
 // decodeAttentionWideContext and decodeAttentionTile select the number of key
 // positions one split-key decode attention block owns, and must match
@@ -537,7 +502,7 @@ func (m *Model) activationSpecs() []core.BufferSpec {
 }
 
 func (m *Model) allocActivations() error {
-	_, err := core.AllocSpecs(m.activationSpecs(), m.allocDevice)
+	_, err := core.AllocSpecs(m.activationSpecs(), m.AllocDevice)
 	return err
 }
 
@@ -560,11 +525,11 @@ func (m *Model) poolSpecs() []core.BufferSpec {
 
 func (m *Model) allocPools() error {
 	specs := m.poolSpecs()
-	if _, err := core.AllocSpecs(specs, m.allocDevice); err != nil {
+	if _, err := core.AllocSpecs(specs, m.AllocDevice); err != nil {
 		return err
 	}
 	for _, spec := range specs {
-		if err := m.device.Memset(m.stream, *spec.Target, 0, spec.Bytes); err != nil {
+		if err := m.Device.Memset(m.Stream, *spec.Target, 0, spec.Bytes); err != nil {
 			return err
 		}
 	}
@@ -578,15 +543,15 @@ func (m *Model) PrefillChunk() int {
 	if m == nil {
 		return 0
 	}
-	m.stepMu.Lock()
-	defer m.stepMu.Unlock()
+	m.StepMu.Lock()
+	defer m.StepMu.Unlock()
 	return m.prefillRows
 }
 
 // SetPrefillChunk selects the prompt chunk size. Existing sessions detect the
 // generation change and rebuild their cached chunk plans.
 func (m *Model) SetPrefillChunk(rows int) error {
-	if m == nil || m.closed {
+	if m == nil || m.Closed {
 		return fmt.Errorf("gpu: model is closed")
 	}
 	if rows <= 0 {
@@ -598,8 +563,8 @@ func (m *Model) SetPrefillChunk(rows int) error {
 	if rows > m.capacity {
 		rows = m.capacity
 	}
-	m.stepMu.Lock()
-	defer m.stepMu.Unlock()
+	m.StepMu.Lock()
+	defer m.StepMu.Unlock()
 	return m.configurePrefill(rows)
 }
 
@@ -614,7 +579,7 @@ func (m *Model) configurePrefill(rows int) error {
 	// closes or partially overwrites the live prefill buffers or cached plans.
 	next := prefillActivations{}
 	entries, nextBlasEnabled := m.prefillSpecsInto(&next, rows)
-	allocFn := m.allocTransient
+	allocFn := m.AllocTransient
 	if m.prefillAllocHook != nil {
 		allocFn = m.prefillAllocHook
 	}
@@ -628,7 +593,7 @@ func (m *Model) configurePrefill(rows int) error {
 	return core.WorkspaceSwap{
 		Next: nextAll,
 		Old:  m.prefillAll,
-		Sync: m.stream.Synchronize,
+		Sync: m.Stream.Synchronize,
 		Install: func() {
 			m.prefill = next
 			m.prefillAll = nextAll
@@ -720,7 +685,7 @@ func (m *Model) prefillSpecsInto(p *prefillActivations, rows int) ([]core.Buffer
 	p.attentionBlas = nil
 	p.attentionSplit = nil
 	split := route.ResolveAttentionPrefillSplit(int64(rows), m.kvType, 0, int64(m.capacity))
-	if core.IsMeasuredTarget(m.device.Info().GCNArch) && split.NeedsScratch &&
+	if core.IsMeasuredTarget(m.Device.Info().GCNArch) && split.NeedsScratch &&
 		cfg.HeadDim == 256 && cfg.HeadCount == 4*cfg.KVHeadCount &&
 		!m.forceTiledAttention {
 		values := 4*(cfg.HeadDim+2) + 1
@@ -756,18 +721,14 @@ func (m *Model) lmHeadWeightName() string {
 	if m.outputName != "" {
 		return m.outputName
 	}
-	if _, ok := m.weights[tensorname.Output]; ok {
+	if _, ok := m.Weights[tensorname.Output]; ok {
 		return tensorname.Output
 	}
 	return tensorname.TokenEmbedding
 }
 
 func (m *Model) weight(name string) (weight, error) {
-	w, ok := m.weights[name]
-	if !ok {
-		return weight{}, fmt.Errorf("missing device weight %q", name)
-	}
-	return w, nil
+	return m.ModelBase.Weight(name)
 }
 
 // CopyBlock copies one complete KV block for every full-attention layer. It is
@@ -776,32 +737,23 @@ func (m *Model) CopyBlock(dst, src int) error {
 	if dst < 0 || dst >= m.blocks || src < 0 || src >= m.blocks {
 		return fmt.Errorf("gpu: KV block copy %d <- %d is out of range", dst, src)
 	}
-	m.stepMu.Lock()
-	defer m.stepMu.Unlock()
+	m.StepMu.Lock()
+	defer m.StepMu.Unlock()
 	rowBytes := uint64(m.blockSize) * m.kvRow
-	dstOff := uint64(dst) * rowBytes
-	srcOff := uint64(src) * rowBytes
-	copies := 0
+	copies := make([]core.BlockCopy, 0, 2*len(m.poolK))
 	for i := range m.poolK {
 		if m.poolK[i] == nil {
 			continue
 		}
-		if err := m.device.CopyBuffer(m.stream, m.poolK[i], dstOff, m.poolK[i], srcOff, rowBytes, nil); err != nil {
-			return err
-		}
-		if err := m.device.CopyBuffer(m.stream, m.poolV[i], dstOff, m.poolV[i], srcOff, rowBytes, nil); err != nil {
-			return err
-		}
-		copies++
+		copies = append(copies,
+			core.BlockCopy{Buf: m.poolK[i], BlockBytes: rowBytes},
+			core.BlockCopy{Buf: m.poolV[i], BlockBytes: rowBytes})
 	}
-	if copies == 0 {
-		return nil
-	}
-	return m.stream.Synchronize()
+	return m.CopyKVBlocks(dst, src, copies)
 }
 
 // Allocator returns the shared KV block allocator.
-func (m *Model) Allocator() *memory.Allocator { return m.alloc }
+func (m *Model) Allocator() *memory.Allocator { return m.Alloc }
 
 // BlockSize returns the KV block size.
 func (m *Model) BlockSize() int { return m.blockSize }
@@ -818,35 +770,32 @@ func (m *Model) Close() error {
 	if m == nil {
 		return nil
 	}
-	m.stepMu.Lock()
-	defer m.stepMu.Unlock()
-	if m.closed {
+	m.StepMu.Lock()
+	defer m.StepMu.Unlock()
+	if m.Closed {
 		return nil
 	}
-	if m.active != 0 {
-		return fmt.Errorf("gpu: model still has %d open sessions", m.active)
+	if m.Active != 0 {
+		return fmt.Errorf("gpu: model still has %d open sessions", m.Active)
 	}
-	m.closed = true
+	m.Closed = true
 	var err error
-	if m.stream != nil {
-		err = m.stream.Synchronize()
+	if m.Stream != nil {
+		err = m.Stream.Synchronize()
 	}
 	for i := len(m.prefillAll) - 1; i >= 0; i-- {
 		err = errors.Join(err, m.prefillAll[i].Close())
 	}
 	m.prefillAll = nil
-	for i := len(m.all) - 1; i >= 0; i-- {
-		err = errors.Join(err, m.all[i].Close())
+	err = errors.Join(err, m.CloseBuffers())
+	if m.Event != nil {
+		err = errors.Join(err, m.Event.Close())
 	}
-	m.all = nil
-	if m.event != nil {
-		err = errors.Join(err, m.event.Close())
+	if m.Stream != nil {
+		err = errors.Join(err, m.Stream.Close())
 	}
-	if m.stream != nil {
-		err = errors.Join(err, m.stream.Close())
-	}
-	if m.device != nil {
-		err = errors.Join(err, m.device.Close())
+	if m.Device != nil {
+		err = errors.Join(err, m.Device.Close())
 	}
 	return err
 }

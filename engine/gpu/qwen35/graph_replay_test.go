@@ -117,17 +117,17 @@ func TestTinyGPUGraphLaunchFallbackAndStreamCompletion(t *testing.T) {
 			for _, mode := range []string{"launch rejected", "direct plan event unavailable"} {
 				t.Run(mode, func(t *testing.T) {
 					r := run(t, true)
-					if !r.session.GraphActive() {
+					if !r.Session.GraphActive() {
 						t.Fatal("decode graph did not capture")
 					}
 					wantGraph := mode != "launch rejected"
 					var err error
 					if wantGraph {
-						err = r.model.event.Close()
+						err = r.Model.Event.Close()
 					} else {
 						// Close the installed handle behind the session's back so
 						// the next replay is rejected at launch.
-						err = r.session.graphPolicy.Graph().Close()
+						err = r.Session.Graph.Graph().Close()
 					}
 					if err != nil {
 						t.Fatal(err)
@@ -136,7 +136,7 @@ func TestTinyGPUGraphLaunchFallbackAndStreamCompletion(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if !slices.Equal(got, want) || r.session.Position() != 5 || r.session.GraphActive() != wantGraph {
+					if !slices.Equal(got, want) || r.Session.Position() != 5 || r.Session.GraphActive() != wantGraph {
 						t.Fatal("graph completion or launch fallback did not preserve the direct plan result")
 					}
 				})

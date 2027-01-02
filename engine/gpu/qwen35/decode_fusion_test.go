@@ -40,13 +40,13 @@ func TestGPUDecodeFusionsMatchUnfused(t *testing.T) {
 		}
 		return counts
 	}
-	fusedCounts, plainCounts := count(fused.session.plan.Ops()), count(plain.session.plan.Ops())
+	fusedCounts, plainCounts := count(fused.Session.plan.Ops()), count(plain.Session.plan.Ops())
 	t.Logf("fused plan: %d residual, %d pair, %d add, %d silu_mul, %d operations",
 		fusedCounts[opinfo.OpGemvResidual], fusedCounts[opinfo.OpGemvPair], fusedCounts[opinfo.OpAdd],
-		fusedCounts[opinfo.OpSiluMul], len(fused.session.plan.Ops()))
+		fusedCounts[opinfo.OpSiluMul], len(fused.Session.plan.Ops()))
 	t.Logf("unfused plan: %d residual, %d pair, %d add, %d silu_mul, %d operations",
 		plainCounts[opinfo.OpGemvResidual], plainCounts[opinfo.OpGemvPair], plainCounts[opinfo.OpAdd],
-		plainCounts[opinfo.OpSiluMul], len(plain.session.plan.Ops()))
+		plainCounts[opinfo.OpSiluMul], len(plain.Session.plan.Ops()))
 	if fusedCounts[opinfo.OpGemvResidual] == 0 || fusedCounts[opinfo.OpGemvPair] == 0 {
 		t.Fatalf("the default plan runs %d residual and %d pair operations, want both",
 			fusedCounts[opinfo.OpGemvResidual], fusedCounts[opinfo.OpGemvPair])

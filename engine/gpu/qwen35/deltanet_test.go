@@ -52,7 +52,7 @@ func TestGPUFusedDeltaNetMatchesLegacy(t *testing.T) {
 		}
 		return counts
 	}
-	fusedCounts, legacyCounts := count(fused.session.plan.Ops()), count(legacy.session.plan.Ops())
+	fusedCounts, legacyCounts := count(fused.Session.plan.Ops()), count(legacy.Session.plan.Ops())
 	t.Logf("fused plan: %d fused and %d separate delta-net operators over %d layers;"+
 		" legacy plan: %d and %d", fusedCounts.fused, fusedCounts.separate,
 		fusedCounts.layers, legacyCounts.fused, legacyCounts.separate)

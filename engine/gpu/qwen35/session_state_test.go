@@ -39,12 +39,12 @@ func openTinySessionRuntime(t *testing.T) *Runtime {
 
 func TestSessionStickyFailureResetAndRestore(t *testing.T) {
 	rt := openTinySessionRuntime(t)
-	s := rt.session
+	s := rt.Session
 	sentinel := errors.New("injected post-submit failure")
 
-	s.model.stepMu.Lock()
-	failedErr := s.gate.Fail(sentinel, s.syncFailure)
-	s.model.stepMu.Unlock()
+	s.model.StepMu.Lock()
+	failedErr := s.Gate.Fail(sentinel, s.SyncFailure)
+	s.model.StepMu.Unlock()
 	if !errors.Is(failedErr, sentinel) {
 		t.Fatalf("failLocked error = %v, want wrapped sentinel", failedErr)
 	}
@@ -87,9 +87,9 @@ func TestSessionStickyFailureResetAndRestore(t *testing.T) {
 		t.Fatal("Prefill did not advance position")
 	}
 
-	s.model.stepMu.Lock()
-	s.gate.Fail(sentinel, s.syncFailure)
-	s.model.stepMu.Unlock()
+	s.model.StepMu.Lock()
+	s.Gate.Fail(sentinel, s.SyncFailure)
+	s.model.StepMu.Unlock()
 	if err := s.Restore(snap); err != nil {
 		t.Fatalf("Restore recovery failed: %v", err)
 	}
@@ -120,7 +120,7 @@ func TestSessionStickyFailureResetAndRestore(t *testing.T) {
 
 func TestSessionConcurrentPositionAndClose(t *testing.T) {
 	rt := openTinySessionRuntime(t)
-	s := rt.session
+	s := rt.Session
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
 	for range 4 {
@@ -171,7 +171,7 @@ func TestSessionCloseSyncsBeforeFreeingState(t *testing.T) {
 	defer m.Close()
 
 	newTableSession := func() (*memory.Table, *Session) {
-		table := memory.NewTable(m.alloc)
+		table := memory.NewTable(m.Alloc)
 		if err := table.Cover(16); err != nil {
 			t.Fatal(err)
 		}
@@ -199,7 +199,7 @@ func TestSessionCloseSyncsBeforeFreeingState(t *testing.T) {
 		// Submit GPU plan work on the model stream without host wait and
 		// immediately close the session. release() must synchronize the stream
 		// before destroying plans and state buffers so KV blocks can be reused.
-		if err := s.plan.Execute(m.stream, 1, uint32(iter), true, nil); err != nil {
+		if err := s.plan.Execute(m.Stream, 1, uint32(iter), true, nil); err != nil {
 			t.Fatalf("async Execute failed: %v", err)
 		}
 		if err := s.Close(); err != nil {

@@ -90,7 +90,7 @@ func TestGPUAttentionPathsAgree(t *testing.T) {
 			rt.Close()
 			t.Fatal(err)
 		}
-		if got, want := rt.model.attentionBlasEnabled, a.blas; got != want {
+		if got, want := rt.Model.attentionBlasEnabled, a.blas; got != want {
 			rt.Close()
 			t.Fatalf("%s: BLAS attention enabled=%v, want %v", a.name, got, want)
 		}
@@ -193,7 +193,7 @@ func TestGPULongSplitAttentionMatchesDirect(t *testing.T) {
 
 func checkGPULongSplitAttention(t *testing.T, rt *Runtime, ids []int32) {
 	t.Helper()
-	m := rt.model
+	m := rt.Model
 	scratch := m.prefill.attentionSplit
 	if scratch == nil {
 		t.Skip("model or device does not select the gfx1151 split route")
@@ -204,7 +204,7 @@ func checkGPULongSplitAttention(t *testing.T, rt *Runtime, ids []int32) {
 	}()
 	run := func(split bool) [][]float32 {
 		t.Helper()
-		if err := rt.session.Reset(); err != nil {
+		if err := rt.Session.Reset(); err != nil {
 			t.Fatal(err)
 		}
 		m.prefill.attentionSplit = nil
@@ -220,13 +220,13 @@ func checkGPULongSplitAttention(t *testing.T, rt *Runtime, ids []int32) {
 
 func prefillAndGreedyLogits(t *testing.T, rt *Runtime, ids []int32) [][]float32 {
 	t.Helper()
-	logits, err := rt.session.Prefill(ids, true)
+	logits, err := rt.Session.Prefill(ids, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	result := [][]float32{append([]float32(nil), logits...)}
 	for range 3 {
-		logits, err = rt.session.Decode(int32(gputest.Top1(logits)))
+		logits, err = rt.Session.Decode(int32(gputest.Top1(logits)))
 		if err != nil {
 			t.Fatal(err)
 		}

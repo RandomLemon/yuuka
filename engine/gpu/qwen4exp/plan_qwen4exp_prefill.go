@@ -127,7 +127,7 @@ func qwen4GDNVariant(disable bool) hip.GDNVariant {
 func (m *Qwen4Model) qwen4PrefillGDNRowSplitEligible(bc *qwen4PlanBuildContext, rows int64) bool {
 	c := m.config
 	return qwen4GDNVariant(m.opts.Tuning.Prefill.DisableGDNRowSplit) == hip.GDNRowSplit &&
-		m.device != nil && m.fastPrefillOrTail(bc, rows) && !m.opts.LegacyDeltaNet &&
+		m.Device != nil && m.fastPrefillOrTail(bc, rows) && !m.opts.LegacyDeltaNet &&
 		c.SSMStateSize == 128 && core.IsMeasuredTarget(m.DeviceArchitecture())
 }
 
@@ -226,7 +226,7 @@ func qwen4DenseF16ShapeEligible(device string, dtype tensor.DType, rows, nIn, nO
 // qwen4DenseF16Available reports whether this model may select the wide F16
 // dense route at all: gfx1151, the fast prefill route, and the explicit opt-out.
 func (m *Qwen4Model) qwen4DenseF16Available() bool {
-	if m.device == nil || m.opts.Tuning.Prefill.DisableDenseF16 || !m.opts.PrefillFastNumerics {
+	if m.Device == nil || m.opts.Tuning.Prefill.DisableDenseF16 || !m.opts.PrefillFastNumerics {
 		return false
 	}
 	return core.IsMeasuredTarget(m.DeviceArchitecture())
@@ -294,7 +294,7 @@ func (m *Qwen4Model) addQwen4ProjectionsQ8(bc *qwen4PlanBuildContext, p *hip.Pla
 		}
 		w := m.prefillWeight(proj.name)
 		nOut := proj.width
-		path := m.selectQwen4PrefillPath(bc, w.dtype, rows, nIn, nOut)
+		path := m.selectQwen4PrefillPath(bc, w.DType, rows, nIn, nOut)
 		if proj.ssmConv != nil && proj.attn != nil {
 			return fmt.Errorf("gpu: qwen4exp prefill projection %q: the SSM convolution and attention epilogues are mutually exclusive", proj.name)
 		}
@@ -307,11 +307,11 @@ func (m *Qwen4Model) addQwen4ProjectionsQ8(bc *qwen4PlanBuildContext, p *hip.Pla
 		var err error
 		switch path {
 		case route.PrefillStreaming:
-			err = p.AddLMHeadAt(w.buf, 0, x, off, proj.out, 0, nIn, nOut, rows, w.dtype)
+			err = p.AddLMHeadAt(w.Buf, 0, x, off, proj.out, 0, nIn, nOut, rows, w.DType)
 		case route.PrefillStreamingWS:
 			err = m.addQwen4ProjectionWS(p, proj, x, off, nIn, rows)
 		case route.PrefillMMQ:
-			useW8A8 := m.qwen4PrefillW8A8Available(bc, rows) && w.dtype == tensor.Q8_0 &&
+			useW8A8 := m.qwen4PrefillW8A8Available(bc, rows) && w.DType == tensor.Q8_0 &&
 				rows >= 64 && nIn%128 == 0 && nOut%128 == 0 &&
 				qs != nil && ds != nil &&
 				uint64(rows)*uint64(nIn/32)*8 <= ds.Bytes()
@@ -319,7 +319,7 @@ func (m *Qwen4Model) addQwen4ProjectionsQ8(bc *qwen4PlanBuildContext, p *hip.Pla
 				tiledBytes, tiledErr := hip.Q8TiledLayoutBytes(rows, nIn)
 				useW8A8 = tiledErr == nil && tiledBytes <= qs.Bytes()
 			}
-			decision, decisionErr := qwen4MMQDecision(w.dtype, nIn, nOut, rows,
+			decision, decisionErr := qwen4MMQDecision(w.DType, nIn, nOut, rows,
 				uint32(m.opts.Tuning.Prefill.MMQDirectTileJ), uint32(m.opts.Tuning.Prefill.MMQDirectSwizzle))
 			if decisionErr != nil {
 				return decisionErr
@@ -332,7 +332,7 @@ func (m *Qwen4Model) addQwen4ProjectionsQ8(bc *qwen4PlanBuildContext, p *hip.Pla
 					tiledReadyWidth = nIn
 					rowReady = false
 				}
-				err = p.AddGemmMmqTiledAt(w.buf, 0, qs, 0, proj.out, 0, nIn, nOut, rows, w.dtype, decision)
+				err = p.AddGemmMmqTiledAt(w.Buf, 0, qs, 0, proj.out, 0, nIn, nOut, rows, w.DType, decision)
 			} else {
 				if !rowReady {
 					if err := p.AddQuantizeQ8_1At(x, off, qs, ds, nIn, rows); err != nil {
@@ -341,7 +341,7 @@ func (m *Qwen4Model) addQwen4ProjectionsQ8(bc *qwen4PlanBuildContext, p *hip.Pla
 					rowReady = true
 					tiledReadyWidth = 0
 				}
-				err = p.AddGemmMmqDecisionAt(w.buf, 0, qs, 0, ds, 0, proj.out, 0, nIn, nOut, rows, w.dtype, decision)
+				err = p.AddGemmMmqDecisionAt(w.Buf, 0, qs, 0, ds, 0, proj.out, 0, nIn, nOut, rows, w.DType, decision)
 			}
 		case route.PrefillF16:
 			if !f16Ready {
@@ -357,8 +357,8 @@ func (m *Qwen4Model) addQwen4ProjectionsQ8(bc *qwen4PlanBuildContext, p *hip.Pla
 			if proj.attn != nil {
 				a := proj.attn
 				err = p.AddGemmF16AttnAt(hip.AttentionProjectionArgs{
-					Weight: w.buf, Activation: pf.xF16, Output: proj.out,
-					NIn: nIn, NOut: nOut, Rows: rows, DType: w.dtype, Mode: a.mode,
+					Weight: w.Buf, Activation: pf.xF16, Output: proj.out,
+					NIn: nIn, NOut: nOut, Rows: rows, DType: w.DType, Mode: a.mode,
 					NormWeight: a.normWeight, Table: a.table,
 					HeadDim: a.headDim, HeadStride: a.headStride, RotDim: a.rotDim,
 					Epsilon: a.eps, RoPEBase: a.ropeBase,
@@ -366,17 +366,17 @@ func (m *Qwen4Model) addQwen4ProjectionsQ8(bc *qwen4PlanBuildContext, p *hip.Pla
 					Variant: m.qwen4DenseVariant(),
 				})
 			} else if proj.ssmConv != nil {
-				err = p.AddGemmF16ActSSMConvAt(w.buf, 0, pf.xF16, 0, proj.out, 0,
-					proj.ssmConv.raw, 0, proj.ssmConv.weights, 0, nIn, nOut, rows, w.dtype,
+				err = p.AddGemmF16ActSSMConvAt(w.Buf, 0, pf.xF16, 0, proj.out, 0,
+					proj.ssmConv.raw, 0, proj.ssmConv.weights, 0, nIn, nOut, rows, w.DType,
 					m.qwen4DenseVariant())
 			} else {
 				tile, threads := m.qwen4ResolvedDenseTileThreads(nOut)
-				err = p.AddGemmF16ActRasterAt(w.buf, 0, pf.xF16, 0, proj.out, 0, nIn, nOut, rows, w.dtype,
+				err = p.AddGemmF16ActRasterAt(w.Buf, 0, pf.xF16, 0, proj.out, 0, nIn, nOut, rows, w.DType,
 					tile, threads, m.qwen4DenseVariant(), m.opts.Tuning.Prefill.DisableDenseLargeRaster)
 			}
 		case route.PrefillBLAS:
-			if castDType != w.dtype {
-				if w.dtype == tensor.BF16 {
+			if castDType != w.DType {
+				if w.DType == tensor.BF16 {
 					err = p.AddCastBF16At(x, off, pf.xF16, 0, rows*nIn)
 				} else {
 					err = p.AddCastF16At(x, off, pf.xF16, 0, rows*nIn)
@@ -384,24 +384,24 @@ func (m *Qwen4Model) addQwen4ProjectionsQ8(bc *qwen4PlanBuildContext, p *hip.Pla
 				if err != nil {
 					return fmt.Errorf("gpu: qwen4exp prefill cast for %q: %w", proj.name, err)
 				}
-				castDType = w.dtype
+				castDType = w.DType
 				f16Ready = false
 			}
-			if w.dtype == tensor.BF16 {
-				err = p.AddGemmBF16At(w.buf, 0, pf.xF16, pf.yF16, proj.out, 0, nIn, nOut, rows)
+			if w.DType == tensor.BF16 {
+				err = p.AddGemmBF16At(w.Buf, 0, pf.xF16, pf.yF16, proj.out, 0, nIn, nOut, rows)
 			} else {
-				err = p.AddGemmBlasAt(w.buf, 0, pf.xF16, pf.yF16, proj.out, 0, nIn, nOut, rows)
+				err = p.AddGemmBlasAt(w.Buf, 0, pf.xF16, pf.yF16, proj.out, 0, nIn, nOut, rows)
 			}
 		case route.PrefillTile:
-			err = m.addGemmResolvedAt(p, w.buf, 0, x, off, proj.out, 0, nIn, nOut, rows, w.dtype, 0, 0)
+			err = m.addGemmResolvedAt(p, w.Buf, 0, x, off, proj.out, 0, nIn, nOut, rows, w.DType, 0, 0)
 		case route.PrefillWMMA:
-			err = p.AddGemmPathAt(w.buf, 0, x, off, proj.out, 0, nIn, nOut, rows, w.dtype, route.GemmWMMA)
+			err = p.AddGemmPathAt(w.Buf, 0, x, off, proj.out, 0, nIn, nOut, rows, w.DType, route.GemmWMMA)
 		default:
 			if rows > route.MaxLMHeadRows {
 				err = m.addQwen4ProjectionsBlocked(p, x, off, nIn, rows, route.MaxLMHeadRows, proj)
 				break
 			}
-			err = p.AddGemvBatchAt(w.buf, 0, x, off, proj.out, 0, nIn, nOut, rows, w.dtype)
+			err = p.AddGemvBatchAt(w.Buf, 0, x, off, proj.out, 0, nIn, nOut, rows, w.DType)
 		}
 		if err != nil {
 			return fmt.Errorf("gpu: qwen4exp prefill projection %q: %w", proj.name, err)
@@ -422,10 +422,10 @@ func (m *Qwen4Model) addQwen4ProjectionsBlocked(p *hip.Plan, x *hip.Buffer, off 
 			n := min(limit, rows-i)
 			xOff, outOff := off+uint64(i*nIn)*4, uint64(i*nOut)*4
 			var err error
-			if route.SelectLMHeadPath(w.dtype, n, nIn, nOut) {
-				err = p.AddLMHeadAt(w.buf, 0, x, xOff, proj.out, outOff, nIn, nOut, n, w.dtype)
+			if route.SelectLMHeadPath(w.DType, n, nIn, nOut) {
+				err = p.AddLMHeadAt(w.Buf, 0, x, xOff, proj.out, outOff, nIn, nOut, n, w.DType)
 			} else {
-				err = p.AddGemvBatchAt(w.buf, 0, x, xOff, proj.out, outOff, nIn, nOut, n, w.dtype)
+				err = p.AddGemvBatchAt(w.Buf, 0, x, xOff, proj.out, outOff, nIn, nOut, n, w.DType)
 			}
 			if err != nil {
 				return fmt.Errorf("gpu: qwen4exp prefill projection %q: %w", proj.name, err)
@@ -442,14 +442,14 @@ func (m *Qwen4Model) addQwen4ProjectionWS(p *hip.Plan, proj qwen4Projection, x *
 	w := m.prefillWeight(proj.name)
 	nOut := proj.width
 	blocks := rows - rows%route.MaxLMHeadRows
-	err := p.AddLMHeadWSAt(w.buf, 0, x, off, proj.out, 0, nIn, nOut, blocks, w.dtype)
+	err := p.AddLMHeadWSAt(w.Buf, 0, x, off, proj.out, 0, nIn, nOut, blocks, w.DType)
 	if err == nil && blocks < rows {
 		rest := rows - blocks
 		xOff, outOff := off+uint64(blocks*nIn)*4, uint64(blocks*nOut)*4
-		if route.SelectLMHeadPath(w.dtype, rest, nIn, nOut) {
-			err = p.AddLMHeadAt(w.buf, 0, x, xOff, proj.out, outOff, nIn, nOut, rest, w.dtype)
+		if route.SelectLMHeadPath(w.DType, rest, nIn, nOut) {
+			err = p.AddLMHeadAt(w.Buf, 0, x, xOff, proj.out, outOff, nIn, nOut, rest, w.DType)
 		} else {
-			err = p.AddGemvBatchAt(w.buf, 0, x, xOff, proj.out, outOff, nIn, nOut, rest, w.dtype)
+			err = p.AddGemvBatchAt(w.Buf, 0, x, xOff, proj.out, outOff, nIn, nOut, rest, w.DType)
 		}
 	}
 	if err != nil {
@@ -466,7 +466,7 @@ func (m *Qwen4Model) buildPrefillPlan(bc *qwen4PlanBuildContext, s *Qwen4Session
 	if mode == prefillTailLogit && !m.fastTailAllowed(int64(rows)) {
 		return nil, fmt.Errorf("gpu: qwen4exp tail plan rows %d is outside the fast tail route", rows)
 	}
-	p, err := m.device.NewPlan()
+	p, err := m.Device.NewPlan()
 	if err != nil {
 		return nil, err
 	}
@@ -483,13 +483,13 @@ func (m *Qwen4Model) buildPrefillPlan(bc *qwen4PlanBuildContext, s *Qwen4Session
 		acts.pleStaged, tokens = pf.pleStagedAlt, pf.tokensAlt
 	}
 	a, n := &acts, int64(rows)
-	emb := m.weights[tensorname.TokenEmbedding]
-	stride, err := emb.dtype.RowBytes(c.HiddenSize)
+	emb := m.Weights[tensorname.TokenEmbedding]
+	stride, err := emb.DType.RowBytes(c.HiddenSize)
 	if err != nil {
 		return nil, err
 	}
 	if err := errors.Join(
-		p.AddEmbeddingBatchAt(emb.buf, a.subIn, tokens, 0, n, c.HiddenSize, int64(stride), c.VocabSize, emb.dtype),
+		p.AddEmbeddingBatchAt(emb.Buf, a.subIn, tokens, 0, n, c.HiddenSize, int64(stride), c.VocabSize, emb.DType),
 		p.AddHCReplicateAt(a.subIn, a.residual, 0, 0, c.HiddenSize, c.HCCount, n),
 	); err != nil {
 		return nil, err
@@ -632,16 +632,16 @@ func (m *Qwen4Model) buildPrefillPlan(bc *qwen4PlanBuildContext, s *Qwen4Session
 	if err := m.addQwen4HCMix(bc, p, a, tensorname.OutputHCPrefix, n, 0, false, false); err != nil {
 		return nil, err
 	}
-	w := m.weights[m.outputName]
-	if route.SelectLMHeadPath(w.dtype, n, c.HiddenSize, c.VocabSize) ||
-		(m.verifyStreamingRows(bc, n) && route.SelectVerifyStreamingPath(w.dtype, n, c.HiddenSize, c.VocabSize)) {
-		if err := p.AddLMHeadAt(w.buf, 0, a.subIn, 0, m.specLogits, 0, c.HiddenSize, c.VocabSize, n, w.dtype); err != nil {
+	w := m.Weights[m.outputName]
+	if route.SelectLMHeadPath(w.DType, n, c.HiddenSize, c.VocabSize) ||
+		(m.verifyStreamingRows(bc, n) && route.SelectVerifyStreamingPath(w.DType, n, c.HiddenSize, c.VocabSize)) {
+		if err := p.AddLMHeadAt(w.Buf, 0, a.subIn, 0, m.specLogits, 0, c.HiddenSize, c.VocabSize, n, w.DType); err != nil {
 			return nil, err
 		}
 	} else {
 		for i := range n {
-			if err := p.AddGemvAt(w.buf, 0, a.subIn, uint64(4*i*c.HiddenSize), m.specLogits,
-				uint64(4*i*c.VocabSize), c.HiddenSize, c.VocabSize, w.dtype); err != nil {
+			if err := p.AddGemvAt(w.Buf, 0, a.subIn, uint64(4*i*c.HiddenSize), m.specLogits,
+				uint64(4*i*c.VocabSize), c.HiddenSize, c.VocabSize, w.DType); err != nil {
 				return nil, err
 			}
 		}
@@ -702,10 +702,10 @@ func (m *Qwen4Model) qwen4PrefillAttnProjectionBase(bc *qwen4PlanBuildContext, w
 		return false
 	}
 	w := m.prefillWeight(weightName)
-	if w.buf == nil {
+	if w.Buf == nil {
 		return false
 	}
-	return m.selectQwen4PrefillPath(bc, w.dtype, rows, nIn, nOut) == route.PrefillF16
+	return m.selectQwen4PrefillPath(bc, w.DType, rows, nIn, nOut) == route.PrefillF16
 }
 
 // usePrefillAttnQueryFusion reports whether the gated query projection can
@@ -766,28 +766,28 @@ const qwen4PairWideMinRows = 1024
 
 func (m *Qwen4Model) addQwen4PrefillGDN(bc *qwen4PlanBuildContext, p *hip.Plan, s *Qwen4Session, layer int, prefix string, rows int64) error {
 	pf, c, w := &m.prefill, m.config, m.width
-	weight := func(name string) *hip.Buffer { return m.prefillWeight(prefix + name).buf }
+	weight := func(name string) *hip.Buffer { return m.prefillWeight(prefix + name).Buf }
 	betaW, alphaW := m.prefillWeight(prefix+tensorname.SSMBeta), m.prefillWeight(prefix+tensorname.SSMAlpha)
 	measured := core.IsMeasuredTarget(m.DeviceArchitecture())
 	// The paired narrow kernel runs both 32-output projections in one launch
 	// over the shared activation tile. It is measured faster than the two
 	// separate WMMA projections at the fast-route chunk sizes for the mixed
 	// checkpoint's BF16 and K-quant recurrent weights as well as Q8_0.
-	pairTrait := route.DTypeTraits(betaW.dtype)
+	pairTrait := route.DTypeTraits(betaW.DType)
 	pair := m.fastPrefill(rows) && !m.opts.NoPairFusion && rows >= 128 && measured &&
-		betaW.dtype == alphaW.dtype &&
-		(betaW.dtype == tensor.Q8_0 || betaW.dtype == tensor.BF16 ||
-			betaW.dtype == tensor.Q4_K || betaW.dtype == tensor.Q5_K ||
-			betaW.dtype == tensor.Q6_K || betaW.dtype == tensor.IQ4XS) &&
+		betaW.DType == alphaW.DType &&
+		(betaW.DType == tensor.Q8_0 || betaW.DType == tensor.BF16 ||
+			betaW.DType == tensor.Q4_K || betaW.DType == tensor.Q5_K ||
+			betaW.DType == tensor.Q6_K || betaW.DType == tensor.IQ4XS) &&
 		c.HiddenSize%32 == 0 && c.HiddenSize%pairTrait.DenseKAlign == 0 &&
 		c.SSMTimeStepRank%16 == 0
 	verifyPair := m.verifyStreamingRows(bc, rows) && !m.opts.NoPairFusion && measured &&
-		betaW.dtype == alphaW.dtype &&
-		route.SelectVerifyStreamingPath(betaW.dtype, rows, c.HiddenSize, c.SSMTimeStepRank) &&
+		betaW.DType == alphaW.DType &&
+		route.SelectVerifyStreamingPath(betaW.DType, rows, c.HiddenSize, c.SSMTimeStepRank) &&
 		c.HiddenSize%16 == 0
 	qkvProj := qwen4Projection{name: prefix + tensorname.AttnQKV, out: pf.qkv, width: w.conv}
 	var fusedConv bool
-	if m.qwen4PrefillSSMConvEligible(bc, rows, m.prefillWeight(prefix+tensorname.AttnQKV).dtype, c.HiddenSize, w.conv) {
+	if m.qwen4PrefillSSMConvEligible(bc, rows, m.prefillWeight(prefix+tensorname.AttnQKV).DType, c.HiddenSize, w.conv) {
 		// The fused epilogue writes the convolved rows to pf.conv and leaves the
 		// raw rows of every 32-token tile boundary in pf.qkv for the boundary
 		// pass and the carry state.
@@ -808,9 +808,9 @@ func (m *Qwen4Model) addQwen4PrefillGDN(bc *qwen4PlanBuildContext, p *hip.Plan, 
 	// launch is scheduled ahead of the projection group; the route-0 A/B
 	// opt-out keeps the original order after the projections.
 	if pair && !m.opts.Tuning.Prefill.DisablePairWide {
-		if err := p.AddPrefillNarrowPairVariantAt(betaW.buf, 0, alphaW.buf, 0, pf.subIn, 0,
-			pf.beta, 0, pf.alpha, 0, c.HiddenSize, c.SSMTimeStepRank, rows, betaW.dtype,
-			m.qwen4PrefillPairVariant(betaW.dtype, c.SSMTimeStepRank, rows)); err != nil {
+		if err := p.AddPrefillNarrowPairVariantAt(betaW.Buf, 0, alphaW.Buf, 0, pf.subIn, 0,
+			pf.beta, 0, pf.alpha, 0, c.HiddenSize, c.SSMTimeStepRank, rows, betaW.DType,
+			m.qwen4PrefillPairVariant(betaW.DType, c.SSMTimeStepRank, rows)); err != nil {
 			return fmt.Errorf("gpu: %s beta/alpha pair: %w", prefix, err)
 		}
 	}
@@ -818,15 +818,15 @@ func (m *Qwen4Model) addQwen4PrefillGDN(bc *qwen4PlanBuildContext, p *hip.Plan, 
 		return err
 	}
 	if pair && m.opts.Tuning.Prefill.DisablePairWide {
-		if err := p.AddPrefillNarrowPairVariantAt(betaW.buf, 0, alphaW.buf, 0, pf.subIn, 0,
-			pf.beta, 0, pf.alpha, 0, c.HiddenSize, c.SSMTimeStepRank, rows, betaW.dtype,
+		if err := p.AddPrefillNarrowPairVariantAt(betaW.Buf, 0, alphaW.Buf, 0, pf.subIn, 0,
+			pf.beta, 0, pf.alpha, 0, c.HiddenSize, c.SSMTimeStepRank, rows, betaW.DType,
 			hip.PrefillPairDefault); err != nil {
 			return fmt.Errorf("gpu: %s beta/alpha pair: %w", prefix, err)
 		}
 	} else if !pair && verifyPair {
-		if err := p.AddGemvPairRowsAt(betaW.buf, 0, alphaW.buf, 0, pf.subIn, 0,
+		if err := p.AddGemvPairRowsAt(betaW.Buf, 0, alphaW.Buf, 0, pf.subIn, 0,
 			pf.beta, 0, pf.alpha, 0, c.HiddenSize, c.SSMTimeStepRank, c.SSMTimeStepRank,
-			rows, betaW.dtype, alphaW.dtype, hip.PairWriteBoth); err != nil {
+			rows, betaW.DType, alphaW.DType, hip.PairWriteBoth); err != nil {
 			return fmt.Errorf("gpu: %s beta/alpha verify pair: %w", prefix, err)
 		}
 	}
@@ -861,7 +861,7 @@ func (m *Qwen4Model) addQwen4PrefillGDN(bc *qwen4PlanBuildContext, p *hip.Plan, 
 
 func (m *Qwen4Model) addQwen4PrefillQSAKeys(bc *qwen4PlanBuildContext, p *hip.Plan, s *Qwen4Session, layer int, prefix string, ratio, rows int64) error {
 	pf, c, w := &m.prefill, m.config, m.width
-	weight := func(name string) *hip.Buffer { return m.prefillWeight(prefix + name).buf }
+	weight := func(name string) *hip.Buffer { return m.prefillWeight(prefix + name).Buf }
 	capacity := uint32(s.tableBlocks * m.blockSize)
 	main := hip.QSAPaging{BlockSize: uint32(m.blockSize), Capacity: capacity, Ratio: ratio, DType: m.kvType}
 	index := main
@@ -877,12 +877,12 @@ func (m *Qwen4Model) addQwen4PrefillQSAKeys(bc *qwen4PlanBuildContext, p *hip.Pl
 		kOut, vOut = m.poolK[layer], m.poolV[layer]
 		kEpi = &qwen4AttnProj{
 			mode: hip.AttentionProjectionKey, normWeight: weight(tensorname.AttnKNorm),
-			table: s.tableBuf, headDim: dim, headStride: dim, rotDim: rot,
+			table: s.TableBuf, headDim: dim, headStride: dim, rotDim: rot,
 			eps: eps, ropeBase: base, blockSize: m.blockSize, capacity: int64(capacity),
 			poolDType: m.kvType,
 		}
 		vEpi = &qwen4AttnProj{
-			mode: hip.AttentionProjectionValue, table: s.tableBuf,
+			mode: hip.AttentionProjectionValue, table: s.TableBuf,
 			blockSize: m.blockSize, capacity: int64(capacity), poolDType: m.kvType,
 		}
 	}
@@ -911,18 +911,18 @@ func (m *Qwen4Model) addQwen4PrefillQSAKeys(bc *qwen4PlanBuildContext, p *hip.Pl
 		errs = append(errs,
 			p.AddRMSNormHeadsBatchAt(pf.k, 0, weight(tensorname.AttnKNorm), pf.k, 0, rows, c.KVHeadCount, dim, dim, eps),
 			p.AddRoPEBatchAt(pf.k, 0, int(rows), int(c.KVHeadCount), int(dim), int(dim), int(rot), base, w.kv),
-			p.AddKVWriteBatchPagedFormatAt(pf.k, 0, pf.v, 0, m.poolK[layer], m.poolV[layer], s.tableBuf, w.kv, rows, int64(capacity), m.blockSize, m.kvType))
+			p.AddKVWriteBatchPagedFormatAt(pf.k, 0, pf.v, 0, m.poolK[layer], m.poolV[layer], s.TableBuf, w.kv, rows, int64(capacity), m.blockSize, m.kvType))
 	}
 	errs = append(errs, p.AddQSAIndexerWrite(hip.QSAIndexerWriteArgs{
 		RawK: pf.idxK, Norm: weight(tensorname.IndexerKNorm), Tail: s.idxTail[layer], Pool: m.poolIdx[layer],
-		Table: s.tableBuf, Dim: idxDim, RotDim: rot, Rows: rows, Epsilon: eps, RoPEBase: base, Paging: index,
+		Table: s.TableBuf, Dim: idxDim, RotDim: rot, Rows: rows, Epsilon: eps, RoPEBase: base, Paging: index,
 	}))
 	return errors.Join(errs...)
 }
 
 func (m *Qwen4Model) addQwen4PrefillQSAQueries(bc *qwen4PlanBuildContext, p *hip.Plan, s *Qwen4Session, layer int, prefix string, ratio, rows int64) error {
 	pf, c, w := &m.prefill, m.config, m.width
-	weight := func(name string) *hip.Buffer { return m.weights[prefix+name].buf }
+	weight := func(name string) *hip.Buffer { return m.Weights[prefix+name].Buf }
 	main := hip.QSAPaging{
 		BlockSize: uint32(m.blockSize), Capacity: uint32(s.tableBlocks * m.blockSize),
 		Ratio: ratio, DType: m.kvType,
@@ -932,7 +932,7 @@ func (m *Qwen4Model) addQwen4PrefillQSAQueries(bc *qwen4PlanBuildContext, p *hip
 	dim, idxDim, rot := c.HeadDim, c.IndexerHeadDim, c.RoPEDim
 	eps, base := float32(c.RMSNormEps), float32(c.RoPEFreqBase)
 	budget := c.IndexerTopK / ratio
-	strip := qwen4QSAPrefillStripRows(rows, int64(s.capacity), int64(main.Capacity),
+	strip := qwen4QSAPrefillStripRows(rows, int64(s.Cap), int64(main.Capacity),
 		ratio, c.IndexerTopK, m.qsaWideScoreShape(), pf.idxScores.Bytes())
 	copySelection := func() error {
 		if layer >= len(s.qsaSelTrace) || s.qsaSelTrace[layer] == nil {
@@ -953,11 +953,11 @@ func (m *Qwen4Model) addQwen4PrefillQSAQueries(bc *qwen4PlanBuildContext, p *hip
 	}
 	parts = append(parts,
 		p.AddQSASelect(hip.QSASelectArgs{
-			Query: pf.idxQ, Pool: m.poolIdx[layer], Table: s.tableBuf, Selected: pf.idxSel, Scratch: pf.idxScores,
+			Query: pf.idxQ, Pool: m.poolIdx[layer], Table: s.TableBuf, Selected: pf.idxSel, Scratch: pf.idxScores,
 			Heads: c.IndexerHeadCount, Dim: idxDim, Budget: budget, Rows: rows, StripRows: uint32(strip), Paging: index,
 		}),
 		p.AddQSAAttention(hip.QSAAttentionArgs{
-			Query: pf.q, KeyPool: m.poolK[layer], ValuePool: m.poolV[layer], Output: pf.attn, Table: s.tableBuf,
+			Query: pf.q, KeyPool: m.poolK[layer], ValuePool: m.poolV[layer], Output: pf.attn, Table: s.TableBuf,
 			Selected: pf.idxSel, KVHeads: c.KVHeadCount, Heads: c.HeadCount, Dim: dim,
 			Budget: budget, Rows: rows, Scale: float32(1 / math.Sqrt(float64(dim))), Paging: main,
 			// The sparse WMMA tile drifts from the scalar arithmetic, so only

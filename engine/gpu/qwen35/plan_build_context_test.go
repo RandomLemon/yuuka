@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
+	"github.com/yuuka-ai/yuuka/engine/gpu/core"
 	"github.com/yuuka-ai/yuuka/engine/gpu/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
@@ -30,7 +31,7 @@ func TestDecodeBuildContextIsPerBuild(t *testing.T) {
 		return buf
 	}
 	m := &Model{
-		device:           dev,
+		ModelBase:        core.ModelBase{Device: dev},
 		int8Matvec:       true,
 		prequantizedInt8: true,
 		act8: int8Activations{
@@ -41,7 +42,7 @@ func TestDecodeBuildContextIsPerBuild(t *testing.T) {
 	if got := route.SelectDecodeGemvPath(tensor.Q8_0, nIn, nOut, true); got != route.DecodeGemvInt8 {
 		t.Fatalf("shape %dx%d selects %v, not the int8 route this test pins", nIn, nOut, got)
 	}
-	w := weight{buf: alloc(256 << 10), dtype: tensor.Q8_0}
+	w := weight{Buf: alloc(256 << 10), DType: tensor.Q8_0}
 	x, out := alloc(nIn*4), alloc(nOut*4)
 
 	plan, err := dev.NewPlan()

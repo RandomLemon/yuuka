@@ -546,11 +546,11 @@ to the remaining context before entering the MTP loop; a cancelled request does
 not start the prefill. `MTPDecodeEmit` exposes the same context/callback contract
 on a session, with precise lock and cancellation semantics:
 
-- `onToken` callbacks run WITHOUT holding `m.stepMu`, so reentrant `Position()`
+- `onToken` callbacks run WITHOUT holding `m.StepMu`, so reentrant `Position()`
   or `SnapshotState()` calls never deadlock. After re-locking, the session checks
-  `s.closed`, `s.failed`, and `stateSeq`/`position`; if the callback closed,
-  reset, or restored the session, `MTPDecodeEmit` aborts with an explicit error
-  rather than continuing on moved state.
+  the `SessionGate` closed/failed state and `stateSeq`/`Pos`; if the callback
+  closed, reset, or restored the session, `MTPDecodeEmit` aborts with an explicit
+  error rather than continuing on moved state.
 - Cancellation is observed at safe points: before prefill/cycles, after draft
   chain and before target verify (clearing `mtpReady` so uncommitted draft KV
   cannot be resumed without fresh prompt preparation), and after a cycle's

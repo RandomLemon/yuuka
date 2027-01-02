@@ -37,15 +37,15 @@ func TestQwen35OpenUploadsOnlyBoundWeights(t *testing.T) {
 		t.Fatalf("Open from model bindings failed: %v", err)
 	}
 	defer m.Close()
-	if _, exists := m.weights["extra_unreferenced.weight"]; exists {
+	if _, exists := m.Weights["extra_unreferenced.weight"]; exists {
 		t.Fatal("unreferenced GGUF tensor was uploaded to device weight map")
 	}
-	if len(m.weights) != len(model.Bindings()) {
-		t.Fatalf("uploaded weight entries = %d, want %d bindings", len(m.weights), len(model.Bindings()))
+	if len(m.Weights) != len(model.Bindings()) {
+		t.Fatalf("uploaded weight entries = %d, want %d bindings", len(m.Weights), len(model.Bindings()))
 	}
 	for _, b := range model.Bindings() {
-		w, ok := m.weights[b.Name]
-		if !ok || w.dtype != b.DType {
+		w, ok := m.Weights[b.Name]
+		if !ok || w.DType != b.DType {
 			t.Fatalf("binding %q missing or dtype mismatch in uploaded weights", b.Name)
 		}
 	}

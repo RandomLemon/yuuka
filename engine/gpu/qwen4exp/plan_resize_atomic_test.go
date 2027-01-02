@@ -21,8 +21,8 @@ func TestQwen4ResizeFailureAtomicPreservesPlansUsageAndBuffers(t *testing.T) {
 		core.Options{PrefillChunk: 64, KVType: tensor.F16, KVTypeSet: true}, Qwen4ExpOptions{})
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, r.Close()) }()
-	s := r.session
-	m := r.model
+	s := r.Session
+	m := r.Model
 
 	prompt := qwen4Tokens(100)
 	baseline, err := r.Forward(prompt)
@@ -42,7 +42,7 @@ func TestQwen4ResizeFailureAtomicPreservesPlansUsageAndBuffers(t *testing.T) {
 		if allocCalls == 3 {
 			return nil, errors.New("injected prefill allocation failure")
 		}
-		return m.device.Alloc(bytes)
+		return m.Device.Alloc(bytes)
 	}
 	err = m.SetPrefillChunk(96)
 	m.prefillAllocHook = nil
@@ -88,10 +88,10 @@ func TestPrefillPlanKeyCoversModeSlotRowsAndDiagIsolation(t *testing.T) {
 		core.Options{PrefillChunk: 32, KVType: tensor.F16, KVTypeSet: true}, Qwen4ExpOptions{})
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, r.Close()) }()
-	s := r.session
-	m := r.model
-	m.stepMu.Lock()
-	defer m.stepMu.Unlock()
+	s := r.Session
+	m := r.Model
+	m.StepMu.Lock()
+	defer m.StepMu.Unlock()
 
 	k0 := prefillPlanKey{Mode: prefillLastLogit, Slot: 0, Rows: 16}
 	k1 := prefillPlanKey{Mode: prefillLastLogit, Slot: 1, Rows: 16}
@@ -143,8 +143,8 @@ func TestRouteSettersRejectSharedMultiSessionServing(t *testing.T) {
 	qwen4OK(t, err)
 	s2, err := gm.NewSession(t2, 0, nil, core.SessionOptions{})
 	qwen4OK(t, err)
-	if gm.active != 2 {
-		t.Fatalf("expected 2 active sessions, got %d", gm.active)
+	if gm.Active != 2 {
+		t.Fatalf("expected 2 active sessions, got %d", gm.Active)
 	}
 
 	if err := gm.SetPackedHCDown(false); err == nil || !strings.Contains(err.Error(), "active") {

@@ -22,10 +22,9 @@ type qwen4StatePart struct {
 // owns its non-paged sequence state. The caller keeps the table's pages
 // reserved until Close, with private pages wherever it will write.
 type Qwen4Session struct {
+	core.SessionBase
 	model                   *Qwen4Model
-	capacity, position      int
 	tableBlocks             int
-	tableBuf, dyn           *hip.Buffer
 	conv, recState, idxTail []*hip.Buffer
 	pleConv                 []*hip.Buffer
 	plePrev                 []int32
@@ -77,24 +76,12 @@ type Qwen4Session struct {
 	// diagnostic plans in an isolated cache, both invalidated together when the
 	// model prefill generation advances.
 	plans core.PlanCacheSet[prefillPlanKey, diagPlanKey]
-	// graphPolicy owns the decode-graph capture and replay state machine: the
-	// retry budget, the permanent disable for an unsupported capture, the
-	// re-arm rule, and the diagnostics. The session keeps the plan, the streams,
-	// the dynamic buffer, and the replay.
-	graphPolicy core.GraphPolicy
-	decodeSteps int
 	// stateSeq increments on reset/restore/close to detect session state
 	// changes made by reentrant calls during unlocked callback windows.
 	stateSeq uint64
 	// mtpCkptPlanHook is a test-only fault-injection hook for plan creation
 	// during MTP target checkpoint initialization (nil uses device.NewPlan).
 	mtpCkptPlanHook func() (*hip.Plan, error)
-	logits          []float32
-	// gate owns the closed state and the sticky failure. Every path that records
-	// a failure goes through it, so the failure contract - record the error and
-	// synchronize both model streams before the caller may reuse or release
-	// state - has a single implementation.
-	gate core.SessionGate
 }
 
 // NewSession binds the table and optional YQ4S snapshot at position. The
@@ -103,9 +90,9 @@ func (m *Qwen4Model) NewSession(table *memory.Table, position int, state []byte,
 	if m == nil {
 		return nil, fmt.Errorf("gpu: qwen4exp model is nil")
 	}
-	m.stepMu.Lock()
-	defer m.stepMu.Unlock()
-	if m.closed {
+	m.StepMu.Lock()
+	defer m.StepMu.Unlock()
+	if m.Closed {
 		return nil, fmt.Errorf("gpu: qwen4exp model is closed")
 	}
 	if table == nil {
@@ -128,20 +115,21 @@ func (m *Qwen4Model) NewSession(table *memory.Table, position int, state []byte,
 	if graphMinSteps <= 0 {
 		graphMinSteps = m.opts.GraphMinSteps
 	}
+	gate := core.NewSessionGate("gpu: qwen4exp session is closed",
+		"gpu: qwen4exp session needs reset or restore after execution failure",
+		"gpu: qwen4exp session failed")
+	graphPolicy := core.NewGraphPolicy(graphEnabled, graphMinSteps,
+		qwen4GraphMaxCaptureRetries, true)
 	s := &Qwen4Session{
-		gate: core.NewSessionGate("gpu: qwen4exp session is closed",
-			"gpu: qwen4exp session needs reset or restore after execution failure",
-			"gpu: qwen4exp session failed"),
-		model: m, capacity: capacity,
+		SessionBase: core.NewSessionBase(capacity, gate, graphPolicy,
+			func() error { return syncBothStreams(m) }),
+		model:       m,
 		tableBlocks: core.PageBlocksForCapacity(capacity, m.blockSize),
 		conv:        make([]*hip.Buffer, n), recState: make([]*hip.Buffer, n),
 		idxTail: make([]*hip.Buffer, n), pleConv: make([]*hip.Buffer, n),
-		// qwen4exp keeps its current budget: one transient capture retry and a
-		// fresh budget after a session reset.
-		graphPolicy: core.NewGraphPolicy(graphEnabled, graphMinSteps,
-			qwen4GraphMaxCaptureRetries, true),
-		logits: make([]float32, m.config.VocabSize),
 	}
+	s.Pos = position
+	s.Logits = make([]float32, m.config.VocabSize)
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, s.release())
@@ -150,13 +138,13 @@ func (m *Qwen4Model) NewSession(table *memory.Table, position int, state []byte,
 	// Bind the page table before any other session allocation, so a rejected
 	// table costs no device memory. The helper owns the id buffer until it
 	// returns without error, so it is tracked only after it succeeded.
-	if s.tableBuf, err = core.BindPageTable(m.device, table, m.alloc, m.blocks,
-		m.blockSize, capacity, m.device.Alloc); err != nil {
+	if s.TableBuf, err = core.BindPageTable(m.Device, table, m.Alloc, m.blocks,
+		m.blockSize, capacity, m.Device.Alloc); err != nil {
 		return nil, err
 	}
-	s.buffers = append(s.buffers, s.tableBuf)
-	if s.graphPolicy.Enabled() {
-		if s.dyn, err = s.alloc(8); err != nil {
+	s.buffers = append(s.buffers, s.TableBuf)
+	if s.Graph.Enabled() {
+		if s.Dyn, err = s.alloc(8); err != nil {
 			return nil, err
 		}
 	}
@@ -195,12 +183,12 @@ func (m *Qwen4Model) NewSession(table *memory.Table, position int, state []byte,
 			return nil, err
 		}
 	}
-	m.active++
+	m.Active++
 	return s, nil
 }
 
 func (s *Qwen4Session) alloc(bytes uint64) (*hip.Buffer, error) {
-	buf, err := s.model.device.Alloc(bytes)
+	buf, err := s.model.Device.Alloc(bytes)
 	if err != nil {
 		return nil, err
 	}
@@ -261,16 +249,21 @@ func (s *Qwen4Session) MTPAvailable() bool {
 }
 
 // Capacity returns the logical token capacity of the session.
-func (s *Qwen4Session) Capacity() int { return s.capacity }
+func (s *Qwen4Session) Capacity() int {
+	if s == nil || s.model == nil {
+		return 0
+	}
+	return s.SessionBase.Cap
+}
 
 // Position returns the next token position.
 func (s *Qwen4Session) Position() int {
 	if s == nil || s.model == nil {
 		return 0
 	}
-	s.model.stepMu.Lock()
-	defer s.model.stepMu.Unlock()
-	return s.position
+	s.model.StepMu.Lock()
+	defer s.model.StepMu.Unlock()
+	return s.SessionBase.PositionLocked()
 }
 
 // GraphActive reports whether the decode plan has been captured.
@@ -278,9 +271,9 @@ func (s *Qwen4Session) GraphActive() bool {
 	if s == nil || s.model == nil {
 		return false
 	}
-	s.model.stepMu.Lock()
-	defer s.model.stepMu.Unlock()
-	return s.graphPolicy.Active()
+	s.model.StepMu.Lock()
+	defer s.model.StepMu.Unlock()
+	return s.SessionBase.GraphActiveLocked()
 }
 
 // syncBothStreams synchronizes the main and the side model stream. It is a
@@ -298,20 +291,11 @@ func (s *Qwen4Session) checkLive() error {
 	return nil
 }
 
-// syncFailure is the synchronization every recorded failure performs, so
-// in-flight device work of the failed submission - including a shared-expert
-// side-stream range - has finished before callers Close, Reset, or reuse KV and
-// state buffers. core.SessionGate owns the sticky-failure contract and injects
-// this function; every path that records a failure goes through it.
-func (s *Qwen4Session) syncFailure() error {
-	return syncBothStreams(s.model)
-}
-
 func (s *Qwen4Session) checkTokens(tokens []int32) error {
-	if err := s.gate.CheckReady(); err != nil {
+	if err := s.Gate.CheckReady(); err != nil {
 		return err
 	}
-	if len(tokens) == 0 || len(tokens) > s.capacity-s.position {
+	if len(tokens) == 0 || len(tokens) > s.Cap-s.Pos {
 		return fmt.Errorf("gpu: %d tokens exceed the remaining qwen4exp context or are empty", len(tokens))
 	}
 	for _, token := range tokens {
@@ -344,7 +328,7 @@ func (s *Qwen4Session) stagePLE(token int32) error {
 	if err := s.packPLE(data, token, s.plePrev); err != nil {
 		return err
 	}
-	return m.device.Upload(m.act.pleStaged, data)
+	return m.Device.Upload(m.act.pleStaged, data)
 }
 
 func (s *Qwen4Session) packPLE(data []byte, token int32, prev []int32) error {
@@ -373,59 +357,59 @@ func (s *Qwen4Session) runStep(token int32, plan *hip.Plan, tail, profile bool) 
 		return nil, err
 	}
 	decode := plan == s.plan && tail && !profile
-	if decode && s.graphPolicy.ShouldCapture(s.decodeSteps) {
+	if decode && s.Graph.ShouldCapture(s.Steps) {
 		// Capture does not execute the plan. Direct execution is safe if
 		// capture is unavailable, using the same already-staged PLE rows.
 		var g *hip.Graph
 		var captureErr error
 		if plan.HasParallel() && m.sideStream != nil {
-			g, captureErr = plan.CaptureGraphParallel(m.stream, m.sideStream, s.dyn, true)
+			g, captureErr = plan.CaptureGraphParallel(m.Stream, m.sideStream, s.Dyn, true)
 		} else {
-			g, captureErr = plan.CaptureGraph(m.stream, s.dyn, true)
+			g, captureErr = plan.CaptureGraph(m.Stream, s.Dyn, true)
 		}
-		s.graphPolicy.NoteCapture(g, captureErr)
+		s.Graph.NoteCapture(g, captureErr)
 	}
 	var times []hip.OpTime
 	var err error
 	replayed := false
-	if decode && s.graphPolicy.Active() {
+	if decode && s.Graph.Active() {
 		replayed, err = s.replayGraph(token)
 	}
 	if !replayed && err == nil {
 		parallel := plan.HasParallel() && m.sideStream != nil
 		if profile {
 			if parallel {
-				times, err = plan.ExecuteProfiledParallel(m.stream, m.sideStream, token,
-					uint32(s.position), tail, m.event)
+				times, err = plan.ExecuteProfiledParallel(m.Stream, m.sideStream, token,
+					uint32(s.Pos), tail, m.Event)
 			} else {
-				times, err = plan.ExecuteProfiled(m.stream, token, uint32(s.position), tail, m.event)
+				times, err = plan.ExecuteProfiled(m.Stream, token, uint32(s.Pos), tail, m.Event)
 			}
 		} else {
 			if parallel {
-				err = plan.ExecuteParallel(m.stream, m.sideStream, token,
-					uint32(s.position), tail, m.event)
+				err = plan.ExecuteParallel(m.Stream, m.sideStream, token,
+					uint32(s.Pos), tail, m.Event)
 			} else {
-				err = plan.Execute(m.stream, token, uint32(s.position), tail, m.event)
+				err = plan.Execute(m.Stream, token, uint32(s.Pos), tail, m.Event)
 			}
 		}
 		if err == nil {
-			err = m.event.Wait()
+			err = m.Event.Wait()
 		}
 	}
 	if err != nil {
-		return nil, s.gate.Fail(err, s.syncFailure)
+		return nil, s.Gate.Fail(err, s.SyncFailure)
 	}
-	s.position++
+	s.Pos++
 	if decode {
-		s.decodeSteps++
+		s.Steps++
 	}
 	if len(s.plePrev) != 0 {
 		copy(s.plePrev, s.plePrev[1:])
 		s.plePrev[len(s.plePrev)-1] = token
 	}
 	if tail && !profile {
-		if err := m.device.DownloadFloats(s.logits, m.act.logits); err != nil {
-			s.gate.Fail(err, s.syncFailure)
+		if err := m.Device.DownloadFloats(s.Logits, m.act.logits); err != nil {
+			s.Gate.Fail(err, s.SyncFailure)
 			return nil, err
 		}
 	}
@@ -437,25 +421,25 @@ func (s *Qwen4Session) runStep(token int32, plan *hip.Plan, tail, profile bool) 
 // retry using the direct plan and the same PLE staging buffer.
 func (s *Qwen4Session) replayGraph(token int32) (bool, error) {
 	m := s.model
-	err := m.device.SetDynamic(m.stream, s.dyn, token, uint32(s.position))
+	err := m.Device.SetDynamic(m.Stream, s.Dyn, token, uint32(s.Pos))
 	if err == nil {
-		err = s.graphPolicy.Graph().Replay(m.stream, nil)
+		err = s.Graph.Graph().Replay(m.Stream, nil)
 		if err == nil {
-			return true, m.stream.Synchronize()
+			return true, m.Stream.Synchronize()
 		}
 	}
 	// The policy hands the handle back before it is closed, so no dangling
 	// handle stays installed while the direct fallback runs.
 	var closeErr error
-	if g := s.graphPolicy.Retire(); g != nil {
+	if g := s.Graph.Retire(); g != nil {
 		closeErr = g.Close()
 	}
-	cleanupErr := errors.Join(closeErr, m.stream.Synchronize())
+	cleanupErr := errors.Join(closeErr, m.Stream.Synchronize())
 	if cleanupErr != nil {
-		s.graphPolicy.NoteReplayFailure(errors.Join(err, cleanupErr))
+		s.Graph.NoteReplayFailure(errors.Join(err, cleanupErr))
 		return false, errors.Join(err, cleanupErr)
 	}
-	s.graphPolicy.NoteReplayFailure(err)
+	s.Graph.NoteReplayFailure(err)
 	return false, nil
 }
 
@@ -466,15 +450,14 @@ const qwen4GraphMaxCaptureRetries = 1
 
 // GraphDiagnostics reports graph activity, whether capture is retired for this
 // session, the last disable reason, and the last capture/replay error recorded.
-// Safe for concurrent callers (acquires m.stepMu).
+// Safe for concurrent callers (acquires m.StepMu).
 func (s *Qwen4Session) GraphDiagnostics() (active, tried bool, disabledReason string, lastErr error) {
 	if s == nil || s.model == nil {
 		return false, false, "", nil
 	}
-	s.model.stepMu.Lock()
-	defer s.model.stepMu.Unlock()
-	d := s.graphPolicy.Diagnostics()
-	return d.Active, d.Retired, d.DisabledReason, d.LastErr
+	s.model.StepMu.Lock()
+	defer s.model.StepMu.Unlock()
+	return s.SessionBase.GraphDiagnosticsLocked()
 }
 
 // Decode consumes one token and returns logits owned by the session.
@@ -482,8 +465,8 @@ func (s *Qwen4Session) Decode(token int32) ([]float32, error) {
 	if err := s.checkLive(); err != nil {
 		return nil, err
 	}
-	s.model.stepMu.Lock()
-	defer s.model.stepMu.Unlock()
+	s.model.StepMu.Lock()
+	defer s.model.StepMu.Unlock()
 	if err := s.checkTokens([]int32{token}); err != nil {
 		return nil, err
 	}
@@ -491,7 +474,7 @@ func (s *Qwen4Session) Decode(token int32) ([]float32, error) {
 	if _, err := s.runStep(token, s.plan, true, false); err != nil {
 		return nil, err
 	}
-	return s.logits, nil
+	return s.Logits, nil
 }
 
 // MTPStep runs the MTP draft block at pos, consuming token paired with the
@@ -502,8 +485,8 @@ func (s *Qwen4Session) MTPStep(token int32, pos int, hNextn []float32, wantLogit
 	if err := s.checkLive(); err != nil {
 		return nil, nil, err
 	}
-	s.model.stepMu.Lock()
-	defer s.model.stepMu.Unlock()
+	s.model.StepMu.Lock()
+	defer s.model.StepMu.Unlock()
 	return s.mtpStepLocked(token, pos, hNextn, wantLogits)
 }
 
@@ -521,8 +504,8 @@ func (s *Qwen4Session) ensureMTPBuffersLocked() error {
 		if err != nil {
 			return err
 		}
-		if err := m.device.Memset(m.stream, buf, 0, bytes); err != nil {
-			return errors.Join(err, m.stream.Synchronize())
+		if err := m.Device.Memset(m.Stream, buf, 0, bytes); err != nil {
+			return errors.Join(err, m.Stream.Synchronize())
 		}
 		*dst = buf
 	}
@@ -537,8 +520,8 @@ func (s *Qwen4Session) ensureMTPBuffersLocked() error {
 	if s.mtpTokenIn, err = s.alloc(4); err != nil {
 		return err
 	}
-	if err := m.device.Memset(m.stream, s.mtpTokenIn, 0, 4); err != nil {
-		return errors.Join(err, m.stream.Synchronize())
+	if err := m.Device.Memset(m.Stream, s.mtpTokenIn, 0, 4); err != nil {
+		return errors.Join(err, m.Stream.Synchronize())
 	}
 	if s.mtpDraftTokens, err = s.alloc(argmaxBytes); err != nil {
 		return err
@@ -561,24 +544,24 @@ func (s *Qwen4Session) ensureMTPBuffersLocked() error {
 // row and runs the draft block.
 func (s *Qwen4Session) mtpStepLocked(token int32, pos int, hNextn []float32, wantLogits bool) ([]float32, []float32, error) {
 	m := s.model
-	if s.gate.Closed() {
+	if s.Gate.Closed() {
 		return nil, nil, fmt.Errorf("gpu: qwen4exp session is closed")
 	}
-	if err := s.gate.Err(); err != nil {
+	if err := s.Gate.Err(); err != nil {
 		return nil, nil, err
 	}
-	if token < 0 || int64(token) >= m.config.VocabSize || pos < 0 || pos >= s.capacity {
+	if token < 0 || int64(token) >= m.config.VocabSize || pos < 0 || pos >= s.Cap {
 		return nil, nil, fmt.Errorf("gpu: invalid MTP token %d or position %d", token, pos)
 	}
 	if len(hNextn) != int(m.width.hc) {
 		return nil, nil, fmt.Errorf("gpu: MTP hidden state has %d values, want %d", len(hNextn), m.width.hc)
 	}
 	if err := s.ensureMTPBuffersLocked(); err != nil {
-		s.gate.Fail(err, s.syncFailure)
+		s.Gate.Fail(err, s.SyncFailure)
 		return nil, nil, err
 	}
-	if err := m.device.UploadFloats(s.mtpSrc, hNextn); err != nil {
-		s.gate.Fail(err, s.syncFailure)
+	if err := m.Device.UploadFloats(s.mtpSrc, hNextn); err != nil {
+		s.Gate.Fail(err, s.SyncFailure)
 		return nil, nil, err
 	}
 	return s.mtpStepPreparedLocked(token, pos, wantLogits, true)
@@ -596,18 +579,18 @@ func (s *Qwen4Session) mtpStepPreparedLocked(token int32, pos int, wantLogits, d
 		s.mtpPlan = plan
 		s.mtpNextn = make([]float32, m.width.hc)
 	}
-	if err := s.mtpPlan.Execute(m.stream, token, uint32(pos), wantLogits, m.event); err != nil {
-		return nil, nil, s.gate.Fail(err, s.syncFailure)
+	if err := s.mtpPlan.Execute(m.Stream, token, uint32(pos), wantLogits, m.Event); err != nil {
+		return nil, nil, s.Gate.Fail(err, s.SyncFailure)
 	}
-	if err := m.event.Wait(); err != nil {
-		s.gate.Fail(err, s.syncFailure)
+	if err := m.Event.Wait(); err != nil {
+		s.Gate.Fail(err, s.SyncFailure)
 		return nil, nil, err
 	}
 	s.mtpPos = pos + 1
 	var nextn []float32
 	if downloadHidden {
-		if err := m.device.DownloadFloats(s.mtpNextn, m.act.hNextnOut); err != nil {
-			s.gate.Fail(err, s.syncFailure)
+		if err := m.Device.DownloadFloats(s.mtpNextn, m.act.hNextnOut); err != nil {
+			s.Gate.Fail(err, s.SyncFailure)
 			return nil, nil, err
 		}
 		nextn = s.mtpNextn
@@ -615,11 +598,11 @@ func (s *Qwen4Session) mtpStepPreparedLocked(token int32, pos int, wantLogits, d
 	if !wantLogits {
 		return nil, nextn, nil
 	}
-	if err := m.device.DownloadFloats(s.logits, m.act.logits); err != nil {
-		s.gate.Fail(err, s.syncFailure)
+	if err := m.Device.DownloadFloats(s.Logits, m.act.logits); err != nil {
+		s.Gate.Fail(err, s.SyncFailure)
 		return nil, nil, err
 	}
-	return s.logits, nextn, nil
+	return s.Logits, nextn, nil
 }
 
 // mtpStepDraftTokenLocked runs one draft step and returns the device argmax of
@@ -634,23 +617,23 @@ func (s *Qwen4Session) mtpStepDraftTokenLocked(token int32, pos int, src *hip.Bu
 // timing for the diagnostic profile.
 func (s *Qwen4Session) mtpStepDraftTokenRunLocked(token int32, pos int, src *hip.Buffer, srcOff uint64, profile bool) (int32, []hip.OpTime, error) {
 	m := s.model
-	if s.gate.Closed() {
+	if s.Gate.Closed() {
 		return 0, nil, fmt.Errorf("gpu: qwen4exp session is closed")
 	}
-	if err := s.gate.Err(); err != nil {
+	if err := s.Gate.Err(); err != nil {
 		return 0, nil, err
 	}
-	if token < 0 || int64(token) >= m.config.VocabSize || pos < 0 || pos >= s.capacity {
+	if token < 0 || int64(token) >= m.config.VocabSize || pos < 0 || pos >= s.Cap {
 		return 0, nil, fmt.Errorf("gpu: invalid MTP token %d or position %d", token, pos)
 	}
 	if err := s.ensureMTPBuffersLocked(); err != nil {
-		s.gate.Fail(err, s.syncFailure)
+		s.Gate.Fail(err, s.SyncFailure)
 		return 0, nil, err
 	}
 	if src != s.mtpSrc || srcOff != 0 {
 		bytes := uint64(m.width.hc) * 4
-		if err := m.device.CopyBuffer(m.stream, s.mtpSrc, 0, src, srcOff, bytes, nil); err != nil {
-			return 0, nil, s.gate.Fail(err, s.syncFailure)
+		if err := m.Device.CopyBuffer(m.Stream, s.mtpSrc, 0, src, srcOff, bytes, nil); err != nil {
+			return 0, nil, s.Gate.Fail(err, s.SyncFailure)
 		}
 	}
 	if s.mtpPlan == nil {
@@ -664,23 +647,23 @@ func (s *Qwen4Session) mtpStepDraftTokenRunLocked(token int32, pos int, src *hip
 	var ops []hip.OpTime
 	var err error
 	if profile {
-		ops, err = s.mtpPlan.ExecuteProfiled(m.stream, token, uint32(pos), true, m.event)
+		ops, err = s.mtpPlan.ExecuteProfiled(m.Stream, token, uint32(pos), true, m.Event)
 		if err == nil {
-			err = m.event.Wait()
+			err = m.Event.Wait()
 		}
 	} else {
-		err = s.mtpPlan.Execute(m.stream, token, uint32(pos), true, m.event)
+		err = s.mtpPlan.Execute(m.Stream, token, uint32(pos), true, m.Event)
 		if err == nil {
-			err = m.event.Wait()
+			err = m.Event.Wait()
 		}
 	}
 	if err != nil {
-		return 0, nil, s.gate.Fail(err, s.syncFailure)
+		return 0, nil, s.Gate.Fail(err, s.SyncFailure)
 	}
 	s.mtpPos = pos + 1
 	var raw [4]byte
-	if err := m.device.Download(raw[:], s.mtpArgmax); err != nil {
-		s.gate.Fail(err, s.syncFailure)
+	if err := m.Device.Download(raw[:], s.mtpArgmax); err != nil {
+		s.Gate.Fail(err, s.SyncFailure)
 		return 0, nil, err
 	}
 	return int32(binary.LittleEndian.Uint32(raw[:])), ops, nil
@@ -693,20 +676,20 @@ func (s *Qwen4Session) HNextn() ([]float32, error) {
 		return nil, err
 	}
 	m := s.model
-	m.stepMu.Lock()
-	defer m.stepMu.Unlock()
-	if s.gate.Closed() {
+	m.StepMu.Lock()
+	defer m.StepMu.Unlock()
+	if s.Gate.Closed() {
 		return nil, fmt.Errorf("gpu: qwen4exp session is closed")
 	}
-	if err := s.gate.Err(); err != nil {
+	if err := s.Gate.Err(); err != nil {
 		return nil, err
 	}
 	if m.config.MTPCompressRatio == 0 {
 		return nil, fmt.Errorf("gpu: qwen4exp model has no MTP draft block")
 	}
 	out := make([]float32, m.width.hc)
-	if err := m.device.DownloadFloats(out, m.act.hNextn); err != nil {
-		s.gate.Fail(err, s.syncFailure)
+	if err := m.Device.DownloadFloats(out, m.act.hNextn); err != nil {
+		s.Gate.Fail(err, s.SyncFailure)
 		return nil, err
 	}
 	return out, nil
@@ -719,8 +702,8 @@ func (s *Qwen4Session) ForwardTrace(tokens []int32) ([]float32, [][]float32, err
 		return nil, nil, err
 	}
 	m := s.model
-	m.stepMu.Lock()
-	defer m.stepMu.Unlock()
+	m.StepMu.Lock()
+	defer m.StepMu.Unlock()
 	if err := s.checkTokens(tokens); err != nil {
 		return nil, nil, err
 	}
@@ -741,12 +724,12 @@ func (s *Qwen4Session) ForwardTrace(tokens []int32) ([]float32, [][]float32, err
 	layers := make([][]float32, len(s.traceBufs))
 	for i, buf := range s.traceBufs {
 		layers[i] = make([]float32, m.width.hc)
-		if err := m.device.DownloadFloats(layers[i], buf); err != nil {
-			s.gate.Fail(err, s.syncFailure)
+		if err := m.Device.DownloadFloats(layers[i], buf); err != nil {
+			s.Gate.Fail(err, s.SyncFailure)
 			return nil, nil, err
 		}
 	}
-	return s.logits, layers, nil
+	return s.Logits, layers, nil
 }
 
 // QSASelection returns one sparse layer's selected KV blocks for the last
@@ -757,12 +740,12 @@ func (s *Qwen4Session) QSASelection(layer, rows int, budget int64) ([]float32, e
 		return nil, fmt.Errorf("gpu: session is closed")
 	}
 	m := s.model
-	m.stepMu.Lock()
-	defer m.stepMu.Unlock()
-	if s.gate.Closed() {
+	m.StepMu.Lock()
+	defer m.StepMu.Unlock()
+	if s.Gate.Closed() {
 		return nil, fmt.Errorf("gpu: qwen4exp session is closed")
 	}
-	if err := s.gate.Err(); err != nil {
+	if err := s.Gate.Err(); err != nil {
 		return nil, err
 	}
 	if layer < 0 || layer >= len(s.qsaSelTrace) {
@@ -772,8 +755,8 @@ func (s *Qwen4Session) QSASelection(layer, rows int, budget int64) ([]float32, e
 		return nil, fmt.Errorf("gpu: invalid QSA trace shape rows=%d budget=%d", rows, budget)
 	}
 	values := make([]float32, int64(rows)*budget)
-	if err := m.device.DownloadFloats(values, s.qsaSelTrace[layer]); err != nil {
-		return nil, s.gate.Fail(err, s.syncFailure)
+	if err := m.Device.DownloadFloats(values, s.qsaSelTrace[layer]); err != nil {
+		return nil, s.Gate.Fail(err, s.SyncFailure)
 	}
 	return values, nil
 }
@@ -783,8 +766,8 @@ func (s *Qwen4Session) ProfileStep(token int32) ([]hip.OpTime, error) {
 	if err := s.checkLive(); err != nil {
 		return nil, err
 	}
-	s.model.stepMu.Lock()
-	defer s.model.stepMu.Unlock()
+	s.model.StepMu.Lock()
+	defer s.model.StepMu.Unlock()
 	if err := s.checkTokens([]int32{token}); err != nil {
 		return nil, err
 	}
@@ -798,19 +781,19 @@ func (s *Qwen4Session) Close() error {
 		return nil
 	}
 	m := s.model
-	m.stepMu.Lock()
-	defer m.stepMu.Unlock()
-	if s.gate.Closed() {
+	m.StepMu.Lock()
+	defer m.StepMu.Unlock()
+	if s.Gate.Closed() {
 		return nil
 	}
-	m.active--
+	m.Active--
 	return s.release()
 }
 
 func (s *Qwen4Session) release() error {
-	s.gate.Close()
+	s.Gate.Close()
 	err := errors.Join(s.model.synchronizeStreams(), s.closePrefillPlans())
-	if g := s.graphPolicy.Retire(); g != nil {
+	if g := s.Graph.Retire(); g != nil {
 		err = errors.Join(err, g.Close())
 	}
 	if s.mtpGraph != nil {
@@ -841,13 +824,13 @@ func (s *Qwen4Session) Snapshot() ([]byte, error) {
 	if err := s.checkLive(); err != nil {
 		return nil, err
 	}
-	s.model.stepMu.Lock()
-	defer s.model.stepMu.Unlock()
+	s.model.StepMu.Lock()
+	defer s.model.StepMu.Unlock()
 	return s.snapshot()
 }
 
 func (s *Qwen4Session) snapshot() ([]byte, error) {
-	if s.gate.Closed() || s.gate.Failed() {
+	if s.Gate.Closed() || s.Gate.Failed() {
 		return nil, fmt.Errorf("gpu: qwen4exp session has no valid snapshot state")
 	}
 	data := s.codec.Buffer()
@@ -861,7 +844,7 @@ func (s *Qwen4Session) snapshot() ([]byte, error) {
 			continue
 		}
 		if part.Kind == modelqwen4exp.SnapshotIndexerTail {
-			pos := s.position
+			pos := s.Pos
 			if part.MTP {
 				pos = s.mtpPos
 			}
@@ -870,7 +853,7 @@ func (s *Qwen4Session) snapshot() ([]byte, error) {
 			payload = payload[4 : 4+tail*int(s.model.config.IndexerHeadDim)*4]
 		}
 		if len(payload) != 0 {
-			if err := s.model.device.Download(payload, p.buf); err != nil {
+			if err := s.model.Device.Download(payload, p.buf); err != nil {
 				return nil, err
 			}
 		}
@@ -883,9 +866,9 @@ func (s *Qwen4Session) Restore(data []byte) error {
 	if err := s.checkLive(); err != nil {
 		return err
 	}
-	s.model.stepMu.Lock()
-	defer s.model.stepMu.Unlock()
-	return s.restore(data, s.position)
+	s.model.StepMu.Lock()
+	defer s.model.StepMu.Unlock()
+	return s.restore(data, s.Pos)
 }
 
 // RestoreAt applies a YQ4S snapshot and its position after validating its
@@ -894,13 +877,13 @@ func (s *Qwen4Session) RestoreAt(data []byte, position int) error {
 	if err := s.checkLive(); err != nil {
 		return err
 	}
-	s.model.stepMu.Lock()
-	defer s.model.stepMu.Unlock()
+	s.model.StepMu.Lock()
+	defer s.model.StepMu.Unlock()
 	return s.restore(data, position)
 }
 
 func (s *Qwen4Session) restore(data []byte, position int) error {
-	if s.gate.Closed() || position < 0 || position > s.capacity {
+	if s.Gate.Closed() || position < 0 || position > s.Cap {
 		return fmt.Errorf("gpu: invalid qwen4exp snapshot position %d", position)
 	}
 	var mtpState *qwen4MTPPrefixState
@@ -936,19 +919,19 @@ func (s *Qwen4Session) restore(data []byte, position int) error {
 				p.prev[j] = int32(binary.LittleEndian.Uint32(payload[4*j:]))
 			}
 		case modelqwen4exp.SnapshotIndexerTail:
-			if err := s.model.device.Upload(p.buf, payload[4:]); err != nil {
-				s.gate.Fail(err, s.syncFailure)
+			if err := s.model.Device.Upload(p.buf, payload[4:]); err != nil {
+				s.Gate.Fail(err, s.SyncFailure)
 				return err
 			}
 		default:
-			if err := s.model.device.Upload(p.buf, payload); err != nil {
-				s.gate.Fail(err, s.syncFailure)
+			if err := s.model.Device.Upload(p.buf, payload); err != nil {
+				s.Gate.Fail(err, s.SyncFailure)
 				return err
 			}
 		}
 	}
-	s.position, s.mtpPos = position, position
-	s.gate.Clear()
+	s.Pos, s.mtpPos = position, position
+	s.Gate.Clear()
 	s.mtpPromptStarted, s.mtpReady, s.mtpDecodePrepared, s.mtpPrefixResume = false, false, false, false
 	s.mtpHasExpectedAnchor = false
 	s.resetMTPDepthLocked()
@@ -969,37 +952,37 @@ func (s *Qwen4Session) Reset() error {
 	if s == nil || s.model == nil {
 		return fmt.Errorf("gpu: session is closed")
 	}
-	s.model.stepMu.Lock()
-	defer s.model.stepMu.Unlock()
+	s.model.StepMu.Lock()
+	defer s.model.StepMu.Unlock()
 	return s.reset()
 }
 
 func (s *Qwen4Session) reset() error {
-	if s.gate.Closed() {
+	if s.Gate.Closed() {
 		return fmt.Errorf("gpu: qwen4exp session is closed")
 	}
 	m := s.model
 	for _, p := range s.stateParts {
 		if p.buf != nil {
-			if err := m.device.Memset(m.stream, p.buf, 0, p.buf.Bytes()); err != nil {
-				return s.gate.Fail(err, s.syncFailure)
+			if err := m.Device.Memset(m.Stream, p.buf, 0, p.buf.Bytes()); err != nil {
+				return s.Gate.Fail(err, s.SyncFailure)
 			}
 		}
 	}
 	if err := m.synchronizeStreams(); err != nil {
-		s.gate.Fail(err, s.syncFailure)
+		s.Gate.Fail(err, s.SyncFailure)
 		return err
 	}
 	for i := range s.plePrev {
 		s.plePrev[i] = -1
 	}
-	s.position, s.mtpPos, s.decodeSteps = 0, 0, 0
-	s.gate.Clear()
+	s.Pos, s.mtpPos, s.Steps = 0, 0, 0
+	s.Gate.Clear()
 	s.mtpPromptStarted, s.mtpReady, s.mtpDecodePrepared, s.mtpPrefixResume = false, false, false, false
 	s.mtpHasExpectedAnchor = false
 	s.resetMTPDepthLocked()
 	s.stateSeq++
 	// A session reset starts a fresh capture budget when no live graph exists.
-	s.graphPolicy.Reset()
+	s.Graph.Reset()
 	return nil
 }

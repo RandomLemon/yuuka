@@ -41,7 +41,7 @@ func TestQwen35ResizeFailureAtomicPreservesOldPrefill(t *testing.T) {
 		if calls == 3 {
 			return nil, errors.New("injected qwen35 prefill alloc failure")
 		}
-		return gm.device.Alloc(bytes)
+		return gm.Device.Alloc(bytes)
 	}
 	err = gm.SetPrefillChunk(32)
 	gm.prefillAllocHook = nil

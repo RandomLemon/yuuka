@@ -19,27 +19,27 @@ import (
 // When ReencodePrefillQ8 is enabled it also uploads the Q8_0 prefill copies
 // and keeps the original packed weights resident for decode.
 func (m *Qwen4Model) uploadWeights(weights []qwen4WeightSpec, largestUpload int) (err error) {
-	uploader, err := core.NewUploader(m.device, m.stream, qwen4UploadChunk, largestUpload)
+	uploader, err := core.NewUploader(m.Device, m.Stream, qwen4UploadChunk, largestUpload)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, uploader.Close()) }()
 	host, stage := uploader.Host(), uploader.Stage()
 	for _, w := range weights {
-		buf, err := m.device.Alloc(w.bytes())
+		buf, err := m.Device.Alloc(w.bytes())
 		if err != nil {
 			return fmt.Errorf("gpu: allocate %s: %w", w.name, err)
 		}
-		m.all = append(m.all, buf)
+		m.All = append(m.All, buf)
 		if w.packed == nil {
-			err = m.device.UploadFloats(buf, w.floats)
+			err = m.Device.UploadFloats(buf, w.floats)
 		} else {
 			err = uploader.Upload(buf, w.packed)
 		}
 		if err != nil {
 			return fmt.Errorf("gpu: upload %s: %w", w.name, err)
 		}
-		m.weights[w.name] = weight{buf: buf, dtype: w.dtype}
+		m.Weights[w.name] = weight{Buf: buf, DType: w.dtype}
 	}
 	if m.opts.PackedHCDown {
 		m.packedHCDown = make(map[string]*hip.Buffer)
@@ -50,12 +50,12 @@ func (m *Qwen4Model) uploadWeights(weights []qwen4WeightSpec, largestUpload int)
 			}
 			dst := host[:len(w.packed)]
 			packHCDownWeights(dst, w.packed, w.cols, w.rows)
-			buf, err := m.device.Alloc(w.bytes())
+			buf, err := m.Device.Alloc(w.bytes())
 			if err != nil {
 				return fmt.Errorf("gpu: allocate packed HC down %s: %w", w.name, err)
 			}
-			m.all = append(m.all, buf)
-			if err := m.device.Upload(buf, dst); err != nil {
+			m.All = append(m.All, buf)
+			if err := m.Device.Upload(buf, dst); err != nil {
 				return fmt.Errorf("gpu: upload packed HC down %s: %w", w.name, err)
 			}
 			m.packedHCDown[w.name] = buf
@@ -71,7 +71,7 @@ func (m *Qwen4Model) uploadWeights(weights []qwen4WeightSpec, largestUpload int)
 			if err != nil {
 				return fmt.Errorf("gpu: re-encode %s: %w", w.name, err)
 			}
-			m.prefillWeights[w.name] = weight{buf: buf, dtype: tensor.Q8_0}
+			m.prefillWeights[w.name] = weight{Buf: buf, DType: tensor.Q8_0}
 		}
 	}
 	return nil
@@ -113,11 +113,11 @@ func (m *Qwen4Model) uploadReencodedQ8(w qwen4WeightSpec, stage *hip.Buffer, hos
 		return nil, fmt.Errorf("packed bytes %d do not match %d rows of %d bytes",
 			len(w.packed), rows, srcRowBytes)
 	}
-	buf, err := m.device.Alloc(totalBytes)
+	buf, err := m.Device.Alloc(totalBytes)
 	if err != nil {
 		return nil, err
 	}
-	m.all = append(m.all, buf)
+	m.All = append(m.All, buf)
 	rowF32 := make([]float32, w.cols)
 	chunkRows := len(host) / int(q8RowBytes)
 	if chunkRows <= 0 {
@@ -141,21 +141,21 @@ func (m *Qwen4Model) uploadReencodedQ8(w qwen4WeightSpec, stage *hip.Buffer, hos
 			}
 		}
 		if totalBytes <= uint64(len(host)) {
-			if err := m.device.Upload(buf, dst); err != nil {
+			if err := m.Device.Upload(buf, dst); err != nil {
 				return nil, err
 			}
 		} else {
 			if stage == nil {
 				return nil, errors.New("upload staging buffer is missing")
 			}
-			if err := m.device.Upload(stage, dst); err != nil {
+			if err := m.Device.Upload(stage, dst); err != nil {
 				return nil, fmt.Errorf("stage row %d: %w", row, err)
 			}
 			off := uint64(row) * q8RowBytes
-			if err := m.device.CopyBuffer(m.stream, buf, off, stage, 0, uint64(len(dst)), nil); err != nil {
-				return nil, fmt.Errorf("copy row %d: %w", row, errors.Join(err, m.stream.Synchronize()))
+			if err := m.Device.CopyBuffer(m.Stream, buf, off, stage, 0, uint64(len(dst)), nil); err != nil {
+				return nil, fmt.Errorf("copy row %d: %w", row, errors.Join(err, m.Stream.Synchronize()))
 			}
-			if err := m.stream.Synchronize(); err != nil {
+			if err := m.Stream.Synchronize(); err != nil {
 				return nil, fmt.Errorf("complete copy row %d: %w", row, err)
 			}
 		}
@@ -170,7 +170,7 @@ func (m *Qwen4Model) prefillWeight(name string) weight {
 	if w, ok := m.prefillWeights[name]; ok {
 		return w
 	}
-	return m.weights[name]
+	return m.Weights[name]
 }
 
 func selectQwen4PackedHCDown(opts Qwen4ExpOptions, chunk int, native bool, packedBytes uint64) (uint64, error) {
@@ -355,14 +355,14 @@ func (m *Qwen4Model) poolSpecs() []core.BufferSpec {
 }
 
 func (m *Qwen4Model) allocSpec(spec core.BufferSpec, zero bool) error {
-	buf, err := m.device.Alloc(spec.Bytes)
+	buf, err := m.Device.Alloc(spec.Bytes)
 	if err != nil {
 		return err
 	}
 	*spec.Target = buf
-	m.all = append(m.all, buf)
+	m.All = append(m.All, buf)
 	if zero {
-		return m.device.Memset(m.stream, buf, 0, buf.Bytes())
+		return m.Device.Memset(m.Stream, buf, 0, buf.Bytes())
 	}
 	return nil
 }

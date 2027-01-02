@@ -36,7 +36,7 @@ func TestPlanDigestGolden(t *testing.T) {
 	rt, err := New(model, 128)
 	qwen35OK(t, err)
 	t.Cleanup(func() { _ = rt.Close() })
-	s := rt.session
+	s := rt.Session
 
 	digests := map[string]string{}
 	record := func(label string, plan *hip.Plan) {

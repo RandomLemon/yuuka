@@ -5,7 +5,6 @@ package qwen35
 import (
 	"errors"
 	"fmt"
-	"sync"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
 	"github.com/yuuka-ai/yuuka/engine"
@@ -18,22 +17,10 @@ import (
 // Runtime is a single-request HIP execution backend implementing
 // engine.Runtime. It owns one block table and one session over a shared Model.
 type Runtime struct {
-	mu       sync.Mutex
-	model    *Model
-	session  *Session
-	table    *memory.Table
-	capacity int
-	closed   bool
+	core.RuntimeBase[*Model, *Session]
 }
 
-func (r *Runtime) isClosed() bool {
-	if r == nil {
-		return true
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.closed
-}
+func (r *Runtime) isClosed() bool { return r.RuntimeBase.IsClosed() }
 
 // New uploads model weights and builds a single-request session with a
 // default KV pool and a contiguous block table covering capacity positions.
@@ -78,7 +65,7 @@ func newRuntime(model *modelqwen35.Model, capacity int, opts core.Options, route
 	if err != nil {
 		return nil, err
 	}
-	table := memory.NewTable(m.alloc)
+	table := memory.NewTable(m.Alloc)
 	if err := table.Cover(capacity); err != nil {
 		_ = m.Close()
 		return nil, errors.Join(err, table.Release())
@@ -93,12 +80,10 @@ func newRuntime(model *modelqwen35.Model, capacity int, opts core.Options, route
 		_ = m.Close()
 		return nil, errors.Join(err, table.Release())
 	}
-	return &Runtime{
-		model:    m,
-		session:  session,
-		table:    table,
-		capacity: capacity,
-	}, nil
+	return &Runtime{RuntimeBase: core.RuntimeBase[*Model, *Session]{
+		Model: m, Session: session, Table: table,
+		ClosedMessage: "gpu: runtime is closed",
+	}}, nil
 }
 
 // SetPrefillChunk selects the prompt chunk size. It clamps the request to the
@@ -114,92 +99,103 @@ func (r *Runtime) SetPrefillChunk(rows int) error {
 	if rows > maxPrefillChunk {
 		rows = maxPrefillChunk
 	}
-	if rows > r.capacity {
-		rows = r.capacity
+	if cap := r.Capacity(); rows > cap {
+		rows = cap
 	}
-	return r.model.SetPrefillChunk(rows)
+	return r.Model.SetPrefillChunk(rows)
 }
 
 // Reset clears recurrent state and returns the position to zero, propagating
 // session reset errors (including a closed session) to the caller.
 func (r *Runtime) Reset() error {
-	if r == nil || r.isClosed() {
+	if r == nil {
 		return fmt.Errorf("gpu: runtime is closed")
 	}
-	return r.session.Reset()
+	return r.RuntimeBase.Reset()
 }
 
 // Forward processes a prompt and returns the logits for its last token.
 func (r *Runtime) Forward(tokens []int32) ([]float32, error) {
-	if r == nil || r.isClosed() {
+	if r == nil {
 		return nil, fmt.Errorf("runtime is closed")
 	}
-	return r.session.Prefill(tokens, true)
+	return r.RuntimeBase.Forward(tokens)
 }
 
 // Step processes one token and returns its logits.
 func (r *Runtime) Step(token int32) ([]float32, error) {
-	if r == nil || r.isClosed() {
+	if r == nil {
 		return nil, fmt.Errorf("runtime is closed")
 	}
-	return r.session.Decode(token)
+	return r.RuntimeBase.Step(token)
 }
 
 // PrefillLogits returns logits for every position in tokens.
 func (r *Runtime) PrefillLogits(tokens []int32) ([][]float32, error) {
-	if r == nil || r.isClosed() {
+	if r == nil {
 		return nil, fmt.Errorf("runtime is closed")
 	}
-	return r.session.PrefillLogits(tokens)
+	return r.RuntimeBase.PrefillLogits(tokens)
 }
 
 // SnapshotState captures recurrent state and the current position.
 func (r *Runtime) SnapshotState() ([]byte, int, error) {
-	if r == nil || r.isClosed() {
+	if r == nil {
 		return nil, 0, fmt.Errorf("runtime is closed")
 	}
-	data, err := r.session.Snapshot()
+	if err := r.RuntimeBase.CheckOpen(); err != nil {
+		return nil, 0, err
+	}
+	data, err := r.RuntimeBase.Session.Snapshot()
 	if err != nil {
 		return nil, 0, err
 	}
-	return data, r.session.Position(), nil
+	return data, r.RuntimeBase.Session.Position(), nil
 }
 
 // RestoreState restores recurrent state and rewinds to position.
 func (r *Runtime) RestoreState(data []byte, position int) error {
-	if r == nil || r.isClosed() {
+	if r == nil {
 		return fmt.Errorf("runtime is closed")
 	}
-	if err := r.session.Restore(data); err != nil {
+	if err := r.RuntimeBase.CheckOpen(); err != nil {
 		return err
 	}
-	return r.session.SetPosition(position)
+	if err := r.RuntimeBase.Session.Restore(data); err != nil {
+		return err
+	}
+	return r.RuntimeBase.Session.SetPosition(position)
 }
 
 // ForwardTrace returns logits and per-layer hidden state for the last token.
 func (r *Runtime) ForwardTrace(tokens []int32) ([]float32, [][]float32, error) {
-	if r == nil || r.isClosed() {
+	if r == nil {
 		return nil, nil, fmt.Errorf("runtime is closed")
 	}
-	return r.session.ForwardTrace(tokens)
+	return r.RuntimeBase.ForwardTrace(tokens)
 }
 
 // ProfileStep executes one token with per-operation HIP events.
 func (r *Runtime) ProfileStep(token int32) ([]hip.OpTime, error) {
-	if r == nil || r.isClosed() {
+	if r == nil {
 		return nil, fmt.Errorf("runtime is closed")
 	}
-	return r.session.ProfileStep(token)
+	return r.RuntimeBase.ProfileStep(token)
 }
 
 // Capacity returns the reserved token positions.
-func (r *Runtime) Capacity() int { return r.capacity }
+func (r *Runtime) Capacity() int {
+	if r == nil {
+		return 0
+	}
+	return r.RuntimeBase.Capacity()
+}
 
 // DeviceArchitecture returns the cached GCN architecture of the HIP device.
-func (r *Runtime) DeviceArchitecture() string { return r.model.device.Info().GCNArch }
+func (r *Runtime) DeviceArchitecture() string { return r.Model.Device.Info().GCNArch }
 
 // VocabSize returns the model vocabulary size.
-func (r *Runtime) VocabSize() int { return r.model.config.VocabSize }
+func (r *Runtime) VocabSize() int { return r.Model.config.VocabSize }
 
 // Close releases the session, block table, and model allocations. It is
 // idempotent.
@@ -207,24 +203,7 @@ func (r *Runtime) Close() error {
 	if r == nil {
 		return nil
 	}
-	r.mu.Lock()
-	if r.closed {
-		r.mu.Unlock()
-		return nil
-	}
-	r.closed = true
-	r.mu.Unlock()
-	var err error
-	if r.session != nil {
-		err = errors.Join(err, r.session.Close())
-	}
-	if r.table != nil {
-		err = errors.Join(err, r.table.Release())
-	}
-	if r.model != nil {
-		err = errors.Join(err, r.model.Close())
-	}
-	return err
+	return r.RuntimeBase.Close()
 }
 
 var _ engine.Runtime = (*Runtime)(nil)

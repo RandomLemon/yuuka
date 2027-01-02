@@ -25,7 +25,7 @@ func TestQwen4MTPCycleStateMatchesCPU(t *testing.T) {
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, rt.Close()) }()
 	var emitted []int32
-	_, _, _, _, err = rt.session.MTPDecodeEmit(context.Background(), prompt, 1, 3,
+	_, _, _, _, err = rt.Session.MTPDecodeEmit(context.Background(), prompt, 1, 3,
 		func(tok int32) (bool, error) {
 			emitted = append(emitted, tok)
 			return false, nil
@@ -67,7 +67,7 @@ func TestQwen4MTPCycleStateMatchesCPU(t *testing.T) {
 		token = tok
 		h = append(h[:0], nextn...)
 	}
-	got, err := rt.session.MTPDraft(2)
+	got, err := rt.Session.MTPDraft(2)
 	qwen4OK(t, err)
 	if len(got) != len(want) {
 		t.Fatalf("draft len %d vs %d", len(got), len(want))
@@ -88,18 +88,18 @@ func TestQwen4MTPByteAccountingMatchesSession(t *testing.T) {
 	rt, err := NewQwen4RuntimeWithKVType(model, 64, tensor.F32)
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, rt.Close()) }()
-	want := rt.model.MTPSessionBytes()
+	want := rt.Model.MTPSessionBytes()
 	if want == 0 {
 		t.Fatal("fixture reports zero MTP session bytes")
 	}
 	tokens := []int32{5, 9, 3, 7, 11}
-	logits, err := rt.session.PrefillMTPStep(tokens, true)
+	logits, err := rt.Session.PrefillMTPStep(tokens, true)
 	qwen4OK(t, err)
 	anchor := qwen4Argmax(logits)
-	if _, _, _, _, err := rt.session.MTPDecodeCycle(context.Background(), anchor, 2); err != nil {
+	if _, _, _, _, err := rt.Session.MTPDecodeCycle(context.Background(), anchor, 2); err != nil {
 		t.Fatal(err)
 	}
-	s := rt.session
+	s := rt.Session
 	bufs := []*hip.Buffer{
 		s.mtpCkpt, s.mtpDraftTail,
 		s.mtpSrc, s.mtpPrevDev, s.mtpPendingDev, s.mtpTargetDev,
@@ -127,19 +127,19 @@ func TestQwen4MTPPrefixSnapshotReadiness(t *testing.T) {
 	rt, err := NewQwen4RuntimeWithKVType(model, 64, tensor.F32)
 	qwen4OK(t, err)
 	defer func() { qwen4OK(t, rt.Close()) }()
-	if _, err := rt.session.SnapshotMTP(); err == nil {
+	if _, err := rt.Session.SnapshotMTP(); err == nil {
 		t.Fatal("SnapshotMTP succeeded before an MTP prompt")
 	}
 	prompt := []int32{5, 9, 3, 7, 11}
-	if _, err := rt.session.PrefillMTPStep(prompt, true); err != nil {
+	if _, err := rt.Session.PrefillMTPStep(prompt, true); err != nil {
 		t.Fatal(err)
 	}
-	plain, err := rt.session.Snapshot()
+	plain, err := rt.Session.Snapshot()
 	qwen4OK(t, err)
 	if MTPPrefixSnapshotReady(plain) {
 		t.Fatal("plain YQ4S snapshot reported as MTP-ready")
 	}
-	mtp, err := rt.session.SnapshotMTP()
+	mtp, err := rt.Session.SnapshotMTP()
 	qwen4OK(t, err)
 	if !MTPPrefixSnapshotReady(mtp) {
 		t.Fatal("MTP prompt snapshot is not MTP-ready")
@@ -149,7 +149,7 @@ func TestQwen4MTPPrefixSnapshotReadiness(t *testing.T) {
 	if MTPPrefixSnapshotReady(bad) {
 		t.Fatal("corrupted MTP snapshot reported as MTP-ready")
 	}
-	if err := rt.session.RestoreAt([]byte("YQ4M"), 1); err == nil {
+	if err := rt.Session.RestoreAt([]byte("YQ4M"), 1); err == nil {
 		t.Fatal("truncated MTP snapshot restored")
 	}
 }

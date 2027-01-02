@@ -26,7 +26,7 @@ func (m *Qwen4Model) buildMTPPrefillPlan(bc *qwen4PlanBuildContext, s *Qwen4Sess
 	if rows <= 0 || rows > m.prefillRows || rows > qwen4MTPPrefillBlockRows {
 		return nil, fmt.Errorf("gpu: invalid qwen4exp MTP prefill rows %d", rows)
 	}
-	p, err := m.device.NewPlan()
+	p, err := m.Device.NewPlan()
 	if err != nil {
 		return nil, err
 	}
@@ -41,14 +41,14 @@ func (m *Qwen4Model) buildMTPPrefillPlan(bc *qwen4PlanBuildContext, s *Qwen4Sess
 	hidden, hc := c.HiddenSize, c.HCCount
 	n := int64(rows)
 	eps, ropeBase := float32(c.RMSNormEps), float32(c.RoPEFreqBase)
-	emb := m.weights[tensorname.TokenEmbedding]
-	rowBytes, err := emb.dtype.RowBytes(hidden)
+	emb := m.Weights[tensorname.TokenEmbedding]
+	rowBytes, err := emb.DType.RowBytes(hidden)
 	if err != nil {
 		return nil, err
 	}
-	weight := func(name string) *hip.Buffer { return m.weights[prefix+name].buf }
-	if err := p.AddEmbeddingBatchAt(emb.buf, pf.sharedOut, pf.tokens, 0, n, hidden,
-		int64(rowBytes), c.VocabSize, emb.dtype); err != nil {
+	weight := func(name string) *hip.Buffer { return m.Weights[prefix+name].Buf }
+	if err := p.AddEmbeddingBatchAt(emb.Buf, pf.sharedOut, pf.tokens, 0, n, hidden,
+		int64(rowBytes), c.VocabSize, emb.DType); err != nil {
 		return nil, fmt.Errorf("gpu: MTP prefill embedding: %w", err)
 	}
 	if err := p.AddRMSNormBatchAt(pf.sharedOut, 0, weight(tensorname.NextNENorm), pf.subIn, 0,
@@ -62,9 +62,9 @@ func (m *Qwen4Model) buildMTPPrefillPlan(bc *qwen4PlanBuildContext, s *Qwen4Sess
 	if err := p.AddHCConcatAt(pf.subIn, pf.hcNorm, pf.mtpConcat, 0, 0, 0, hidden, hc, n); err != nil {
 		return nil, fmt.Errorf("gpu: MTP prefill input concat: %w", err)
 	}
-	eh := m.weights[prefix+tensorname.NextNEHProj]
-	if err := m.addGemmResolvedAt(p, eh.buf, 0, pf.mtpConcat, 0, pf.residual, 0,
-		2*hidden, hidden, n*hc, eh.dtype, 0, 0); err != nil {
+	eh := m.Weights[prefix+tensorname.NextNEHProj]
+	if err := m.addGemmResolvedAt(p, eh.Buf, 0, pf.mtpConcat, 0, pf.residual, 0,
+		2*hidden, hidden, n*hc, eh.DType, 0, 0); err != nil {
 		return nil, fmt.Errorf("gpu: MTP prefill eh_proj: %w", err)
 	}
 	if _, err := m.addPrefillHCMix(bc, p, prefix+tensorname.HCAttnPrefix, n, false, nil, false); err != nil {
@@ -91,12 +91,12 @@ func (m *Qwen4Model) buildMTPPrefillPlan(bc *qwen4PlanBuildContext, s *Qwen4Sess
 	index := main
 	index.DType = m.idxType
 	if err := p.AddKVWriteBatchPagedFormatAt(pf.k, 0, pf.v, 0, m.poolK[block], m.poolV[block],
-		s.tableBuf, m.width.kv, n, int64(capacity), m.blockSize, m.kvType); err != nil {
+		s.TableBuf, m.width.kv, n, int64(capacity), m.blockSize, m.kvType); err != nil {
 		return nil, fmt.Errorf("gpu: MTP prefill KV write: %w", err)
 	}
 	if err := p.AddQSAIndexerWrite(hip.QSAIndexerWriteArgs{
 		RawK: pf.idxK, Norm: weight(tensorname.IndexerKNorm), Tail: s.idxTail[block],
-		Pool: m.poolIdx[block], Table: s.tableBuf, Dim: c.IndexerHeadDim, RotDim: c.RoPEDim,
+		Pool: m.poolIdx[block], Table: s.TableBuf, Dim: c.IndexerHeadDim, RotDim: c.RoPEDim,
 		Rows: n, Epsilon: eps, RoPEBase: ropeBase, Paging: index,
 	}); err != nil {
 		return nil, fmt.Errorf("gpu: MTP prefill indexer write: %w", err)
