@@ -144,6 +144,7 @@ yuuka/
 ├── model/
 │   ├── binding/               # Shared logical weight binding plumbing
 │   ├── tensorname/            # Shared GGUF tensor-name vocabulary
+│   ├── refcommon/             # Shared CPU reference scaffolding
 │   ├── qwen35/                # qwen35 and qwen35moe model builders
 │   │   └── ref/               # CPU reference forward pass
 │   └── qwen4exp/              # qwen4exp model builder and snapshot codec

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"github.com/yuuka-ai/yuuka/backend/cpu"
 	qwen4exp "github.com/yuuka-ai/yuuka/model/qwen4exp"
+	"github.com/yuuka-ai/yuuka/model/refcommon"
 	"math"
 	"slices"
 )
@@ -179,29 +180,20 @@ func (s *State) qsaStep(layer int, w *qwen4exp.QSA, trace Trace) error {
 	}
 	scale := float32(1 / math.Sqrt(float64(dim)))
 	scores := q.scores[:len(q.positions)]
+	readK := func(pos int, row []float32) error {
+		return s.pool.readKV(layer, s.table, pos, row, true)
+	}
+	readV := func(pos int, row []float32) error {
+		return s.pool.readKV(layer, s.table, pos, row, false)
+	}
 	for h := range heads {
 		base := h / (heads / kvHeads) * dim
 		query := q.q[h*2*dim : (h*2+1)*dim]
-		for i, pos := range q.positions {
-			if err := s.pool.readKV(layer, s.table, pos, q.row, true); err != nil {
-				return err
-			}
-			scores[i] = cpu.Dot(query, q.row[base:base+dim]) * scale
-		}
-		cpu.SoftmaxInPlace(scores)
-		out := q.attn[h*dim : (h+1)*dim]
-		clear(out)
-		for i, pos := range q.positions {
-			if err := s.pool.readKV(layer, s.table, pos, q.row, false); err != nil {
-				return err
-			}
-			for d := range out {
-				out[d] += scores[i] * q.row[base+d]
-			}
-		}
 		gate := q.q[(h*2+1)*dim : (h*2+2)*dim]
-		for d := range out {
-			out[d] *= cpu.Sigmoid(gate[d])
+		out := q.attn[h*dim : (h+1)*dim]
+		if err := refcommon.GatedGQAHead(query, gate, out, scores, q.row, base,
+			q.positions, scale, readK, readV); err != nil {
+			return err
 		}
 	}
 	return cpu.MatVec(w.O, s.work.out, q.attn)

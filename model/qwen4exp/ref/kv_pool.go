@@ -2,21 +2,24 @@ package ref
 
 import (
 	"fmt"
-	qwen4exp "github.com/yuuka-ai/yuuka/model/qwen4exp"
 	"math"
 
 	"github.com/yuuka-ai/yuuka/memory"
+	qwen4exp "github.com/yuuka-ai/yuuka/model/qwen4exp"
+	"github.com/yuuka-ai/yuuka/model/refcommon"
 )
 
 type kvLayer struct {
-	k, v, index []byte
-	ratio       int
+	index []byte
+	ratio int
 }
 
 // KVPool stores main key/value rows and compressed indexer keys for each QSA
-// layer. Both tracks are addressed by the same allocator block IDs.
+// layer. Both tracks are addressed by the same allocator block IDs; the main
+// K/V track is the shared host pool storage.
 type KVPool struct {
 	config                  *qwen4exp.Config
+	main                    *refcommon.KVPool
 	blocks, blockSize       int
 	format, indexFormat     memory.KVFormat
 	rowBytes, indexRowBytes int
@@ -48,13 +51,20 @@ func NewKVPool(c *qwen4exp.Config, blocks, blockSize int, format memory.KVFormat
 		return nil, fmt.Errorf("qwen4exp: KV pool size overflows")
 	}
 	ratios := c.AllRatios()
-	for _, ratio := range ratios {
+	active := make([]bool, len(ratios))
+	for i, ratio := range ratios {
 		if ratio > 0 && int64(blockSize)%ratio != 0 {
 			return nil, fmt.Errorf("qwen4exp: page size %d must be divisible by compression ratio %d", blockSize, ratio)
 		}
+		active[i] = ratio > 0
+	}
+	main, err := refcommon.NewKVPool(len(ratios), int(c.KVWidth()), blocks, blockSize, format, active)
+	if err != nil {
+		return nil, fmt.Errorf("qwen4exp: %w", err)
 	}
 	p := &KVPool{
-		config: c, blocks: blocks, blockSize: blockSize, format: format, indexFormat: indexFormat,
+		config: c, main: main, blocks: blocks, blockSize: blockSize,
+		format: format, indexFormat: indexFormat,
 		rowBytes: rowBytes, indexRowBytes: indexRowBytes, layers: make([]kvLayer, len(ratios)),
 	}
 	for i, ratio := range ratios {
@@ -63,7 +73,6 @@ func NewKVPool(c *qwen4exp.Config, blocks, blockSize int, format memory.KVFormat
 		}
 		rows := blocks * blockSize
 		p.layers[i] = kvLayer{
-			k: make([]byte, rows*rowBytes), v: make([]byte, rows*rowBytes),
 			index: make([]byte, rows/int(ratio)*indexRowBytes), ratio: int(ratio),
 		}
 	}
@@ -71,24 +80,30 @@ func NewKVPool(c *qwen4exp.Config, blocks, blockSize int, format memory.KVFormat
 }
 
 // BlockSize returns the number of token positions in a page.
-func (p *KVPool) BlockSize() int { return p.blockSize }
+func (p *KVPool) BlockSize() int { return p.main.BlockSize() }
+
+// Blocks returns the total block count.
+func (p *KVPool) Blocks() int { return p.main.Blocks() }
 
 // Format returns the main KV storage format.
-func (p *KVPool) Format() memory.KVFormat { return p.format }
+func (p *KVPool) Format() memory.KVFormat { return p.main.Format() }
+
+// RowBytes returns the stored byte size of one main KV row.
+func (p *KVPool) RowBytes() int { return p.main.RowBytes() }
 
 // CopyBlock copies both cache tracks from src to dst across QSA layers.
 func (p *KVPool) CopyBlock(dst, src int) error {
 	if !p.hasBlock(dst) || !p.hasBlock(src) {
 		return fmt.Errorf("qwen4exp: KV block copy %d <- %d is out of range", dst, src)
 	}
+	if err := p.main.CopyBlock(dst, src); err != nil {
+		return err
+	}
 	for _, l := range p.layers {
 		if l.ratio == 0 {
 			continue
 		}
-		size := p.blockSize * p.rowBytes
-		copy(page(l.k, dst, size), page(l.k, src, size))
-		copy(page(l.v, dst, size), page(l.v, src, size))
-		size = p.blockSize / l.ratio * p.indexRowBytes
+		size := p.blockSize / l.ratio * p.indexRowBytes
 		copy(page(l.index, dst, size), page(l.index, src, size))
 	}
 	return nil
@@ -99,13 +114,11 @@ func (p *KVPool) ClearBlock(id int) {
 	if !p.hasBlock(id) {
 		return
 	}
+	p.main.ClearBlock(id)
 	for _, l := range p.layers {
 		if l.ratio == 0 {
 			continue
 		}
-		size := p.blockSize * p.rowBytes
-		clear(page(l.k, id, size))
-		clear(page(l.v, id, size))
 		clear(page(l.index, id, p.blockSize/l.ratio*p.indexRowBytes))
 	}
 }
@@ -126,28 +139,14 @@ func (p *KVPool) rowIndex(table *memory.Table, pos, ratio int) (int, error) {
 }
 
 func (p *KVPool) writeKV(layer int, table *memory.Table, pos int, k, v []float32) error {
-	row, err := p.rowIndex(table, pos, 1)
-	if err != nil {
-		return err
-	}
-	l := p.layers[layer]
-	if err := p.format.EncodeRow(page(l.k, row, p.rowBytes), k); err != nil {
-		return err
-	}
-	return p.format.EncodeRow(page(l.v, row, p.rowBytes), v)
+	return p.main.WriteRow(layer, table, pos, k, v)
 }
 
 func (p *KVPool) readKV(layer int, table *memory.Table, pos int, dst []float32, key bool) error {
-	row, err := p.rowIndex(table, pos, 1)
-	if err != nil {
-		return err
-	}
-	l := p.layers[layer]
-	data := l.v
 	if key {
-		data = l.k
+		return p.main.ReadK(layer, table, pos, dst)
 	}
-	return p.format.DecodeRow(dst, page(data, row, p.rowBytes))
+	return p.main.ReadV(layer, table, pos, dst)
 }
 
 func (p *KVPool) indexRow(layer int, table *memory.Table, block int) ([]byte, error) {

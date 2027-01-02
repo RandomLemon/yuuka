@@ -199,32 +199,14 @@ func loadExpertFFNSize(r *gguf.Reader, key string) (int, error) {
 	if !ok {
 		return 0, fmt.Errorf("missing required metadata %s", key)
 	}
-	var size int
-	if value.Type == gguf.MetaArray {
-		widths, err := value.AsInts()
-		if err != nil {
-			return 0, fmt.Errorf("%s: %w", key, err)
-		}
-		if len(widths) == 0 {
-			return 0, fmt.Errorf("%s is empty", key)
-		}
-		size = int(widths[0])
-		for i, width := range widths {
-			if width != widths[0] {
-				return 0, fmt.Errorf("%s varies at layer %d", key, i)
-			}
-		}
-	} else {
-		raw, err := value.AsInt()
-		if err != nil {
-			return 0, fmt.Errorf("%s: %w", key, err)
-		}
-		size = int(raw)
+	size, err := gguf.UniformPositiveInt(value)
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", key, err)
 	}
-	if size <= 0 || size > 1<<31 {
+	if size > 1<<31 {
 		return 0, fmt.Errorf("%s has invalid value %d", key, size)
 	}
-	return size, nil
+	return int(size), nil
 }
 
 func (c *Config) validate() error {

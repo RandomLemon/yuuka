@@ -245,8 +245,12 @@ func TestChunkedForwardAndPagedRestore(t *testing.T) {
 			id, _, _ := fork.Table().Map(0)
 			pool.ClearBlock(id)
 			l := pool.layers[3]
-			for _, data := range [][]byte{page(l.k, id, pool.blockSize*pool.rowBytes),
-				page(l.v, id, pool.blockSize*pool.rowBytes),
+			mainK, mainV, err := pool.main.LayerStorage(3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, data := range [][]byte{page(mainK, id, pool.blockSize*pool.rowBytes),
+				page(mainV, id, pool.blockSize*pool.rowBytes),
 				page(l.index, id, pool.blockSize/l.ratio*pool.indexRowBytes)} {
 				if !bytes.Equal(data, make([]byte, len(data))) {
 					t.Fatal("page clear did not clear both tracks")

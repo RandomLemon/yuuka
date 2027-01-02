@@ -24,6 +24,7 @@ type scratch struct {
 	ffnGate   []float32
 	ffnUp     []float32
 	scores    []float32
+	positions []int
 	kvRow     []float32
 	logits    []float32
 }
@@ -124,8 +125,12 @@ func NewPagedState(cfg *qwen35.Config, pool *KVPool, table *memory.Table, capaci
 		ffnGate:   make([]float32, cfg.FFNSize),
 		ffnUp:     make([]float32, cfg.FFNSize),
 		scores:    make([]float32, capacity),
+		positions: make([]int, capacity),
 		kvRow:     make([]float32, cfg.KVHeadCount*cfg.HeadDim),
 		logits:    make([]float32, cfg.VocabSize),
+	}
+	for i := range st.scratch.positions {
+		st.scratch.positions[i] = i
 	}
 	if cfg.IsMoE() {
 		st.scratch.moe = cpu.NewMoEScratch(cpuMoE(cfg))

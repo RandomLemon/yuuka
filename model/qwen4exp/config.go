@@ -221,7 +221,7 @@ func loadConfig(md map[string]gguf.Value) (*Config, error) {
 			return nil, err
 		}
 	}
-	if c.ExpertFFNSize, err = gguf.ReadMetadata(md, metadataPrefix+"expert_feed_forward_length", uniformExpertWidth); err != nil {
+	if c.ExpertFFNSize, err = gguf.ReadMetadata(md, metadataPrefix+"expert_feed_forward_length", gguf.UniformPositiveInt); err != nil {
 		return nil, err
 	}
 	c.SharedFFNSize = c.ExpertFFNSize
@@ -254,29 +254,6 @@ func loadConfig(md map[string]gguf.Value) (*Config, error) {
 func hasMetadata(md map[string]gguf.Value, key string) bool {
 	_, ok := md[key]
 	return ok
-}
-
-func uniformExpertWidth(v gguf.Value) (int64, error) {
-	if v.Type != gguf.MetaArray {
-		n, err := v.AsInt()
-		if err == nil && n <= 0 {
-			err = fmt.Errorf("expert width must be positive")
-		}
-		return n, err
-	}
-	widths, err := v.AsInts()
-	if err != nil {
-		return 0, err
-	}
-	if len(widths) == 0 || widths[0] <= 0 {
-		return 0, fmt.Errorf("expert widths must be nonempty and positive")
-	}
-	for i, width := range widths {
-		if width != widths[0] {
-			return 0, fmt.Errorf("expert width differs at layer %d", i)
-		}
-	}
-	return widths[0], nil
 }
 
 func (c *Config) validate() error {

@@ -195,6 +195,32 @@ func (v Value) AsFloats() ([]float64, error) {
 	return out, nil
 }
 
+// UniformPositiveInt converts a positive integer scalar or a nonempty integer
+// array whose entries are all equal. It is the shared parser for per-layer
+// width metadata such as expert_feed_forward_length.
+func UniformPositiveInt(v Value) (int64, error) {
+	if v.Type != MetaArray {
+		n, err := v.AsInt()
+		if err == nil && n <= 0 {
+			err = fmt.Errorf("value must be positive")
+		}
+		return n, err
+	}
+	widths, err := v.AsInts()
+	if err != nil {
+		return 0, err
+	}
+	if len(widths) == 0 || widths[0] <= 0 {
+		return 0, fmt.Errorf("array must be nonempty and positive")
+	}
+	for i, width := range widths {
+		if width != widths[0] {
+			return 0, fmt.Errorf("value differs at layer %d", i)
+		}
+	}
+	return widths[0], nil
+}
+
 // ReadMetadata returns the metadata value for key converted by convert. A
 // missing key or a conversion failure wraps ErrInvalidModel and names the key.
 // The generic helper keeps every loader's metadata error policy identical while

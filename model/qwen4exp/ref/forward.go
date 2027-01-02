@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"github.com/yuuka-ai/yuuka/backend/cpu"
 	qwen4exp "github.com/yuuka-ai/yuuka/model/qwen4exp"
+	"github.com/yuuka-ai/yuuka/model/refcommon"
 )
 
 // Trace observes the per-layer residual streams and sparse attention choices.
@@ -221,17 +222,9 @@ func MTPForward(m *qwen4exp.Model, st *State, token int32, hNextn []float32, wan
 // toCPUGDNWeights and toCPUMoEWeights convert model weight structs by field
 // name so source field order carries no contract.
 func toCPUGDNWeights(rec *qwen4exp.Recurrent) cpu.GDNWeights {
-	return cpu.GDNWeights{
-		QKV: rec.QKV, Gate: rec.Gate, Out: rec.Out,
-		Alpha: rec.Alpha, Beta: rec.Beta,
-		Conv: rec.Conv, DT: rec.DT, A: rec.A, Norm: rec.Norm,
-	}
+	return refcommon.Qwen4GDNWeights(rec)
 }
 
 func toCPUMoEWeights(moe *qwen4exp.MoE) cpu.MoEWeights {
-	return cpu.MoEWeights{
-		Router: moe.Router, SharedGate: moe.SharedGate, SharedGateMat: moe.SharedGateMat,
-		SharedUp: moe.SharedUp, SharedDown: moe.SharedDown,
-		GateExps: moe.GateExps, UpExps: moe.UpExps, DownExps: moe.DownExps,
-	}
+	return refcommon.Qwen4MoEWeights(moe)
 }

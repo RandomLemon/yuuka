@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"github.com/yuuka-ai/yuuka/backend/cpu"
 	qwen35 "github.com/yuuka-ai/yuuka/model/qwen35"
+	"github.com/yuuka-ai/yuuka/model/refcommon"
 	"github.com/yuuka-ai/yuuka/tensor/quant"
 	"math"
 )
@@ -174,34 +175,20 @@ func forwardFullAttention(m *qwen35.Model, index int, layer *qwen35.Layer, st *S
 	group := cfg.KVHeadsPerGroup()
 	scale := float32(1.0 / math.Sqrt(float64(headDim)))
 	length := st.Pos + 1
+	readK := func(pos int, row []float32) error {
+		return st.pool.ReadK(index, st.table, pos, row)
+	}
+	readV := func(pos int, row []float32) error {
+		return st.pool.ReadV(index, st.table, pos, row)
+	}
 	for h := 0; h < cfg.HeadCount; h++ {
 		kvh := h / group
 		q := s.q[h*2*headDim : h*2*headDim+headDim]
-		scores := s.scores[:length]
-		for p := 0; p < length; p++ {
-			if err := st.pool.ReadK(index, st.table, p, s.kvRow); err != nil {
-				return err
-			}
-			base := kvh * headDim
-			scores[p] = cpu.Dot(q, s.kvRow[base:base+headDim]) * scale
-		}
-		cpu.SoftmaxInPlace(scores)
-		out := s.attn[h*headDim : (h+1)*headDim]
-		clear(out)
-		for p := 0; p < length; p++ {
-			weight := scores[p]
-			if err := st.pool.ReadV(index, st.table, p, s.kvRow); err != nil {
-				return err
-			}
-			base := kvh * headDim
-			v := s.kvRow[base : base+headDim]
-			for d := range out {
-				out[d] += weight * v[d]
-			}
-		}
 		gate := s.q[h*2*headDim+headDim : h*2*headDim+2*headDim]
-		for d := range out {
-			out[d] *= cpu.Sigmoid(gate[d])
+		out := s.attn[h*headDim : (h+1)*headDim]
+		if err := refcommon.GatedGQAHead(q, gate, out, s.scores[:length], s.kvRow,
+			kvh*headDim, s.positions[:length], scale, readK, readV); err != nil {
+			return err
 		}
 	}
 	if err := cpu.MatVec(attn.O, s.tmp, s.attn); err != nil {
@@ -215,21 +202,13 @@ func forwardFullAttention(m *qwen35.Model, index int, layer *qwen35.Layer, st *S
 // Recurrent and cpu.GDNWeights is free; a missing or retyped field fails to
 // compile here.
 func toCPUGDNWeights(rec *qwen35.Recurrent) cpu.GDNWeights {
-	return cpu.GDNWeights{
-		QKV: rec.QKV, Gate: rec.Gate, Out: rec.Out,
-		Beta: rec.Beta, Alpha: rec.Alpha,
-		Conv: rec.Conv, DT: rec.DT, A: rec.A, Norm: rec.Norm,
-	}
+	return refcommon.Qwen35GDNWeights(rec)
 }
 
 // toCPUMoEWeights converts MoE weights by field name without any struct
 // field-order dependency.
 func toCPUMoEWeights(moe *qwen35.MoEFFN) cpu.MoEWeights {
-	return cpu.MoEWeights{
-		Router: moe.Router, SharedGate: moe.SharedGate, SharedGateMat: moe.SharedGateMat,
-		SharedUp: moe.SharedUp, SharedDown: moe.SharedDown,
-		GateExps: moe.GateExps, UpExps: moe.UpExps, DownExps: moe.DownExps,
-	}
+	return refcommon.Qwen35MoEWeights(moe)
 }
 
 func forwardRecurrent(m *qwen35.Model, index int, layer *qwen35.Layer, st *State) error {
