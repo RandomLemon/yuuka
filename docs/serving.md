@@ -65,8 +65,8 @@ contains no `runtime/cgo` or project HIP/cgo package under both default and
 `-tags hip` builds (`gguf` and `tensor` can appear transitively through
 `tokenizer`; the boundary is the direct-import rule plus the cgo-free closure,
 pinned by AST and `go list -deps` checks in `tests/kernelpolicy`). GPU sessions are returned directly as
-`serving.Sequence` / `serving.MTPSequence` (`*gpu.Session` and
-`*gpu.Qwen4Session` satisfy the method sets natively; the former pure-forwarding
+`serving.Sequence` / `serving.MTPSequence` (`*qwen35.Session` and
+`*qwen4exp.Qwen4Session` satisfy the method sets natively; the former pure-forwarding
 wrappers and `GPUModel()` test escape hatch are removed). `Manager` also exposes
 `Done()` and `PurgePrefixCache()` for lifecycle/cache observation.
 
@@ -128,6 +128,7 @@ Admission policy:
 | `--max-queue` | 64 | Maximum pending requests |
 | `--prefill-chunk` | 512 (`prefill.DefaultChunk`) | Prompt tokens per prefill opportunity (`0` selects shared `modelload.RecommendedPrefillChunk`; negative rejected) |
 | `--prefill-exact` | false | Keep the tier-1 bitwise `qwen4exp` prefill route instead of the fast default |
+| `--prefill-reencode-q8` | false | Re-encode quantized `qwen4exp` prefill weights to Q8_0 at load |
 | `--no-packed-hc-down` | false | Keep the original HC down projections for `qwen4exp` HIP prefill |
 | `--request-timeout` | 5m | Per-request deadline, including queue wait |
 | `--queue-timeout` | 30s | Maximum time a request may remain queued |
@@ -190,13 +191,6 @@ tokens (`0.811 s` against `0.7155 s`) and 11.0 % faster at 8192 tokens
 `min(chunk, remaining prompt)`, so the fallback keeps a short prompt from
 reserving a 2048-row workspace. The server resolves its chunk before any request
 arrives and therefore keeps 512.
-
-Known defect: the `qwen35` branch of `NewHIPRuntime` passes `l.Arch`, which is
-the GGUF `general.architecture` string, to `RecommendedPrefillChunk`, whose
-`gfx1151` test therefore never matches on that path. The measured 1024-row
-`qwen35` rule is consequently inert in the CLI. The `qwen4exp` branch uses the
-device architecture and is unaffected. Correcting the `qwen35` branch changes
-that model's default chunk and needs its own measurement first.
 
 ## 5. Scheduling modes
 

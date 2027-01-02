@@ -333,6 +333,25 @@ def main() -> None:
             if not resolved.is_file():
                 fail(f"{md.relative_to(ROOT)} links to missing file {target}")
 
+    # 8. Numbered headings are unique within each document.
+    heading_re = re.compile(r"(?m)^#{2,6}\s+(\d+(?:\.\d+)*)(?:[\.\s])")
+    for md in sorted((ROOT / "docs").rglob("*.md")):
+        seen = {}
+        text = md.read_text()
+        for hm in heading_re.finditer(text):
+            number = hm.group(1)
+            line = text.count("\n", 0, hm.start()) + 1
+            if number in seen:
+                fail(f"{md.relative_to(ROOT)}:{line} duplicates heading number {number} (first at line {seen[number]})")
+            seen[number] = line
+
+    # 9. docs/README.md indexes every document under benchmarks/, plans/, and issues/.
+    for sub in ("benchmarks", "plans", "issues"):
+        for md in sorted((ROOT / "docs" / sub).rglob("*.md")):
+            rel = md.relative_to(ROOT / "docs").as_posix()
+            if f"]({rel})" not in readme:
+                fail(f"docs/README.md does not index {rel}")
+
     print(f"doc consistency checks passed (ABI {abi_ver}, {len(expected_rows)} active base opcodes)")
 
 

@@ -140,21 +140,51 @@ yuuka/
 │   └── yuuka-server/          # OpenAI-compatible server
 ├── gguf/                      # Pure Go GGUF reader
 ├── tokenizer/                 # BPE, SentencePiece, chat templates
+│   └── stream/                # Incremental token/text delta decoding
 ├── model/
-│   └── qwen35/                # qwen35 and qwen35moe model builders
+│   ├── binding/               # Shared logical weight binding plumbing
+│   ├── qwen35/                # qwen35 and qwen35moe model builders
+│   │   └── ref/               # CPU reference forward pass
+│   └── qwen4exp/              # qwen4exp model builder and snapshot codec
+│       └── ref/               # CPU reference forward pass
 ├── tensor/                    # Tensor descriptors, dtypes, layouts
-├── engine/                    # Planner, executor, sampling
+│   └── quant/                 # Scalar dtype codecs
+├── engine/                    # Generation loop, sampling, and stop policy
+│   ├── cpu/                   # CPU runtime adapters
+│   └── gpu/
+│       ├── core/              # Shared GPU session/model scaffolding
+│       ├── qwen35/            # qwen35 HIP planner, session, runtime
+│       ├── qwen4exp/          # qwen4exp HIP planner, session, runtime
+│       └── internal/gputest/  # GPU test helpers
 ├── scheduler/                 # Admission, batching, requests
 ├── memory/                    # Allocators, KV cache, prefix cache
+├── serving/                   # Serving manager, task, stream contracts
+│   ├── cpu/                   # CPU serving backend adapters
+│   └── hipbackend/            # HIP serving backend adapters
+├── internal/
+│   ├── config/                # Production runtime env parsing
+│   ├── httpserver/            # OpenAI-compatible HTTP API
+│   ├── modelload/             # Model/backend assembly helpers
+│   └── prefill/               # Shared default prefill chunk
 ├── backend/
 │   ├── cpu/                   # Reference backend
-│   ├── hip/                   # HIP runtime binding, bridge, and cgo core
-│   │   ├── opinfo/            # Pure-Go operator metadata and query tables
-│   │   └── route/             # Pure-Go measured route policy and quant traits
+│   ├── hip/                   # HIP runtime binding and cgo core
+│   │   ├── bridge/            # C ABI bridge interface
+│   │   ├── opinfo/            # cgo-free operator metadata (requires -tags hip)
+│   │   └── route/             # cgo-free measured route policy and quant traits (requires -tags hip)
 │   └── npu/                   # Reserved; no first-release dependency
 ├── kernels/hip/               # Device kernels by operator family
 ├── bench/                     # Benchmark harnesses
-├── tests/                     # Integration and golden tests
+│   ├── hip/                   # Native HIP microbenchmarks
+│   ├── mtp-compare/           # MTP comparison harness
+│   ├── prefill-compare/       # Prefill/framework comparison harness
+│   └── serving/               # Serving benchmark helpers
+├── tests/                     # Integration, fixture, and gate tests
+│   ├── fixture/               # Synthetic GGUF fixtures
+│   ├── gpuoptions/            # GPU option validation helpers
+│   ├── hip/                   # Native C++ tests
+│   ├── kernelpolicy/          # Architecture and policy gates
+│   └── opbindings/            # ops.def/quant_traits parity gates
 ├── docs/                      # Design documents
 ├── scripts/                   # Toolchain, fixture, and CI helpers
 ├── CMakeLists.txt

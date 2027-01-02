@@ -14,7 +14,7 @@
 # --head (alias --committed) exports HEAD via git archive for CI clean-checkout
 # verification. Both modes exclude ignored build outputs from the snapshot.
 #
-# Tiers (docs/testing.md section 10.1):
+# Tiers (docs/testing.md section 10.3):
 #   1. fast loop: gofmt, go vet (hip and hip,profile tag sets), build, race tests,
 #      prefill-compare Python unit tests
 #   2. phase-end gate (--hip): CMake build, parallel CTest, HIP Go tests,

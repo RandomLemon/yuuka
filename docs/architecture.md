@@ -84,10 +84,11 @@ Execution Planner / Operator Dispatch / Allocation (Go)
 | Backend | Device allocation, streams, events, structural plan validation, explicit-parameter kernel launch, graph capture | GGUF parsing, model architecture decisions, measured route-policy tables consulted during dispatch |
 | Kernels | Device-side computation | Model metadata, request lifecycle |
 
-Measured route selection and quantization trait tables live in the pure-Go
+Measured route selection and quantization trait tables live in the cgo-free
 `backend/hip/route` subpackage, and operator metadata and query tables live in
-the pure-Go `backend/hip/opinfo` subpackage (no cgo, no device handles), while
-the cgo core `backend/hip` owns the device, buffer, and plan bindings.
+the cgo-free `backend/hip/opinfo` subpackage (no cgo, no device handles; every
+file requires `-tags hip && linux`, so `go list ./...` omits both packages),
+while the cgo core `backend/hip` owns the device, buffer, and plan bindings.
 
 **Dependency rule:** higher layers depend on interfaces, not on HIP. A
 replacement kernel or backend must not require changes to the GGUF reader or
@@ -328,18 +329,21 @@ These contracts must be explicit in every implementation:
     modified by another session while a chunk kernel is still in flight. `Close`
     can acquire `stepMu` during CPU gather and `Prefill` observes `s.closed` on
     re-lock and exits cleanly.
-  - Decode graph capture follows an explicit state machine in
-    `noteGraphCaptureLocked`: success installs the graph and sets `graphTried`;
-    `errors.Is(err, hip.ErrUnsupported)` disables capture permanently on the
-    first attempt; other (possibly transient) capture errors keep `graphTried`
-    false and retry up to `qwen4GraphMaxCaptureRetries` (1) before setting
-    `graphTried` permanently. `graphTried` is therefore only set when capture
-    will not be retried. Replay failure retires the graph via
-    `noteGraphReplayFailureLocked` (sets `graphTried`, records reason, runs
-    direct plans without recapture). `Session.Reset` with no live graph resets
-    the capture budget. `graphLastErr` and `graphDisabledReason` are exposed via
-    `Qwen4Session.GraphDiagnostics() (active, tried bool, disabledReason string,
-    lastErr error)`.
+  - Decode graph capture follows `core.GraphPolicy` (`engine/gpu/core/graph.go`):
+    `ShouldCapture(decodeSteps)` admits a capture attempt after the minimum
+    step count while capture is enabled, unretired, and no graph is installed;
+    `NoteCapture(g, err)` installs a successful graph and retires further
+    capture, retires immediately on `hip.ErrUnsupported`, or keeps capture
+    possible and counts transient failures up to `maxRetries` before retiring
+    with the attempt count in the reason; `Retire()` transfers graph ownership
+    to the caller for closing; `NoteReplayFailure(err)` retires capture and
+    records the fallback reason; `Disable(reason)` drops capture explicitly;
+    `Reset()` re-arms capture with a fresh retry budget only when no graph is
+    live and `rearmOnReset` is set. `Diagnostics()` reports `Active`,
+    `Retired`, `DisabledReason`, `LastErr`, and `Retries`, surfaced by
+    `Qwen4Session.GraphDiagnostics()`. The session owns the plan, stream,
+    dynamic buffer, graph handle lifetime, and replay; the policy owns only
+    the state machine and is serialized by the model lock.
 - **Device selection.** The target device is chosen when the backend is
   constructed, not implicitly per operator.
 - **Replay validity.** Graph replay must validate buffer addresses, shapes, and
@@ -420,36 +424,26 @@ in `yuuka` and `yuuka-server` binaries):
 | `YUUKA_QWEN4_MTP_ADAPTIVE` | `Qwen4ExpOptions.MTPAdaptiveDepth` (exact `"1"`); effective on the CLI/engine loop and the server serving cycle path, where the request `MaxDraft` is a ceiling |
 
 The former measurement/A-B runtime variables (the previous 38-variable
-whitelist) are retired from production parsing. They are catalogued in
-`config.TestOnlyEnvNames()` and read only by `_test.go` benchmark/diagnostic
-harnesses through test-only helpers. Existing harness-only diagnostic variables
-remain in that test-only catalog (`YUUKA_QWEN4_MOE_DIAG`,
-`YUUKA_QWEN4_COUNTS_DIR`, `YUUKA_QWEN4_DUMP_DENSE_TENSOR`, `YUUKA_QWEN4_DUMP_DIR`,
-`YUUKA_QWEN4_DUMP_MOE_LAYER`, `YUUKA_QWEN4_HC_DETAIL`,
-`YUUKA_QWEN4_MOE_VERIFY_SELECTED`, `YUUKA_QWEN4_EXPERT_ROUTE`,
-`YUUKA_QWEN4_FAST_NUMERICS`, `YUUKA_QWEN4_PACKED_HC_DOWN`,
-`YUUKA_QWEN4_NO_PAIR_FUSION`, `YUUKA_QWEN4_ENABLE_GRAPH`,
-`YUUKA_QWEN4_PROFILE_PREFIX`, `YUUKA_QWEN4_PROFILE_ROWS`,
-`YUUKA_QWEN4_PROFILE_TOKENS`, `YUUKA_QWEN4_MTP_PROMPT`,
-`YUUKA_QWEN4_MTP_TOKENS`, `YUUKA_QWEN4_MTP_CHUNK`, `YUUKA_QWEN4_MTP_DECODE`,
-`YUUKA_QWEN4_MTP_DRAFT`, `YUUKA_QWEN4_SERVING_CONCURRENCY`,
-`YUUKA_QWEN4_SERVING_DECODE`, `YUUKA_QWEN4_SERVING_EXACT`,
-`YUUKA_QWEN4_SERVING_GRAPH`, `YUUKA_QWEN4_SERVING_MTP`,
-`YUUKA_QWEN4_SERVING_PREFIX`, `YUUKA_QWEN4_SERVING_PROMPT`,
-`YUUKA_QWEN4_SERVING_REQUESTS`). All `YUUKA_TEST_*` variables are test-only by
-convention (`config.IsTestOnlyEnvName`). The meta-test in `internal/config`
-verifies every quoted `YUUKA_QWEN4_*`/`YUUKA_TEST_*` token in `_test.go` and
-every full token in this document, `AGENTS.md`, and kernels/serving/testing
-docs is classified in exactly one class, and that lists are sorted and
-disjoint.
+whitelist) are retired from production parsing. The complete test-only catalog
+(66 entries) is owned by `internal/config/config.go` and returned by
+`config.TestOnlyEnvNames()`; it contains the retired measurement variables
+(for example `YUUKA_QWEN4_MOE_DIAG`) and the diagnostic switches,
+and `_test.go` benchmark/diagnostic harnesses read it only through test-only
+helpers. All `YUUKA_TEST_*` variables are test-only by convention
+(`config.IsTestOnlyEnvName`). The meta-test in `internal/config` verifies every
+quoted `YUUKA_QWEN4_*`/`YUUKA_TEST_*` token in `_test.go` and every full token
+in this document, `AGENTS.md`, and kernels/serving/testing docs is classified
+in exactly one class, and that lists are sorted and disjoint.
 
 All four former C-side `getenv` variables are retired from native code
 (`CEnvNames()` returns empty), and C++/HIP kernel and bridge production sources
 contain **zero** `getenv` calls (enforced by
 `tests/kernelpolicy.TestNoGetenvInKernelOrBridgeProduction`). Their override
-values are now `Qwen4TuningOptions` fields: `Prefill.Qwen4ExpOptions.Tuning.Prefill.DisableGDNRowPair`,
-`Prefill.Qwen4ExpOptions.Tuning.Prefill.DisableDenseLargeRaster`, `MoE.RouterOrder`, and
-`Prefill.Qwen4ExpOptions.Tuning.Prefill.MMQDirectTileJ`.
+values are now `Qwen4ExpOptions.Tuning` fields:
+`Qwen4ExpOptions.Tuning.Prefill.DisableGDNRowPair`,
+`Qwen4ExpOptions.Tuning.Prefill.DisableDenseLargeRaster`,
+`Qwen4ExpOptions.Tuning.MoE.RouterOrder`, and
+`Qwen4ExpOptions.Tuning.Prefill.MMQDirectTileJ`.
 
 ## 5. Execution model
 
@@ -652,7 +646,8 @@ be zero.
   single source for opcode numbers, roles, capture policies, and field
   schemas. Go constants, route constants, `OpFlagTail`, name tables, role
   tables, field-index constants, and base/route parameter schema tables are
-  generated into the pure-Go `backend/hip/opinfo/opinfo_gen.go` by
+  generated into the cgo-free `backend/hip/opinfo/opinfo_gen.go` (requires
+  `-tags hip`) by
   `scripts/gen_opinfo.py` (`--check` verifies freshness) with numeric opcode
   and route constants emitted from `ops.def`/`yuuka_hip.h` and retired holes
   mapped to `unknown` with zero roles. The same generator emits the typed op
@@ -1332,7 +1327,7 @@ stop lists themselves; tests exercise direct `engine.NewWithRuntime` and
 CPU reference execution state ownership is separated from model definitions.
 Root packages `model/qwen35` and `model/qwen4exp` hold only `Config`, loader and
 weight structs/types, logical weight bindings, `KVFormat`, and (for qwen4exp)
-`SnapshotCodec` plus `KVPageGeometry`. `SnapshotCodec` intentionally stays in the
+`SnapshotCodec` plus the `(*Config).KVPageGeometry` method. `SnapshotCodec` intentionally stays in the
 root package because CPU and HIP share the YQ4S snapshot format and the codec
 operates on byte layouts without importing `State` (so there is no cycle).
 Per-request CPU `State`, `KVPool`, reference `Forward`/`Step`/`Prefill`/
@@ -1357,8 +1352,8 @@ dst, x)`, `cpu.MatMul(m, dst, x, batch)`) and uses `tensor/quant` for packed
 block decoding. Model loaders, the `engine/gpu` packages, and the root model
 packages use `tensor/quant` directly for dtype capability and scalar encoding,
 so the model layer has no dependency on `backend/cpu`. HIP quantization traits (`QuantTraits`,
-`DecodeKind`, `DTypeTraits`, `AllQuantTraits`) live in the pure-Go
-`backend/hip/route` package and are generated into
+`DecodeKind`, `DTypeTraits`, `AllQuantTraits`) live in the cgo-free
+`backend/hip/route` package (requires `-tags hip`) and are generated into
 `backend/hip/route/quant_traits_gen.go` by `python3 scripts/gen_quant_traits.py`
 from the single native `quant_traits.def` table (CPU column excluded from HIP
 traits). Static gates in
