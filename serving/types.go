@@ -60,7 +60,8 @@ type MTPSequence interface {
 	PrefillMTPStep(tokens []int32, final bool) ([]float32, error)
 	// MTPDecodeCycle verifies up to limit draft tokens from anchor and returns
 	// the emitted band, its draft/accept counts, and the next target anchor.
-	// Under adaptive depth the limit is a ceiling chosen by the session.
+	// Under adaptive depth the caller-supplied limit is a ceiling and the
+	// session chooses the actual draft count from its acceptance history.
 	MTPDecodeCycle(ctx context.Context, anchor int32, limit int) (emitted []int32, drafted, accepted int, nextAnchor int32, err error)
 	// SnapshotMTP serializes the prompt-boundary state needed by the backend to
 	// resume an MTP request from a cached prefix. It fails when the session is
@@ -179,8 +180,9 @@ type Result struct {
 	AcceptedDraft int
 }
 
-// MTPMetrics aggregates greedy MTP draft and acceptance counts across
-// completed requests.
+// MTPMetrics aggregates greedy MTP draft and acceptance counts over finished
+// requests. Counters are recorded when a task closes, so completed cycles of
+// cancelled or failed requests are included.
 type MTPMetrics struct {
 	DraftTokens   uint64 `json:"draft_tokens"`
 	AcceptedDraft uint64 `json:"accepted_draft"`
