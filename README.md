@@ -101,7 +101,9 @@ is set explicitly. Add `"stream": true` for SSE. Serving limits and request para
 | GPU | AMD `gfx1151` (Radeon 8060S) for the validated HIP path |
 | Native libraries | rocBLAS and rocWMMA development packages plus OpenMP support |
 
-CMake searches `ROCM_PATH` and the usual `/opt/rocm` layout.
+CMake searches an explicit `ROCM_PATH` or `CMAKE_PREFIX_PATH` first and then
+the conventional `/opt/rocm` layout, and rejects a resolved HIP version older
+than the pinned 7.16.26385.
 
 ### Native library and Go binaries
 

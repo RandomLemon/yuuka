@@ -13,15 +13,35 @@ option(YUUKA_BUILD_PROTOTYPES "Build one-off prototype and isolation gates" OFF)
 option(YUUKA_ENABLE_HIP "Build the HIP backend" ON)
 
 if(YUUKA_ENABLE_HIP)
+    # Use an explicitly selected ROCm installation (ROCM_PATH or
+    # CMAKE_PREFIX_PATH) instead of globbing /opt/rocm/*; a host may have
+    # several side-by-side installs and discovery order must not choose one.
     if(DEFINED ENV{ROCM_PATH})
         list(APPEND CMAKE_PREFIX_PATH "$ENV{ROCM_PATH}")
+    elseif(EXISTS "/opt/rocm/lib/cmake/hip")
+        # Conventional single-layout install; an explicit ROCM_PATH or
+        # CMAKE_PREFIX_PATH entry still takes precedence.
+        list(APPEND CMAKE_PREFIX_PATH "/opt/rocm")
     endif()
-    file(GLOB _yuuka_rocm_cmake_dirs "/opt/rocm/*/lib/cmake/hip"
-         "/opt/rocm/*/lib/cmake/rocblas" "/opt/rocm/*/lib/cmake/rocwmma")
-    list(APPEND CMAKE_PREFIX_PATH ${_yuuka_rocm_cmake_dirs})
     find_package(hip REQUIRED)
     find_package(rocblas REQUIRED)
     find_package(rocwmma REQUIRED)
+    # Pin the toolchain version the numerics and performance measurements are
+    # bound to (docs/hardware.md: ROCm 10.1 layout, HIP 7.16.26385).
+    set(YUUKA_REQUIRED_HIP_VERSION "7.16.26385")
+    if(DEFINED hip_VERSION)
+        set(_yuuka_hip_version "${hip_VERSION}")
+    elseif(DEFINED HIP_VERSION)
+        set(_yuuka_hip_version "${HIP_VERSION}")
+    else()
+        message(FATAL_ERROR
+                "yuuka: hip package did not report hip_VERSION/HIP_VERSION; requiring HIP ${YUUKA_REQUIRED_HIP_VERSION} (ROCm 10.1). Point ROCM_PATH or CMAKE_PREFIX_PATH at the pinned ROCm installation.")
+    endif()
+    if(_yuuka_hip_version VERSION_LESS YUUKA_REQUIRED_HIP_VERSION)
+        message(FATAL_ERROR
+                "yuuka: resolved HIP version ${_yuuka_hip_version} is older than the required ${YUUKA_REQUIRED_HIP_VERSION} (ROCm 10.1); point ROCM_PATH or CMAKE_PREFIX_PATH at the pinned ROCm installation")
+    endif()
+    message(STATUS "yuuka: HIP version ${_yuuka_hip_version} (minimum ${YUUKA_REQUIRED_HIP_VERSION})")
     find_package(OpenMP REQUIRED)
     # roc::rocwmma's exported link interface references OpenMP::omp even though
     # yuuka targets do not call OpenMP directly; define it if ROCm's package does
