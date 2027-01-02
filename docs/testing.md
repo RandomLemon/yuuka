@@ -190,7 +190,8 @@ Real-model tests are opt-in and cover:
   manager/task tests (`TestServingMTPMatchesPlain`,
   `TestServingMTPPrefixSuffix`,
   `TestServingMTPInterleavedAndSmallBudget`,
-  `TestServingMTPValidationAndCancellation`) and the HIP tiny-fixture tests
+  `TestServingMTPValidationAndCancellation`, draft/accept result and aggregate
+  metrics assertions) and the HIP tiny-fixture tests
   (`TestQwen4MTPGPUServingMatchesPlain`,
   `TestQwen4MTPGPUServingPrefixAndBudget`,
   `TestQwen4MTPGPUServingPrefixReuse`,
@@ -646,7 +647,8 @@ Serving tests are split by layer:
   backend.
 - **HTTP API:** streaming, errors, stop handling, cancellation, and request
   limits, using the deterministic tiny fixture so the tests do not depend on a
-  real model.
+  real model. `TestMTPObservabilityInChatAndMetrics` covers the chat response
+  MTP draft/accept fields and the `/metrics` counters.
 
 `TestQwen4CPUServing` and `TestQwen4GPUServing` exercise interleaving,
 exact and extended prefix reuse, partial-page copies, cancellation, and

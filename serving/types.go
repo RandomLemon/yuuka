@@ -164,6 +164,18 @@ type Result struct {
 	PrefixCacheHit bool
 	PrefixTokens   int
 	QueueWait      time.Duration
+	// DraftTokens and AcceptedDraft report greedy MTP speculative verification
+	// results: the draft tokens proposed across the request's cycles and the
+	// drafts the target accepted before the first rejection.
+	DraftTokens   int
+	AcceptedDraft int
+}
+
+// MTPMetrics aggregates greedy MTP draft and acceptance counts across
+// completed requests.
+type MTPMetrics struct {
+	DraftTokens   uint64 `json:"draft_tokens"`
+	AcceptedDraft uint64 `json:"accepted_draft"`
 }
 
 // Options configures the serving manager.
@@ -197,6 +209,7 @@ type Metrics struct {
 	Prefix     memory.CacheStats `json:"prefix"`
 	Model      string            `json:"model"`
 	MaxContext int               `json:"max_context"`
+	MTP        MTPMetrics        `json:"mtp"`
 }
 
 // Limits is the effective configuration reported by health and metrics

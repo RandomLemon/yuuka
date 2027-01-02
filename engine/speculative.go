@@ -22,13 +22,21 @@ type SpeculativeOptions struct {
 	DisableMTP bool
 }
 
+// NormalizeMaxDraft clamps a speculative draft-length request into the
+// supported range. Values at or below zero select four candidate tokens and
+// values above sixteen are capped at sixteen.
+func NormalizeMaxDraft(maxDraft int) int {
+	if maxDraft <= 0 {
+		return 4
+	}
+	if maxDraft > 16 {
+		return 16
+	}
+	return maxDraft
+}
+
 func (o *SpeculativeOptions) normalize() {
-	if o.MaxDraft <= 0 {
-		o.MaxDraft = 4
-	}
-	if o.MaxDraft > 16 {
-		o.MaxDraft = 16
-	}
+	o.MaxDraft = NormalizeMaxDraft(o.MaxDraft)
 	if o.MinMatch <= 0 {
 		o.MinMatch = 2
 	}

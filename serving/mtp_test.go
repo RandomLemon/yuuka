@@ -144,6 +144,7 @@ func TestServingMTPMatchesPlain(t *testing.T) {
 			if len(plain.Tokens) != 7 || plain.FinishReason != "length" {
 				t.Fatalf("plain output = %+v", plain)
 			}
+			var sumDraft, sumAccepted int
 			for _, tc := range []struct {
 				name string
 				max  int
@@ -161,9 +162,20 @@ func TestServingMTPMatchesPlain(t *testing.T) {
 				if !slices.Equal(result.Tokens, plain.Tokens) {
 					t.Fatalf("%s tokens %v, plain %v", tc.name, result.Tokens, plain.Tokens)
 				}
+				if result.DraftTokens <= 0 || result.AcceptedDraft < 0 || result.AcceptedDraft > result.DraftTokens {
+					t.Fatalf("%s draft/accept = %d/%d", tc.name, result.DraftTokens, result.AcceptedDraft)
+				}
+				if tc.max == 1 && (result.DraftTokens != 7 || result.AcceptedDraft != 0) {
+					t.Fatalf("%s draft/accept = %d/%d, want 7/0", tc.name, result.DraftTokens, result.AcceptedDraft)
+				}
+				sumDraft += result.DraftTokens
+				sumAccepted += result.AcceptedDraft
 				if !prefix && result.PrefixCacheHit {
 					t.Fatalf("%s MTP request used a prefix hit without a cache", tc.name)
 				}
+			}
+			if got := manager.Metrics().MTP; got.DraftTokens != uint64(sumDraft) || got.AcceptedDraft != uint64(sumAccepted) {
+				t.Fatalf("MTP metrics = %+v, want %d/%d", got, sumDraft, sumAccepted)
 			}
 			if prefix {
 				// A plain snapshot has no draft state, so the first MTP request
@@ -178,6 +190,9 @@ func TestServingMTPMatchesPlain(t *testing.T) {
 				}
 				if !reused.PrefixCacheHit || reused.PrefixTokens != len(prompt) || !slices.Equal(reused.Tokens, plain.Tokens) {
 					t.Fatalf("reused MTP result = %+v, want full prefix hit", reused)
+				}
+				if reused.DraftTokens <= 0 || reused.AcceptedDraft <= 0 {
+					t.Fatalf("reused MTP draft/accept = %d/%d", reused.DraftTokens, reused.AcceptedDraft)
 				}
 				cached, err := manager.Generate(context.Background(), Request{
 					Prompt: prompt, MaxTokens: 7, Sampler: samplerFor(t, h.tok.VocabSize()), IgnoreEOS: true,

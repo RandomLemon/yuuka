@@ -58,6 +58,8 @@ type generationTask struct {
 	mtpMaxDraft  int
 	mtpAnchor    int32
 	mtpHasAnchor bool
+	mtpDrafted   int
+	mtpAccepted  int
 
 	countGenerated int
 	collectText    bool
@@ -373,10 +375,12 @@ func (t *generationTask) decodeMTPOnce(ctx context.Context) (scheduler.StepStats
 	}
 	limit := min(t.mtpMaxDraft, remaining)
 	start := time.Now()
-	emitted, _, _, nextAnchor, err := t.mtp.MTPDecodeCycle(ctx, t.mtpAnchor, limit)
+	emitted, drafted, accepted, nextAnchor, err := t.mtp.MTPDecodeCycle(ctx, t.mtpAnchor, limit)
 	elapsed := time.Since(start)
 	t.decode += elapsed
 	stats.DecodeTime = elapsed
+	t.mtpDrafted += drafted
+	t.mtpAccepted += accepted
 	if err != nil {
 		t.failure = err
 		return stats, false, err

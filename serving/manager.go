@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/yuuka-ai/yuuka/engine"
@@ -42,6 +43,8 @@ type Manager struct {
 	mtpSessionBytes  uint64
 	mtpMu            sync.Mutex
 	mtpReservedBytes uint64
+	mtpDraftTokens   atomic.Uint64
+	mtpAcceptedDraft atomic.Uint64
 	cancelGrace      time.Duration
 
 	reserveMu      sync.Mutex
@@ -284,10 +287,8 @@ func (m *Manager) Generate(ctx context.Context, req Request) (*Result, error) {
 		if !sampler.Greedy() {
 			return nil, fmt.Errorf("serving: MTP speculative decode requires greedy sampling")
 		}
-		if req.MTP.MaxDraft <= 0 {
-			req.MTP = &MTPOptions{MaxDraft: 4}
-		} else if req.MTP.MaxDraft > 16 {
-			req.MTP = &MTPOptions{MaxDraft: 16}
+		if maxDraft := engine.NormalizeMaxDraft(req.MTP.MaxDraft); maxDraft != req.MTP.MaxDraft {
+			req.MTP = &MTPOptions{MaxDraft: maxDraft}
 		}
 		if err := m.reserveMTP(); err != nil {
 			return nil, err
@@ -449,12 +450,7 @@ func (m *Manager) build(req Request, maxTokens int, started time.Time) (*managed
 			return nil, fmt.Errorf("%w: backend sequence does not support MTP speculative decode", ErrMTPUnsupported)
 		}
 		mtp = spec
-		mtpMaxDraft = req.MTP.MaxDraft
-		if mtpMaxDraft <= 0 {
-			mtpMaxDraft = 4
-		} else if mtpMaxDraft > 16 {
-			mtpMaxDraft = 16
-		}
+		mtpMaxDraft = engine.NormalizeMaxDraft(req.MTP.MaxDraft)
 	}
 	task := newGenerationTask(req.ID, req.Prompt, maxTokens, seq, req.Sampler, m.tok,
 		req.StopTokens, req.StopStrings, req.IgnoreEOS, m.cache != nil, logits, state, cached, req.Sink,
@@ -564,6 +560,10 @@ func (m *Manager) Metrics() Metrics {
 	if m.cache != nil {
 		out.Prefix = m.cache.Stats()
 	}
+	out.MTP = MTPMetrics{
+		DraftTokens:   m.mtpDraftTokens.Load(),
+		AcceptedDraft: m.mtpAcceptedDraft.Load(),
+	}
 	return out
 }
 
@@ -602,11 +602,16 @@ func (m *Manager) BlockSize() int { return m.backend.BlockSize() }
 // after the scheduler closes the generation task.
 type managedTask struct {
 	*generationTask
-	manager *Manager
-	table   *memory.Table
+	manager   *Manager
+	table     *memory.Table
+	recordMTP sync.Once
 }
 
 func (t *managedTask) Close() error {
+	t.recordMTP.Do(func() {
+		t.manager.mtpDraftTokens.Add(uint64(t.mtpDrafted))
+		t.manager.mtpAcceptedDraft.Add(uint64(t.mtpAccepted))
+	})
 	err := t.generationTask.Close()
 	t.manager.finalize(t)
 	t.table.Release()
@@ -662,6 +667,8 @@ func (t *managedTask) result() *Result {
 		SamplingTime:   t.sampling,
 		PrefixCacheHit: t.initialHit,
 		PrefixTokens:   t.prefixTokens,
+		DraftTokens:    t.mtpDrafted,
+		AcceptedDraft:  t.mtpAccepted,
 	}
 }
 

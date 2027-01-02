@@ -555,6 +555,12 @@ The serving layer exposes an opt-in per-request speculative contract for
   MTP envelope (its embedded YQ4S state) or a plain entry, and its own snapshot
   is inserted under the untagged (`""`) plain key so it never overwrites an
   MTP-ready entry for the same tokens.
+- `serving.Result` reports `DraftTokens` and `AcceptedDraft` (matching
+  `engine.GenerateResult`) for the request's completed verification cycles, and
+  `serving.Metrics.MTP` aggregates both counters across completed requests.
+  `/metrics` exports `yuuka_mtp_draft_tokens_total` and
+  `yuuka_mtp_accepted_draft_tokens_total`, and non-streaming chat responses
+  include `draft_tokens` and `accepted_draft` in the `yuuka` object.
 - `yuuka-server --mtp-draft N` attaches `Request.MTP` to greedy requests when
   the loaded HIP `qwen4exp` model has an MTP block; non-greedy server requests
   keep the plain decode path. `--mtp-checkpoint-mb` must be positive when MTP
@@ -706,7 +712,9 @@ The scheduler records:
   queue-full rejections, and capacity rejections.
 
 The KV allocator reports total, used, free, shared, and block size. The prefix
-cache reports entries, blocks, hits, misses, insertions, and evictions.
+cache reports entries, blocks, hits, misses, insertions, and evictions. The
+serving manager aggregates MTP `draft_tokens` and `accepted_draft` counters
+over completed requests.
 
 `/metrics` exposes these as `yuuka_*` Prometheus counters and gauges. Logging
 includes the request ID, finish reason, token counts, phase timings, and prefix

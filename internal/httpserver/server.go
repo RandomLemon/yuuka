@@ -224,6 +224,10 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, "# TYPE yuuka_prefix_misses_total counter\nyuuka_prefix_misses_total %d\n", prefix.Misses)
 	fmt.Fprintf(w, "# TYPE yuuka_prefix_inserts_total counter\nyuuka_prefix_inserts_total %d\n", prefix.Inserts)
 	fmt.Fprintf(w, "# TYPE yuuka_prefix_evictions_total counter\nyuuka_prefix_evictions_total %d\n", prefix.Evictions)
+	fmt.Fprintf(w, "# HELP yuuka_mtp_draft_tokens_total Greedy MTP draft tokens proposed across completed requests.\n")
+	fmt.Fprintf(w, "# TYPE yuuka_mtp_draft_tokens_total counter\nyuuka_mtp_draft_tokens_total %d\n", metrics.MTP.DraftTokens)
+	fmt.Fprintf(w, "# HELP yuuka_mtp_accepted_draft_tokens_total Greedy MTP draft tokens accepted by the target across completed requests.\n")
+	fmt.Fprintf(w, "# TYPE yuuka_mtp_accepted_draft_tokens_total counter\nyuuka_mtp_accepted_draft_tokens_total %d\n", metrics.MTP.AcceptedDraft)
 	fmt.Fprintf(w, "# TYPE yuuka_model_loaded gauge\nyuuka_model_loaded 1\n")
 	fmt.Fprintf(w, "# TYPE yuuka_context_size gauge\nyuuka_context_size %d\n", s.contextSize())
 	fmt.Fprintf(w, "# TYPE yuuka_max_concurrency gauge\nyuuka_max_concurrency %d\n", limits.MaxActive)
@@ -510,14 +514,16 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 			"total_tokens":      result.PromptTokens + result.OutputTokens,
 		},
 		"yuuka": map[string]any{
-			"queue_ms":      result.QueueWait.Seconds() * 1000,
-			"prefill_ms":    result.PrefillTime.Seconds() * 1000,
-			"ttft_ms":       result.TimeToFirst.Seconds() * 1000,
-			"decode_ms":     result.DecodeTime.Seconds() * 1000,
-			"sampling_ms":   result.SamplingTime.Seconds() * 1000,
-			"prefix_hit":    result.PrefixCacheHit,
-			"prefix_tokens": result.PrefixTokens,
-			"backend":       s.backendName(),
+			"queue_ms":       result.QueueWait.Seconds() * 1000,
+			"prefill_ms":     result.PrefillTime.Seconds() * 1000,
+			"ttft_ms":        result.TimeToFirst.Seconds() * 1000,
+			"decode_ms":      result.DecodeTime.Seconds() * 1000,
+			"sampling_ms":    result.SamplingTime.Seconds() * 1000,
+			"prefix_hit":     result.PrefixCacheHit,
+			"prefix_tokens":  result.PrefixTokens,
+			"draft_tokens":   result.DraftTokens,
+			"accepted_draft": result.AcceptedDraft,
+			"backend":        s.backendName(),
 		},
 	})
 }
@@ -617,10 +623,10 @@ func logRequest(id string, promptTokens, outputTokens int, err error, result *se
 	if result != nil {
 		finish = result.FinishReason
 	}
-	log.Printf("request=%s finish=%s prompt_tokens=%d output_tokens=%d queue=%s prefill=%s decode=%s sampling=%s prefix_hit=%v",
+	log.Printf("request=%s finish=%s prompt_tokens=%d output_tokens=%d queue=%s prefill=%s decode=%s sampling=%s prefix_hit=%v draft_tokens=%d accepted_draft=%d",
 		id, finish, promptTokens, outputTokens,
 		result.QueueWait, result.PrefillTime, result.DecodeTime, result.SamplingTime,
-		result.PrefixCacheHit)
+		result.PrefixCacheHit, result.DraftTokens, result.AcceptedDraft)
 }
 
 func writeDecodeError(w http.ResponseWriter, id string, err error) {
