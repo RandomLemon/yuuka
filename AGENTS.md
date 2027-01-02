@@ -151,6 +151,7 @@ yuuka/
 │   └── quant/                 # Scalar dtype codecs
 ├── engine/                    # Generation loop, sampling, and stop policy
 │   ├── cpu/                   # CPU runtime adapters
+│   ├── specverify/            # Shared greedy verification/rollback driver
 │   └── gpu/
 │       ├── core/              # Shared GPU session/model scaffolding
 │       ├── qwen35/            # qwen35 HIP planner, session, runtime
@@ -184,7 +185,8 @@ yuuka/
 │   ├── gpuoptions/            # GPU option validation helpers
 │   ├── hip/                   # Native C++ tests
 │   ├── kernelpolicy/          # Architecture and policy gates
-│   └── opbindings/            # ops.def/quant_traits parity gates
+│   ├── opbindings/            # ops.def/quant_traits parity gates
+│   └── tolerances/            # Shared documented numerical tolerance table
 ├── docs/                      # Design documents
 ├── scripts/                   # Toolchain, fixture, and CI helpers
 ├── CMakeLists.txt
