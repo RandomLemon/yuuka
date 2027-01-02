@@ -102,6 +102,7 @@ and NPU Linux runtime support are not assumed from marketing specifications.
 | [kernels.md](kernels.md) | Operator families, supported dtypes, selection rules, fusion, numerics | Kernel contributors |
 | [serving.md](serving.md) | Scheduler, continuous batching, paged KV cache, HIP Graph, API and observability | Runtime and service contributors |
 | [testing.md](testing.md) | Correctness strategy, test matrix, benchmark protocol, regression gates | All contributors |
+| [test-inventory.md](test-inventory.md) | Historical changelog of per-test coverage and real-model fixture evidence | Test and release contributors |
 | [npu.md](npu.md) | Deferred XDNA 2 NPU strategy, interface reservations, open questions | Architecture and research contributors |
 | [hardware.md](hardware.md) | Measured gfx1151 toolchain, memory, rocBLAS, and rocWMMA facts | All contributors |
 | [benchmarks.md](benchmarks.md) | Benchmark report conventions, required metadata and coverage, and the per-model report index | All contributors |

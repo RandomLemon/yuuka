@@ -612,7 +612,7 @@ Current ABI version is **57** (`YUUKA_HIP_ABI_VERSION` in
 `backend/hip/bridge/yuuka_hip.h`). Historical ABI changes from earlier
 versions (including the retired ABI 51 variant opcodes and per-version feature
 introductions) are archived in [abi-changelog.md](abi-changelog.md); the rules
-and table below describe only the current contract.
+below describe only the current contract.
 
 A plan names every measured decision: `GEMM` `u[1]` carries the implementation
 (`YUUKA_GEMM_PATH_F32` for F32 weights, `YUUKA_GEMM_PATH_BF16` for BF16
@@ -757,217 +757,53 @@ not read `u[2]`/`u[3]` requires them to be zero.
   other position-dependent ops therefore run via non-captured execution or
   dedicated device position ops such as `DYNAMIC_ADVANCE` (§6.2).
 
-**Active base opcodes and base buffer roles (generated from `ops.def`; verified by `scripts/check_doc_consistency.py`):**
+**Active opcodes, routes, capture policy, buffer roles, and parameter schemas
+(generated from `backend/hip/bridge/ops.def`):**
 
-Route 0 is always the base opcode's default route. Non-zero routes are listed
-with their `op.route` numeric value and `ops.def` short name; full C route
-constant names (`YUUKA_ROUTE_*`) are defined in `yuuka_hip.h` and mirrored as
-`Route*` Go constants.
+`backend/hip/bridge/ops.def` is the single source for active opcodes, route
+overrides, short names, capture policy, buffer roles, field schemas, declared
+flags, declared slots, and field attributes. The generated Go metadata lives in
+[opinfo_gen.go](../backend/hip/opinfo/opinfo_gen.go) and
+[op_spec_gen.go](../backend/hip/op_spec_gen.go); the generated native descriptor
+header is `backend/hip/bridge/op_schema_gen.h`. `scripts/check_doc_consistency.py`
+checks the ABI version and `yuuka_op` layout against the header, and
+`python3 scripts/gen_opinfo.py --check` verifies the generated files are fresh.
 
-| Code | Base opcode | Non-zero routes (`route` value: short name) | Capture policy | Base `buf[0..2]` roles |
-| ---: | --- | --- | --- | --- |
-| 1 | `"gemv"` (`YUUKA_OP_GEMV`) | 1: `gemv_batch` | `Replay` | weight, activation, output |
-| 2 | `"rmsnorm"` (`YUUKA_OP_RMSNORM`) | 1: `rmsnorm_batch` | `Replay` | activation, weight, output |
-| 3 | `"l2norm"` (`YUUKA_OP_L2NORM`) | — (route 0 only) | `Replay` | activation, none, output |
-| 4 | `"gated_rmsnorm"` (`YUUKA_OP_GATED_RMSNORM`) | — (route 0 only) | `Replay` | activation, weight, activation |
-| 5 | `"rope"` (`YUUKA_OP_ROPE`) | 1: `rope_batch` | `Route` | accumulator, none, none |
-| 6 | `"attention"` (`YUUKA_OP_ATTENTION`) | 1: `attention_paged` | `Route` | activation, activation, activation |
-| 7 | `"conv1d"` (`YUUKA_OP_CONV1D`) | — (route 0 only) | `Replay` | state, weight, activation |
-| 8 | `"gdn"` (`YUUKA_OP_GDN`) | — (route 0 only) | `Replay` | state, activation, activation |
-| 9 | `"silu_mul"` (`YUUKA_OP_SILU_MUL`) | — (route 0 only) | `Replay` | activation, activation, output |
-| 10 | `"add"` (`YUUKA_OP_ADD`) | — (route 0 only) | `Replay` | accumulator, activation, none |
-| 11 | `"copy"` (`YUUKA_OP_COPY`) | — (route 0 only) | `Replay` | output, activation, none |
-| 12 | `"scale"` (`YUUKA_OP_SCALE`) | — (route 0 only) | `Replay` | accumulator, none, none |
-| 13 | `"embedding"` (`YUUKA_OP_EMBEDDING`) | 1: `embedding_batch` | `Replay` | weight, output, none |
-| 14 | `"kv_write"` (`YUUKA_OP_KV_WRITE`) | 1: `kv_write_batch`<br>2: `kv_write_paged`<br>3: `kv_write_batch_paged` | `Route` | activation, activation, pool |
-| 15 | `"rmsnorm_heads"` (`YUUKA_OP_RMSNORM_HEADS`) | 1: `rmsnorm_heads_batch` | `Replay` | activation, weight, output |
-| 16 | `"gemm"` (`YUUKA_OP_GEMM`) | 1: `gemm_f16_legacy` | `Replay` | weight, activation, output |
-| 22 | `"attention_prefill"` (`YUUKA_OP_ATTENTION_PREFILL`) | 1: `attention_prefill_paged` | `Never` | activation, pool, pool |
-| 23 | `"recurrent_chunk"` (`YUUKA_OP_RECURRENT_CHUNK`) | 1: `recurrent_chunk_rowsplit` | `Replay` | state, state, activation |
-| 25 | `"cast_f16"` (`YUUKA_OP_CAST_F16`) | — (route 0 only) | `Replay` | activation, output, none |
-| 30 | `"moe_route"` (`YUUKA_OP_MOE_ROUTE`) | 1: `moe_route_selected` | `Replay` | activation, control, output |
-| 31 | `"moe_gate_up"` (`YUUKA_OP_MOE_GATE_UP`) | 1: `moe_gate_up_grouped_ws`<br>2: `moe_gate_up_q8`<br>3: `moe_gate_up_mmq`<br>4: `moe_gate_up_f16`<br>5: `moe_gate_up_selected` | `Replay` | activation, weight, weight |
-| 32 | `"moe_down"` (`YUUKA_OP_MOE_DOWN`) | 1: `moe_down_grouped_ws`<br>2: `moe_down_q8`<br>3: `moe_down_mmq`<br>4: `moe_down_f16`<br>5: `moe_down_selected` | `Replay` | activation, weight, control |
-| 33 | `"moe_reduce_add"` (`YUUKA_OP_MOE_REDUCE_ADD`) | — (route 0 only) | `Replay` | accumulator, output, weight |
-| 34 | `"gemm_swiglu"` (`YUUKA_OP_GEMM_SWIGLU`) | — (route 0 only) | `Replay` | weight, weight, activation |
-| 35 | `"dequant_f16"` (`YUUKA_OP_DEQUANT_F16`) | — (route 0 only) | `Replay` | activation, output, none |
-| 36 | `"quant_q8_1"` (`YUUKA_OP_QUANT_Q8_1`) | — (route 0 only) | `Replay` | activation, output, output |
-| 37 | `"lm_head"` (`YUUKA_OP_LM_HEAD`) | 1: `lm_head_ws` | `Replay` | weight, activation, output |
-| 38 | `"gemv_q8_1"` (`YUUKA_OP_GEMV_Q8_1`) | — (route 0 only) | `Replay` | weight, activation, scratch |
-| 39 | `"recurrent_token"` (`YUUKA_OP_RECURRENT_TOKEN`) | — (route 0 only) | `Replay` | state, activation, activation |
-| 40 | `"conv_l2norm"` (`YUUKA_OP_CONV_L2NORM`) | — (route 0 only) | `Replay` | state, weight, activation |
-| 41 | `"gemv_residual"` (`YUUKA_OP_GEMV_RESIDUAL`) | — (route 0 only) | `Replay` | weight, activation, output |
-| 42 | `"gemv_pair"` (`YUUKA_OP_GEMV_PAIR`) | — (route 0 only) | `Replay` | weight, weight, activation |
-| 43 | `"silu_mul_quant_q8_1"` (`YUUKA_OP_SILU_MUL_QUANT_Q8_1`) | — (route 0 only) | `Replay` | activation, activation, output |
-| 46 | `"moe_shared_add"` (`YUUKA_OP_MOE_SHARED_ADD`) | — (route 0 only) | `Replay` | accumulator, activation, weight |
-| 52 | `"prefill_q8_0_pair"` (`YUUKA_OP_PREFILL_Q8_0_PAIR`) | 1: `prefill_q8_0_pair_wide` | `Replay` | weight, weight, activation |
-| 53 | `"hc_replicate"` (`YUUKA_OP_HC_REPLICATE`) | — (route 0 only) | `Replay` | activation, output, none |
-| 54 | `"hc_norm"` (`YUUKA_OP_HC_NORM`) | — (route 0 only) | `Replay` | activation, weight, output |
-| 55 | `"hc_scale_silu"` (`YUUKA_OP_HC_SCALE_SILU`) | — (route 0 only) | `Replay` | accumulator, none, none |
-| 56 | `"hc_read_mix"` (`YUUKA_OP_HC_READ_MIX`) | — (route 0 only) | `Replay` | activation, activation, output |
-| 57 | `"hc_write_combine"` (`YUUKA_OP_HC_WRITE_COMBINE`) | — (route 0 only) | `Replay` | accumulator, activation, activation |
-| 58 | `"ple_dequant"` (`YUUKA_OP_PLE_DEQUANT`) | — (route 0 only) | `Replay` | weight, output, none |
-| 59 | `"ple_gate_mul"` (`YUUKA_OP_PLE_GATE_MUL`) | — (route 0 only) | `Replay` | activation, activation, activation |
-| 60 | `"ple_conv_add"` (`YUUKA_OP_PLE_CONV_ADD`) | — (route 0 only) | `Replay` | accumulator, activation, activation |
-| 61 | `"qsa_indexer_write"` (`YUUKA_OP_QSA_INDEXER_WRITE`) | — (route 0 only) | `QSARow1` | activation, weight, state |
-| 62 | `"qsa_select"` (`YUUKA_OP_QSA_SELECT`) | — (route 0 only) | `QSARow1` | activation, pool, table |
-| 63 | `"qsa_attention"` (`YUUKA_OP_QSA_ATTENTION`) | 1: `qsa_attention_legacy`<br>2: `qsa_attention_pipe_unsplit` | `QSARow1` | activation, pool, pool |
-| 64 | `"cast_bf16"` (`YUUKA_OP_CAST_BF16`) | — (route 0 only) | `Replay` | activation, output, none |
-| 65 | `"hc_write_norm"` (`YUUKA_OP_HC_WRITE_NORM`) | — (route 0 only) | `Replay` | accumulator, activation, activation |
-| 66 | `"hc_up_read_mix"` (`YUUKA_OP_HC_UP_READ_MIX`) | — (route 0 only) | `Replay` | weight, activation, activation |
-| 70 | `"argmax"` (`YUUKA_OP_ARGMAX`) | — (route 0 only) | `Replay` | activation, output, output |
-| 73 | `"hc_up_read_mix_q8"` (`YUUKA_OP_HC_UP_READ_MIX_Q8`) | 1: `hc_up_read_mix_q8_legacy` | `Replay` | output, activation, weight |
-| 74 | `"hc_norm_quant_q8"` (`YUUKA_OP_HC_NORM_QUANT_Q8`) | — (route 0 only) | `Replay` | activation, weight, weight |
-| 75 | `"moe_reduce_hc_combine_q8"` (`YUUKA_OP_MOE_REDUCE_HC_COMBINE_Q8`) | — (route 0 only) | `Replay` | accumulator, activation, control |
-| 76 | `"hc_concat"` (`YUUKA_OP_HC_CONCAT`) | — (route 0 only) | `Replay` | activation, activation, output |
-| 77 | `"dynamic_advance"` (`YUUKA_OP_DYNAMIC_ADVANCE`) | — (route 0 only) | `Replay` | none, none, none |
-| 78 | `"hc_write_norm_quant_q8"` (`YUUKA_OP_HC_WRITE_NORM_QUANT_Q8`) | — (route 0 only) | `Replay` | accumulator, activation, activation |
-| 79 | `"gemm_swiglu_q8_tiled"` (`YUUKA_OP_GEMM_SWIGLU_Q8_TILED`) | — (route 0 only) | `Replay` | weight, weight, activation |
+Route 0 is always the base opcode's default route; non-zero routes are listed
+with `ops.def` short names and mirrored as `Route*` Go constants in
+`opinfo_gen.go`, while full C `YUUKA_ROUTE_*` names are in `yuuka_hip.h`.
+`yuuka_plan_add` rejects a route not declared for the opcode, a route without a
+matching declared row, and an unknown or unassigned opcode; `CapturePolicy` is
+evaluated by `op_is_graph_capturable` in `bridge_graph.cpp` (`Replay`, `Never`,
+`QSARow1`, or `Route` delegating to `route_is_graph_capturable`).
 
-**Op parameter schema (generated from `ops.def`; verified by
-`scripts/check_doc_consistency.py`):**
+Per-field schema declarations (`YUUKA_OP_FIELDS`/`YUUKA_ROUTE_FIELDS`) generate
+Go field-index/schema metadata and the native descriptor; route overrides
+replace the base row for that `(opcode, route)` pair. Declared flags in
+`ops.def` are the accepted `YUUKA_OP_FLAG_*` names for that row; a route without
+its own flag row inherits the base row, and `yuuka_plan_add` rejects every
+other bit once the validator ran. Declared slots list the slots the row's
+dispatcher path touches as `slot:mode` (`ro` or `rw`); a slot the pair does not
+touch is omitted, and `scripts/check_slot_coverage.py` fails when the
+declaration disagrees with the dispatcher path. `yuuka_plan_add` rejects a
+buffer bound in an undeclared slot, so a binding nothing reads cannot enter a
+plan; a declared slot may stay unbound. `scripts/check_builder_fields.py` applies
+the same rule to Go builders, and base `buf[0..2]` roles remain exported as
+`OpInfo.Roles` planner metadata.
 
-Base schema rows list the used `n[]`, `u[]`, and `f[]` positions in order as
-`name:type` descriptors. Route overrides replace the base row for that
-`(opcode, route)` pair; routes without an override use the base schema. The
-`Declared flags` column lists the `YUUKA_OP_FLAG_*` names the row accepts, as
-declared in `ops.def`; `yuuka_plan_add` rejects every other bit once the
-validator ran, and a route without its own flag row inherits the base row.
-The `Declared slots` column lists the buffer slots the row's dispatcher path
-touches as `slot:mode`, where `mode` is `ro` (read only) or `rw` (read and
-written); a slot the pair does not touch is omitted. The declaration is the
-authority for which slots exist and how they are accessed, and
-`scripts/check_slot_coverage.py` fails when it disagrees with the dispatcher
-path. `yuuka_plan_add` rejects a buffer bound in a slot the row does not
-declare, so a binding nothing reads can no longer enter a plan; a declared slot
-may stay unbound, because ops.def does not declare which slots are optional.
-`scripts/check_builder_fields.py` applies the same rule to the Go builders.
-`yuuka_plan_add` rejects a route the row set does not declare for the opcode, so
-a route row on another opcode cannot make the route legal here, and the builder
-gate fails a builder that names a route constant without a declared row. Slot
-roles stay on the first three slots (`buf[0..2]` roles above).
-
-A row may also declare per-field encoding attributes for the fields it declares:
-`min`, `max`, `sentinel`, and `required`. `min` and `max` are inclusive bounds
-on the field value, `sentinel` is the value that means the field is not set and
-is exempt from the bounds, and `required` rejects that sentinel. A field without
-attributes stays unconstrained, and a route row replaces the base attributes
-exactly as it replaces the base fields. The rules live in
-`backend/hip/bridge/op_field_attrs.h`, and `yuuka_plan_add` applies them after
-the validator ran, so a validator keeps its own status and message while a
-field it reads and never constrains can no longer carry a value outside the
-declared range. A bounded `f[]` field also rejects a NaN and an infinity. Most
-declared bounds are backstops derived from a guard the validator already
-enforces; a bound that is conjoined with another condition, or that sits inside
-a branch, constrains one shape rather than the field and is deliberately not
-declared. `scripts/check_field_attrs.py` keeps the declaration honest: it reads
-the same validator guards and fails when a field the validator rejects for a
-value carries no attribute that rejects that value, so a new guard cannot land
-without its schema bound.
+Per-field encoding attributes (`min`, `max`, `sentinel`, `required`) live in
+`backend/hip/bridge/op_field_attrs.h` and are applied by `yuuka_plan_add` after
+the validator ran; a route row replaces the base attributes exactly as it
+replaces the base fields. Most declared bounds are backstops derived from
+validator guards; `scripts/check_field_attrs.py` keeps the declaration honest.
 
 Every builder constructs its operation through the generated op spec of its
 `(opcode, route)` row plus `Plan.AddOp`, the single adder: the spec carries the
 schema fields by name, the slots as `BufferSlot` values, and the flag bits.
-`AddOp` rejects a spec that sets a flag bit its row does not declare or binds a
-buffer to a slot the row does not declare, so a typed caller cannot plan an
-operation the schema does not describe; pointer, span, alignment, and shape
-checks stay in the native validator. Every base row and every declared route
-row has a spec, and no builder in `backend/hip` assembles a positional op
-record; `scripts/check_builder_fields.py` stays in the gate set as a regression
-guard for a future hand-written builder.
-
-| Code | Base opcode | `n[]` fields | `u[]` fields | `f[]` fields | Declared flags | Declared slots |
-| ---: | --- | --- | --- | --- | --- | --- |
-| 1 | `gemv` | `n_in:u64`, `n_out:u64` | `dtype:dtype` | — | `TAIL` | `0:ro`, `1:ro`, `2:rw` |
-| 2 | `rmsnorm` | `cols:u64` | — | `eps:f32` | `TAIL` | `0:ro`, `1:ro`, `2:rw` |
-| 3 | `l2norm` | `heads:u64`, `size:u64`, `stride:u64` | — | `eps:f32`, `extra_scale:f32` | `TAIL` | `0:ro`, `2:rw` |
-| 4 | `gated_rmsnorm` | `size:u64`, `heads:u64`, `stride:u64` | `gate_mode:u32` | `eps:f32` | `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:rw` |
-| 5 | `rope` | `heads:u64`, `stride:u64`, `head_dim:u64`, `rot_dim:u64` | — | `rope_base:f32` | `TAIL` | `0:rw` |
-| 6 | `attention` | `kv_heads:u64`, `heads:u64`, `head_dim:u64`, `kv_dim:u64` | `capacity:u32` | `scale:f32` | `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:rw`, `4:rw` |
-| 7 | `conv1d` | `channels:u64`, `kernel:u64` | — | — | `TAIL` | `0:rw`, `1:ro`, `2:ro`, `3:rw` |
-| 8 | `gdn` | `groups:u64`, `heads:u64`, `state_size:u64` | — | — | `TAIL` | `0:rw`, `1:ro`, `2:ro`, `3:ro`, `4:ro`, `5:ro`, `6:ro`, `7:ro`, `8:rw` |
-| 9 | `silu_mul` | `elements:u64` | — | — | `SILU_OUT_F16`, `TAIL` | `0:ro`, `1:ro`, `2:rw` |
-| 10 | `add` | `elements:u64` | — | — | `TAIL` | `0:rw`, `1:ro` |
-| 11 | `copy` | `elements:u64` | — | — | `TAIL` | `0:rw`, `1:ro` |
-| 12 | `scale` | `elements:u64` | — | `scale:f32` | `TAIL` | `0:rw` |
-| 13 | `embedding` | `cols:u64`, `row_bytes:u64` | `dtype:dtype` | — | `TAIL` | `0:ro`, `1:rw` |
-| 14 | `kv_write` | `kv_dim:u64` | — | — | `TAIL` | `0:ro`, `1:ro`, `2:rw`, `3:rw` |
-| 15 | `rmsnorm_heads` | `size:u64`, `heads:u64`, `stride:u64` | — | `eps:f32` | `TAIL` | `0:ro`, `1:ro`, `2:rw` |
-| 16 | `gemm` | `n_in:u64`, `n_out:u64`, `rows:u64`, `layout_or_scratch:u64`, `head_stride:u64`, `rot_dim_or_block:u64` | `dtype:dtype`, `path:u32`, `tile_or_schedule:u32`, `threads_or_pool:u32` | `scale_or_eps:f32`, `rope_base:f32`, `token_displacement:f32` | `ATTN_KV_STORE`, `ATTN_NORM_ROPE`, `BF16_SCRATCH`, `F16_ACT`, `F32_ROUTER_LEGACY`, `HC_PACKED_INPUT`, `MMQ_SILU_F16`, `MMQ_TILED_ACT`, `MMQ_TILED_LEGACY`, `SSM_CONV`, `TAIL` | `0:ro`, `1:ro`, `2:rw`, `3:rw`, `4:ro` |
-| 22 | `attention_prefill` | `kv_heads:u64`, `heads:u64`, `head_dim:u64`, `kv_dim:u64`, `rows:u64` | `capacity:u32` | `scale:f32` | `PREFILL_ATTENTION_TILED`, `PREFILL_BLAS`, `PREFILL_SPLIT_4`, `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:rw` |
-| 23 | `recurrent_chunk` | `rows:u64`, `groups:u64`, `heads:u64`, `state_size:u64`, `conv_dim:u64`, `inner:u64` | `kernel_size:u32`, `gate_mode:u32`, `disable_row_pair:bool`, `reserved:u32` | `eps:f32`, `q_scale:f32` | `SSM_CONV_APPLIED`, `TAIL` | `0:rw`, `1:rw`, `2:ro`, `3:ro`, `4:rw`, `5:rw`, `6:ro`, `7:ro`, `8:ro`, `9:ro`, `10:rw`, `11:rw`, `12:rw`, `13:rw` |
-| 25 | `cast_f16` | `elements:u64` | — | — | `TAIL` | `0:ro`, `1:rw` |
-| 30 | `moe_route` | `rows:u64`, `experts:u64`, `used:u64` | — | — | `MOE_F16_TILES`, `MOE_LEGACY_SCATTER`, `TAIL` | `0:ro`, `1:rw`, `2:rw`, `3:rw`, `4:rw`, `5:rw`, `6:rw`, `7:rw`, `8:rw`, `9:rw` |
-| 31 | `moe_gate_up` | `hidden:u64`, `ffn:u64`, `rows:u64`, `experts:u64`, `used:u64` | `dtype:dtype` | — | `MOE_COMPACT_ACT`, `MOE_F16_REFERENCE`, `MOE_F16_TILES`, `MOE_F16_WIDE`, `MOE_SELECTED_FP32`, `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:ro`, `4:ro`, `5:ro`, `6:rw`, `7:rw`, `8:ro` |
-| 32 | `moe_down` | `ffn:u64`, `hidden:u64`, `rows:u64`, `experts:u64`, `used:u64` | `dtype:dtype` | — | `MOE_COMPACT_ACT`, `MOE_F16_REFERENCE`, `MOE_F16_TILES`, `MOE_F16_WIDE`, `MOE_OUT_BF16`, `MOE_OUT_F16`, `MOE_SELECTED_FP32`, `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:ro`, `4:ro`, `5:rw`, `6:ro` |
-| 33 | `moe_reduce_add` | `hidden:u64`, `rows:u64`, `used:u64` | `mode:u32`, `shared_gate_dtype:dtype` | — | `MOE_OUT_BF16`, `TAIL` | `0:rw`, `1:ro`, `2:ro`, `3:ro`, `4:ro`, `5:ro` |
-| 34 | `gemm_swiglu` | `n_in:u64`, `n_out:u64`, `rows:u64` | `dtype:dtype` | — | `SWIGLU_OUT_F16`, `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:rw` |
-| 35 | `dequant_f16` | `n_in:u64`, `n_out:u64` | `dtype:dtype` | — | `TAIL` | `0:ro`, `1:rw` |
-| 36 | `quant_q8_1` | `width:u64`, `rows:u64` | — | — | `Q8_TILED_OUT`, `TAIL` | `0:ro`, `1:rw`, `2:rw` |
-| 37 | `lm_head` | `n_in:u64`, `n_out:u64`, `rows:u64` | `dtype:dtype` | — | `TAIL` | `0:ro`, `1:ro`, `2:rw` |
-| 38 | `gemv_q8_1` | `n_in:u64`, `n_out:u64` | `dtype:dtype`, `activation_source:u32` | — | `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:rw` |
-| 39 | `recurrent_token` | `groups:u64`, `heads:u64`, `state_size:u64` | `gate_mode:u32` | `eps:f32` | `TAIL` | `0:rw`, `1:ro`, `2:ro`, `3:ro`, `4:ro`, `5:ro`, `6:ro`, `7:ro`, `8:rw`, `9:ro`, `10:ro` |
-| 40 | `conv_l2norm` | `channels:u64`, `kernel:u64`, `qk_channels:u64`, `q_channels:u64`, `state_size:u64` | — | `eps:f32`, `q_scale:f32` | `TAIL` | `0:rw`, `1:ro`, `2:ro`, `3:rw` |
-| 41 | `gemv_residual` | `n_in:u64`, `n_out:u64`, `rows:u64` | `dtype:dtype` | — | `TAIL` | `0:ro`, `1:ro`, `2:rw`, `3:ro` |
-| 42 | `gemv_pair` | `n_in:u64`, `n_out_a:u64`, `n_out_b:u64`, `rows:u64` | `dtype:dtype`, `dtype_b:dtype`, `epilogue:u32` | — | `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:rw`, `4:rw` |
-| 43 | `silu_mul_quant_q8_1` | `width:u64`, `rows:u64` | — | — | `Q8_TILED_OUT`, `TAIL` | `0:ro`, `1:ro`, `2:rw`, `3:rw` |
-| 46 | `moe_shared_add` | `hidden:u64`, `rows:u64` | `gate_dtype:dtype` | — | `TAIL` | `0:rw`, `1:ro`, `2:ro`, `3:ro` |
-| 52 | `prefill_q8_0_pair` | `n_in:u64`, `n_out:u64`, `rows:u64` | `dtype_a:dtype`, `dtype_b:dtype` | — | `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:rw`, `4:rw` |
-| 53 | `hc_replicate` | `hidden:u64`, `streams:u64`, `rows:u64` | — | — | `HC_INJECT_Q8`, `HC_INPUT_F16`, `HC_NORM_BF16`, `HC_NORM_SCALES`, `MOE_OUT_F16`, `Q8_TILED_OUT`, `TAIL` | `0:ro`, `1:rw` |
-| 54 | `hc_norm` | `hidden:u64`, `streams:u64`, `rows:u64` | — | `eps:f32` | `HC_INJECT_Q8`, `HC_INPUT_F16`, `HC_NORM_BF16`, `HC_NORM_SCALES`, `HC_PACKED_INPUT`, `MOE_OUT_F16`, `Q8_TILED_OUT`, `TAIL` | `0:rw`, `1:ro`, `2:rw`, `3:rw`, `4:ro`, `5:rw`, `8:rw` |
-| 55 | `hc_scale_silu` | `hidden:u64`, `streams:u64`, `rows:u64` | — | `scale:f32` | `HC_INJECT_Q8`, `HC_INPUT_F16`, `HC_NORM_BF16`, `HC_NORM_SCALES`, `MOE_OUT_F16`, `Q8_TILED_OUT`, `TAIL` | `0:rw` |
-| 56 | `hc_read_mix` | `hidden:u64`, `streams:u64`, `rows:u64` | — | — | `HC_INJECT_Q8`, `HC_INPUT_F16`, `HC_NORM_BF16`, `HC_NORM_SCALES`, `MOE_OUT_F16`, `Q8_TILED_OUT`, `TAIL` | `0:ro`, `1:ro`, `2:rw` |
-| 57 | `hc_write_combine` | `hidden:u64`, `streams:u64`, `rows:u64` | — | — | `HC_INJECT_Q8`, `HC_INPUT_F16`, `HC_NORM_BF16`, `HC_NORM_SCALES`, `MOE_OUT_F16`, `Q8_TILED_OUT`, `TAIL` | `0:rw`, `1:ro`, `2:ro` |
-| 58 | `ple_dequant` | `cols:u64`, `rows:u64` | `dtype:dtype` | — | `TAIL` | `0:ro`, `1:rw` |
-| 59 | `ple_gate_mul` | `hidden:u64`, `streams:u64`, `rows:u64` | — | — | `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:rw` |
-| 60 | `ple_conv_add` | `width:u64`, `rows:u64`, `kernel:u64`, `dilation:u64` | `weight_dtype:dtype` | — | `TAIL` | `0:rw`, `1:ro`, `2:ro`, `3:rw`, `4:ro` |
-| 61 | `qsa_indexer_write` | `idx_dim:u64`, `rot_dim:u64`, `ratio:u64`, `rows:u64`, `displacement:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype` | `eps:f32`, `rope_base:f32` | `TAIL` | `0:ro`, `1:ro`, `2:rw`, `3:rw`, `4:ro` |
-| 62 | `qsa_select` | `idx_heads:u64`, `idx_dim:u64`, `ratio:u64`, `budget:u64`, `rows:u64`, `displacement:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype`, `strip_rows:u32` | — | `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:rw`, `4:rw` |
-| 63 | `qsa_attention` | `kv_heads:u64`, `heads:u64`, `head_dim:u64`, `ratio:u64`, `budget:u64`, `rows:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype`, `displacement:u32` | `scale:f32`, `fast_flag:f32` | `QSA_SINGLE_ROW`, `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:rw`, `4:ro`, `5:ro`, `6:rw` |
-| 64 | `cast_bf16` | `elements:u64` | — | — | `TAIL` | `0:ro`, `1:rw` |
-| 65 | `hc_write_norm` | `hidden:u64`, `streams:u64`, `rows:u64` | — | `eps:f32` | `HC_INJECT_Q8`, `HC_INPUT_F16`, `HC_NORM_BF16`, `HC_NORM_SCALES`, `HC_PACKED_INPUT`, `MOE_OUT_F16`, `Q8_TILED_OUT`, `TAIL` | `0:rw`, `1:ro`, `2:ro`, `3:ro`, `4:rw`, `5:rw`, `6:ro`, `7:rw`, `8:rw` |
-| 66 | `hc_up_read_mix` | `rank:u64`, `width:u64`, `mixes:u64`, `rows:u64` | — | — | `HC_INJECT_Q8`, `HC_INPUT_F16`, `HC_NORM_BF16`, `HC_NORM_SCALES`, `MOE_OUT_F16`, `Q8_TILED_OUT`, `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:rw`, `4:rw`, `5:ro`, `6:ro`, `7:ro` |
-| 70 | `argmax` | `rows:u64`, `vocab:u64` | — | — | `TAIL` | `0:ro`, `1:rw`, `2:rw` |
-| 73 | `hc_up_read_mix_q8` | `rank:u64`, `width:u64`, `mixes:u64`, `rows:u64` | `weight_dtype:dtype`, `input_mode:u32` | `scale:f32` | `HC_INJECT_Q8`, `HC_INPUT_F16`, `HC_NORM_BF16`, `HC_NORM_SCALES`, `MOE_OUT_F16`, `Q8_TILED_OUT`, `TAIL` | `0:rw`, `1:ro`, `2:ro`, `3:ro`, `4:ro`, `5:ro` |
-| 74 | `hc_norm_quant_q8` | `hidden:u64`, `streams:u64`, `rows:u64` | `inject_dtype:dtype` | `eps:f32` | `HC_INJECT_Q8`, `HC_INPUT_F16`, `HC_NORM_BF16`, `HC_NORM_SCALES`, `MOE_OUT_F16`, `Q8_TILED_OUT`, `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:rw`, `4:rw`, `5:rw`, `6:rw` |
-| 75 | `moe_reduce_hc_combine_q8` | `hidden:u64`, `streams:u64`, `rows:u64`, `used:u64` | `shared_gate_dtype:dtype`, `restage_mode:u32`, `inject_dtype:dtype` | `eps:f32` | `HC_INJECT_Q8`, `HC_INPUT_F16`, `HC_NORM_BF16`, `HC_NORM_SCALES`, `MOE_OUT_F16`, `Q8_TILED_OUT`, `TAIL` | `0:rw`, `1:ro`, `2:ro`, `3:ro`, `4:ro`, `5:ro`, `6:ro`, `7:ro`, `8:ro`, `9:rw`, `10:rw`, `11:rw`, `12:rw` |
-| 76 | `hc_concat` | `hidden:u64`, `streams:u64`, `rows:u64` | — | — | `HC_INJECT_Q8`, `HC_INPUT_F16`, `HC_NORM_BF16`, `HC_NORM_SCALES`, `MOE_OUT_F16`, `Q8_TILED_OUT`, `TAIL` | `0:ro`, `1:ro`, `2:rw` |
-| 77 | `dynamic_advance` | `delta:u64` | — | — | `TAIL` | — |
-| 78 | `hc_write_norm_quant_q8` | `hidden:u64`, `streams:u64`, `rows:u64` | `inject_dtype:dtype`, `restage_mode:u32` | `eps:f32` | `HC_INJECT_Q8`, `HC_INPUT_F16`, `HC_NORM_BF16`, `HC_NORM_SCALES`, `MOE_OUT_F16`, `Q8_TILED_OUT`, `TAIL` | `0:rw`, `1:ro`, `2:ro`, `3:ro`, `4:ro`, `5:rw`, `6:rw`, `7:rw`, `8:rw` |
-| 79 | `gemm_swiglu_q8_tiled` | `n_in:u64`, `n_out:u64`, `rows:u64` | `dtype:dtype` | — | `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:ro`, `4:rw` |
-
-Route-specific overrides:
-
-| Code | Route | Short name | `n[]` fields | `u[]` fields | `f[]` fields | Declared flags | Declared slots |
-| ---: | ---: | --- | --- | --- | --- | --- | --- |
-| 1 | 1 | `gemv_batch` | `n_in:u64`, `n_out:u64`, `batch:u64` | `dtype:dtype` | — | `TAIL` | `0:ro`, `1:ro`, `2:rw` |
-| 2 | 1 | `rmsnorm_batch` | `cols:u64`, `rows:u64`, `src_stride:u64`, `dst_stride:u64` | — | `eps:f32` | `TAIL` | `0:ro`, `1:ro`, `2:rw` |
-| 5 | 1 | `rope_batch` | `heads:u64`, `stride:u64`, `head_dim:u64`, `rot_dim:u64`, `rows:u64`, `row_stride:u64` | `displacement:u32` | `rope_base:f32` | `TAIL` | `0:rw` |
-| 6 | 1 | `attention_paged` | `kv_heads:u64`, `heads:u64`, `head_dim:u64`, `kv_dim:u64`, `score_stride:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype`, `dense_layout:bool` | `scale:f32` | `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:rw`, `4:rw`, `5:ro` |
-| 13 | 1 | `embedding_batch` | `cols:u64`, `rows:u64`, `row_bytes:u64`, `vocab:u64` | `dtype:dtype` | — | `TAIL` | `0:ro`, `1:rw`, `2:ro` |
-| 14 | 1 | `kv_write_batch` | `kv_dim:u64`, `rows:u64` | `capacity:u32` | — | `TAIL` | `0:ro`, `1:ro`, `2:rw`, `3:rw` |
-| 14 | 2 | `kv_write_paged` | `kv_dim:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype` | — | `TAIL` | `0:ro`, `1:ro`, `2:rw`, `3:rw`, `4:ro` |
-| 14 | 3 | `kv_write_batch_paged` | `kv_dim:u64`, `rows:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype` | — | `TAIL` | `0:ro`, `1:ro`, `2:rw`, `3:rw`, `4:ro` |
-| 15 | 1 | `rmsnorm_heads_batch` | `size:u64`, `heads:u64`, `stride:u64`, `rows:u64` | — | `eps:f32` | `TAIL` | `0:ro`, `1:ro`, `2:rw` |
-| 16 | 1 | `gemm_f16_legacy` | `n_in:u64`, `n_out:u64`, `rows:u64`, `layout_or_scratch:u64`, `head_stride:u64`, `rot_dim_or_block:u64` | `dtype:dtype`, `path:u32`, `tile_or_schedule:u32`, `threads_or_pool:u32` | `scale_or_eps:f32`, `rope_base:f32`, `token_displacement:f32` | `ATTN_KV_STORE`, `ATTN_NORM_ROPE`, `BF16_SCRATCH`, `F16_ACT`, `F32_ROUTER_LEGACY`, `HC_PACKED_INPUT`, `MMQ_SILU_F16`, `MMQ_TILED_ACT`, `MMQ_TILED_LEGACY`, `SSM_CONV`, `TAIL` | `0:ro`, `1:ro`, `2:rw`, `3:rw`, `4:ro` |
-| 22 | 1 | `attention_prefill_paged` | `kv_heads:u64`, `heads:u64`, `head_dim:u64`, `kv_dim:u64`, `rows:u64`, `displacement:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype`, `dense_layout:bool` | `scale:f32`, `wmma_min_rows:f32`, `route_min_prefix:f32`, `wmma_q8_min_position:f32` | `PREFILL_ATTENTION_TILED`, `PREFILL_BLAS`, `PREFILL_SPLIT_4`, `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:rw`, `4:ro`, `5:rw`, `6:rw` |
-| 23 | 1 | `recurrent_chunk_rowsplit` | `rows:u64`, `groups:u64`, `heads:u64`, `state_size:u64`, `conv_dim:u64`, `inner:u64` | `kernel_size:u32`, `gate_mode:u32`, `disable_row_pair:bool`, `reserved:u32` | `eps:f32`, `q_scale:f32` | `SSM_CONV_APPLIED`, `TAIL` | `0:rw`, `1:rw`, `2:ro`, `3:ro`, `4:rw`, `5:rw`, `6:ro`, `7:ro`, `8:ro`, `9:ro`, `10:rw`, `11:rw`, `12:rw`, `13:rw` |
-| 30 | 1 | `moe_route_selected` | `rows:u64`, `experts:u64`, `used:u64` | — | — | `MOE_LEGACY_SCATTER`, `TAIL` | `0:ro`, `1:rw`, `2:rw` |
-| 31 | 1 | `moe_gate_up_grouped_ws` | `hidden:u64`, `ffn:u64`, `rows:u64`, `experts:u64`, `used:u64` | `dtype:dtype` | — | `MOE_COMPACT_ACT`, `MOE_F16_REFERENCE`, `MOE_F16_TILES`, `MOE_F16_WIDE`, `MOE_SELECTED_FP32`, `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:ro`, `4:ro`, `5:ro`, `6:rw`, `7:rw`, `8:ro` |
-| 31 | 2 | `moe_gate_up_q8` | `hidden:u64`, `ffn:u64`, `rows:u64`, `experts:u64`, `used:u64` | `dtype:dtype` | — | `MOE_COMPACT_ACT`, `MOE_F16_REFERENCE`, `MOE_F16_TILES`, `MOE_F16_WIDE`, `MOE_SELECTED_FP32`, `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:ro`, `4:ro`, `5:ro`, `6:ro`, `7:rw`, `8:rw`, `9:ro` |
-| 31 | 3 | `moe_gate_up_mmq` | `hidden:u64`, `ffn:u64`, `rows:u64`, `experts:u64`, `used:u64`, `tile_j:u64` | `dtype:dtype`, `gate_up_mode:u32`, `direct_all:bool` | — | `MOE_COMPACT_ACT`, `MOE_F16_REFERENCE`, `MOE_F16_TILES`, `MOE_F16_WIDE`, `MOE_SELECTED_FP32`, `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:ro`, `4:ro`, `5:ro`, `6:ro`, `7:rw`, `8:rw`, `9:ro`, `10:ro` |
-| 31 | 4 | `moe_gate_up_f16` | `hidden:u64`, `ffn:u64`, `rows:u64`, `experts:u64`, `used:u64` | `dtype:dtype` | — | `MOE_COMPACT_ACT`, `MOE_F16_REFERENCE`, `MOE_F16_TILES`, `MOE_F16_WIDE`, `MOE_SELECTED_FP32`, `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:ro`, `4:ro`, `5:rw`, `6:ro`, `7:ro` |
-| 31 | 5 | `moe_gate_up_selected` | `hidden:u64`, `ffn:u64`, `rows:u64`, `used:u64`, `experts:u64` | `dtype:dtype` | — | `MOE_COMPACT_ACT`, `MOE_F16_REFERENCE`, `MOE_F16_TILES`, `MOE_F16_WIDE`, `MOE_SELECTED_FP32`, `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:ro`, `4:rw` |
-| 32 | 1 | `moe_down_grouped_ws` | `ffn:u64`, `hidden:u64`, `rows:u64`, `experts:u64`, `used:u64` | `dtype:dtype` | — | `MOE_COMPACT_ACT`, `MOE_F16_REFERENCE`, `MOE_F16_TILES`, `MOE_F16_WIDE`, `MOE_OUT_BF16`, `MOE_OUT_F16`, `MOE_SELECTED_FP32`, `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:ro`, `4:ro`, `5:rw`, `6:ro` |
-| 32 | 2 | `moe_down_q8` | `ffn:u64`, `hidden:u64`, `rows:u64`, `experts:u64`, `used:u64` | `dtype:dtype` | — | `MOE_COMPACT_ACT`, `MOE_F16_REFERENCE`, `MOE_F16_TILES`, `MOE_F16_WIDE`, `MOE_OUT_BF16`, `MOE_OUT_F16`, `MOE_SELECTED_FP32`, `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:ro`, `4:ro`, `5:ro`, `6:rw`, `7:ro` |
-| 32 | 3 | `moe_down_mmq` | `ffn:u64`, `hidden:u64`, `rows:u64`, `experts:u64`, `used:u64`, `tile_j:u64` | `dtype:dtype` | — | `MOE_COMPACT_ACT`, `MOE_F16_REFERENCE`, `MOE_F16_TILES`, `MOE_F16_WIDE`, `MOE_OUT_BF16`, `MOE_OUT_F16`, `MOE_SELECTED_FP32`, `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:ro`, `4:ro`, `5:ro`, `6:rw`, `7:ro`, `8:ro` |
-| 32 | 4 | `moe_down_f16` | `ffn:u64`, `hidden:u64`, `rows:u64`, `experts:u64`, `used:u64` | `dtype:dtype` | — | `MOE_COMPACT_ACT`, `MOE_F16_REFERENCE`, `MOE_F16_TILES`, `MOE_F16_WIDE`, `MOE_OUT_BF16`, `MOE_OUT_F16`, `MOE_SELECTED_FP32`, `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:ro`, `4:ro`, `5:rw`, `6:ro`, `7:ro` |
-| 32 | 5 | `moe_down_selected` | `ffn:u64`, `hidden:u64`, `rows:u64`, `used:u64`, `experts:u64` | `dtype:dtype` | — | `MOE_COMPACT_ACT`, `MOE_F16_REFERENCE`, `MOE_F16_TILES`, `MOE_F16_WIDE`, `MOE_OUT_BF16`, `MOE_OUT_F16`, `MOE_SELECTED_FP32`, `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:rw` |
-| 37 | 1 | `lm_head_ws` | `n_in:u64`, `n_out:u64`, `rows:u64` | `dtype:dtype` | — | `TAIL` | `0:ro`, `1:ro`, `2:rw` |
-| 52 | 1 | `prefill_q8_0_pair_wide` | `n_in:u64`, `n_out:u64`, `rows:u64` | `dtype_a:dtype`, `dtype_b:dtype` | — | `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:rw`, `4:rw` |
-| 63 | 1 | `qsa_attention_legacy` | `kv_heads:u64`, `heads:u64`, `head_dim:u64`, `ratio:u64`, `budget:u64`, `rows:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype`, `displacement:u32` | `scale:f32`, `fast_flag:f32` | `QSA_SINGLE_ROW`, `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:rw`, `4:ro`, `5:ro`, `6:rw` |
-| 63 | 2 | `qsa_attention_pipe_unsplit` | `kv_heads:u64`, `heads:u64`, `head_dim:u64`, `ratio:u64`, `budget:u64`, `rows:u64` | `block_size:u32`, `capacity:u32`, `pool_dtype:dtype`, `displacement:u32` | `scale:f32`, `fast_flag:f32` | `QSA_SINGLE_ROW`, `TAIL` | `0:ro`, `1:ro`, `2:ro`, `3:rw`, `4:ro`, `5:ro`, `6:rw` |
-| 73 | 1 | `hc_up_read_mix_q8_legacy` | `rank:u64`, `width:u64`, `mixes:u64`, `rows:u64` | `weight_dtype:dtype`, `input_mode:u32` | `scale:f32` | `HC_INJECT_Q8`, `HC_INPUT_F16`, `HC_NORM_BF16`, `HC_NORM_SCALES`, `MOE_OUT_F16`, `Q8_TILED_OUT`, `TAIL` | `0:rw`, `1:ro`, `2:ro`, `3:ro`, `4:ro`, `5:ro` |
+`AddOp` rejects a spec that sets an undeclared flag or binds an undeclared slot;
+pointer, span, alignment, and shape checks stay in the native validator. Every
+base and declared route row has a spec, and no builder in `backend/hip`
+assembles a positional op record.
 
 Per-kernel dtype support, alignment floors, route-specific flag semantics, and
 fusion contracts are owned by [kernels.md](kernels.md) and must not be

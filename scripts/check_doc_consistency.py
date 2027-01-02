@@ -266,28 +266,18 @@ def main() -> None:
     if doc_fields != hdr_fields:
         fail(f"architecture.md yuuka_op fields {doc_fields} != header {hdr_fields}")
 
-    # 3. Active opcode table rows match ops.def exactly.
+    # 3. Generated opcode/schema tables stay out of the design document; §6.1
+    # links to the single-source generated metadata instead of duplicating it.
     ops_def = (ROOT / "backend" / "hip" / "bridge" / "ops.def").read_text()
     expected_rows = expected_opcode_rows(ops_def)
     s61 = arch[arch.index("### 6.1 ABI rules") : arch.index("### 6.2 Memory safety rules")]
-    for row in expected_rows:
-        if row not in s61:
-            fail(f"architecture.md §6.1 opcode table missing/mismatched row: {row[:90]}")
-    found_rows = re.findall(r"(?m)^\| \d+ \| `[^`]+` \(`[^`]+`\) \|.*\|$", s61)
-    if len(found_rows) != len(expected_rows):
-        fail(f"architecture.md §6.1 table has {len(found_rows)} rows, expected {len(expected_rows)}")
-
-    # 3b. Op parameter schema tables match ops.def field schema rows.
-    base_fields, route_fields = expected_field_tables(ops_def)
-    for row in base_fields + route_fields:
-        if row not in s61:
-            fail(f"architecture.md §6.1 parameter schema table missing/mismatched row: {row[:100]}")
-    found_base = re.findall(r"(?m)^\| \d+ \| `[^`]+` \| .*\|$", s61)
-    if len(found_base) != len(base_fields):
-        fail(f"architecture.md §6.1 base schema table has {len(found_base)} rows, expected {len(base_fields)}")
-    found_route = re.findall(r"(?m)^\| \d+ \| \d+ \| `[^`]+` \| .*\|$", s61)
-    if len(found_route) != len(route_fields):
-        fail(f"architecture.md §6.1 route schema table has {len(found_route)} rows, expected {len(route_fields)}")
+    for needle in ("../backend/hip/opinfo/opinfo_gen.go", "scripts/gen_opinfo.py --check"):
+        if needle not in s61:
+            fail(f"architecture.md §6.1 must reference generated metadata source {needle!r}")
+    if re.search(r"(?m)^\| \d+ \| `[^`]+` \(`[^`]+`\) \|.*\|$", s61):
+        fail("architecture.md §6.1 duplicates the generated opcode table; link to opinfo_gen.go instead")
+    if re.search(r"(?m)^\| \d+ \| `[^`]+` \| .*\|$", s61):
+        fail("architecture.md §6.1 duplicates the generated parameter schema table; link to opinfo_gen.go instead")
 
     # 4. No stale bare retired opcode labels in non-retirement header comments.
     retired_names = re.findall(r"Code \d+ retired in ABI 51 \(was ([A-Z0-9_]+)\)", hdr)

@@ -171,6 +171,10 @@ stream) bounds the sparse-attention class with a truncated selection:
 | Event sum | 918.57 | 970.73 |
 | Timed wall | 926.99 | 979.25 |
 
+The scalar QSA fallback before the sixteen-key tile re-read its selected window
+for every query row: at a 4096-token prompt one chunk measured 234.6 ms on the
+scalar route against 31.0 ms on the 8:1 sparse path.
+
 ### Dense per-shape cells
 
 Event-instrumented, ms over the layer count in the second column. `F16 wide` is

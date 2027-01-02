@@ -229,6 +229,16 @@ The fast tail keeps the tier-1 path for standalone short prompts and for the
 128-row-floored wide F16 dense/MoE and fused hyper-connection/SSM/attention
 routes; `-no-prefill-tail-fast` selects the tier-1 arm in `yuuka-compare`.
 
+## Prefill chunk schedule
+
+Measured on `Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS` with one warmup and three timed
+repetitions against the 1024-row submission: a 2048-row submission is 11.8 %
+faster at 2048 tokens (`0.811 s` against `0.7155 s`) and 11.0 % faster at 8192
+tokens (`3.533 s` against `3.144 s`). `modelload.RecommendedQwen4ExpPrefillChunk`
+therefore selects 2048 rows from 1024 prompt tokens upward; shorter prompts use
+`min(chunk, remaining prompt)`, and the server keeps 512 because it resolves its
+chunk before any request arrives.
+
 ## Known limits
 
 - No llama.cpp comparison was run for this mixed-quantization checkpoint; no

@@ -173,6 +173,25 @@ supports a row-class rule rather than one global tile. The synthetic shape has
 256 experts, top-8, hidden 2048, and expert FFN 512; it is the release shape,
 not a different model.
 
+### Synthetic direct-all schedule cells
+
+Synthetic comparison of the relocated MoE MMQ direct-all schedule (gfx1151,
+AMD Radeon 8060S / Ryzen AI Max+ 395 UMA, ROCm 10.1 / HIP 7.16, random synthetic
+packed IQ2_XXS weights seeded deterministically, 32-token assignment tile,
+512x2048x512 cell, back-to-back plan submissions on one stream, 20 warmup +
+7 rounds x 200 launches, median):
+
+| (experts, used) | Flat, us | Direct-all, us | Speedup |
+| --- | ---: | ---: | ---: |
+| (64, 4) | 1323.46 | 1196.23 | 10.6% |
+| (64, 8) | 1802.86 | 1668.09 | 8.1% |
+| (256, 8) | 1889.31 | 1712.81 | 10.3% |
+| (128, 8) | 1847.96 | 1692.00 | 9.2% |
+
+The direct-all schedule is faster by ~7.5%–9.6% across the four cells and the
+outputs are bit-identical in all four cases, so the schedule is retained in the
+measured Go policy table and no model-specific branch remains in the kernel.
+
 ## Decisions and rejected routes
 
 - **The IQ2_XXS expert route runs the int8 WMMA MMQ kernels.** Both the gates

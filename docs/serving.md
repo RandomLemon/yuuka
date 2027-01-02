@@ -184,13 +184,11 @@ explicitly set, and an explicit positive `--prefill-chunk` (server) or
 `modelload.NewHIPRuntime` applies `modelload.RecommendedQwen4ExpPrefillChunk` to
 the `qwen4exp` HIP runtime, using `runtime.DeviceArchitecture()` for the `gfx1151`
 test and the caller's prompt length. From 1024 prompt tokens upward it selects a
-2048-row submission. Measured on `Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS` with one warmup
-and three timed repetitions, a 2048-row submission is 11.8 % faster at 2048
-tokens (`0.811 s` against `0.7155 s`) and 11.0 % faster at 8192 tokens
-(`3.533 s` against `3.144 s`); below 1024 tokens a submission is
+2048-row submission; below 1024 tokens a submission is
 `min(chunk, remaining prompt)`, so the fallback keeps a short prompt from
 reserving a 2048-row workspace. The server resolves its chunk before any request
-arrives and therefore keeps 512.
+arrives and therefore keeps 512. The measured chunk comparison is in the
+[Qwen4 GSQ-RCO report](benchmarks/qwen4_35b_a3b_gsq_rco_iq3_xxs.md#prefill-chunk-schedule).
 
 ## 5. Scheduling modes
 
