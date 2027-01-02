@@ -93,19 +93,29 @@ func TestRealQwen4ExpGPUPackedHCDown(t *testing.T) {
 		qwen4OK(t, r.Session.Reset())
 		logits, err := r.Forward(tokens)
 		qwen4OK(t, err)
-		selected := false
+		selected, eligible := false, false
 		for key, plan := range planEntries(r.Session.plans.Production()) {
+			// Packed HC down rides the fused BF16 hyper-connection mix, which
+			// starts at the fast prefill row floor. Shorter plans must keep the
+			// original layout and must never read a packed buffer.
+			wantPacked := enabled && key.Rows >= qwen4FastPrefillMinRows
+			foundPacked := false
 			for _, op := range plan.Ops() {
 				if op.Code == opinfo.OpGemm && packedIDs[op.Bufs[0]] {
-					if key.Rows < 32 {
-						t.Fatalf("packed HC down selected for a %d-row plan", key.Rows)
-					}
-					selected = true
+					foundPacked = true
 				}
 			}
+			if foundPacked != wantPacked {
+				t.Fatalf("packed HC down %d-row plan selection %t, want %t",
+					key.Rows, foundPacked, wantPacked)
+			}
+			if key.Rows >= qwen4FastPrefillMinRows {
+				eligible = true
+			}
+			selected = selected || foundPacked
 		}
-		if selected != enabled {
-			t.Fatalf("packed HC down plan selection %t, want %t", selected, enabled)
+		if enabled && eligible && !selected {
+			t.Fatal("packed HC down was enabled but no eligible plan used it")
 		}
 		return slices.Clone(logits)
 	}
@@ -114,7 +124,7 @@ func TestRealQwen4ExpGPUPackedHCDown(t *testing.T) {
 		input, err = loadProfileTokens(tokenPath, len(input))
 		qwen4OK(t, err)
 	}
-	for _, length := range []int{73, 543, 721, 1007} {
+	for _, length := range []int{73, 128, 543, 721, 1007} {
 		want := forward(input[:length], false)
 		got := forward(input[:length], true)
 		if !slices.EqualFunc(want, got, func(a, b float32) bool { return math.Float32bits(a) == math.Float32bits(b) }) {
