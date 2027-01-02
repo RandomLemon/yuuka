@@ -33,8 +33,9 @@ const (
 
 const (
 	// GemmAuto is the request to resolve the measured path for the dtype. The
-	// builders resolve it through SelectGemmPath, so a plan never carries it and
-	// yuuka_plan_add rejects it.
+	// planner resolves it through engine/gpu/route.SelectGemmPath before
+	// planning, and the backend rejects it explicitly, so a plan never carries
+	// it and yuuka_plan_add rejects it too.
 	GemmAuto GemmPath = 0
 	// GemmWMMA is the custom rocWMMA kernel with FP32 activations.
 	GemmWMMA GemmPath = 2
@@ -65,3 +66,19 @@ const MaxLMHeadRows = 16
 // MaxLMHeadWSRows is the row-block cap of the weight-staged multi-row
 // streaming kernel. It bounds one prefill submission, not a 16-row group.
 const MaxLMHeadWSRows = 512
+
+// MMQDirectAlign is the address alignment the direct int8 tile requires for
+// its weight and activation spans: it reads them with 16-byte vector loads.
+// Device allocations are 16-byte aligned, so a byte offset that is not a
+// multiple of 16 rules the route out.
+const MMQDirectAlign = 16
+
+// MMQDirectDecision is the fully resolved direct-route decision for one int8
+// MMQ GEMM. The Go planner writes the concrete values into the plan op
+// (n[3]=Direct, u[2]=TileJ, u[3]=Swizzle); the native bridge executes them
+// without consulting a measured-shape table.
+type MMQDirectDecision struct {
+	Direct  bool
+	TileJ   uint32
+	Swizzle bool
+}

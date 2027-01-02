@@ -8,8 +8,8 @@ import (
 	"math"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
-	"github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/engine/gpu/core"
+	"github.com/yuuka-ai/yuuka/engine/gpu/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -317,6 +317,11 @@ func (m *Qwen4Model) addQwen4ProjectionsQ8(bc *qwen4PlanBuildContext, p *hip.Pla
 				tiledBytes, tiledErr := hip.Q8TiledLayoutBytes(rows, nIn)
 				useW8A8 = tiledErr == nil && tiledBytes <= qs.Bytes()
 			}
+			decision, decisionErr := qwen4MMQDecision(w.dtype, nIn, nOut, rows,
+				uint32(m.opts.Tuning.Prefill.MMQDirectTileJ), uint32(m.opts.Tuning.Prefill.MMQDirectSwizzle))
+			if decisionErr != nil {
+				return decisionErr
+			}
 			if useW8A8 {
 				if tiledReadyWidth != nIn {
 					if err := p.AddQuantizeQ8TiledAt(x, off, qs, ds, nIn, rows); err != nil {
@@ -325,7 +330,7 @@ func (m *Qwen4Model) addQwen4ProjectionsQ8(bc *qwen4PlanBuildContext, p *hip.Pla
 					tiledReadyWidth = nIn
 					rowReady = false
 				}
-				err = p.AddGemmMmqTiledAt(w.buf, 0, qs, 0, proj.out, 0, nIn, nOut, rows, w.dtype)
+				err = p.AddGemmMmqTiledAt(w.buf, 0, qs, 0, proj.out, 0, nIn, nOut, rows, w.dtype, decision)
 			} else {
 				if !rowReady {
 					if err := p.AddQuantizeQ8_1At(x, off, qs, ds, nIn, rows); err != nil {
@@ -334,8 +339,7 @@ func (m *Qwen4Model) addQwen4ProjectionsQ8(bc *qwen4PlanBuildContext, p *hip.Pla
 					rowReady = true
 					tiledReadyWidth = 0
 				}
-				err = p.AddGemmMmqOffPolicyAt(w.buf, 0, qs, 0, ds, 0, proj.out, 0, nIn, nOut, rows, w.dtype,
-					uint32(m.opts.Tuning.Prefill.MMQDirectTileJ), uint32(m.opts.Tuning.Prefill.MMQDirectSwizzle))
+				err = p.AddGemmMmqDecisionAt(w.buf, 0, qs, 0, ds, 0, proj.out, 0, nIn, nOut, rows, w.dtype, decision)
 			}
 		case route.PrefillF16:
 			if !f16Ready {
@@ -364,8 +368,9 @@ func (m *Qwen4Model) addQwen4ProjectionsQ8(bc *qwen4PlanBuildContext, p *hip.Pla
 					proj.ssmConv.raw, 0, proj.ssmConv.weights, 0, nIn, nOut, rows, w.dtype,
 					m.qwen4DenseVariant())
 			} else {
+				tile, threads := m.qwen4ResolvedDenseTileThreads(nOut)
 				err = p.AddGemmF16ActRasterAt(w.buf, 0, pf.xF16, 0, proj.out, 0, nIn, nOut, rows, w.dtype,
-					m.qwen4DenseChannelTile(), m.qwen4DenseThreads(), m.qwen4DenseVariant(), m.opts.Tuning.Prefill.DisableDenseLargeRaster)
+					tile, threads, m.qwen4DenseVariant(), m.opts.Tuning.Prefill.DisableDenseLargeRaster)
 			}
 		case route.PrefillBLAS:
 			if castDType != w.dtype {
@@ -386,7 +391,7 @@ func (m *Qwen4Model) addQwen4ProjectionsQ8(bc *qwen4PlanBuildContext, p *hip.Pla
 				err = p.AddGemmBlasAt(w.buf, 0, pf.xF16, pf.yF16, proj.out, 0, nIn, nOut, rows)
 			}
 		case route.PrefillTile:
-			err = p.AddGemmPathAt(w.buf, 0, x, off, proj.out, 0, nIn, nOut, rows, w.dtype, route.GemmAuto)
+			err = m.addGemmResolvedAt(p, w.buf, 0, x, off, proj.out, 0, nIn, nOut, rows, w.dtype, 0, 0)
 		case route.PrefillWMMA:
 			err = p.AddGemmPathAt(w.buf, 0, x, off, proj.out, 0, nIn, nOut, rows, w.dtype, route.GemmWMMA)
 		default:

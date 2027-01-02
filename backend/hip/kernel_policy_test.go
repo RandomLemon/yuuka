@@ -6,7 +6,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/yuuka-ai/yuuka/backend/hip/route"
+	"github.com/yuuka-ai/yuuka/engine/gpu/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -33,8 +33,9 @@ func TestKernelPolicyBuildersFieldsAndValidation(t *testing.T) {
 	}
 
 	// 1. F32 kernel form in u[2] resolved by the planner and validated natively.
-	if err := p.AddGemmPathFlagsOrderAt(b[0], 0, b[1], 0, b[2], 0, 2048, 256, 255, tensor.F32, route.GemmAuto, 0, 1); err != nil {
-		t.Fatalf("AddGemmPathFlagsOrderAt order=1 rejected by native validator: %v", err)
+	schedule := route.SelectF32RouterSchedule(2048, 256, 255, false, 1)
+	if err := p.AddGemmPathFlagsScheduleAt(b[0], 0, b[1], 0, b[2], 0, 2048, 256, 255, tensor.F32, route.GemmF32Native, 0, schedule); err != nil {
+		t.Fatalf("AddGemmPathFlagsScheduleAt order=1 rejected by native validator: %v", err)
 	}
 	// 255 rows with the row-major override resolves to the 64x64 row-first form.
 	if ops := p.Ops(); route.F32RouterSchedule(ops[len(ops)-1].U[2]) != route.F32ScheduleTile64RowFirst {
@@ -42,14 +43,15 @@ func TestKernelPolicyBuildersFieldsAndValidation(t *testing.T) {
 	}
 	// The same override at 512 rows keeps the measured wide tile: an order
 	// override chooses a grid, never a tile.
-	if err := p.AddGemmPathFlagsOrderAt(b[0], 0, b[1], 0, b[2], 0, 2048, 256, 512, tensor.F32, route.GemmAuto, 0, 1); err != nil {
-		t.Fatalf("AddGemmPathFlagsOrderAt at 512 rows rejected: %v", err)
+	schedule = route.SelectF32RouterSchedule(2048, 256, 512, false, 1)
+	if err := p.AddGemmPathFlagsScheduleAt(b[0], 0, b[1], 0, b[2], 0, 2048, 256, 512, tensor.F32, route.GemmF32Native, 0, schedule); err != nil {
+		t.Fatalf("AddGemmPathFlagsScheduleAt at 512 rows rejected: %v", err)
 	}
 	if ops := p.Ops(); route.F32RouterSchedule(ops[len(ops)-1].U[2]) != route.F32ScheduleWide104 {
 		t.Fatalf("F32 kernel form U[2] = %d, want %d", ops[len(ops)-1].U[2], route.F32ScheduleWide104)
 	}
-	if err := p.AddGemmPathFlagsOrderAt(b[0], 0, b[1], 0, b[2], 0, 2048, 256, 512, tensor.F32, route.GemmAuto, 0, 3); err == nil {
-		t.Fatal("routerOrder=3 accepted by Go builder")
+	if err := p.AddGemmPathFlagsScheduleAt(b[0], 0, b[1], 0, b[2], 0, 2048, 256, 512, tensor.F16, route.GemmWMMA, 0, route.F32ScheduleTile64RowFirst); err == nil {
+		t.Fatal("non-F32 path accepted an F32 router schedule")
 	}
 
 	// 2. Wide F16 dense raster flag in n[3].
@@ -61,29 +63,25 @@ func TestKernelPolicyBuildersFieldsAndValidation(t *testing.T) {
 	}
 
 	// 3. MMQ direct tile J and swizzle in u[2]/u[3] on MMQ route (Q4_K K%256, N%256).
-	if err := p.AddGemmMmqOffPolicyAt(b[0], 0, b[1], 0, b[3], 0, b[2], 0, 256, 256, 128, tensor.Q4_K, 32, 1); err != nil {
-		t.Fatalf("AddGemmMmqOffPolicyAt valid overrides rejected: %v", err)
+	dec, derr := route.ResolveMMQDirectDecision(tensor.Q4_K, 256, 256, 128, 32, 1)
+	if derr != nil {
+		t.Fatalf("ResolveMMQDirectDecision valid overrides rejected: %v", derr)
+	}
+	if err := p.AddGemmMmqDecisionAt(b[0], 0, b[1], 0, b[3], 0, b[2], 0, 256, 256, 128, tensor.Q4_K, dec); err != nil {
+		t.Fatalf("AddGemmMmqDecisionAt valid decision rejected: %v", err)
 	}
 	last := p.Ops()[len(p.Ops())-1]
 	if last.U[2] != 32 || last.U[3] != 1 || last.N[3] != 0 {
 		t.Fatalf("MMQ policy fields = N[3]=%d U[2]=%d U[3]=%d, want 0/32/1",
 			last.N[3], last.U[2], last.U[3])
 	}
-	if err := p.AddGemmMmqOffPolicyAt(b[0], 0, b[1], 0, b[3], 0, b[2], 0, 256, 256, 128, tensor.Q4_K, 16, 0); err == nil {
-		t.Fatal("MMQ directJ=16 accepted by Go builder")
+	if _, err := route.ResolveMMQDirectDecision(tensor.Q4_K, 256, 256, 128, 16, 0); err == nil {
+		t.Fatal("MMQ directJ=16 accepted by Go policy")
 	}
-	if err := p.AddGemmMmqOffPolicyAt(b[0], 0, b[1], 0, b[3], 0, b[2], 0, 256, 256, 128, tensor.Q4_K, 32, 3); err == nil {
-		t.Fatal("MMQ swizzle=3 accepted by Go builder")
+	if _, err := route.ResolveMMQDirectDecision(tensor.Q4_K, 256, 256, 128, 32, 3); err == nil {
+		t.Fatal("MMQ swizzle=3 accepted by Go policy")
 	}
 
-	// 4. SelectMoEMMQDirectAll measured table.
-	if !route.SelectMoEMMQDirectAll(tensor.IQ2XXS, 32, 512, 2048, 512) {
-		t.Fatal("SelectMoEMMQDirectAll should match measured IQ2_XXS cell")
-	}
-	if route.SelectMoEMMQDirectAll(tensor.IQ2XXS, 64, 512, 2048, 512) ||
-		route.SelectMoEMMQDirectAll(tensor.IQ2XS, 32, 512, 2048, 512) {
-		t.Fatal("SelectMoEMMQDirectAll matched outside measured cell")
-	}
 }
 
 func TestKernelPolicyRouterOrderExecutionBitwise(t *testing.T) {
@@ -144,7 +142,8 @@ func TestKernelPolicyRouterOrderExecutionBitwise(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer p.Close()
-		if err := p.AddGemmPathFlagsOrderAt(w, 0, x, 0, dst, 0, nIn, nOut, rows, tensor.F32, route.GemmAuto, 0, order); err != nil {
+		schedule := route.SelectF32RouterSchedule(nIn, nOut, rows, false, int(order))
+		if err := p.AddGemmPathFlagsScheduleAt(w, 0, x, 0, dst, 0, nIn, nOut, rows, tensor.F32, route.GemmF32Native, 0, schedule); err != nil {
 			t.Fatalf("order=%d: %v", order, err)
 		}
 		s, err := dev.NewStream()
@@ -209,8 +208,12 @@ func TestKernelPolicyExplicitPolicyPlanFields(t *testing.T) {
 
 	// Measured Q4_K direct cell 2560->6144 at 512 rows: direct, tile 64, no
 	// swizzle (n[3]=1, u[2]=64, u[3]=0).
-	if err := p.AddGemmMmqOffPolicyAt(b[0], 0, b[1], 0, b[3], 0, b[2], 0,
-		2560, 6144, 512, tensor.Q4_K, 0, 0); err != nil {
+	dec, derr := route.ResolveMMQDirectDecision(tensor.Q4_K, 2560, 6144, 512, 0, 0)
+	if derr != nil {
+		t.Fatalf("measured Q4_K MMQ decision rejected: %v", derr)
+	}
+	if err := p.AddGemmMmqDecisionAt(b[0], 0, b[1], 0, b[3], 0, b[2], 0,
+		2560, 6144, 512, tensor.Q4_K, dec); err != nil {
 		t.Fatalf("measured Q4_K MMQ cell rejected: %v", err)
 	}
 	last := p.Ops()[len(p.Ops())-1]
@@ -220,8 +223,12 @@ func TestKernelPolicyExplicitPolicyPlanFields(t *testing.T) {
 	}
 
 	// Measured wide Q4_K cell 2560->9216 at 512 rows adds channel swizzle.
-	if err := p.AddGemmMmqOffPolicyAt(b[0], 0, b[1], 0, b[3], 0, b[2], 0,
-		2560, 9216, 512, tensor.Q4_K, 0, 0); err != nil {
+	dec, derr = route.ResolveMMQDirectDecision(tensor.Q4_K, 2560, 9216, 512, 0, 0)
+	if derr != nil {
+		t.Fatalf("measured wide Q4_K MMQ decision rejected: %v", derr)
+	}
+	if err := p.AddGemmMmqDecisionAt(b[0], 0, b[1], 0, b[3], 0, b[2], 0,
+		2560, 9216, 512, tensor.Q4_K, dec); err != nil {
 		t.Fatalf("measured wide Q4_K MMQ cell rejected: %v", err)
 	}
 	last = p.Ops()[len(p.Ops())-1]
@@ -252,18 +259,31 @@ func TestKernelPolicyExplicitPolicyPlanFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := p.AddAttentionPrefillPagedSplitTypedAt(q, 0, kPool, vPool, out, 0,
+	attentionResolved := func(position int64) AttentionPrefillPagedRoute {
+		splits := 0
+		decision := route.ResolveAttentionPrefillSplit(rows, tensor.F32, position, capacity)
+		if decision.Select {
+			splits = 4
+		}
+		tiled := !route.AttentionPrefillWMMAEligible(heads, kvHeads, headDim, blockSize, tensor.F32, false)
+		minRows, minPrefix, q8MinPosition := route.AttentionPrefillWMMAThresholds(tensor.F32, rows)
+		return AttentionPrefillPagedRoute{
+			Tiled: tiled, SplitCount: splits, WmmaMinRows: float32(minRows),
+			RouteMinPrefix: float32(minPrefix), WmmaQ8MinPosition: float32(q8MinPosition),
+		}
+	}
+	if err := p.AddAttentionPrefillPagedResolvedAt(q, 0, kPool, vPool, out, 0,
 		table, partial, kvHeads, heads, headDim, kvHeads*headDim, rows, capacity,
-		blockSize, 0.0625, tensor.F32, 6144, 0); err != nil {
+		blockSize, 0.0625, tensor.F32, 0, false, attentionResolved(6144)); err != nil {
 		t.Fatalf("measured split attention plan rejected: %v", err)
 	}
 	last = p.Ops()[len(p.Ops())-1]
 	if last.Flags&0x18 != splitFlag {
 		t.Fatalf("measured split attention flags 0x%x, want 0x%x", last.Flags&0x18, splitFlag)
 	}
-	if err := p.AddAttentionPrefillPagedSplitTypedAt(q, 0, kPool, vPool, out, 0,
+	if err := p.AddAttentionPrefillPagedResolvedAt(q, 0, kPool, vPool, out, 0,
 		table, partial, kvHeads, heads, headDim, kvHeads*headDim, rows, capacity,
-		blockSize, 0.0625, tensor.F32, 0, 0); err != nil {
+		blockSize, 0.0625, tensor.F32, 0, false, attentionResolved(0)); err != nil {
 		t.Fatalf("single-pass attention plan rejected: %v", err)
 	}
 	last = p.Ops()[len(p.Ops())-1]

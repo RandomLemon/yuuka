@@ -258,10 +258,11 @@ Q8_0 up/read-mix must match the split WMMA projection plus read-mix at 128, 130,
 The shared quantization descriptor is covered by `tensor` trait tests,
 `tests/opbindings`' field-for-field comparison against
 `backend/hip/bridge/quant_traits.def`, and the route-policy tests in
-`backend/hip/route`: every supported `(dtype, operator class)` has a candidate route
+`engine/gpu/route`: every supported `(dtype, operator class)` has a candidate route
 with a portable fallback, the measured wide F16 dense and int8 MMQ direct tables
-live behind explicit rules, the decode streaming route covers every mixed dense
-dtype, and the row-dependent IQ F16 expert promotion is pinned.
+live behind explicit rules, the checkpoint-fingerprint cells are pinned, the
+decode streaming route covers every mixed dense dtype, and the row-dependent IQ
+F16 expert promotion is pinned.
 
 The Phase 1 routed-expert F16 route is covered by the native
 `hip_moe_f16_correctness` test: Q4_K/Q5_K/Q6_K/Q8_0 weights at 1/16/17/127/128/

@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
-	"github.com/yuuka-ai/yuuka/backend/hip/route"
+	"github.com/yuuka-ai/yuuka/engine/gpu/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 
 	"github.com/yuuka-ai/yuuka/tests/tolerances"

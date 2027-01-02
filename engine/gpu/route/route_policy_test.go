@@ -341,3 +341,69 @@ func TestAttentionPrefillSplitRowSetsEnumeration(t *testing.T) {
 		}
 	}
 }
+
+// TestSelectMoEMMQDirectAllFingerprint pins the measured IQ2_XXS checkpoint
+// fingerprint of the MMQ MoE gate/up direct-all schedule.
+func TestSelectMoEMMQDirectAllFingerprint(t *testing.T) {
+	if !SelectMoEMMQDirectAll(tensor.IQ2XXS, 32, 512, 2048, 512) {
+		t.Fatal("SelectMoEMMQDirectAll should match measured IQ2_XXS cell")
+	}
+	if SelectMoEMMQDirectAll(tensor.IQ2XXS, 64, 512, 2048, 512) ||
+		SelectMoEMMQDirectAll(tensor.IQ2XS, 32, 512, 2048, 512) ||
+		SelectMoEMMQDirectAll(tensor.IQ2XXS, 32, 513, 2048, 512) ||
+		SelectMoEMMQDirectAll(tensor.IQ2XXS, 32, 512, 2560, 512) {
+		t.Fatal("SelectMoEMMQDirectAll matched outside measured cell")
+	}
+}
+
+// TestMeasuredCheckpointFingerprintCells pins the checkpoint-specific cells
+// kept in the measured route tables: the compact 512-expert/top-10 assignment
+// tile branch and the Q6_K 2560->10240/12288 swizzle branch. Moving either to a
+// per-model capability declaration must update these assertions deliberately.
+func TestMeasuredCheckpointFingerprintCells(t *testing.T) {
+	for _, tc := range []struct {
+		rows, experts, used int64
+		want                int64
+	}{
+		{1023, 512, 10, 16},
+		{1024, 512, 10, 32},
+		{2047, 512, 10, 32},
+		{2048, 512, 10, 64},
+		{4096, 512, 10, 64},
+		// Same row classes with a different checkpoint keep the generic table.
+		{1024, 256, 8, 32},
+		{2048, 256, 8, 32},
+		{4096, 256, 8, 64},
+	} {
+		if got := moeAssignmentTile(tc.rows, tc.experts, tc.used); got != tc.want {
+			t.Errorf("moeAssignmentTile(rows=%d experts=%d used=%d) = %d, want %d",
+				tc.rows, tc.experts, tc.used, got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		dtype    tensor.DType
+		nIn      int64
+		nOut     int64
+		rows     int64
+		override uint32
+		want     bool
+	}{
+		{tensor.Q6_K, 2560, 10240, 128, 0, true},
+		{tensor.Q6_K, 2560, 12288, 128, 0, true},
+		{tensor.Q6_K, 2560, 10240, 512, 0, true},
+		{tensor.Q6_K, 2560, 8192, 128, 0, false},
+		{tensor.Q6_K, 2048, 10240, 512, 0, false},
+		{tensor.Q4_K, 2560, 10240, 512, 0, true},
+		{tensor.Q4_K, 2560, 10240, 512, 2, false},
+	} {
+		got, err := SelectMMQDirectSwizzle(tc.dtype, tc.nIn, tc.nOut, tc.rows, tc.override)
+		if err != nil {
+			t.Fatalf("SelectMMQDirectSwizzle(%s,%d,%d,%d,%d): %v",
+				tc.dtype, tc.nIn, tc.nOut, tc.rows, tc.override, err)
+		}
+		if got != tc.want {
+			t.Errorf("SelectMMQDirectSwizzle(%s,%d,%d,%d,%d) = %t, want %t",
+				tc.dtype, tc.nIn, tc.nOut, tc.rows, tc.override, got, tc.want)
+		}
+	}
+}

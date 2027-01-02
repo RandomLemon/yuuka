@@ -21,8 +21,8 @@ import (
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
 	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
-	hiproute "github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/engine/gpu/core"
+	hiproute "github.com/yuuka-ai/yuuka/engine/gpu/route"
 	"github.com/yuuka-ai/yuuka/gguf"
 	"github.com/yuuka-ai/yuuka/memory"
 	modelqwen4exp "github.com/yuuka-ai/yuuka/model/qwen4exp"

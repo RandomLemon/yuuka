@@ -7,8 +7,8 @@ import (
 	"math"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
-	"github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/engine/gpu/core"
+	"github.com/yuuka-ai/yuuka/engine/gpu/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -240,8 +240,9 @@ func (m *Model) addPrefillFullAttention(plan *hip.Plan, s *Session, layerIndex i
 	// geometry, or where the measured position thresholds keep the chunk on the
 	// tiled route, so F16 KV never selects the slower kernel by default. The
 	// chunk's kernel row count is queryRows plus displacement, which is rows.
-	wmmaRoute := route.AttentionPrefillWMMAEligible(int64(cfg.HeadCount), int64(cfg.KVHeadCount),
-		int64(headDim), int64(m.blockSize), m.kvType, false) &&
+	wmmaEligible := route.AttentionPrefillWMMAEligible(int64(cfg.HeadCount), int64(cfg.KVHeadCount),
+		int64(headDim), int64(m.blockSize), m.kvType, false)
+	wmmaRoute := wmmaEligible &&
 		route.AttentionPrefillWMMAPreferred(m.kvType, int64(rows), int64(s.position))
 	// The dispatch selects rocBLAS only when the chunk reaches the prefix
 	// threshold, so a planner that knows the position does not request a route
@@ -249,26 +250,41 @@ func (m *Model) addPrefillFullAttention(plan *hip.Plan, s *Session, layerIndex i
 	useBlas := m.attentionBlasEnabled && !m.forceTiledAttention && !wmmaRoute &&
 		route.AttentionPrefillBLASPreferred(route.AttentionPrefillBLASMinPrefix,
 			int64(s.position), int64(queryRows), int64(displacement))
+	minRows, minPrefix, q8MinPosition := route.AttentionPrefillWMMAThresholds(m.kvType,
+		int64(queryRows)+int64(displacement))
+	resolvedAttention := hip.AttentionPrefillPagedRoute{
+		Tiled:             m.forceTiledAttention || !wmmaEligible,
+		WmmaMinRows:       float32(minRows),
+		RouteMinPrefix:    float32(minPrefix),
+		WmmaQ8MinPosition: float32(q8MinPosition),
+	}
 	if useBlas {
 		if err := plan.AddAttentionPrefillPagedBlasOffsetFormatAt(p.q, 0, m.poolK[layerIndex],
 			m.poolV[layerIndex], p.attn, 0, s.tableBuf, p.attentionBlas,
 			cfg.KVHeadCount, cfg.HeadCount, int(headDim), int(kvDim), int(queryRows),
-			s.capacity, m.blockSize, scale, displacement); err != nil {
+			s.capacity, m.blockSize, scale, displacement,
+			float32(route.AttentionPrefillBLASMinPrefix)); err != nil {
 			return err
 		}
 	} else if p.attentionSplit != nil &&
 		route.ResolveAttentionPrefillSplit(int64(queryRows), m.kvType, int64(s.position), int64(s.capacity)).Select {
-		if err := plan.AddAttentionPrefillPagedSplitTypedAt(p.q, 0, m.poolK[layerIndex],
+		if route.ResolveAttentionPrefillSplit(int64(queryRows), m.kvType,
+			int64(s.position)+int64(displacement), int64(s.capacity)).Select {
+			resolvedAttention.SplitCount = 4
+		}
+		resolvedAttention.Tiled = !wmmaEligible
+		if err := plan.AddAttentionPrefillPagedResolvedAt(p.q, 0, m.poolK[layerIndex],
 			m.poolV[layerIndex], p.attn, 0, s.tableBuf, p.attentionSplit,
 			cfg.KVHeadCount, cfg.HeadCount, int(headDim), int(kvDim), int(queryRows),
-			s.capacity, m.blockSize, scale, m.kvType,
-			int64(s.position), displacement); err != nil {
+			s.capacity, m.blockSize, scale, m.kvType, displacement, false,
+			resolvedAttention); err != nil {
 			return err
 		}
-	} else if err := plan.AddAttentionPrefillPagedOffsetFormatAt(p.q, 0, m.poolK[layerIndex],
-		m.poolV[layerIndex], p.attn, 0, s.tableBuf,
+	} else if err := plan.AddAttentionPrefillPagedResolvedAt(p.q, 0, m.poolK[layerIndex],
+		m.poolV[layerIndex], p.attn, 0, s.tableBuf, nil,
 		cfg.KVHeadCount, cfg.HeadCount, int(headDim), int(kvDim), int(queryRows),
-		s.capacity, m.blockSize, scale, m.kvType, displacement, m.forceTiledAttention); err != nil {
+		s.capacity, m.blockSize, scale, m.kvType, displacement, false,
+		resolvedAttention); err != nil {
 		return err
 	}
 	oPath := route.SelectPrefillPath(o.dtype, rows, oDim, hidden)
@@ -458,10 +474,10 @@ func (m *Model) addPrefillSwiGLU(plan *hip.Plan, gate, up, down weight, norm *hi
 				return err
 			}
 		}
-		if err := plan.AddGemmMmqAt(gate.buf, 0, p.xQ8, p.xDS, p.ffnGate, 0, hidden, ffn, rows, gate.dtype); err != nil {
+		if err := m.addGemmMMQ(plan, gate, p.xQ8, p.xDS, p.ffnGate, 0, hidden, ffn, rows); err != nil {
 			return err
 		}
-		if err := plan.AddGemmMmqAt(up.buf, 0, p.xQ8, p.xDS, p.ffnUp, 0, hidden, ffn, rows, up.dtype); err != nil {
+		if err := m.addGemmMMQ(plan, up, p.xQ8, p.xDS, p.ffnUp, 0, hidden, ffn, rows); err != nil {
 			return err
 		}
 		if downPath == route.PrefillMMQ {
@@ -470,7 +486,7 @@ func (m *Model) addPrefillSwiGLU(plan *hip.Plan, gate, up, down weight, norm *hi
 			if err := plan.AddSiluMulQuantQ8_1At(p.ffnGate, 0, p.ffnUp, 0, p.xQ8, 0, p.xDS, 0, ffn, rows); err != nil {
 				return err
 			}
-			return plan.AddGemmMmqAt(down.buf, 0, p.xQ8, p.xDS, p.tmp, 0, ffn, hidden, rows, down.dtype)
+			return m.addGemmMMQ(plan, down, p.xQ8, p.xDS, p.tmp, 0, ffn, hidden, rows)
 		}
 	} else {
 		if err := m.prefillMatmulPath(plan, gate, norm, 0, p.ffnGate, 0, hidden, ffn, rows, gatePath); err != nil {
@@ -550,8 +566,9 @@ func (m *Model) addMoEPrefillFFN(plan *hip.Plan, prefix string, postNorm weight,
 		// that much noise, so an F32 router takes the FP32 batched GEMM, which
 		// keeps the activations at full width. Other router dtypes keep the
 		// measured prefill dispatch.
-		if err := plan.AddGemmPathAt(router.buf, 0, p.norm, 0, p.moeLogits, 0,
-			hidden, experts, rows, tensor.F32, route.GemmAuto); err != nil {
+		schedule := route.SelectF32RouterSchedule(hidden, experts, rows, false, 0)
+		if err := plan.AddGemmPathFlagsScheduleAt(router.buf, 0, p.norm, 0, p.moeLogits, 0,
+			hidden, experts, rows, tensor.F32, route.GemmF32Native, 0, schedule); err != nil {
 			return err
 		}
 	} else if err := m.prefillMatmulPath(plan, router, p.norm, 0, p.moeLogits, 0,
@@ -580,9 +597,10 @@ func (m *Model) addMoEPrefillFFN(plan *hip.Plan, prefix string, postNorm weight,
 			return err
 		}
 		if gatePath == route.MoEPrefillMMQ {
+			directAll := route.SelectMoEMMQDirectAll(gate.dtype, gateTile, rows, hidden, ffn)
 			if err := plan.AddMoEGateUpMMQ(p.xQ8, p.xDS, gate.buf, up.buf, p.moeCounts,
 				p.moeAssignRows, p.moeAssignSlots, p.moeGate, p.moeUp, hidden, ffn,
-				rows, experts, used, gateTile, gate.dtype); err != nil {
+				rows, experts, used, gateTile, gate.dtype, directAll); err != nil {
 				return err
 			}
 		} else if err := plan.AddMoEGateUpQ8(p.xQ8, p.xDS, gate.buf, up.buf, p.moeCounts,

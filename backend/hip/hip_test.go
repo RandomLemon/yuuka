@@ -9,6 +9,7 @@ import (
 	"math"
 	"testing"
 
+	"github.com/yuuka-ai/yuuka/engine/gpu/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 
 	"github.com/yuuka-ai/yuuka/tests/tolerances"
@@ -543,7 +544,7 @@ func TestPlanGemmF16(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer plan.Close()
-	if err := plan.AddGemm(wBuf, xBuf, outBuf, nIn, nOut, batch, tensor.F16); err != nil {
+	if err := plan.AddGemmPathAt(wBuf, 0, xBuf, 0, outBuf, 0, nIn, nOut, batch, tensor.F16, route.GemmWMMA); err != nil {
 		t.Fatal(err)
 	}
 	if err := plan.Execute(stream, 0, 0, true, event); err != nil {

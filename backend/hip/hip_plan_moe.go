@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -390,13 +389,13 @@ func (p *Plan) addMoEDownQ8(actQ8, actDS, downExps, counts, assignRows, assignSl
 }
 
 // AddMoEGateUpMMQCompactTilesFlags consumes compact assignments and pre-built
-// work-tile descriptors with optional ABI flags and schedule (0 auto policy,
-// 1 force direct-all, 2 force flat; fused paths ignore schedule).
-func (p *Plan) AddMoEGateUpMMQCompactTilesFlags(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut, offsets, tiles *Buffer, hidden, ffn, rows, experts, used, tileJ int64, dtype tensor.DType, flags uint32, schedule int) error {
+// work-tile descriptors with optional ABI flags and the planner-resolved
+// direct-all schedule field (fused paths ignore it).
+func (p *Plan) AddMoEGateUpMMQCompactTilesFlags(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut, offsets, tiles *Buffer, hidden, ffn, rows, experts, used, tileJ int64, dtype tensor.DType, flags uint32, directAll bool) error {
 	if err := p.check(offsets, tiles); err != nil {
 		return err
 	}
-	return p.addMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut, offsets, tiles, hidden, ffn, rows, experts, used, tileJ, dtype, C.YUUKA_MOE_GATE_UP_MMQ_SPLIT, C.uint32_t(flags), schedule)
+	return p.addMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut, offsets, tiles, hidden, ffn, rows, experts, used, tileJ, dtype, C.YUUKA_MOE_GATE_UP_MMQ_SPLIT, C.uint32_t(flags), directAll)
 }
 
 // MoEMMQTile reports whether tileJ is one of the measured assignment tile
@@ -417,17 +416,17 @@ func MoEMMQTile(tileJ int64) bool {
 // come from AddMoERoute, and gateOut and upOut are [rows*used, ffn]. Both expert
 // matrices must share dtype. tileJ is the assignment tile width the kernel
 // walks the bucket with; it must be one of the measured widths.
-func (p *Plan) AddMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut *Buffer, hidden, ffn, rows, experts, used, tileJ int64, dtype tensor.DType) error {
-	return p.addMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut, nil, nil, hidden, ffn, rows, experts, used, tileJ, dtype, C.YUUKA_MOE_GATE_UP_MMQ_SPLIT, 0, 0)
+func (p *Plan) AddMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut *Buffer, hidden, ffn, rows, experts, used, tileJ int64, dtype tensor.DType, directAll bool) error {
+	return p.addMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut, nil, nil, hidden, ffn, rows, experts, used, tileJ, dtype, C.YUUKA_MOE_GATE_UP_MMQ_SPLIT, 0, directAll)
 }
 
-// AddMoEGateUpMMQCompact consumes compact assignments with int8 WMMA. schedule
-// selects schedule table (0 auto measured policy, 1 direct-all, 2 flat).
-func (p *Plan) AddMoEGateUpMMQCompact(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut *Buffer, offsets *Buffer, hidden, ffn, rows, experts, used, tileJ int64, dtype tensor.DType, schedule int) error {
+// AddMoEGateUpMMQCompact consumes compact assignments with int8 WMMA.
+// directAll is the planner-resolved direct-all schedule field.
+func (p *Plan) AddMoEGateUpMMQCompact(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut *Buffer, offsets *Buffer, hidden, ffn, rows, experts, used, tileJ int64, dtype tensor.DType, directAll bool) error {
 	if err := p.check(offsets); err != nil {
 		return err
 	}
-	return p.addMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut, offsets, nil, hidden, ffn, rows, experts, used, tileJ, dtype, C.YUUKA_MOE_GATE_UP_MMQ_SPLIT, 0, schedule)
+	return p.addMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, gateOut, upOut, offsets, nil, hidden, ffn, rows, experts, used, tileJ, dtype, C.YUUKA_MOE_GATE_UP_MMQ_SPLIT, 0, directAll)
 }
 
 // AddMoEGateUpSwiGLUQ8MMQCompact appends the compact bucket projections and
@@ -436,7 +435,7 @@ func (p *Plan) AddMoEGateUpSwiGLUQ8MMQCompact(normQ8, normDS, gateExps, upExps, 
 	if err := p.check(offsets); err != nil {
 		return err
 	}
-	return p.addMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, actQ8, actDS, offsets, nil, hidden, ffn, rows, experts, used, tileJ, dtype, C.YUUKA_MOE_GATE_UP_MMQ_SWIGLU_Q8, 0, 0)
+	return p.addMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, actQ8, actDS, offsets, nil, hidden, ffn, rows, experts, used, tileJ, dtype, C.YUUKA_MOE_GATE_UP_MMQ_SWIGLU_Q8, 0, false)
 }
 
 // AddMoEGateUpSwiGLUQ8MMQCompactTilesFlags runs fused SwiGLU+Q8 gate/up using
@@ -445,24 +444,15 @@ func (p *Plan) AddMoEGateUpSwiGLUQ8MMQCompactTilesFlags(normQ8, normDS, gateExps
 	if err := p.check(offsets, tiles); err != nil {
 		return err
 	}
-	return p.addMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, actQ8, actDS, offsets, tiles, hidden, ffn, rows, experts, used, tileJ, dtype, C.YUUKA_MOE_GATE_UP_MMQ_SWIGLU_Q8, C.uint32_t(flags), 0)
+	return p.addMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, actQ8, actDS, offsets, tiles, hidden, ffn, rows, experts, used, tileJ, dtype, C.YUUKA_MOE_GATE_UP_MMQ_SWIGLU_Q8, C.uint32_t(flags), false)
 }
 
-func (p *Plan) addMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, out, outAux, offsets, tiles *Buffer, hidden, ffn, rows, experts, used, tileJ int64, dtype tensor.DType, mode, flags C.uint32_t, schedule int) error {
+func (p *Plan) addMoEGateUpMMQ(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, out, outAux, offsets, tiles *Buffer, hidden, ffn, rows, experts, used, tileJ int64, dtype tensor.DType, mode, flags C.uint32_t, directAll bool) error {
 	if err := p.check(normQ8, normDS, gateExps, upExps, counts, assignRows, assignSlots, out, outAux); err != nil {
 		return err
 	}
-	if schedule < 0 || schedule > 2 {
-		return fmt.Errorf("hip: MMQ schedule override must be 0 (auto), 1 (direct-all), or 2 (flat), got %d", schedule)
-	}
-	directAll := false
-	if mode != C.YUUKA_MOE_GATE_UP_MMQ_SWIGLU_Q8 {
-		switch schedule {
-		case 0:
-			directAll = route.SelectMoEMMQDirectAll(dtype, tileJ, rows, hidden, ffn)
-		case 1:
-			directAll = true
-		}
+	if mode == C.YUUKA_MOE_GATE_UP_MMQ_SWIGLU_Q8 {
+		directAll = false
 	}
 	if mode == C.YUUKA_MOE_GATE_UP_MMQ_SWIGLU_Q8 &&
 		(out.bytes/uint64(rows)/uint64(used) < uint64(ffn) ||

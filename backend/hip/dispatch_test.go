@@ -55,7 +55,7 @@ func TestAttentionHeadDimUnsupported(t *testing.T) {
 		},
 		{
 			name: "paged prefill",
-			err:  plan.AddAttentionPrefillPagedAt(nil, 0, nil, nil, nil, 0, nil, 1, 1, 257, 257, 1, 1, 1, 1),
+			err:  plan.AddAttentionPrefillPagedResolvedAt(nil, 0, nil, nil, nil, 0, nil, nil, 1, 1, 257, 257, 1, 1, 1, 1, tensor.F32, 0, false, AttentionPrefillPagedRoute{}),
 		},
 	}
 	for _, tc := range cases {

@@ -7,7 +7,7 @@ import (
 	"fmt"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
-	"github.com/yuuka-ai/yuuka/backend/hip/route"
+	"github.com/yuuka-ai/yuuka/engine/gpu/route"
 )
 
 // buildMTPPlan builds the single-row MTP draft step using the host token

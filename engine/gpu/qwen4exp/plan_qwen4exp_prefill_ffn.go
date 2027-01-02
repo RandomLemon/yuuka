@@ -7,8 +7,8 @@ import (
 	"fmt"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
-	hiproute "github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/engine/gpu/core"
+	hiproute "github.com/yuuka-ai/yuuka/engine/gpu/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -97,11 +97,16 @@ func (m *Qwen4Model) addQwen4PrefillSharedExpertPlan(bc *qwen4PlanBuildContext, 
 		// The shared down output is FP32 write-bound at 2048 rows; the direct
 		// Q8_0 tile measured faster than the W8A8 blocked kernel there, so the
 		// P2.4 fused pair keeps the legacy tiled consumer.
+		decision, derr := qwen4MMQDecision(shDown.dtype, shared, h, rows, 0, 0)
+		if derr != nil {
+			return result, derr
+		}
 		err = p.AddGemmMmqTiledLegacyAt(shDown.buf, 0, pf.sharedQ8, 0, pf.sharedOut, 0,
-			shared, h, rows, shDown.dtype)
+			shared, h, rows, shDown.dtype, decision)
 	case sharedF16Ready:
+		tile, threads := m.qwen4ResolvedDenseTileThreads(h)
 		err = p.AddGemmF16ActRasterAt(shDown.buf, 0, pf.xF16, 0, pf.sharedOut, 0,
-			shared, h, rows, shDown.dtype, m.qwen4DenseChannelTile(), m.qwen4DenseThreads(),
+			shared, h, rows, shDown.dtype, tile, threads,
 			m.qwen4DenseVariant(), m.opts.Tuning.Prefill.DisableDenseLargeRaster)
 	default:
 		err = m.addQwen4ProjectionsQ8(bc, p, pf.sharedGate, 0, shared, rows, pf.sharedQ8, pf.sharedDS, false,
@@ -440,8 +445,8 @@ func (m *Qwen4Model) addQwen4PrefillMoE(bc *qwen4PlanBuildContext, p *hip.Plan, 
 		if router.dtype == tensor.F32 {
 			routerOrder = uint32(m.opts.Tuning.MoE.RouterOrder)
 		}
-		err = p.AddGemmPathFlagsOrderAt(router.buf, 0, pf.subIn, 0, pf.moeLogits, 0,
-			h, e, rows, router.dtype, hiproute.GemmAuto, routerFlags, routerOrder)
+		err = m.addGemmResolvedAt(p, router.buf, 0, pf.subIn, 0, pf.moeLogits, 0,
+			h, e, rows, router.dtype, routerFlags, int(routerOrder))
 	} else {
 		for i := int64(0); i < rows; i += hiproute.MaxLMHeadRows {
 			n := min(int64(hiproute.MaxLMHeadRows), rows-i)
@@ -560,6 +565,14 @@ func (m *Qwen4Model) addQwen4PrefillMoE(bc *qwen4PlanBuildContext, p *hip.Plan, 
 			offsets != nil && tiles != nil {
 			compactFlag = hip.MoEFlagCompactAct
 		}
+		directAll := false
+		if gatePath == hiproute.MoEPrefillMMQ {
+			var derr error
+			directAll, derr = m.qwen4MoEDirectAll(gate.dtype, gateTile, rows, h, f)
+			if derr != nil {
+				return false, derr
+			}
+		}
 		if gateQ8 {
 			if !subInQ8Ready {
 				if err := p.AddQuantizeQ8_1At(pf.subIn, 0, pf.xQ8, pf.xDS, h, rows); err != nil {
@@ -586,10 +599,10 @@ func (m *Qwen4Model) addQwen4PrefillMoE(bc *qwen4PlanBuildContext, p *hip.Plan, 
 					// without disturbing the production Q8 tensors in pf.moeQ8/pf.moeDS.
 					if tiles != nil {
 						err = p.AddMoEGateUpMMQCompactTilesFlags(pf.xQ8, pf.xDS, gate.buf, up.buf, counts, rr, ss,
-							pf.moeGate, pf.moeUp, offsets, tiles, h, f, rows, e, u, gateTile, gate.dtype, compactFlag, m.opts.Tuning.MoE.DirectAllSchedule)
+							pf.moeGate, pf.moeUp, offsets, tiles, h, f, rows, e, u, gateTile, gate.dtype, compactFlag, directAll)
 					} else {
 						err = p.AddMoEGateUpMMQCompact(pf.xQ8, pf.xDS, gate.buf, up.buf, counts, rr, ss,
-							pf.moeGate, pf.moeUp, offsets, h, f, rows, e, u, gateTile, gate.dtype, m.opts.Tuning.MoE.DirectAllSchedule)
+							pf.moeGate, pf.moeUp, offsets, h, f, rows, e, u, gateTile, gate.dtype, directAll)
 					}
 					if err != nil {
 						return false, err
@@ -602,10 +615,10 @@ func (m *Qwen4Model) addQwen4PrefillMoE(bc *qwen4PlanBuildContext, p *hip.Plan, 
 				if gatePath == hiproute.MoEPrefillMMQ {
 					if tiles != nil {
 						err = p.AddMoEGateUpMMQCompactTilesFlags(pf.xQ8, pf.xDS, gate.buf, up.buf, counts, rr, ss,
-							pf.moeGate, pf.moeUp, offsets, tiles, h, f, rows, e, u, gateTile, gate.dtype, compactFlag, m.opts.Tuning.MoE.DirectAllSchedule)
+							pf.moeGate, pf.moeUp, offsets, tiles, h, f, rows, e, u, gateTile, gate.dtype, compactFlag, directAll)
 					} else {
 						err = p.AddMoEGateUpMMQCompact(pf.xQ8, pf.xDS, gate.buf, up.buf, counts, rr, ss,
-							pf.moeGate, pf.moeUp, offsets, h, f, rows, e, u, gateTile, gate.dtype, m.opts.Tuning.MoE.DirectAllSchedule)
+							pf.moeGate, pf.moeUp, offsets, h, f, rows, e, u, gateTile, gate.dtype, directAll)
 					}
 				} else {
 					err = p.AddMoEGateUpQ8Compact(pf.xQ8, pf.xDS, gate.buf, up.buf, counts, rr, ss,

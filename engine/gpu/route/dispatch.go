@@ -1,11 +1,5 @@
 //go:build hip && linux
 
-// Package route owns the measured HIP route-selection policy and the
-// quantization trait tables consumed by the Go planners.
-//
-// It contains no device handles, performs no I/O, and has no cgo dependency,
-// so policy changes that follow benchmark measurements stay separate from the
-// backend ABI.
 package route
 
 import (
@@ -376,6 +370,9 @@ var moeTileTable = [...]struct {
 // The compact 512-expert, top-10 sweep uses 2560/640 projections and mixed
 // IQ3_XXS/IQ4_NL and IQ4_XS/Q2_0 weights on gfx1151. See
 // docs/benchmarks/qwen3.8_flash_next_iq3_s.md for the two measured crossovers.
+// The 512-expert/top-10 branch is a measured checkpoint fingerprint pinned by
+// TestMeasuredCheckpointFingerprintCells; the generic table remains the default
+// for every other checkpoint shape.
 func moeAssignmentTile(rows, experts, used int64) int64 {
 	if experts == 512 && used == 10 {
 		switch {

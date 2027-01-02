@@ -5,7 +5,7 @@ package hip
 import (
 	"testing"
 
-	"github.com/yuuka-ai/yuuka/backend/hip/route"
+	"github.com/yuuka-ai/yuuka/engine/gpu/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -36,14 +36,24 @@ func TestAttentionPrefillPagedRoutePlanAccepted(t *testing.T) {
 		{"width 96 F16", 16, 4, 96, tensor.F16, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			eligible := route.AttentionPrefillWMMAEligible(tc.heads, tc.kvHeads, tc.headDim,
+				blockSize, tc.dtype, false)
+			if eligible != tc.eligible {
+				t.Fatalf("planner eligibility = %t, want %t", eligible, tc.eligible)
+			}
+			minRows, minPrefix, q8MinPosition := route.AttentionPrefillWMMAThresholds(tc.dtype, rows)
 			p, err := dev.NewPlan()
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer p.Close()
-			if err := p.AddAttentionPrefillPagedFormatAt(bufs[0], 0, bufs[1], bufs[2],
-				bufs[3], 0, bufs[4], int(tc.kvHeads), int(tc.heads), int(tc.headDim),
-				int(tc.kvHeads*tc.headDim), rows, capacity, blockSize, 0.125, tc.dtype); err != nil {
+			if err := p.AddAttentionPrefillPagedResolvedAt(bufs[0], 0, bufs[1], bufs[2],
+				bufs[3], 0, bufs[4], nil, int(tc.kvHeads), int(tc.heads), int(tc.headDim),
+				int(tc.kvHeads*tc.headDim), rows, capacity, blockSize, 0.125, tc.dtype, 0, false,
+				AttentionPrefillPagedRoute{
+					Tiled: !eligible, WmmaMinRows: float32(minRows),
+					RouteMinPrefix: float32(minPrefix), WmmaQ8MinPosition: float32(q8MinPosition),
+				}); err != nil {
 				t.Fatalf("plan rejected: %v", err)
 			}
 			op := p.Ops()[len(p.Ops())-1]
@@ -95,7 +105,8 @@ func TestAttentionPrefillBLASRoute(t *testing.T) {
 	}
 	defer p.Close()
 	if err := p.AddAttentionPrefillPagedBlasOffsetFormatAt(bufs[0], 0, bufs[1], bufs[2],
-		bufs[3], 0, bufs[4], bufs[5], 4, 16, 64, 256, 64, 256, 16, 0.125, 0); err != nil {
+		bufs[3], 0, bufs[4], bufs[5], 4, 16, 64, 256, 64, 256, 16, 0.125, 0,
+		float32(route.AttentionPrefillBLASMinPrefix)); err != nil {
 		t.Fatalf("blas plan rejected: %v", err)
 	}
 	op := p.Ops()[len(p.Ops())-1]

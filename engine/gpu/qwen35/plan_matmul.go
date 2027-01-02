@@ -6,7 +6,7 @@ import (
 	"fmt"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
-	"github.com/yuuka-ai/yuuka/backend/hip/route"
+	"github.com/yuuka-ai/yuuka/engine/gpu/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -52,6 +52,19 @@ func (m *Model) prefillMatmulPath(plan *hip.Plan, w weight, x *hip.Buffer, xOff 
 		return plan.AddGemmPathAt(w.buf, 0, x, xOff, out, outOff,
 			nIn, nOut, rows, w.dtype, route.GemmWMMA)
 	}
+}
+
+// addGemmMMQ resolves the measured direct-route decision and appends one int8
+// prefill GEMM. The decision is written as explicit plan fields before
+// yuuka_plan_add.
+func (m *Model) addGemmMMQ(plan *hip.Plan, w weight, qs, ds, out *hip.Buffer,
+	outOff uint64, nIn, nOut, rows int64) error {
+	decision, err := route.ResolveMMQDirectDecision(w.dtype, nIn, nOut, rows, 0, 0)
+	if err != nil {
+		return err
+	}
+	return plan.AddGemmMmqDecisionAt(w.buf, 0, qs, 0, ds, 0, out, outOff,
+		nIn, nOut, rows, w.dtype, decision)
 }
 
 // decodeMatmul appends one decode matvec. The streaming family serves every
@@ -222,8 +235,8 @@ func (m *Model) prefillProjections(plan *hip.Plan, x *hip.Buffer, nIn, rows int6
 	}
 	for _, projection := range projections {
 		if mmq > 1 && route.SelectPrefillPath(projection.w.dtype, rows, nIn, projection.nOut) == route.PrefillMMQ {
-			if err := plan.AddGemmMmqAt(projection.w.buf, 0, m.prefill.xQ8, m.prefill.xDS,
-				projection.out, 0, nIn, projection.nOut, rows, projection.w.dtype); err != nil {
+			if err := m.addGemmMMQ(plan, projection.w, m.prefill.xQ8, m.prefill.xDS,
+				projection.out, 0, nIn, projection.nOut, rows); err != nil {
 				return err
 			}
 			continue
@@ -244,6 +257,6 @@ func (m *Model) prefillMMQPrepared(plan *hip.Plan, w weight, x *hip.Buffer,
 	if err := plan.AddQuantizeQ8_1At(x, xOff, m.prefill.xQ8, m.prefill.xDS, nIn, rows); err != nil {
 		return err
 	}
-	return plan.AddGemmMmqAt(w.buf, 0, m.prefill.xQ8, m.prefill.xDS, out, outOff,
-		nIn, nOut, rows, w.dtype)
+	return m.addGemmMMQ(plan, w, m.prefill.xQ8, m.prefill.xDS, out, outOff,
+		nIn, nOut, rows)
 }

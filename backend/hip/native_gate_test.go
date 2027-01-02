@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/yuuka-ai/yuuka/backend/hip/route"
+	"github.com/yuuka-ai/yuuka/engine/gpu/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -997,7 +997,7 @@ type gemmArgs struct {
 	dtype                    tensor.DType
 	path                     route.GemmPath
 	flags                    uint32
-	routerOrder              uint32
+	schedule                 route.F32RouterSchedule
 	wBytes, xBytes, outBytes uint64
 }
 
@@ -1009,8 +1009,8 @@ func gemmPathCase(mutate func(k *gateKit, a *gemmArgs)) func(k *gateKit) error {
 		}
 		a.w, a.x, a.out = k.buf(a.wBytes), k.buf(a.xBytes), k.buf(a.outBytes)
 		mutate(k, &a)
-		return k.plan().AddGemmPathFlagsOrderAt(a.w, a.wOff, a.x, a.xOff, a.out, a.outOff,
-			a.nIn, a.nOut, a.batch, a.dtype, a.path, a.flags, a.routerOrder)
+		return k.plan().AddGemmPathFlagsScheduleAt(a.w, a.wOff, a.x, a.xOff, a.out, a.outOff,
+			a.nIn, a.nOut, a.batch, a.dtype, a.path, a.flags, a.schedule)
 	}
 }
 
@@ -1025,13 +1025,13 @@ func wideF16(k *gateKit, a *gemmArgs) {
 func gemmCase(mutate func(k *gateKit, a *gemmArgs)) func(k *gateKit) error {
 	return func(k *gateKit) error {
 		a := gemmArgs{
-			nIn: 256, nOut: 64, batch: 4, dtype: tensor.F16,
+			nIn: 256, nOut: 64, batch: 4, dtype: tensor.F16, path: route.GemmWMMA,
 			wBytes: 512 * 64, xBytes: 4 * 256 * 4, outBytes: 4 * 64 * 4,
 		}
 		a.w, a.x, a.out = k.buf(a.wBytes), k.buf(a.xBytes), k.buf(a.outBytes)
 		mutate(k, &a)
-		return k.plan().AddGemmAt(a.w, a.wOff, a.x, a.xOff, a.out, a.outOff,
-			a.nIn, a.nOut, a.batch, a.dtype)
+		return k.plan().AddGemmPathFlagsScheduleAt(a.w, a.wOff, a.x, a.xOff, a.out, a.outOff,
+			a.nIn, a.nOut, a.batch, a.dtype, a.path, a.flags, a.schedule)
 	}
 }
 
@@ -1074,8 +1074,12 @@ func mmqCase(mutate func(k *gateKit, a *mmqArgs)) func(k *gateKit) error {
 		a.w, a.qs, a.ds, a.out = k.buf(a.wBytes), k.buf(a.qsBytes),
 			k.buf(a.dsBytes), k.buf(a.outBytes)
 		mutate(k, &a)
-		return k.plan().AddGemmMmqOffPolicyAt(a.w, a.wOff, a.qs, a.qsOff, a.ds, a.dsOff,
-			a.out, a.outOff, a.nIn, a.nOut, a.batch, a.dtype, 0, 0)
+		decision, err := route.ResolveMMQDirectDecision(a.dtype, a.nIn, a.nOut, a.batch, 0, 0)
+		if err != nil {
+			return err
+		}
+		return k.plan().AddGemmMmqDecisionAt(a.w, a.wOff, a.qs, a.qsOff, a.ds, a.dsOff,
+			a.out, a.outOff, a.nIn, a.nOut, a.batch, a.dtype, decision)
 	}
 }
 
@@ -1108,11 +1112,19 @@ func tiledMmqCase(silu bool, mutate func(k *gateKit, a *tiledMmqArgs)) func(k *g
 		a.w, a.xTiled, a.out = k.buf(a.wBytes), k.buf(a.xTiledBytes), k.buf(a.outBytes)
 		mutate(k, &a)
 		if silu {
+			decision, err := route.ResolveMMQDirectDecision(tensor.Q8_0, a.nIn, a.nOut, a.batch, 0, 0)
+			if err != nil {
+				return err
+			}
 			return k.plan().AddGemmMmqHcSiluF16At(a.w, a.wOff, a.xTiled, a.xTiledOff,
-				a.out, a.outOff, a.nIn, a.nOut, a.batch, a.scale)
+				a.out, a.outOff, a.nIn, a.nOut, a.batch, a.scale, decision)
+		}
+		decision, err := route.ResolveMMQDirectDecision(a.dtype, a.nIn, a.nOut, a.batch, 0, 0)
+		if err != nil {
+			return err
 		}
 		return k.plan().AddGemmMmqTiledAt(a.w, a.wOff, a.xTiled, a.xTiledOff,
-			a.out, a.outOff, a.nIn, a.nOut, a.batch, a.dtype)
+			a.out, a.outOff, a.nIn, a.nOut, a.batch, a.dtype, decision)
 	}
 }
 
@@ -1132,6 +1144,7 @@ func f16ActCase(ssm bool, mutate func(k *gateKit, a *f16ActArgs)) func(k *gateKi
 	return func(k *gateKit) error {
 		a := f16ActArgs{
 			nIn: 256, nOut: 256, batch: 128, dtype: tensor.F16,
+			channelTile: 256, threads: 512,
 			variant: GemmF16Default,
 			wBytes:  512 * 256, x16Bytes: 128 * 256 * 2, outBytes: 128 * 256 * 4,
 			tapBytes: 256 * 4 * 4,
@@ -1452,7 +1465,8 @@ func blasAttentionCase(mutate func(k *gateKit, a *blasAttentionArgs)) func(k *ga
 		mutate(k, &a)
 		return k.plan().AddAttentionPrefillPagedBlasOffsetFormatAt(a.q, 0, a.kPool, a.vPool,
 			a.out, 0, a.table, a.scratch, a.kvHeads, a.heads, a.headDim, a.kvDim,
-			a.rows, a.capacity, a.blockSize, a.scale, a.displacement)
+			a.rows, a.capacity, a.blockSize, a.scale, a.displacement,
+			float32(route.AttentionPrefillBLASMinPrefix))
 	}
 }
 
@@ -1473,9 +1487,9 @@ func prefillPagedCase(mutate func(k *gateKit, a *prefillPagedArgs)) func(k *gate
 		a.q, a.kPool, a.vPool = k.buf(8192), k.buf(8192), k.buf(8192)
 		a.out, a.table = k.buf(4096), k.buf(8)
 		mutate(k, &a)
-		return k.plan().AddAttentionPrefillPagedFormatAt(a.q, 0, a.kPool, a.vPool, a.out, 0,
-			a.table, a.kvHeads, a.heads, a.headDim, a.kvDim, a.rows, a.capacity,
-			a.blockSize, a.scale, a.dtype)
+		return k.plan().AddAttentionPrefillPagedResolvedAt(a.q, 0, a.kPool, a.vPool, a.out, 0,
+			a.table, nil, a.kvHeads, a.heads, a.headDim, a.kvDim, a.rows, a.capacity,
+			a.blockSize, a.scale, a.dtype, 0, false, AttentionPrefillPagedRoute{Tiled: true})
 	}
 }
 
@@ -1499,9 +1513,22 @@ func splitAttentionCase(mutate func(k *gateKit, a *splitAttentionArgs)) func(k *
 		a.out, a.table = k.buf(2097152), k.buf(128)
 		a.partial = k.buf(8429568)
 		mutate(k, &a)
-		return k.plan().AddAttentionPrefillPagedSplitTypedAt(a.q, 0, a.kPool, a.vPool, a.out, 0,
+		decision := route.ResolveAttentionPrefillSplit(int64(a.rows), a.dtype,
+			a.position, int64(a.capacity))
+		splits := 0
+		if decision.Select {
+			splits = 4
+		}
+		minRows, minPrefix, q8MinPosition := route.AttentionPrefillWMMAThresholds(a.dtype, int64(a.rows))
+		return k.plan().AddAttentionPrefillPagedResolvedAt(a.q, 0, a.kPool, a.vPool, a.out, 0,
 			a.table, a.partial, a.kvHeads, a.heads, a.headDim, a.kvDim, a.rows, a.capacity,
-			a.blockSize, a.scale, a.dtype, a.position, 0)
+			a.blockSize, a.scale, a.dtype, 0, false, AttentionPrefillPagedRoute{
+				Tiled:             !route.AttentionPrefillWMMAEligible(int64(a.heads), int64(a.kvHeads), int64(a.headDim), int64(a.blockSize), a.dtype, false),
+				SplitCount:        splits,
+				WmmaMinRows:       float32(minRows),
+				RouteMinPrefix:    float32(minPrefix),
+				WmmaQ8MinPosition: float32(q8MinPosition),
+			})
 	}
 }
 
@@ -1661,7 +1688,7 @@ func moeDownQ8Case(mutate func(k *gateKit, a *moeQ8Args)) func(k *gateKit) error
 type moeMMQArgs struct {
 	hidden, ffn, rows, experts, used, tileJ int64
 	dtype                                   tensor.DType
-	schedule                                int
+	directAll                               bool
 	normQ8, normDS                          *Buffer
 	actQ8, actDS                            *Buffer
 }
@@ -1677,7 +1704,7 @@ func moeGateUpMMQCase(mutate func(k *gateKit, a *moeMMQArgs)) func(k *gateKit) e
 		big := func() *Buffer { return k.buf(1 << 20) }
 		return k.plan().AddMoEGateUpMMQCompactTilesFlags(a.normQ8, a.normDS, big(), big(),
 			big(), big(), big(), big(), big(), big(), big(),
-			a.hidden, a.ffn, a.rows, a.experts, a.used, a.tileJ, a.dtype, 0, a.schedule)
+			a.hidden, a.ffn, a.rows, a.experts, a.used, a.tileJ, a.dtype, 0, a.directAll)
 	}
 }
 
@@ -1842,17 +1869,10 @@ func goOnlyCases() []goOnlyCase {
 			run:  pairCase(1, true, func(k *gateKit, a *pairArgs) { a.rows = 1 }),
 		},
 		{
-			name: "gemmPath/router order",
-			gap:  "the planner resolves the F32 router order into an explicit kernel form before submission",
+			name: "gemmPath/schedule on non-F32",
+			gap:  "the F32 router schedule is valid only on the native F32 path",
 			run: gemmPathCase(func(k *gateKit, a *gemmArgs) {
-				a.dtype = tensor.F32
-				a.path = route.GemmF32Native
-				a.nIn, a.nOut = 2048, 256
-				a.wBytes = 2048 * 4 * 256
-				a.xBytes = 4 * 2048 * 4
-				a.outBytes = 4 * 256 * 4
-				a.w, a.x, a.out = k.buf(a.wBytes), k.buf(a.xBytes), k.buf(a.outBytes)
-				a.routerOrder = 3
+				a.schedule = route.F32ScheduleScalar
 			}),
 		},
 		{
@@ -1866,9 +1886,9 @@ func goOnlyCases() []goOnlyCase {
 			run:  f16ActCase(true, func(k *gateKit, a *f16ActArgs) { a.x16Off = 8 }),
 		},
 		{
-			name: "gemm/non-F32-F16 dtype",
-			gap:  "AddGemmAt is the F32/F16 convenience form; the native WMMA path accepts every dense dtype",
-			run:  gemmCase(func(k *gateKit, a *gemmArgs) { a.dtype = tensor.Q8_0 }),
+			name: "gemm/AUTO path",
+			gap:  "the planner resolves AUTO before planning; the backend rejects the AUTO path",
+			run:  gemmCase(func(k *gateKit, a *gemmArgs) { a.path = route.GemmAuto }),
 		},
 		{
 			name: "attnValue/head layout",
@@ -1981,9 +2001,9 @@ func goOnlyCases() []goOnlyCase {
 			run:  recurrentCase(func(k *gateKit, a *recurrentArgs) { a.conv = nil }),
 		},
 		{
-			name: "moeGateUpMMQ/schedule",
-			gap:  "the builder resolves the schedule enum into the direct-all field and the measured policy, so an unknown schedule never reaches the native mode check",
-			run:  moeGateUpMMQCase(func(k *gateKit, a *moeMMQArgs) { a.schedule = 3 }),
+			name: "moeGateUpMMQ/tile",
+			gap:  "the builder rejects an assignment tile width outside the measured set before the native mode check",
+			run:  moeGateUpMMQCase(func(k *gateKit, a *moeMMQArgs) { a.tileJ = 48 }),
 		},
 		{
 			name: "moeReduceHC/expert format",

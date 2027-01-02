@@ -14,7 +14,6 @@ import (
 	"fmt"
 
 	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
-	hiproute "github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -274,15 +273,12 @@ func (p *Plan) addAttentionPaged(q, kPool, vPool, out, scores, table *Buffer, kv
 	})
 }
 
-// AddAttentionPrefillPagedAt appends causal tiled attention over a prompt chunk
-// through a block table. The pool is F32.
-func (p *Plan) AddAttentionPrefillPagedAt(q *Buffer, qOff uint64, kPool, vPool, out *Buffer, outOff uint64, table *Buffer, kvHeads, heads, headDim, kvDim, rows, capacity, blockSize int, scale float32) error {
-	return p.AddAttentionPrefillPagedFormatAt(q, qOff, kPool, vPool, out, outOff, table, kvHeads, heads, headDim, kvDim, rows, capacity, blockSize, scale, tensor.F32)
-}
-
 // AddAttentionPrefillPagedBlasOffsetFormatAt selects the experimental FP16 KV
 // attention path starting at the execution position plus displacement tokens.
-func (p *Plan) AddAttentionPrefillPagedBlasOffsetFormatAt(q *Buffer, qOff uint64, kPool, vPool, out *Buffer, outOff uint64, table, scratch *Buffer, kvHeads, heads, headDim, kvDim, rows, capacity, blockSize int, scale float32, displacement uint32) error {
+// minPrefix is the planner-resolved prefix threshold written into the plan; the
+// dispatch takes rocBLAS once the prefix reaches it and the declared tiled
+// fallback otherwise.
+func (p *Plan) AddAttentionPrefillPagedBlasOffsetFormatAt(q *Buffer, qOff uint64, kPool, vPool, out *Buffer, outOff uint64, table, scratch *Buffer, kvHeads, heads, headDim, kvDim, rows, capacity, blockSize int, scale float32, displacement uint32, minPrefix float32) error {
 	// yuuka_plan_add rejects the head counts, the GQA relation, the kv_dim
 	// product, the row count, the capacity, the block size, and a head width
 	// above 256. It bounds the block size by int32 only, so the relation to a
@@ -307,7 +303,7 @@ func (p *Plan) AddAttentionPrefillPagedBlasOffsetFormatAt(q *Buffer, qOff uint64
 		Capacity:       uint32(capacity),
 		PoolDtype:      tensor.F16,
 		Scale:          scale,
-		RouteMinPrefix: hiproute.AttentionPrefillBLASMinPrefix,
+		RouteMinPrefix: minPrefix,
 		Flags:          uint32(C.YUUKA_OP_FLAG_PREFILL_BLAS) | PrefillFlagAttentionTiled,
 		Slots: [7]BufferSlot{
 			{Buf: q, Off: qOff},
@@ -320,41 +316,74 @@ func (p *Plan) AddAttentionPrefillPagedBlasOffsetFormatAt(q *Buffer, qOff uint64
 	})
 }
 
-// AddAttentionPrefillPagedFormatAt appends causal tiled attention with an
-// explicit pool dtype.
-func (p *Plan) AddAttentionPrefillPagedFormatAt(q *Buffer, qOff uint64, kPool, vPool, out *Buffer, outOff uint64, table *Buffer, kvHeads, heads, headDim, kvDim, rows, capacity, blockSize int, scale float32, dtype tensor.DType) error {
-	return p.addAttentionPrefillPaged(q, qOff, kPool, vPool, out, outOff, table,
-		kvHeads, heads, headDim, kvDim, rows, capacity, blockSize, scale, dtype, false)
+// AttentionPrefillPagedRoute carries the planner-resolved paged prefill
+// attention route fields. Tiled requests the scalar tiled implementation;
+// SplitCount is 0, 1, 2, or 4; the WMMA threshold fields are written verbatim
+// into the plan so native dispatch evaluates explicit values.
+type AttentionPrefillPagedRoute struct {
+	Tiled             bool
+	SplitCount        int
+	WmmaMinRows       float32
+	RouteMinPrefix    float32
+	WmmaQ8MinPosition float32
 }
 
-// AddAttentionPrefillPagedOffsetFormatAt appends gated attention starting at
-// execution position plus displacement. It preserves dispatch for the parent
-// chunk of displacement+rows and can force the scalar tiled implementation.
-func (p *Plan) AddAttentionPrefillPagedOffsetFormatAt(q *Buffer, qOff uint64, kPool, vPool, out *Buffer, outOff uint64, table *Buffer, kvHeads, heads, headDim, kvDim, rows, capacity, blockSize int, scale float32, dtype tensor.DType, displacement uint32, tiled bool) error {
-	return p.addAttentionPrefillPagedFlag(q, qOff, kPool, vPool, out, outOff, table, nil,
-		kvHeads, heads, headDim, kvDim, rows, capacity, blockSize, scale, dtype, displacement, false, tiled, 0)
-}
-
-// AddAttentionPrefillPagedSplitTypedAt appends gated prefill attention with
-// borrowed split scratch and the storage dtype of both KV buffers. position is
-// the execution position of the first query row and displacement is added to
-// it; the Go planner resolves the measured split policy from those values and
-// writes the concrete split flag before yuuka_plan_add. When the policy does
-// not select the split route, the op carries the explicit single-pass flag
-// value 0 and the borrowed scratch remains unused.
-func (p *Plan) AddAttentionPrefillPagedSplitTypedAt(q *Buffer, qOff uint64, kPool, vPool, out *Buffer, outOff uint64, table, partial *Buffer, kvHeads, heads, headDim, kvDim, rows, capacity, blockSize int, scale float32, dtype tensor.DType, position int64, displacement uint32) error {
-	splits := 0
-	decision := hiproute.ResolveAttentionPrefillSplit(int64(rows), dtype,
-		position+int64(displacement), int64(capacity))
-	if decision.Select {
-		splits = 4
+// AddAttentionPrefillPagedResolvedAt appends causal prefill attention over a
+// prompt chunk through a block table with planner-resolved route fields. The
+// planner resolves the tiled flag, split count, and WMMA thresholds; the
+// builder validates the structural dimensions, maps the split count to its ABI
+// flag, and writes the concrete fields.
+func (p *Plan) AddAttentionPrefillPagedResolvedAt(q *Buffer, qOff uint64, kPool, vPool, out *Buffer, outOff uint64, table, partial *Buffer, kvHeads, heads, headDim, kvDim, rows, capacity, blockSize int, scale float32, dtype tensor.DType, displacement uint32, dense bool, resolved AttentionPrefillPagedRoute) error {
+	if rows <= 0 || heads <= 0 || kvHeads <= 0 || headDim <= 0 || heads%kvHeads != 0 ||
+		kvDim != kvHeads*headDim || capacity < rows ||
+		blockSize <= 0 || blockSize > capacity {
+		return errors.New("hip: invalid paged prefill attention dimensions")
 	}
-	splitFlag, err := attentionPrefillSplitFlag(splits)
+	if headDim > 256 {
+		return fmt.Errorf("hip: paged prefill attention head dimension %d exceeds 256: %w", headDim, ErrUnsupported)
+	}
+	splitFlag, err := attentionPrefillSplitFlag(resolved.SplitCount)
 	if err != nil {
 		return err
 	}
-	return p.addAttentionPrefillPagedFlag(q, qOff, kPool, vPool, out, outOff, table, partial,
-		kvHeads, heads, headDim, kvDim, rows, capacity, blockSize, scale, dtype, displacement, false, false, splitFlag)
+	if err := p.check(q, kPool, vPool, out, table); err != nil {
+		return err
+	}
+	if partial != nil {
+		if err := p.check(partial); err != nil {
+			return err
+		}
+	}
+	flags := splitFlag
+	if resolved.Tiled {
+		flags |= PrefillFlagAttentionTiled
+	}
+	return p.AddOp(AttentionPrefillPagedSpec{
+		KvHeads:           uint64(kvHeads),
+		Heads:             uint64(heads),
+		HeadDim:           uint64(headDim),
+		KvDim:             uint64(kvDim),
+		Rows:              uint64(rows),
+		Displacement:      uint64(displacement),
+		BlockSize:         uint32(blockSize),
+		Capacity:          uint32(capacity),
+		PoolDtype:         dtype,
+		DenseLayout:       dense,
+		Scale:             scale,
+		WmmaMinRows:       resolved.WmmaMinRows,
+		RouteMinPrefix:    resolved.RouteMinPrefix,
+		WmmaQ8MinPosition: resolved.WmmaQ8MinPosition,
+		Flags:             flags,
+		Slots: [7]BufferSlot{
+			{Buf: q, Off: qOff},
+			{Buf: kPool},
+			{Buf: vPool},
+			{Buf: out, Off: outOff},
+			{Buf: table},
+			{},
+			{Buf: partial},
+		},
+	})
 }
 
 // attentionPrefillSplitFlag maps a concrete split count to the ABI flag word.
@@ -373,68 +402,6 @@ func attentionPrefillSplitFlag(splits int) (uint32, error) {
 	default:
 		return 0, fmt.Errorf("hip: attention prefill split count %d is not 0, 1, 2, or 4", splits)
 	}
-}
-
-func (p *Plan) addAttentionPrefillPaged(q *Buffer, qOff uint64, kPool, vPool, out *Buffer, outOff uint64, table *Buffer, kvHeads, heads, headDim, kvDim, rows, capacity, blockSize int, scale float32, dtype tensor.DType, dense bool) error {
-	return p.addAttentionPrefillPagedFlag(q, qOff, kPool, vPool, out, outOff, table, nil,
-		kvHeads, heads, headDim, kvDim, rows, capacity, blockSize, scale, dtype, 0, dense, false, 0)
-}
-
-func (p *Plan) addAttentionPrefillPagedFlag(q *Buffer, qOff uint64, kPool, vPool, out *Buffer, outOff uint64, table, partial *Buffer, kvHeads, heads, headDim, kvDim, rows, capacity, blockSize int, scale float32, dtype tensor.DType, displacement uint32, dense, tiled bool, splitFlag uint32) error {
-	if rows <= 0 || heads <= 0 || kvHeads <= 0 || headDim <= 0 || heads%kvHeads != 0 ||
-		kvDim != kvHeads*headDim || capacity < rows ||
-		blockSize <= 0 || blockSize > capacity {
-		return errors.New("hip: invalid paged prefill attention dimensions")
-	}
-	if headDim > 256 {
-		return fmt.Errorf("hip: paged prefill attention head dimension %d exceeds 256: %w", headDim, ErrUnsupported)
-	}
-	if err := p.check(q, kPool, vPool, out, table); err != nil {
-		return err
-	}
-	if partial != nil {
-		if err := p.check(partial); err != nil {
-			return err
-		}
-	}
-	// The planner resolves the WMMA route: a caller-forced tiled route, or a
-	// geometry the FP16 MMA kernel does not cover, sets the tiled flag. The
-	// position thresholds the dispatch compares against the execution position
-	// travel in the threshold fields, so no measured constant stays in native
-	// code.
-	flags := splitFlag
-	if tiled || !hiproute.AttentionPrefillWMMAEligible(int64(heads), int64(kvHeads), int64(headDim),
-		int64(blockSize), dtype, false) {
-		flags |= PrefillFlagAttentionTiled
-	}
-	minRows, minPrefix, q8MinPosition := hiproute.AttentionPrefillWMMAThresholds(dtype,
-		int64(rows)+int64(displacement))
-	return p.AddOp(AttentionPrefillPagedSpec{
-		KvHeads:           uint64(kvHeads),
-		Heads:             uint64(heads),
-		HeadDim:           uint64(headDim),
-		KvDim:             uint64(kvDim),
-		Rows:              uint64(rows),
-		Displacement:      uint64(displacement),
-		BlockSize:         uint32(blockSize),
-		Capacity:          uint32(capacity),
-		PoolDtype:         dtype,
-		DenseLayout:       dense,
-		Scale:             scale,
-		WmmaMinRows:       float32(minRows),
-		RouteMinPrefix:    float32(minPrefix),
-		WmmaQ8MinPosition: float32(q8MinPosition),
-		Flags:             flags,
-		Slots: [7]BufferSlot{
-			{Buf: q, Off: qOff},
-			{Buf: kPool},
-			{Buf: vPool},
-			{Buf: out, Off: outOff},
-			{Buf: table},
-			{},
-			{Buf: partial},
-		},
-	})
 }
 
 // GDNVariant selects the RECURRENT_CHUNK route for a 128-wide recurrence.

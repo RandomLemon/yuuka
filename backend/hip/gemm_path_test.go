@@ -5,7 +5,7 @@ package hip
 import (
 	"testing"
 
-	"github.com/yuuka-ai/yuuka/backend/hip/route"
+	"github.com/yuuka-ai/yuuka/engine/gpu/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -35,10 +35,12 @@ func TestGemmPathIsAlwaysExplicit(t *testing.T) {
 	mustHIP(t, err)
 	defer plan.Close()
 
-	// The implicit builder and the explicit GemmAuto request both resolve.
-	mustHIP(t, plan.AddGemmAt(weights, 0, input, 0, out, 0, nIn, nOut, rows, tensor.F32))
-	mustHIP(t, plan.AddGemmPathAt(weights, 0, input, 0, out, 0, nIn, nOut, rows, tensor.F32, route.GemmAuto))
-	mustHIP(t, plan.AddGemmPathAt(weights, 0, input, 0, out, 0, nIn, nOut, rows, tensor.BF16, route.GemmAuto))
+	// The planner resolves the path and the F32 router schedule; the builders
+	// write the resolved values.
+	f32Schedule := route.SelectF32RouterSchedule(nIn, nOut, rows, false, 0)
+	mustHIP(t, plan.AddGemmPathFlagsScheduleAt(weights, 0, input, 0, out, 0, nIn, nOut, rows, tensor.F32, route.SelectGemmPath(tensor.F32), 0, f32Schedule))
+	mustHIP(t, plan.AddGemmPathFlagsScheduleAt(weights, 0, input, 0, out, 0, nIn, nOut, rows, tensor.F32, route.SelectGemmPath(tensor.F32), 0, f32Schedule))
+	mustHIP(t, plan.AddGemmPathAt(weights, 0, input, 0, out, 0, nIn, nOut, rows, tensor.BF16, route.SelectGemmPath(tensor.BF16)))
 	// An explicit path is written as given.
 	mustHIP(t, plan.AddGemmPathAt(weights, 0, input, 0, out, 0, nIn, nOut, rows, tensor.F32, route.GemmWMMA))
 
@@ -84,12 +86,13 @@ func TestWideF16TileIsAlwaysExplicit(t *testing.T) {
 	mustHIP(t, err)
 	defer plan.Close()
 
-	// A zero request resolves the measured pair for a 256-aligned width.
+	// The planner resolves the measured pair for a 256-aligned width.
+	tile256 := route.SelectWideF16Tile(256)
 	mustHIP(t, plan.AddGemmF16ActAt(weights, 0, x16, 0, out, 0, nIn, 256, rows,
-		tensor.Q8_0, 0, 0, GemmF16Default))
-	// A zero wave layout follows an explicit 128-channel tile.
+		tensor.Q8_0, tile256, route.SelectWideF16Threads(tile256), GemmF16Default))
+	// The wave layout follows an explicit 128-channel tile.
 	mustHIP(t, plan.AddGemmF16ActAt(weights, 0, x16, 0, out, 0, nIn, 256, rows,
-		tensor.Q8_0, 128, 0, GemmF16Default))
+		tensor.Q8_0, 128, route.SelectWideF16Threads(128), GemmF16Default))
 	// The FP32-activation reference form names its fixed tile.
 	mustHIP(t, plan.AddGemmPathAt(weights, 0, xb, 0, out, 0, nIn, 256, rows, tensor.Q8_0, route.GemmF16))
 

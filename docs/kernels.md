@@ -361,8 +361,8 @@ The Go planner may select a wider device-specific tile for aligned K-quant
 shapes on gfx1151, including a Direct FP16 form for short chunks and a Direct
 MMQ form for measured cells. Every other cell keeps the generic tile. The
 measured cell set is recorded in the model reports and encoded in Go
-`backend/hip/route/route_policy.go` (`MMQDirectShape`,
-`SelectMMQDirectTileJ`, `SelectMMQDirectSwizzle`): the kernel TU keeps only the
+`engine/gpu/route` (`MMQDirectShape`, `SelectMMQDirectTileJ`,
+`SelectMMQDirectSwizzle`): the kernel TU keeps only the
 generic tile selection and receives the resolved direct flag, Q8_0 token tile,
 and swizzle as explicit launcher arguments written into the plan op. The table
 was measured on gfx1151 (Radeon 8060S) with ROCm 10.1.0 / HIP 7.16.26385;
@@ -1962,8 +1962,8 @@ current opcode/route/validation table is in `architecture.md` §6.1 and
 `ops.def`, and historical per-ABI notes are archived in `abi-changelog.md`.
 
 The `GEMM` plan op names its implementation. `u[1]` may not be
-`YUUKA_GEMM_PATH_AUTO`, which `yuuka_plan_add` rejects; the host resolves the
-path before the op is appended (`SelectGemmPath` in Go):
+`YUUKA_GEMM_PATH_AUTO`, which `yuuka_plan_add` rejects; the planner resolves the
+path before the op is appended (`SelectGemmPath` in `engine/gpu/route`):
 `YUUKA_GEMM_PATH_F32` for F32 weights, `YUUKA_GEMM_PATH_BF16` for BF16
 weights, and `YUUKA_GEMM_PATH_WMMA` for every other dtype. The dispatch
 executes the named implementation and no longer resolves a dtype default, and
@@ -1972,21 +1972,22 @@ implementation that reads it.
 
 The F32 path's `u[2]` names the kernel form, and 0 is rejected: the scalar
 kernel, the 64x64 router tile with the row-major or column-major grid, or the
-wide 104x256 tile. The host resolves it through `SelectF32RouterSchedule` with
-the measured rules - the scalar kernel outside the 2048->256 cell, the wide tile
-from 256 rows, the 64x64 tile below it with the row-major grid up to 512 rows
-and the column-major grid above, and the legacy flag keeping the 64x64 tile for
-the whole range. `yuuka_plan_add` enforces the cell, the row bounds, and the
-16-byte alignment of the tile forms, so the launcher executes the named form
-instead of choosing one, and a path that does not read `u[2]`/`u[3]` requires
-them to be zero.
+wide 104x256 tile. The planner resolves it through `SelectF32RouterSchedule` in
+`engine/gpu/route` with the measured rules - the scalar kernel outside the
+2048->256 cell, the wide tile from 256 rows, the 64x64 tile below it with the
+row-major grid up to 512 rows and the column-major grid above, and the legacy
+flag keeping the 64x64 tile for the whole range - and the backend keeps only
+the structural 16-byte alignment fallback. `yuuka_plan_add` enforces the cell,
+the row bounds, and the alignment of the tile forms, so the launcher executes
+the named form instead of choosing one, and a path that does not read
+`u[2]`/`u[3]` requires them to be zero.
 
 The wide F16 dense GEMM names its channel tile in `u[2]` and its wave layout in
-`u[3]`, and neither may be 0. The host resolves a zero request through
-`SelectWideF16Tile` and `SelectWideF16Threads`: the plain F16-activation form
-takes 128 or 256 channels (256 needs `n_out % 256 == 0`) with 512 or 256
-threads, and the FP32-activation reference form is the fixed 128-channel,
-256-thread tile. The fused SSM convolution pins 256/512, the attention norm/RoPE
+`u[3]`, and neither may be 0. The planner resolves the pair through
+`SelectWideF16Tile` and `SelectWideF16Threads` in `engine/gpu/route`: the plain
+F16-activation form takes 128 or 256 channels (256 needs `n_out % 256 == 0`)
+with 512 or 256 threads, and the FP32-activation reference form is the fixed
+128-channel, 256-thread tile. The fused SSM convolution pins 256/512, the attention norm/RoPE
 epilogue requires 0/0, and the attention KV-store epilogue keeps its own
 `u[2]`=capacity and `u[3]`=pool dtype. `yuuka_plan_add` rejects every other
 value, so the launcher executes the named tile instead of defaulting one.
@@ -2012,7 +2013,7 @@ test-only harness inputs that populate grouped `Qwen4TuningOptions` fields
 passed as explicit plan fields (`u[2]`, `u[3]`, `n[3]` documented in
 `architecture.md` ABI 54). Launchers in `.hip` files contain no
 model-coordinate special cases: MoE MMQ direct-all schedule is selected by Go
-`SelectMoEMMQDirectAll` (`backend/hip/route/route_policy.go`) and passed in
+`SelectMoEMMQDirectAll` (`engine/gpu/route`) and passed in
 `MOE_GATE_UP` `u[2]`; the direct MMQ shape, tile, and swizzle values are
 resolved by Go `ResolveMMQDirectDecision` and written as `n[3]`/`u[2]`/`u[3]`,
 and every direct launcher branch in `mmq_gemm.hip` passes that explicit

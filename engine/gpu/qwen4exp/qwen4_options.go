@@ -5,8 +5,8 @@ package qwen4exp
 import (
 	"fmt"
 
-	"github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/engine/gpu/core"
+	"github.com/yuuka-ai/yuuka/engine/gpu/route"
 )
 
 // Qwen4ExpOptions configures production behavior and optional tuning overrides

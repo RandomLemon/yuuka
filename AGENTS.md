@@ -154,6 +154,7 @@ yuuka/
 │   ├── specverify/            # Shared greedy verification/rollback driver
 │   └── gpu/
 │       ├── core/              # Shared GPU session/model scaffolding
+│       ├── route/             # Measured HIP route-selection policy
 │       ├── qwen35/            # qwen35 HIP planner, session, runtime
 │       ├── qwen4exp/          # qwen4exp HIP planner, session, runtime
 │       └── internal/gputest/  # GPU test helpers

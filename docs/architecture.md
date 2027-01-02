@@ -84,11 +84,15 @@ Execution Planner / Operator Dispatch / Allocation (Go)
 | Backend | Device allocation, streams, events, structural plan validation, explicit-parameter kernel launch, graph capture | GGUF parsing, model architecture decisions, measured route-policy tables consulted during dispatch |
 | Kernels | Device-side computation | Model metadata, request lifecycle |
 
-Measured route selection and quantization trait tables live in the cgo-free
-`backend/hip/route` subpackage, and operator metadata and query tables live in
-the cgo-free `backend/hip/opinfo` subpackage (no cgo, no device handles; every
-file requires `-tags hip && linux`, so `go list ./...` omits both packages),
-while the cgo core `backend/hip` owns the device, buffer, and plan bindings.
+Measured route selection lives in the cgo-free `engine/gpu/route` package, and
+the quantization capability traits, structural plan-field vocabulary, and
+packed-HC capability table live in the cgo-free `backend/hip/route` subpackage,
+which `engine/gpu/route` re-exports for planners. Operator metadata and query
+tables live in the cgo-free `backend/hip/opinfo` subpackage. These packages
+have no cgo and no device handles, and every file requires `-tags hip && linux`,
+so `go list ./...` omits them. The cgo core `backend/hip` owns the device,
+buffer, and plan bindings, evaluates only structural plan validation and
+explicit plan fields, and never imports the measured route policy package.
 
 **Dependency rule:** higher layers depend on interfaces, not on HIP. A
 replacement kernel or backend must not require changes to the GGUF reader or
@@ -609,15 +613,17 @@ and table below describe only the current contract.
 A plan names every measured decision: `GEMM` `u[1]` carries the implementation
 (`YUUKA_GEMM_PATH_F32` for F32 weights, `YUUKA_GEMM_PATH_BF16` for BF16
 weights, `YUUKA_GEMM_PATH_WMMA` otherwise) and `yuuka_plan_add` rejects
-`YUUKA_GEMM_PATH_AUTO`; the host resolves it through `SelectGemmPath`. On the
+`YUUKA_GEMM_PATH_AUTO`; the planner resolves it in `engine/gpu/route`
+(`SelectGemmPath`) and passes the concrete path to the backend builder. On the
 F32 path `u[2]` carries the kernel form (`YUUKA_F32_SCHEDULE_SCALAR`, the two
-64x64 tile grid orders, or the wide 104x256 tile) and 0 is rejected; the host
-resolves it through `SelectF32RouterSchedule`, and `yuuka_plan_add` enforces the
-router cell, its row bounds, and the 16-byte alignment of the tile forms. On the
+64x64 tile grid orders, or the wide 104x256 tile) and 0 is rejected; the
+planner resolves it through `SelectF32RouterSchedule` (with the backend keeping
+only the structural 16-byte alignment fallback), and `yuuka_plan_add` enforces
+the router cell, its row bounds, and the alignment of the tile forms. On the
 wide F16 path `u[2]` is the channel tile and `u[3]` the wave layout, both
-explicit; the host resolves a zero request through `SelectWideF16Tile` and
-`SelectWideF16Threads`. A path that does not read `u[2]`/`u[3]` requires them to
-be zero.
+explicit; the planner resolves them through `SelectWideF16Tile` and
+`SelectWideF16Threads` and the backend requires both values. A path that does
+not read `u[2]`/`u[3]` requires them to be zero.
 
 **C boundary, layout, and metadata single source:**
 
@@ -709,8 +715,10 @@ be zero.
   gate), and every launch receives explicit variant, tile, split-count, and
   order parameters. Former C-side overrides and measured schedules are
   validated by `yuuka_plan_add` in explicit plan fields:
-  F32 `GEMM` `u[2]` router grid order (`0` measured row/column cutoff at 512
-  rows, `1` force row-major, `2` force column-major; `u[3]=0`); plain
+  F32 `GEMM` `u[2]` explicit kernel form (`1` scalar, `2` 64x64 row-major,
+  `3` 64x64 column-major, `4` wide 104x256; the planner resolves the measured
+  row cutoff and any diagnostic order override into that form before planning;
+  `u[3]=0`); plain
   non-epilogue wide F16 `GEMM` `n[3]` dense large-raster opt-out (`0` or `1`,
   and `0` on fused SSM conv and other paths); MMQ `GEMM` `n[3]` explicit direct
   layout (`0` or `1`), `u[2]` explicit direct tile-J (`32` or `64`), and `u[3]`
@@ -720,11 +728,17 @@ be zero.
   ignored on fused `SWIGLU_Q8` which always passes `0`). Paged prefill
   attention split counts are written as explicit `PREFILL_SPLIT_*` flags where
   flag value `0` is the single-pass route, not an automatic policy lookup.
-  Measured shape tables live only in Go `backend/hip/route/route_policy.go`:
-  `SelectMoEMMQDirectAll`, `MMQDirectShape`, `SelectMMQDirectTileJ`,
-  `SelectMMQDirectSwizzle`, and `AttentionPrefillSplitCount`. C++ dispatch
-  never evaluates a measured table. `position` in the `.hip` attention launcher
-  is used only for KV window addressing, never for kernel variant choice.
+  Measured shape tables and route predicates live only in Go
+  `engine/gpu/route` (`SelectPrefillPath`, `SelectGemmPath`,
+  `SelectDecodeGemvPath`, `SelectLMHeadPath`, `SelectWideF16Tile`,
+  `SelectF32RouterSchedule`, `SelectMoEPrefillPath*`, `SelectMoEMMQDirectAll`,
+  `MMQDirectShape`, `SelectMMQDirectTileJ`, `SelectMMQDirectSwizzle`,
+  `DenseF16ShapeEligible`, `MoEF16AutoEligible`, `AttentionPrefillSplitCount`,
+  and the WMMA/BLAS attention predicates); `backend/hip/route` keeps only the
+  dtype capability traits, structural plan-field vocabulary, and packed-HC
+  capability table. C++ dispatch never evaluates a measured table. `position`
+  in the `.hip` attention launcher is used only for KV window addressing, never
+  for kernel variant choice.
 
 **Graph capture eligibility (evaluated by `op_is_graph_capturable` in `bridge_graph.cpp`):**
 
@@ -1119,9 +1133,9 @@ without bindings or with tampered byte views fail explicitly. `qwen35` GPU `Mode
 (`lmHeadWeightName`) rather than probing `m.weights["output.weight"]`; `qwen4exp`
 likewise sets `outputName` from `model.OutputTied()`. For MoE prefill tile
 selection, `SelectMoEPrefillPathTile` / `SelectMoEPrefillPathForcedTile` accept an
-explicit planner `tileJ` (with `0` preserving the measured backend table for
+explicit planner `tileJ` (with `0` preserving the measured policy table for
 callers that pass none), so the qwen4exp planner passes `qwen4MoEPrefillTile(rows)`
-directly into route selection instead of overriding a backend-returned tile.
+directly into route selection instead of overriding a policy-returned tile.
 
 The main KV and compressed indexer pools share the page table. Copying a page
 copies both tracks. A `YQ4S` v1 snapshot contains the non-paged PLE, recurrent,
@@ -1231,9 +1245,11 @@ rule plus the cgo-free closure, enforced by AST and `go list -deps` checks in
 packages and has the same cgo-free transitive closure. Both directions are
 pinned by `tests/kernelpolicy`.
 
-The HIP Go engine is split into `engine/gpu/core`, `engine/gpu/qwen35`, and
-`engine/gpu/qwen4exp`, all constrained to `//go:build hip && linux`. `core` owns
-the scaffolding both architectures share:
+The HIP Go engine is split into `engine/gpu/core`, `engine/gpu/route`,
+`engine/gpu/qwen35`, and `engine/gpu/qwen4exp`, all constrained to
+`//go:build hip && linux`. `route` owns measured route and tuning selection and
+re-exports the capability vocabulary from `backend/hip/route`; it has no cgo
+and no device handles. `core` owns the scaffolding both architectures share:
 
 - `Options`, `SessionOptions`, graph-mode resolution, the speculative row
   constant, and the shared default prefill chunk (`prefill.DefaultChunk`);
@@ -1261,11 +1277,13 @@ public entry point on a nil receiver. `qwen35` owns `Model`, `Session`,
 `Runtime`, `Qwen35Options`, and the dense/hybrid plan builders. `qwen4exp` owns
 `Qwen4Model`, `Qwen4Session`, `Qwen4Runtime`, `Qwen4ExpOptions`, MTP/snapshot
 policy, and the qwen4exp plan builders. The dependency direction is architecture
-package -> `core` -> `backend/hip`; the architecture packages do not import each
-other, `serving`, `internal/modelload`, `gguf`, `backend/cpu`, `backend/npu`, or
-the other architecture's root model package. `tests/kernelpolicy` pins these
-imports, the build constraints, the no-`Getenv` rule, and the single owner of
-the sticky-failure state across all three packages.
+package -> `core`/`route` -> `backend/hip`; the architecture packages do not
+import each other, `serving`, `internal/modelload`, `gguf`, `backend/cpu`,
+`backend/npu`, or the other architecture's root model package. The backend
+imports no measured route policy and consumes explicit plan values only.
+`tests/kernelpolicy` pins these imports, the build constraints, the no-`Getenv`
+rule, the route-policy boundary, and the single owner of the sticky-failure
+state across the engine/gpu packages.
 
 Deliberately not shared, because the architectures differ there rather than
 duplicate:

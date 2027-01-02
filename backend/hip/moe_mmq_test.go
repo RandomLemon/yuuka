@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
+	"github.com/yuuka-ai/yuuka/engine/gpu/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -71,9 +72,10 @@ func TestPlanMoEMMQShapeRules(t *testing.T) {
 	b := allocMMQMoEBuffers(t, dev, hidden, ffn, rows, experts, used)
 
 	gateUp := func(dtype tensor.DType, h, f, tileJ int64) error {
+		directAll := route.SelectMoEMMQDirectAll(dtype, tileJ, rows, h, f)
 		return plan.AddMoEGateUpMMQ(b.normQ8, b.normDS, b.gateW, b.upW, b.counts,
 			b.assignRows, b.assignSlots, b.gate, b.up, h, f, rows, experts, used,
-			tileJ, dtype)
+			tileJ, dtype, directAll)
 	}
 	if err := gateUp(tensor.Q8_0, hidden, ffn, 16); err == nil {
 		t.Fatal("MMQ gate/up accepted a Q8_0 expert dtype")
@@ -100,7 +102,7 @@ func TestPlanMoEMMQShapeRules(t *testing.T) {
 	defer smallQ8.Close()
 	if err := plan.AddMoEGateUpMMQ(smallQ8, b.normDS, b.gateW, b.upW, b.counts,
 		b.assignRows, b.assignSlots, b.gate, b.up, hidden, ffn, rows, experts, used,
-		16, tensor.Q4_K); err == nil {
+		16, tensor.Q4_K, false); err == nil {
 		t.Fatal("MMQ gate/up accepted an undersized int8 activation tile")
 	}
 

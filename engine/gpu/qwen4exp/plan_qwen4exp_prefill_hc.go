@@ -6,8 +6,8 @@ import (
 	"fmt"
 
 	"github.com/yuuka-ai/yuuka/backend/hip"
-	"github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/engine/gpu/core"
+	"github.com/yuuka-ai/yuuka/engine/gpu/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -259,9 +259,13 @@ func (m *Qwen4Model) addQwen4HCMixQ8RowsUpdate(bc *qwen4PlanBuildContext, p *hip
 	variant := m.qwen4HCMixVariant()
 	scaleSilu := 1 / float32(c.HCCount)
 	if tiledHC {
+		decision, err := qwen4MMQDecision(tensor.Q8_0, width, c.HCLowRank, rows, 0, 0)
+		if err != nil {
+			return fmt.Errorf("gpu: %sQ8 down: %w", prefix, err)
+		}
 		if err := p.AddGemmMmqHcSiluF16At(down.buf, 0, pf.xQ8, q8Bytes,
 			a.hcLowRank, lowF16Bytes, width, c.HCLowRank, rows,
-			scaleSilu); err != nil {
+			scaleSilu, decision); err != nil {
 			return fmt.Errorf("gpu: %sQ8 down: %w", prefix, err)
 		}
 		if err := p.AddHCUpReadMixQ8(hip.HCUpReadMixArgs{
@@ -278,9 +282,13 @@ func (m *Qwen4Model) addQwen4HCMixQ8RowsUpdate(bc *qwen4PlanBuildContext, p *hip
 		}
 		return nil
 	}
-	if err := p.AddGemmMmqOffPolicyAt(down.buf, 0, pf.xQ8, q8Bytes, pf.xDS, dsBytes,
-		a.hcLowRank, lowBytes, width, c.HCLowRank, rows, down.dtype,
-		uint32(m.opts.Tuning.Prefill.MMQDirectTileJ), uint32(m.opts.Tuning.Prefill.MMQDirectSwizzle)); err != nil {
+	decision, err := qwen4MMQDecision(down.dtype, width, c.HCLowRank, rows,
+		uint32(m.opts.Tuning.Prefill.MMQDirectTileJ), uint32(m.opts.Tuning.Prefill.MMQDirectSwizzle))
+	if err != nil {
+		return fmt.Errorf("gpu: %sQ8 down: %w", prefix, err)
+	}
+	if err := p.AddGemmMmqDecisionAt(down.buf, 0, pf.xQ8, q8Bytes, pf.xDS, dsBytes,
+		a.hcLowRank, lowBytes, width, c.HCLowRank, rows, down.dtype, decision); err != nil {
 		return fmt.Errorf("gpu: %sQ8 down: %w", prefix, err)
 	}
 	if variant == hip.HCMixLegacy {

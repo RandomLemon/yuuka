@@ -121,19 +121,12 @@ func DenseF16ShapeEligible(device string, dtype tensor.DType, rows, nIn, nOut in
 // This is the measured shape table formerly hard-coded inside moe_mmq.hip as
 // an IQ2_XXS 512-row, 2048->512, tile 32 coordinate check. It is pure and
 // returns the production default when MoEMMQDirectAllSchedule is auto (0).
+// The single accepted cell is a measured checkpoint fingerprint derived from
+// the IQ2_XXS 35B-A3B checkpoint sweep; TestMeasuredCheckpointFingerprintCells
+// pins it so a table edit cannot silently change the selected checkpoint.
 func SelectMoEMMQDirectAll(dtype tensor.DType, tileJ, rows, hidden, ffn int64) bool {
 	return dtype == tensor.IQ2XXS && tileJ == 32 && rows == 512 &&
 		hidden == 2048 && ffn == 512
-}
-
-// MMQDirectDecision is the fully resolved direct-route decision for one int8
-// MMQ GEMM. The Go planner writes the concrete values into the plan op
-// (n[3]=Direct, u[2]=TileJ, u[3]=Swizzle); the native bridge executes them
-// without consulting a measured-shape table.
-type MMQDirectDecision struct {
-	Direct  bool
-	TileJ   uint32
-	Swizzle bool
 }
 
 const (
@@ -153,12 +146,6 @@ type mmqDirectCell struct {
 	minRows int64
 	maxRows int64
 }
-
-// MMQDirectAlign is the address alignment the direct int8 tile requires for
-// its weight and activation spans: it reads them with 16-byte vector loads.
-// Device allocations are 16-byte aligned, so a byte offset that is not a
-// multiple of 16 rules the route out.
-const MMQDirectAlign = 16
 
 var mmqDirectCells = [...]mmqDirectCell{
 	// Qwen4 attention and GDN projections at 64..1024 rows. All three K-quant
@@ -246,9 +233,11 @@ func SelectMMQDirectTileJ(nIn, nOut int64, override uint32) (uint32, error) {
 // SelectMMQDirectSwizzle resolves the direct MMQ channel-group swizzle for the
 // measured shape classes: Q4_K/Q5_K direct cells with nOut >= 8192, nOut
 // divisible by 1024, and rows <= 4096, and the measured Q6_K cells (nIn ==
-// 2560 with nOut 10240 or 12288). swizzleOverride 0 selects the measured
-// policy, 1 forces swizzle on, and 2 forces it off. The returned bool is the
-// concrete plan field.
+// 2560 with nOut 10240 or 12288). The Q6_K 2560->10240/12288 branch is a
+// measured checkpoint fingerprint from the Qwen4exp sweep; it is pinned by
+// TestMeasuredCheckpointFingerprintCells. swizzleOverride 0 selects the
+// measured policy, 1 forces swizzle on, and 2 forces it off. The returned bool
+// is the concrete plan field.
 func SelectMMQDirectSwizzle(dtype tensor.DType, nIn, nOut, rows int64, swizzleOverride uint32) (bool, error) {
 	switch swizzleOverride {
 	case 0:

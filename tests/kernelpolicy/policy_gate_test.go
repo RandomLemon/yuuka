@@ -278,6 +278,7 @@ func TestEngineGPUArchitecturePackageBoundaries(t *testing.T) {
 	// including profile-gated harnesses (which extend the same prefix).
 	for _, rel := range []string{
 		filepath.Join("engine", "gpu", "core"),
+		filepath.Join("engine", "gpu", "route"),
 		filepath.Join("engine", "gpu", "qwen35"),
 		filepath.Join("engine", "gpu", "qwen4exp"),
 	} {
@@ -386,6 +387,37 @@ func TestNoMeasuredPolicyTablesInNativeDispatch(t *testing.T) {
 		for _, needle := range forbidden {
 			if strings.Contains(text, needle) {
 				t.Errorf("native bridge source %s still references measured policy helper %q", name, needle)
+			}
+		}
+	}
+}
+
+// TestBackendDoesNotImportRoutePolicy pins the D2 boundary: measured route
+// selection lives in engine/gpu/route; the cgo backend keeps structural plan
+// validation and capability traits only and never imports the policy package.
+func TestBackendDoesNotImportRoutePolicy(t *testing.T) {
+	root := filepath.Join("..", "..")
+	files, err := filepath.Glob(filepath.Join(root, "backend", "hip", "*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		src, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fset := token.NewFileSet()
+		af, err := parser.ParseFile(fset, f, src, parser.ImportsOnly)
+		if err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
+		for _, imp := range af.Imports {
+			p := strings.Trim(imp.Path.Value, `"`)
+			if p == "github.com/yuuka-ai/yuuka/engine/gpu/route" {
+				t.Errorf("%s imports measured route policy; backend must consume explicit plan values", f)
 			}
 		}
 	}

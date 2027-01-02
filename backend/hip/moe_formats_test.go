@@ -6,6 +6,7 @@ import (
 	"math"
 	"testing"
 
+	"github.com/yuuka-ai/yuuka/engine/gpu/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -137,8 +138,9 @@ func TestMoEFormats(t *testing.T) {
 				t.Cleanup(func() { mustHIP(t, p.Close()) })
 				mustHIP(t, p.AddQuantizeQ8_1At(normBuf, 0, normQ, normDS, hidden, 1))
 				mustHIP(t, p.AddQuantizeQ8_1At(actBuf, 0, actQ, actDS, ffn, used))
+				directAll := route.SelectMoEMMQDirectAll(tc.gate, tile, 1, hidden, ffn)
 				mustHIP(t, p.AddMoEGateUpMMQ(normQ, normDS, gateBuf, upBuf, counts, rowIDs, slotIDs,
-					gateOut, upOut, hidden, ffn, 1, used, used, tile, tc.gate))
+					gateOut, upOut, hidden, ffn, 1, used, used, tile, tc.gate, directAll))
 				mustHIP(t, p.AddMoEDownMMQ(actQ, actDS, downBuf, counts, rowIDs, slotIDs,
 					outBuf, ffn, hidden, 1, used, used, tile, tc.down))
 				mustHIP(t, p.Execute(stream, 0, 0, true, nil))

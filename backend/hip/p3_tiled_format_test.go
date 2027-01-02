@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
+	"github.com/yuuka-ai/yuuka/engine/gpu/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -79,27 +80,38 @@ func TestP3TiledFormatPlan(t *testing.T) {
 	mustHIP(t, err)
 	qsBig := testBuffer(t, dev, int(tiledBig))
 	outF16 := testBuffer(t, dev, int(128*hidden*2+16))
-	if err := plan.AddGemmMmqTiledLegacyAt(w, 0, qs, 0, out, 0, width, hidden, rows, tensor.Q8_0); err != nil {
+	decision, derr := route.ResolveMMQDirectDecision(tensor.Q8_0, width, hidden, rows, 0, 0)
+	if derr != nil {
+		t.Fatal(derr)
+	}
+	if err := plan.AddGemmMmqTiledLegacyAt(w, 0, qs, 0, out, 0, width, hidden, rows, tensor.Q8_0, decision); err != nil {
 		t.Fatal(err)
 	}
 	if op := plan.Ops()[2]; op.Code != opinfo.OpGemm || op.Flags&GemmFlagMMQTiledAct == 0 ||
 		op.Flags&GemmFlagMMQTiledLegacy == 0 {
 		t.Fatalf("unexpected legacy tiled MMQ op: %+v", op)
 	}
-	if err := plan.AddGemmMmqHcSiluF16At(w, 0, qsBig, 0, outF16, 0, width, hidden, 128, 0.25); err != nil {
+	hcDecision := func(batch int64) route.MMQDirectDecision {
+		d, err := route.ResolveMMQDirectDecision(tensor.Q8_0, width, hidden, batch, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	if err := plan.AddGemmMmqHcSiluF16At(w, 0, qsBig, 0, outF16, 0, width, hidden, 128, 0.25, hcDecision(128)); err != nil {
 		t.Fatal(err)
 	}
 	if op := plan.Ops()[3]; op.Code != opinfo.OpGemm || op.Flags&GemmFlagMMQTiledAct == 0 ||
 		op.Flags&GemmFlagMMQSiluF16 == 0 {
 		t.Fatalf("unexpected HC SILU_F16 op: %+v", op)
 	}
-	if err := plan.AddGemmMmqHcSiluF16At(w, 0, qsBig, 0, outF16, 0, width, hidden, 95, 0.25); err == nil {
+	if err := plan.AddGemmMmqHcSiluF16At(w, 0, qsBig, 0, outF16, 0, width, hidden, 95, 0.25, hcDecision(95)); err == nil {
 		t.Fatal("AddGemmMmqHcSiluF16At accepted fewer than 96 rows")
 	}
-	if err := plan.AddGemmMmqHcSiluF16At(w, 0, qsBig, 0, outF16, 16, width, hidden, 128, 0.25); err != nil {
+	if err := plan.AddGemmMmqHcSiluF16At(w, 0, qsBig, 0, outF16, 16, width, hidden, 128, 0.25, hcDecision(128)); err != nil {
 		t.Fatal(err)
 	}
-	if err := plan.AddGemmMmqHcSiluF16At(w, 0, qsBig, 0, outF16, 1, width, hidden, 128, 0.25); err == nil {
+	if err := plan.AddGemmMmqHcSiluF16At(w, 0, qsBig, 0, outF16, 1, width, hidden, 128, 0.25, hcDecision(128)); err == nil {
 		t.Fatal("AddGemmMmqHcSiluF16At accepted a misaligned output")
 	}
 

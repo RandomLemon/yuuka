@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
-	"github.com/yuuka-ai/yuuka/backend/hip/route"
+	"github.com/yuuka-ai/yuuka/engine/gpu/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -92,30 +92,37 @@ func TestSharedExpertFormatPlan(t *testing.T) {
 	mustHIP(t, err)
 	tiledDownBuf := testBuffer(t, dev, int(tiledDown))
 	out := testBuffer(t, dev, int(rows*128*4))
+	tiledDecision := func(dtype tensor.DType, in, rowCount int64) route.MMQDirectDecision {
+		d, err := route.ResolveMMQDirectDecision(dtype, in, 128, rowCount, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
 	if err := plan.AddGemmMmqTiledAt(downW, 0, tiledDownBuf, 0, out, 0,
-		nIn, 128, rows, tensor.Q8_0); err != nil {
+		nIn, 128, rows, tensor.Q8_0, tiledDecision(tensor.Q8_0, nIn, rows)); err != nil {
 		t.Fatal(err)
 	}
 	for name, fn := range map[string]func() error{
 		"mmq tiled wrong dtype": func() error {
 			return plan.AddGemmMmqTiledAt(downW, 0, tiledDownBuf, 0, out, 0,
-				nIn, 128, rows, tensor.F16)
+				nIn, 128, rows, tensor.F16, tiledDecision(tensor.F16, nIn, rows))
 		},
 		"mmq tiled unaligned K": func() error {
 			return plan.AddGemmMmqTiledAt(downW, 0, tiledDownBuf, 0, out, 0,
-				64, 128, rows, tensor.Q8_0)
+				64, 128, rows, tensor.Q8_0, tiledDecision(tensor.Q8_0, 64, rows))
 		},
 		"mmq tiled short rows": func() error {
 			return plan.AddGemmMmqTiledAt(downW, 0, tiledDownBuf, 0, out, 0,
-				nIn, 128, 63, tensor.Q8_0)
+				nIn, 128, 63, tensor.Q8_0, tiledDecision(tensor.Q8_0, nIn, 63))
 		},
 		"mmq tiled short activation": func() error {
 			return plan.AddGemmMmqTiledAt(downW, 0, shortTiled, 0, out, 0,
-				nIn, 128, rows, tensor.Q8_0)
+				nIn, 128, rows, tensor.Q8_0, tiledDecision(tensor.Q8_0, nIn, rows))
 		},
 		"mmq tiled misaligned input": func() error {
 			return plan.AddGemmMmqTiledAt(downW, 0, tiledDownBuf, 8, out, 0,
-				nIn, 128, rows, tensor.Q8_0)
+				nIn, 128, rows, tensor.Q8_0, tiledDecision(tensor.Q8_0, nIn, rows))
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

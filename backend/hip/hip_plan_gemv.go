@@ -64,49 +64,16 @@ func (p *Plan) AddGemvBatchAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, ou
 	})
 }
 
-// f32ScheduleFor resolves the F32 kernel form and keeps the scalar kernel for a
-// span whose offsets are not 16-byte aligned. Device allocations are at least
-// 16-byte aligned, and the native validator re-checks the effective addresses,
-// so an unaligned offset takes the scalar kernel the launcher used to choose.
-func f32ScheduleFor(nIn, nOut, rows int64, legacy bool, order int, wOff, xOff uint64) hiproute.F32RouterSchedule {
-	schedule := hiproute.SelectF32RouterSchedule(nIn, nOut, rows, legacy, order)
+// f32ScheduleForOffsets applies the structural alignment rule to a
+// planner-resolved F32 router schedule. Device allocations are at least 16-byte
+// aligned, and the native validator re-checks the effective addresses, so an
+// unaligned offset takes the scalar kernel instead of requesting a tile form.
+func f32ScheduleForOffsets(schedule hiproute.F32RouterSchedule, wOff, xOff uint64) hiproute.F32RouterSchedule {
 	if schedule != hiproute.F32ScheduleScalar &&
 		(wOff%hiproute.F32RouterAlign != 0 || xOff%hiproute.F32RouterAlign != 0) {
 		return hiproute.F32ScheduleScalar
 	}
 	return schedule
-}
-
-// AddGemm appends out = W * X for a packed weight matrix and a batch of
-// contiguous input rows. x is [batch, nIn] and out is [batch, nOut].
-func (p *Plan) AddGemm(w, x, out *Buffer, nIn, nOut, batch int64, dtype tensor.DType) error {
-	return p.AddGemmAt(w, 0, x, 0, out, 0, nIn, nOut, batch, dtype)
-}
-
-// AddGemmAt appends a GEMM with byte offsets applied to each buffer.
-func (p *Plan) AddGemmAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType) error {
-	if dtype != tensor.F32 && dtype != tensor.F16 {
-		return fmt.Errorf("hip: GEMM dtype %s is not supported", dtype)
-	}
-	if err := p.check(w, x, out); err != nil {
-		return err
-	}
-	spec := GemmSpec{
-		NIn:   uint64(nIn),
-		NOut:  uint64(nOut),
-		Rows:  uint64(batch),
-		Dtype: dtype,
-		Path:  uint32(hiproute.SelectGemmPath(dtype)),
-		Slots: [5]BufferSlot{
-			{Buf: w, Off: wOff},
-			{Buf: x, Off: xOff},
-			{Buf: out, Off: outOff},
-		},
-	}
-	if hiproute.SelectGemmPath(dtype) == hiproute.GemmF32Native {
-		spec.TileOrSchedule = uint32(f32ScheduleFor(nIn, nOut, batch, false, 0, wOff, xOff))
-	}
-	return p.AddOp(spec)
 }
 
 // AddGemvResidualAt appends the streaming matvec with the
@@ -194,33 +161,36 @@ func (p *Plan) AddGemvPairRowsAt(a *Buffer, aOff uint64, b *Buffer, bOff uint64,
 }
 
 // AddGemmPathAt appends a GEMM with an explicit implementation path and byte
-// offsets. GemmAuto is resolved through SelectGemmPath, so the plan always
-// carries a concrete path; GemmWMMA, GemmF16, GemmF32Native, and GemmBF16Native
-// are written as given. The rocBLAS route is appended with AddGemmBlasAt
-// because it needs an FP16 output scratch, and the int8 route is appended with
-// AddGemmMmqAt because it needs a Q8_1 activation pair.
+// offsets. The planner resolves GemmAuto through route.SelectGemmPath, so a
+// plan always carries a concrete path; GemmWMMA, GemmF16, GemmF32Native, and
+// GemmBF16Native are written as given. The F32 native path needs an explicit
+// router schedule and uses AddGemmPathFlagsScheduleAt. The rocBLAS route is
+// appended with AddGemmBlasAt because it needs an FP16 output scratch, and the
+// int8 route is appended with AddGemmMmqDecisionAt because it needs a Q8_1
+// activation pair.
 func (p *Plan) AddGemmPathAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType, path hiproute.GemmPath) error {
-	return p.AddGemmPathFlagsAt(w, wOff, x, xOff, out, outOff, nIn, nOut, batch, dtype, path, 0)
+	return p.AddGemmPathFlagsScheduleAt(w, wOff, x, xOff, out, outOff, nIn, nOut, batch, dtype, path, 0, 0)
 }
 
 // AddGemmPathFlagsAt appends a GEMM with an explicit implementation path,
 // byte offsets, and ABI flags. GemmFlagRouterLegacy is the only accepted flag:
-// it keeps the legacy 64x64 FP32 router tile for a 2048->256 F32 GEMM.
+// it keeps the legacy 64x64 FP32 router tile for a 2048->256 F32 GEMM. The
+// native path needs the schedule form of this call.
 func (p *Plan) AddGemmPathFlagsAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType, path hiproute.GemmPath, flags uint32) error {
-	return p.AddGemmPathFlagsOrderAt(w, wOff, x, xOff, out, outOff, nIn, nOut, batch, dtype, path, flags, 0)
+	return p.AddGemmPathFlagsScheduleAt(w, wOff, x, xOff, out, outOff, nIn, nOut, batch, dtype, path, flags, 0)
 }
 
-// AddGemmPathFlagsOrderAt is AddGemmPathFlagsAt with an explicit FP32 router
-// grid order override in u[2]: 0 measured default (row-major up to 512 rows),
-// 1 force row-major, 2 force column-major. Non-zero routerOrder requires the
-// native F32 path, which is the only one that reads the order.
-func (p *Plan) AddGemmPathFlagsOrderAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType, path hiproute.GemmPath, flags uint32, routerOrder uint32) error {
+// AddGemmPathFlagsScheduleAt is AddGemmPathFlagsAt with the planner-resolved
+// FP32 router kernel form in u[2]. A non-zero schedule requires the native F32
+// path, which is the only path that reads the schedule; the planner resolves it
+// through route.SelectF32RouterSchedule and this builder keeps the scalar
+// fallback for spans whose offsets are not 16-byte aligned.
+func (p *Plan) AddGemmPathFlagsScheduleAt(w *Buffer, wOff uint64, x *Buffer, xOff uint64, out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType, path hiproute.GemmPath, flags uint32, schedule hiproute.F32RouterSchedule) error {
 	if path == hiproute.GemmAuto {
-		path = hiproute.SelectGemmPath(dtype)
+		return fmt.Errorf("hip: gemm path must be explicit, got AUTO")
 	}
-	if routerOrder > 2 || (routerOrder != 0 &&
-		(dtype != tensor.F32 || path != hiproute.GemmF32Native)) {
-		return fmt.Errorf("hip: invalid F32 router order %d (want 0..2 on the native F32 path)", routerOrder)
+	if schedule != 0 && (dtype != tensor.F32 || path != hiproute.GemmF32Native) {
+		return fmt.Errorf("hip: F32 router schedule %d requires the native F32 path", schedule)
 	}
 	if err := p.check(w, x, out); err != nil {
 		return err
@@ -240,8 +210,7 @@ func (p *Plan) AddGemmPathFlagsOrderAt(w *Buffer, wOff uint64, x *Buffer, xOff u
 	}
 	switch path {
 	case hiproute.GemmF32Native:
-		spec.TileOrSchedule = uint32(f32ScheduleFor(nIn, nOut, batch,
-			flags&GemmFlagRouterLegacy != 0, int(routerOrder), wOff, xOff))
+		spec.TileOrSchedule = uint32(f32ScheduleForOffsets(schedule, wOff, xOff))
 	case hiproute.GemmF16:
 		// The FP32-activation wide F16 form is the 128-channel reference tile
 		// with its 256-thread wave layout; there is nothing to resolve.
@@ -275,13 +244,11 @@ func (p *Plan) AddGemmF16ActAt(w *Buffer, wOff uint64, x16 *Buffer, x16Off uint6
 func (p *Plan) AddGemmF16ActRasterAt(w *Buffer, wOff uint64, x16 *Buffer, x16Off uint64,
 	out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType,
 	channelTile, threads uint32, variant GemmF16Variant, disableLargeRaster bool) error {
-	// The plan names the tile and the wave layout; a zero request resolves the
-	// measured pair, with the wave layout following the resolved tile.
-	if channelTile == 0 {
-		channelTile = hiproute.SelectWideF16Tile(nOut)
-	}
-	if threads == 0 {
-		threads = hiproute.SelectWideF16Threads(channelTile)
+	// The planner resolves the channel tile and wave layout into explicit
+	// fields before submission; a zero request is a planning error, not an
+	// implicit table lookup in the backend.
+	if channelTile == 0 || threads == 0 {
+		return fmt.Errorf("hip: wide F16 GEMM needs explicit channel tile and threads, got %d/%d", channelTile, threads)
 	}
 	switch variant {
 	case GemmF16Default, GemmF16Legacy:
@@ -773,33 +740,17 @@ func (p *Plan) AddSiluMulF16At(gate *Buffer, gateOff uint64, up *Buffer, upOff u
 	})
 }
 
-// AddGemmMmqAt appends the int8 prefill GEMM: out = W * x with packed
+// AddGemmMmqDecisionAt appends the int8 prefill GEMM: out = W * x with packed
 // Q4_K/Q5_K/Q6_K, Q8_0, IQ4_XS, or IQ4_NL weights, Q8_1 activations in qs,
 // their float2 block scales in ds, and an FP32 result. nIn must be divisible by
 // 256 for K-quants and IQ4_XS, or by 128 for Q8_0 and IQ4_NL. Q8_0 has no
 // generic tile: the bridge rejects the shapes the direct layout does not serve.
-func (p *Plan) AddGemmMmqAt(w *Buffer, wOff uint64, qs, ds *Buffer, out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType) error {
-	return p.AddGemmMmqOffAt(w, wOff, qs, 0, ds, 0, out, outOff, nIn, nOut, batch, dtype)
-}
-
-// AddGemmMmqOffAt is AddGemmMmqAt with explicit Q8_1 activation byte offsets.
-// It exists for row-tiled callers that keep one staging buffer for the whole
-// chunk and submit each working-set-sized block independently.
-func (p *Plan) AddGemmMmqOffAt(w *Buffer, wOff uint64, qs *Buffer, qsOff uint64, ds *Buffer, dsOff uint64, out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType) error {
-	return p.AddGemmMmqOffPolicyAt(w, wOff, qs, qsOff, ds, dsOff, out, outOff,
-		nIn, nOut, batch, dtype, 0, 0)
-}
-
-// AddGemmMmqOffPolicyAt is AddGemmMmqOffAt with explicit MMQ tuning selectors:
-// tileJOverride 0 selects the measured direct tile policy and 32 or 64 forces
-// that tile; swizzleOverride 0 selects the measured swizzle policy, 1 forces
-// swizzle on, and 2 forces it off. The planner resolves both selectors together
-// with the measured direct-shape policy into the concrete ABI fields
-// n[3]=direct, u[2]=tile_j, and u[3]=swizzle before yuuka_plan_add.
-func (p *Plan) AddGemmMmqOffPolicyAt(w *Buffer, wOff uint64, qs *Buffer, qsOff uint64, ds *Buffer, dsOff uint64, out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType, tileJOverride, swizzleOverride uint32) error {
-	decision, err := hiproute.ResolveMMQDirectDecision(dtype, nIn, nOut, batch, tileJOverride, swizzleOverride)
-	if err != nil {
-		return err
+// decision is the planner-resolved direct/tile/swizzle selection; the builder
+// only enforces the structural 16-byte alignment precondition of the direct
+// layout and writes the concrete fields into the plan.
+func (p *Plan) AddGemmMmqDecisionAt(w *Buffer, wOff uint64, qs *Buffer, qsOff uint64, ds *Buffer, dsOff uint64, out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType, decision hiproute.MMQDirectDecision) error {
+	if decision.TileJ != 32 && decision.TileJ != 64 {
+		return fmt.Errorf("hip: MMQ direct tile must be 32 or 64, got %d", decision.TileJ)
 	}
 	// The direct layout reads its weight and activation spans with 16-byte
 	// vector loads, so an unaligned byte offset rules the route out. The
@@ -833,18 +784,21 @@ func (p *Plan) AddGemmMmqOffPolicyAt(w *Buffer, wOff uint64, qs *Buffer, qsOff u
 // activation layout produced by AddGemmSwigluQ8TiledAt instead of row-major
 // Q8_1 digits and scales. nIn and nOut must be multiples of 128 and batch must
 // be at least 64; the result is bit-identical to the row-major Q8_0 MMQ path.
+// decision is the planner-resolved direct/tile/swizzle selection.
 func (p *Plan) AddGemmMmqTiledAt(w *Buffer, wOff uint64, xTiled *Buffer, xTiledOff uint64,
-	out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType) error {
+	out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType,
+	decision hiproute.MMQDirectDecision) error {
 	return p.addGemmMmqTiled(w, wOff, xTiled, xTiledOff, out, outOff, nIn, nOut,
-		batch, dtype, GemmFlagMMQTiledAct, 4, 4, 0)
+		batch, dtype, GemmFlagMMQTiledAct, 4, 4, 0, decision)
 }
 
 // AddGemmMmqTiledLegacyAt is AddGemmMmqTiledAt with the legacy direct Q8_0
 // tile selected for A/B measurement instead of the W8A8 blocked kernel.
 func (p *Plan) AddGemmMmqTiledLegacyAt(w *Buffer, wOff uint64, xTiled *Buffer, xTiledOff uint64,
-	out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType) error {
+	out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType,
+	decision hiproute.MMQDirectDecision) error {
 	return p.addGemmMmqTiled(w, wOff, xTiled, xTiledOff, out, outOff, nIn, nOut,
-		batch, dtype, GemmFlagMMQTiledAct|GemmFlagMMQTiledLegacy, 4, 4, 0)
+		batch, dtype, GemmFlagMMQTiledAct|GemmFlagMMQTiledLegacy, 4, 4, 0, decision)
 }
 
 // AddGemmMmqHcSiluF16At appends the W8A8 Q8_0 GEMM with a fused scaled-SiLU
@@ -852,21 +806,23 @@ func (p *Plan) AddGemmMmqTiledLegacyAt(w *Buffer, wOff uint64, xTiled *Buffer, x
 // AddHCScaleSiLUAt followed by AddCastF16At bit for bit. The tiled activation
 // is read from xTiled, and out must hold batch*nOut F16 values with a 16-byte
 // aligned offset. The fast hyper-connection down projection uses this op.
+// decision is the planner-resolved direct/tile/swizzle selection.
 func (p *Plan) AddGemmMmqHcSiluF16At(w *Buffer, wOff uint64, xTiled *Buffer, xTiledOff uint64,
-	out *Buffer, outOff uint64, nIn, nOut, batch int64, scale float32) error {
+	out *Buffer, outOff uint64, nIn, nOut, batch int64, scale float32,
+	decision hiproute.MMQDirectDecision) error {
 	return p.addGemmMmqTiled(w, wOff, xTiled, xTiledOff, out, outOff, nIn, nOut,
-		batch, tensor.Q8_0, GemmFlagMMQTiledAct|GemmFlagMMQSiluF16, 16, 2, scale)
+		batch, tensor.Q8_0, GemmFlagMMQTiledAct|GemmFlagMMQSiluF16, 16, 2, scale, decision)
 }
 
 func (p *Plan) addGemmMmqTiled(w *Buffer, wOff uint64, xTiled *Buffer, xTiledOff uint64,
 	out *Buffer, outOff uint64, nIn, nOut, batch int64, dtype tensor.DType,
-	flags uint32, outAlign, outElementBytes uint64, scale float32) error {
+	flags uint32, outAlign, outElementBytes uint64, scale float32,
+	decision hiproute.MMQDirectDecision) error {
 	if err := p.check(w, xTiled, out); err != nil {
 		return err
 	}
-	decision, err := hiproute.ResolveMMQDirectDecision(dtype, nIn, nOut, batch, 0, 0)
-	if err != nil {
-		return err
+	if decision.TileJ != 32 && decision.TileJ != 64 {
+		return fmt.Errorf("hip: MMQ direct tile must be 32 or 64, got %d", decision.TileJ)
 	}
 	spec := GemmSpec{
 		NIn:             uint64(nIn),

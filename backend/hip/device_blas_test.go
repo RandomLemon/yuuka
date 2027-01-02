@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/yuuka-ai/yuuka/engine/gpu/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
@@ -284,7 +285,8 @@ func TestConcurrentBLASAttentionPerStreamHandles(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := plan.AddAttentionPrefillPagedBlasOffsetFormatAt(q, 0, kp, vp, out, 0, table, scratch,
-			kvHeads, heads, headDim, kvDim, rows, capacity, blockSize, 0.125, 0); err != nil {
+			kvHeads, heads, headDim, kvDim, rows, capacity, blockSize, 0.125, 0,
+			float32(route.AttentionPrefillBLASMinPrefix)); err != nil {
 			t.Fatalf("AddAttentionPrefillPagedBlasOffsetFormatAt: %v", err)
 		}
 		s, err := dev.NewStream()

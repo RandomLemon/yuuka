@@ -9,8 +9,8 @@ import (
 	"testing"
 
 	"github.com/yuuka-ai/yuuka/backend/hip/opinfo"
-	hiproute "github.com/yuuka-ai/yuuka/backend/hip/route"
 	"github.com/yuuka-ai/yuuka/engine/gpu/core"
+	hiproute "github.com/yuuka-ai/yuuka/engine/gpu/route"
 	"github.com/yuuka-ai/yuuka/tensor"
 )
 
